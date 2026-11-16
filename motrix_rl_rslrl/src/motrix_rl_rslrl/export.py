@@ -5,7 +5,6 @@
 
 import io
 from collections.abc import Mapping
-from dataclasses import asdict
 
 import numpy as np
 
@@ -22,6 +21,7 @@ class RslrlPpoOnnxExporter(OnnxPolicyExporter):
             import onnx
             import torch
             from rsl_rl.models import MLPModel
+            from rsl_rl.utils import resolve_callable
             from tensordict import TensorDict
         except ImportError as error:
             raise RuntimeError("RSL-RL ONNX export requires the 'motrix-rl[rslrl,onnx]' extras") from error
@@ -33,10 +33,11 @@ class RslrlPpoOnnxExporter(OnnxPolicyExporter):
             raise ValueError(
                 "RSL-RL ONNX export currently requires obs_groups.actor=['policy'] for a single ONNX input"
             )
-        actor_config = asdict(algo_cfg.actor)
+        actor_config = algo_cfg.actor.to_dict()
         class_name = actor_config.pop("class_name")
-        if class_name != "MLPModel":
-            raise ValueError(f"RSL-RL ONNX export supports actor.class_name=MLPModel, got {class_name!r}")
+        actor_class = resolve_callable(class_name)
+        if not isinstance(actor_class, type) or not issubclass(actor_class, MLPModel):
+            raise ValueError(f"RSL-RL ONNX export requires an MLPModel actor, got {class_name!r}")
         if actor_config.get("state_dependent_std"):
             raise ValueError("RSL-RL ONNX export does not yet support state-dependent actor standard deviation")
 
@@ -52,7 +53,7 @@ class RslrlPpoOnnxExporter(OnnxPolicyExporter):
             {"policy": torch.zeros(1, observation_size, dtype=torch.float32)},
             batch_size=[1],
         )
-        actor = MLPModel(
+        actor = actor_class(
             observation,
             algo_cfg.obs_groups,
             "actor",
