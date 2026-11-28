@@ -12,6 +12,7 @@ from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.transport import CollectorMetadata, chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_rl.transport.ring import HostTransitionRing
 
 
@@ -28,6 +29,12 @@ class FakeCritic:
 class FakeEnv:
     num_envs = 3
     action_space = gym.spaces.Box(-1000, 1000, (1,), dtype=np.float32)
+    observation_spec = ObservationSpec(
+        {
+            "policy": ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (1,), dtype=np.float32)),
+            "value": ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (1,), dtype=np.float32)),
+        }
+    )
 
     def __init__(self, missing_final: bool = False) -> None:
         self.obs = torch.tensor([[1.0], [2.0], [3.0]])
@@ -96,12 +103,12 @@ def test_borrowed_carrier_reuse_only_after_publication() -> None:
     second, *_ = collector.collect()
     assert {name: value.data_ptr() for name, value in second.items()} == pointers
     assert publish_chunk(ring, second, threading.Event(), 1)
-    owned = take_chunk(ring, torch.device("cpu"))
+    owned = take_chunk(ring, torch.device("cpu"), CollectorMetadata(1, 1, 1))
     for name, value in expected.items():
         if name != "last_critic_obs":
             value = value.transpose(0, 1).contiguous()
         torch.testing.assert_close(owned[name], value)
-    next_chunk = take_chunk(ring, torch.device("cpu"))
+    next_chunk = take_chunk(ring, torch.device("cpu"), CollectorMetadata(1, 1, 1))
     torch.testing.assert_close(next_chunk["obs"], owned["obs"] + 2)
     assert all(value.device.type == "cpu" for value in second.values())
 

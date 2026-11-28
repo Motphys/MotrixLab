@@ -12,6 +12,7 @@ from multiprocessing.synchronize import Event
 import pytest
 import torch
 from motrix_rl_appo.collector import publish_chunk
+from motrix_rl_appo.history import reconstruct_history
 from motrix_rl_appo.transport import CollectorMetadata, GpuRingConnection, chunk_schema, take_chunk
 
 from motrix_rl.transport.ring import RingCursors
@@ -85,13 +86,15 @@ def _ipc_producer(pipe: Connection, stop: Event, carrier: str) -> None:
 @pytest.mark.integration
 @pytest.mark.skipif(os.environ.get("APPO_TEST_CUDA") != "1", reason="set APPO_TEST_CUDA=1 for real CUDA IPC")
 @pytest.mark.parametrize("carrier", ["cpu", "cuda:0"])
-def test_cuda_spawn_wrap_backpressure_owned_bool_and_dims(carrier: str) -> None:
+@pytest.mark.parametrize("history", [1, 3])
+def test_cuda_spawn_wrap_backpressure_owned_bool_and_dims(carrier: str, history: int) -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA runtime required")
     ctx = mp.get_context("spawn")
     stop = ctx.Event()
     parent, child = ctx.Pipe()
-    schema = chunk_schema(3, CollectorMetadata(2, 4, 1))
+    dims = CollectorMetadata(2 * history, 4 * history, 1, obs_history=history, critic_history=history)
+    schema = chunk_schema(3, dims)
     slots = torch.empty((2, 3, schema.feature_width), device="cuda:0")
     connection = GpuRingConnection(RingCursors(), slots, schema, 2, 3)
     ring = connection.endpoint()
@@ -110,24 +113,37 @@ def test_cuda_spawn_wrap_backpressure_owned_bool_and_dims(carrier: str) -> None:
                 assert process.is_alive(), f"producer exited {process.exitcode}"
                 assert time.monotonic() < deadline, "IPC chunk was not published"
                 stop.wait(0.001)
-            owned = take_chunk(ring, torch.device("cuda:0"))
+            owned = take_chunk(ring, torch.device("cuda:0"), dims)
             expected = _payload(schema, 3, index)
-            for field in schema.fields:
-                value = expected[field.name]
-                if field.name != "last_critic_obs":
-                    value = value.transpose(0, 1).contiguous()
-                assert owned[field.name].dtype == field.dtype
-                assert owned[field.name].is_contiguous()
-                torch.testing.assert_close(owned[field.name].cpu(), value)
+            converted = {
+                name: value if name == "last_critic_obs" else value.transpose(0, 1).contiguous()
+                for name, value in expected.items()
+            }
+            if history > 1:
+                for name in ("obs", "critic_obs"):
+                    converted[name] = reconstruct_history(
+                        converted[name], converted.pop(name + "_prefix"), converted["dones"]
+                    )
+            for name, value in converted.items():
+                assert owned[name].dtype == value.dtype
+                assert owned[name].is_contiguous()
+                torch.testing.assert_close(owned[name].cpu(), value)
             saved.append(owned)
         assert parent.poll(20)
         assert parent.recv() == ("published", 9)
         # All retained batches survive repeated physical-slot reuse.
         for index, owned in enumerate(saved):
-            for name, expected in _payload(schema, 3, index).items():
-                if name != "last_critic_obs":
-                    expected = expected.transpose(0, 1).contiguous()
-                torch.testing.assert_close(owned[name].cpu(), expected)
+            expected = {
+                name: value if name == "last_critic_obs" else value.transpose(0, 1).contiguous()
+                for name, value in _payload(schema, 3, index).items()
+            }
+            if history > 1:
+                for name in ("obs", "critic_obs"):
+                    expected[name] = reconstruct_history(
+                        expected[name], expected.pop(name + "_prefix"), expected["dones"]
+                    )
+            for name, value in expected.items():
+                torch.testing.assert_close(owned[name].cpu(), value)
     finally:
         stop.set()
         process.join(20)

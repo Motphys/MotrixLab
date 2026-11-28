@@ -28,7 +28,7 @@ def test_owned_chunk_survives_ring_wrap_and_consumes_one() -> None:
     payload = {field.name: torch.ones(schema.slot_shape(field, 3), dtype=field.dtype) for field in schema.fields}
     assert ring.push(payload)
     assert ring.push(payload)
-    batch = take_chunk(ring, torch.device("cpu"))
+    batch = take_chunk(ring, torch.device("cpu"), dims)
     assert ring.size() == 1
     assert batch["obs"].shape == (4, 3, 2)
     assert batch["last_critic_obs"].shape == (3, 3)
@@ -40,8 +40,8 @@ def test_owned_chunk_survives_ring_wrap_and_consumes_one() -> None:
     assert all(value.is_contiguous() for value in batch.values())
     assert torch.all(batch["obs"] == 1)
     assert torch.all(batch["last_critic_obs"] == 1)
-    take_chunk(ring, torch.device("cpu"))
-    assert torch.all(take_chunk(ring, torch.device("cpu"))["obs"] == 0)
+    take_chunk(ring, torch.device("cpu"), dims)
+    assert torch.all(take_chunk(ring, torch.device("cpu"), dims)["obs"] == 0)
 
 
 @pytest.mark.parametrize(
@@ -79,7 +79,8 @@ def test_unavailable_cuda_and_invalid_transport(monkeypatch) -> None:
 
 
 def test_flattened_float_views_restore_schema_and_bool() -> None:
-    schema = chunk_schema(3, CollectorMetadata(2, 4, 1))
+    dims = CollectorMetadata(2, 4, 1)
+    schema = chunk_schema(3, dims)
 
     class FlatRing:
         num_envs = 2
@@ -103,7 +104,7 @@ def test_flattened_float_views_restore_schema_and_bool() -> None:
                 view.zero_()
 
     ring = FlatRing()
-    batch = take_chunk(ring, torch.device("cpu"))
+    batch = take_chunk(ring, torch.device("cpu"), dims)
     assert ring.committed == 1
     assert batch["obs"].shape == (3, 2, 2)
     assert batch["last_critic_obs"].shape == (2, 4)

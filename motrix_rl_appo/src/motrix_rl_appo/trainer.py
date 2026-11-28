@@ -175,7 +175,7 @@ class AppoTrainer(TrainerBase):
                 error_tx,
                 startup_tx,
                 metrics_queue,
-            ).start(ctx, name="appo-collector", runtime=WorkerRuntime(torch_num_threads=1, seed=seed))
+            ).start(ctx, name="appo-collector", runtime=WorkerRuntime(seed=seed))
             error_tx.close()
             startup_tx.close()
             wait_ready(worker, error_rx, startup_rx, cfg.worker_timeout)
@@ -217,7 +217,7 @@ class AppoTrainer(TrainerBase):
                     stop.wait(0.001)
                     continue
                 ingest_started = time.monotonic()
-                batch = take_chunk(ring, device)
+                batch = take_chunk(ring, device, dims)
                 # Host wall time for owned copies/enqueues; no extra CUDA sync.
                 ingest_s = time.monotonic() - ingest_started
                 try:
