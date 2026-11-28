@@ -7,6 +7,7 @@ import pytest
 import torch
 from motrix_rl_appo.collector import publish_chunk
 from motrix_rl_appo.config import AppoCfg, NetworkCfg
+from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.networks import build_actor, build_critic
 from motrix_rl_appo.transport import (
     CollectorMetadata,
@@ -21,14 +22,22 @@ from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import HostWeightSender, WeightChannelShared, weight_receiver_for
 
 
+def test_chunk_schema_uses_frame_dimensions_and_full_critic_endpoint() -> None:
+    schema = chunk_schema(5, 2, 3, 1, critic_history=2)
+    shapes = {field.name: field.per_env_shape for field in schema.fields}
+    assert shapes["obs"] == (5, 2)
+    assert shapes["critic_obs"] == (5, 3)
+    assert shapes["last_critic_obs"] == (6,)
+
+
 def test_owned_chunk_survives_ring_wrap_and_consumes_one() -> None:
-    dims = CollectorMetadata(2, 3, 1)
-    schema = chunk_schema(4, dims)
+    history = ChunkHistory()
+    schema = chunk_schema(4, 2, 3, 1)
     ring = HostTransitionRing(schema, 2, 3)
     payload = {field.name: torch.ones(schema.slot_shape(field, 3), dtype=field.dtype) for field in schema.fields}
     assert ring.push(payload)
     assert ring.push(payload)
-    batch = take_chunk(ring, torch.device("cpu"), dims)
+    batch = take_chunk(ring, torch.device("cpu"), history)
     assert ring.size() == 1
     assert batch["obs"].shape == (4, 3, 2)
     assert batch["last_critic_obs"].shape == (3, 3)
@@ -40,8 +49,8 @@ def test_owned_chunk_survives_ring_wrap_and_consumes_one() -> None:
     assert all(value.is_contiguous() for value in batch.values())
     assert torch.all(batch["obs"] == 1)
     assert torch.all(batch["last_critic_obs"] == 1)
-    take_chunk(ring, torch.device("cpu"), dims)
-    assert torch.all(take_chunk(ring, torch.device("cpu"), dims)["obs"] == 0)
+    take_chunk(ring, torch.device("cpu"), history)
+    assert torch.all(take_chunk(ring, torch.device("cpu"), history)["obs"] == 0)
 
 
 @pytest.mark.parametrize(
@@ -79,8 +88,8 @@ def test_unavailable_cuda_and_invalid_transport(monkeypatch) -> None:
 
 
 def test_flattened_float_views_restore_schema_and_bool() -> None:
-    dims = CollectorMetadata(2, 4, 1)
-    schema = chunk_schema(3, dims)
+    history = ChunkHistory()
+    schema = chunk_schema(3, 2, 4, 1)
 
     class FlatRing:
         num_envs = 2
@@ -104,7 +113,7 @@ def test_flattened_float_views_restore_schema_and_bool() -> None:
                 view.zero_()
 
     ring = FlatRing()
-    batch = take_chunk(ring, torch.device("cpu"), dims)
+    batch = take_chunk(ring, torch.device("cpu"), history)
     assert ring.committed == 1
     assert batch["obs"].shape == (3, 2, 2)
     assert batch["last_critic_obs"].shape == (2, 4)
@@ -159,7 +168,7 @@ def test_publication_wait_obeys_stop_and_timeout() -> None:
     assert pending.write_issued_count == 1
     with pytest.raises(TimeoutError, match="write did not complete"):
         publish_chunk(ring, {}, threading.Event(), 0.001)
-    full = HostTransitionRing(chunk_schema(2, CollectorMetadata(1, 1, 1)), 1, 1)
+    full = HostTransitionRing(chunk_schema(2, 1, 1, 1), 1, 1)
     payload = {
         field.name: torch.zeros(full.schema.slot_shape(field, 1), dtype=field.dtype) for field in full.schema.fields
     }

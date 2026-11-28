@@ -97,7 +97,14 @@ class ChunkCollector:
             spec.value_or_policy.history_length,
             spec.value is None,
         )
-        schema = chunk_schema(cfg.rollout_steps, self.dims)
+        schema = chunk_schema(
+            cfg.rollout_steps,
+            spec.policy.frame_space.shape[0],
+            spec.value_or_policy.frame_space.shape[0],
+            self.dims.action_dim,
+            critic_history=self.dims.critic_history,
+            critic_uses_policy=self.dims.critic_uses_policy,
+        )
         self._storage = {
             field.name: torch.empty(schema.slot_shape(field, env.num_envs), dtype=field.dtype, device=storage_device)
             for field in schema.fields
@@ -114,8 +121,6 @@ class ChunkCollector:
         else:
             window = observation.reshape(self.env.num_envs, history, -1)
             self._storage[name][:, step].copy_(window[:, -1])
-            if step == 0:
-                self._storage[f"{name}_prefix"].copy_(window[:, :-1])
 
     @torch.no_grad()
     def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], dict[str, float]]:

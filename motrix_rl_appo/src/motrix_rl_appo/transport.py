@@ -14,11 +14,13 @@ from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSect
 from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.schema import TransitionField, TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared
-from motrix_rl_appo.history import reconstruct_history
+from motrix_rl_appo.history import ChunkHistory
 
 
 @dataclass(frozen=True)
 class CollectorMetadata:
+    """Full network input widths plus declared observation history lengths."""
+
     obs_dim: int
     critic_dim: int
     action_dim: int
@@ -56,23 +58,29 @@ class CollectorConnection:
     chunk_device: str = "cpu"
 
 
-def chunk_schema(steps: int, dims: CollectorMetadata) -> TransitionSchema:
-    fields = []
-    observations = [("obs", dims.obs_dim, dims.obs_history)]
-    if not dims.critic_uses_policy:
-        observations.append(("critic_obs", dims.critic_dim, dims.critic_history))
-    for name, dim, history in observations:
-        frame_dim = dim // history
-        fields.append(TransitionField(name, (steps, frame_dim), torch.float32))
-        if history > 1:
-            fields.append(TransitionField(f"{name}_prefix", (history - 1, frame_dim), torch.float32))
+def chunk_schema(
+    steps: int,
+    frame_dim: int,
+    critic_frame_dim: int,
+    action_dim: int,
+    *,
+    critic_history: int = 1,
+    critic_uses_policy: bool = False,
+) -> TransitionSchema:
+    """Build transport fields from single-frame dimensions, not network input widths.
+
+    Only the endpoint critic observation retains its full history window.
+    """
+    fields = [TransitionField("obs", (steps, frame_dim), torch.float32)]
+    if not critic_uses_policy:
+        fields.append(TransitionField("critic_obs", (steps, critic_frame_dim), torch.float32))
     fields.extend(
         (
-            TransitionField("actions", (steps, dims.action_dim), torch.float32),
+            TransitionField("actions", (steps, action_dim), torch.float32),
             TransitionField("rewards", (steps,), torch.float32),
             TransitionField("dones", (steps,), torch.bool),
             TransitionField("behaviour_logp", (steps,), torch.float32),
-            TransitionField("last_critic_obs", (dims.critic_dim,), torch.float32),
+            TransitionField("last_critic_obs", (critic_frame_dim * critic_history,), torch.float32),
         )
     )
     return TransitionSchema(tuple(fields))
@@ -106,7 +114,7 @@ def resolve_transport(mode: str, learner: torch.device, collector: torch.device)
 
 
 def take_chunk(
-    ring: HostTransitionRing | GpuIpcTransitionRing, device: torch.device, dims: CollectorMetadata
+    ring: HostTransitionRing | GpuIpcTransitionRing, device: torch.device, history: ChunkHistory
 ) -> dict[str, torch.Tensor]:
     """Consume one slot into owned, typed, time-major contiguous tensors."""
     count, views = ring.read_span()
@@ -119,12 +127,7 @@ def take_chunk(
         value = views[field.name][0].to(device=device, dtype=field.dtype, copy=True)
         value = value.reshape(ring.schema.slot_shape(field, ring.num_envs))
         batch[field.name] = value if field.name == "last_critic_obs" else value.transpose(0, 1).contiguous()
-    if dims.obs_history > 1:
-        batch["obs"] = reconstruct_history(batch["obs"], batch.pop("obs_prefix"), batch["dones"])
-    if dims.critic_uses_policy:
-        batch["critic_obs"] = batch["obs"]
-    elif dims.critic_history > 1:
-        batch["critic_obs"] = reconstruct_history(batch["critic_obs"], batch.pop("critic_obs_prefix"), batch["dones"])
+    history.reconstruct(batch)
     # All reads and reconstruction precede the IPC commit event on this stream.
     ring.commit_reads(1)
     return batch

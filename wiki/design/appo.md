@@ -22,7 +22,7 @@ CUDA-IPC ring由父learner拥有fused float32 device slots和host cursors，coll
 
 预分配collector carrier随已解析transition transport选择：IPC使用同GPU存储，host使用CPU，不暴露独立chunk设备A/B开关。collect返回的chunk是collector自有可复用buffer的借用视图，仅到下一次collect前有效；caller必须完成publication后再复用，不承诺每次返回独立快照。
 
-一个 slot 是固定 T 步、N 环境的 chunk。`ObservationSpec` 声明的 policy/value 历史使用无损去重：每步仅传实际采样的最新 frame，chunk 另带首个输入窗口的 H−1 帧前缀；H=1 不增加前缀。collector 在环境借用输出有效期内复制 frame/prefix，不重新生成噪声。learner 获得自有副本后，使用前一步 done 将新回合的实际首帧重复填充，重建与动作采样时一致的完整窗口；chunk 首前缀逐值保留，不假定其中帧相同。环境公开输出须遵循 ObservationSpec 的 oldest-first 堆叠和回合首帧重复填充契约；仅模拟器状态重置而回合继续不清历史。value 缺省回退 policy 时只传一份观测，在 learner 复用重建结果。嵌在单帧字段内部、未由 spec 声明的任务自有历史不作推断压缩。
+一个 slot 是固定 T 步、N 环境的 chunk。schema 接收单帧维度；`ObservationSpec` 声明的 policy/value 历史每步仅传实际采样的最新 frame，不传历史前缀，不重新生成噪声。learner 为连续 collector 流持有各环境最近 H−1 帧的自有缓存，以及上一 chunk 最后一步的 done；H=1 不保留历史帧。首个 chunk 必须从环境初始化开始，用实际首帧重复填充；后续按前一步 done（包括跨 chunk 边界）处理新回合并重建完整窗口。所有 chunk 按 FIFO 连续消费，不支持跳过 chunk 或从回合中途接入；collector 重启或恢复训练创建新环境与新历史缓存，不恢复旧流缓存。环境公开输出须遵循 ObservationSpec 的 oldest-first 堆叠和回合首帧重复填充契约；仅模拟器状态重置而回合继续不清历史。value 缺省回退 policy 时只传一份观测，在 learner 复用重建结果。缓存不借用 ring 或完整 batch 的存储；嵌在单帧字段内部、未由 spec 声明的任务自有历史不作推断压缩。
 
 其他字段为 action、原始 action 的 behavior log-prob、reward、done，以及完整独立 endpoint value observation。collector timeout bootstrap 消费实际完整 critic 输入；压缩不改变终态或端点语义。action/log-prob/observation 保持同一时间 t，重建完成与自有复制先于 ring commit；不修改模型输入维度或checkpoint格式。
 

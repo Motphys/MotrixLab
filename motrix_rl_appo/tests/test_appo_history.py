@@ -9,7 +9,7 @@ import pytest
 import torch
 from motrix_rl_appo.collector import ChunkCollector
 from motrix_rl_appo.config import AppoCfg
-from motrix_rl_appo.history import reconstruct_history
+from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import CollectorMetadata, chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs
@@ -84,14 +84,24 @@ def test_sampled_noisy_windows_survive_chunks_and_lane_resets(
     actor = RecordingActor()
     collector = ChunkCollector(env, actor, RecordingCritic(), AppoCfg(rollout_steps=steps), torch.device("cpu"))
     dims = collector.dims
-    ring = HostTransitionRing(chunk_schema(steps, dims), 1, env.num_envs)
+    spec = env.observation_spec
+    schema = chunk_schema(
+        steps,
+        spec.policy.frame_space.shape[0],
+        spec.value_or_policy.frame_space.shape[0],
+        dims.action_dim,
+        critic_history=dims.critic_history,
+        critic_uses_policy=value_history is None,
+    )
+    chunk_history = ChunkHistory(history, dims.critic_history, value_history is None)
+    ring = HostTransitionRing(schema, 1, env.num_envs)
     for chunk_index in range(3):
         chunk, *_ = collector.collect()
         if value_history is None:
             assert "critic_obs" not in chunk
         assert ring.push(chunk)
         expected_endpoint = env.manager.observation.value_or_policy.clone()
-        batch = take_chunk(ring, torch.device("cpu"), dims)
+        batch = take_chunk(ring, torch.device("cpu"), chunk_history)
         # Reuse both the collector carrier and the ring slot before inspecting
         # the learner-owned result, exposing hidden aliases to either storage.
         for value in chunk.values():
@@ -135,33 +145,54 @@ def test_stacked_timeout_uses_full_owned_pre_action_critic(caplog) -> None:
     assert "pre-action V(s_t)" in caplog.text
 
 
-def test_initial_prefix_keeps_independent_actual_padding() -> None:
-    # A chunk can start with any existing window: never invent its padding from
-    # the newest frame, even when H exceeds the complete rollout length.
-    prefix = torch.tensor([[[1.1], [8.1]], [[2.2], [9.2]], [[3.3], [10.3]], [[4.4], [11.4]]])
-    frames = torch.tensor([[[5.5], [12.5]], [[6.6], [13.6]]])
-    dones = torch.tensor([[False, True], [False, False]])
-    result = reconstruct_history(frames, prefix, dones)
-    expected = torch.tensor(
-        [
-            [[1.1, 2.2, 3.3, 4.4, 5.5], [8.1, 9.2, 10.3, 11.4, 12.5]],
-            [[2.2, 3.3, 4.4, 5.5, 6.6], [13.6, 13.6, 13.6, 13.6, 13.6]],
-        ]
-    )
-    assert torch.equal(result, expected)
+def test_short_chunks_preserve_owned_history_and_boundary_last_done() -> None:
+    # H > T requires carrying frames from multiple chunks. A final done resets
+    # only the matching lane on the next chunk, not the final sampled window.
+    history = ChunkHistory(obs_history=5, critic_history=3)
+    expected_windows = [
+        [[[1, 1, 1, 1, 1], [10, 10, 10, 10, 10]], [[1, 1, 1, 1, 2], [10, 10, 10, 10, 20]]],
+        [[[1, 1, 1, 2, 3], [30, 30, 30, 30, 30]], [[4, 4, 4, 4, 4], [30, 30, 30, 30, 40]]],
+        [[[4, 4, 4, 4, 5], [30, 30, 30, 40, 50]], [[4, 4, 4, 5, 6], [30, 30, 40, 50, 60]]],
+    ]
+    chunk_dones = [
+        [[False, False], [False, True]],
+        [[True, False], [False, False]],
+        [[False, False], [False, False]],
+    ]
+    for index, (windows, dones) in enumerate(zip(expected_windows, chunk_dones, strict=True)):
+        frames = torch.tensor(
+            [[[2 * index + 1], [10 * (2 * index + 1)]], [[2 * index + 2], [10 * (2 * index + 2)]]],
+            dtype=torch.float32,
+        )
+        batch = {"obs": frames, "critic_obs": frames * 100, "dones": torch.tensor(dones)}
+        assert history.reconstruct(batch) is None
+        expected = torch.tensor(windows, dtype=torch.float32)
+        torch.testing.assert_close(batch["obs"], expected)
+        torch.testing.assert_close(batch["critic_obs"], expected[:, :, -3:] * 100)
+        # Neither reconstructed batches nor their original frame/done storage
+        # may be retained as borrowed state by the learner's history object.
+        frames.fill_(-1)
+        for value in batch.values():
+            value.fill_(True if value.dtype == torch.bool else -1)
 
 
-def test_history_one_schema_has_no_prefix_and_remains_direct() -> None:
-    dims = CollectorMetadata(2, 3, 1)
-    schema = chunk_schema(4, dims)
+@pytest.mark.parametrize("critic_uses_policy", [False, True])
+def test_history_one_schema_remains_direct(critic_uses_policy: bool) -> None:
+    schema = chunk_schema(4, 2, 2 if critic_uses_policy else 3, 1, critic_uses_policy=critic_uses_policy)
     assert schema.fields[0].per_env_shape == (4, 2)
-    assert schema.fields[1].per_env_shape == (4, 3)
     ring = HostTransitionRing(schema, 1, 2)
     chunk = {field.name: torch.ones(schema.slot_shape(field, 2), dtype=field.dtype) for field in schema.fields}
     assert ring.push(chunk)
-    batch = take_chunk(ring, torch.device("cpu"), dims)
-    assert batch.keys() == chunk.keys()
+    history = ChunkHistory(critic_uses_policy=critic_uses_policy)
+    batch = take_chunk(ring, torch.device("cpu"), history)
+    assert batch.keys() == chunk.keys() | {"critic_obs"}
     assert torch.equal(batch["obs"], chunk["obs"].transpose(0, 1))
+    policy, critic = batch["obs"], batch["critic_obs"]
+    history.reconstruct(batch)
+    assert batch["obs"] is policy
+    assert batch["critic_obs"] is critic
+    if critic_uses_policy:
+        assert critic is policy
 
 
 @pytest.mark.parametrize("dims", [(5, 4, 1, 2, 1), (4, 4, 1, 0, 1)])

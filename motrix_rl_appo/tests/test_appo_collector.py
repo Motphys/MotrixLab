@@ -9,7 +9,8 @@ import pytest
 import torch
 from motrix_rl_appo.collector import ChunkCollector, publish_chunk
 from motrix_rl_appo.config import AppoCfg
-from motrix_rl_appo.transport import CollectorMetadata, chunk_schema, take_chunk
+from motrix_rl_appo.history import ChunkHistory
+from motrix_rl_appo.transport import chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
@@ -95,7 +96,7 @@ def test_chunk_alignment_timeout_and_endpoint() -> None:
 def test_borrowed_carrier_reuse_only_after_publication() -> None:
     cfg = AppoCfg(rollout_steps=2)
     collector = ChunkCollector(FakeEnv(), FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
-    ring = HostTransitionRing(chunk_schema(2, CollectorMetadata(1, 1, 1)), 2, 3)
+    ring = HostTransitionRing(chunk_schema(2, 1, 1, 1), 2, 3)
     first, *_ = collector.collect()
     pointers = {name: value.data_ptr() for name, value in first.items()}
     expected = {name: value.clone() for name, value in first.items()}
@@ -103,12 +104,13 @@ def test_borrowed_carrier_reuse_only_after_publication() -> None:
     second, *_ = collector.collect()
     assert {name: value.data_ptr() for name, value in second.items()} == pointers
     assert publish_chunk(ring, second, threading.Event(), 1)
-    owned = take_chunk(ring, torch.device("cpu"), CollectorMetadata(1, 1, 1))
+    history = ChunkHistory()
+    owned = take_chunk(ring, torch.device("cpu"), history)
     for name, value in expected.items():
         if name != "last_critic_obs":
             value = value.transpose(0, 1).contiguous()
         torch.testing.assert_close(owned[name], value)
-    next_chunk = take_chunk(ring, torch.device("cpu"), CollectorMetadata(1, 1, 1))
+    next_chunk = take_chunk(ring, torch.device("cpu"), history)
     torch.testing.assert_close(next_chunk["obs"], owned["obs"] + 2)
     assert all(value.device.type == "cpu" for value in second.values())
 
