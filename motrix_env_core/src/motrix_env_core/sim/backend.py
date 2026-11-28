@@ -87,6 +87,11 @@ class SimRenderer(abc.ABC):
     are no pixels to return.
     """
 
+    @property
+    @abc.abstractmethod
+    def is_closed(self) -> bool:
+        """Whether the viewer was closed or renderer resources were released."""
+
     @abc.abstractmethod
     def render(self) -> None:
         """Present one frame from the current simulator state (sync + viewer input)."""
