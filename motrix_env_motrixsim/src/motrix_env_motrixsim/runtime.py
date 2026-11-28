@@ -24,6 +24,7 @@ from motrix_env_core.sim.model import (
     ActuatorType,
     BodyModel,
     GeomSpec,
+    GeomType,
     SimModel,
     SimModelCompiler,
 )
@@ -329,11 +330,25 @@ def _body_joint_position_limits(model: mtx.SceneModel, body_name: str) -> tuple[
     return limits[:, 0].copy(), limits[:, 1].copy()
 
 
+_GEOM_TYPES: tuple[tuple[mtx.Shape, GeomType], ...] = (
+    (mtx.Shape.Sphere, "sphere"),
+    (mtx.Shape.Capsule, "capsule"),
+    (mtx.Shape.Cylinder, "cylinder"),
+    (mtx.Shape.Cuboid, "box"),
+    (mtx.Shape.Ellipsoid, "ellipsoid"),
+    (mtx.Shape.Plane, "plane"),
+    (mtx.Shape.InfinitePlane, "infinite_plane"),
+    (mtx.Shape.Mesh, "mesh"),
+    (mtx.Shape.HField, "height_field"),
+)
+
+
 def _geom_specs(model: mtx.SceneModel, names: tuple[str, ...]) -> dict[str, GeomSpec]:
     specs = {}
     for name in names:
         geom = _named_geom(model, name)
         specs[name] = GeomSpec(
+            geom_type=next(kind for shape, kind in _GEOM_TYPES if geom.shape == shape),
             size=tuple(float(value) for value in np.asarray(geom.size, dtype=np.float32).reshape(-1)),
             local_pose=tuple(float(value) for value in np.asarray(geom.local_pose, dtype=np.float32).reshape(-1)),
         )

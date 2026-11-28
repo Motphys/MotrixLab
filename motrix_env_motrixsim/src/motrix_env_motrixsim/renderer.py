@@ -59,6 +59,10 @@ class MotrixSimRenderer(SimRenderer):
         self._sync_render_data = True
         self._render.system_camera.active = True
 
+    @property
+    def is_closed(self) -> bool:
+        return self._closed or self._render.is_closed
+
     def render(self) -> None:
         if self._headless:
             self._render.sync(data=self._data_source())

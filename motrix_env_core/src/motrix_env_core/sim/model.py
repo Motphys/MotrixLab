@@ -20,7 +20,7 @@ import abc
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Literal, TypeAlias
 
 import torch
 
@@ -48,12 +48,32 @@ class ActuatorSpec:
     force_range: tuple[float, float] | None
 
 
+GeomType: TypeAlias = Literal[
+    "sphere",
+    "capsule",
+    "cylinder",
+    "box",
+    "ellipsoid",
+    "plane",
+    "infinite_plane",
+    "mesh",
+    "height_field",
+]
+
+
 @dataclass(frozen=True)
 class GeomSpec:
-    """Static per-geom metadata resolved from the simulator model."""
+    """Nominal geometry metadata, unaffected by per-environment overrides.
+
+    Primitive sizes use three components: sphere ``(radius, 0, 0)``, capsule
+    and cylinder ``(radius, half_height, 0)``, box half-extents, and ellipsoid
+    radii. Plane uses two half-extents; mesh/height-field sizes are not
+    runtime-resizable primitive dimensions.
+    """
 
     size: tuple[float, ...] | None
     local_pose: tuple[float, ...] | None
+    geom_type: GeomType
 
 
 @dataclass(frozen=True, slots=True)

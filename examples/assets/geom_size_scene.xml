@@ -1,0 +1,13 @@
+<mujoco model="geom_size_randomization">
+  <option gravity="0 0 0"/>
+  <worldbody>
+    <light pos="-2 -3 5" dir="0 0 -1" directional="true"/>
+    <body name="samples" pos="0 0 0.55">
+      <freejoint/>
+      <geom name="cube" type="box" size="0.22 0.22 0.22"
+            pos="-0.4 0 0" rgba="0.2 0.65 0.95 1" mass="1"/>
+      <geom name="finger" type="capsule" size="0.10 0.25"
+            pos="0.4 0 0" rgba="0.95 0.55 0.15 1" mass="0.2"/>
+    </body>
+  </worldbody>
+</mujoco>

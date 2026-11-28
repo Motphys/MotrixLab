@@ -28,6 +28,7 @@ def _system_camera() -> SystemCameraCfg:
 
 def test_interactive_renderer_launches_with_system_camera(monkeypatch):
     render_app = MagicMock()
+    render_app.is_closed = False
     monkeypatch.setattr(motrixsim_renderer, "RenderApp", lambda headless=False: render_app)
     model = object()
     data = object()
@@ -51,9 +52,14 @@ def test_interactive_renderer_launches_with_system_camera(monkeypatch):
     assert view_args[0] == [1.0, 2.0, 3.0]
     assert view_args[1:] == (6.0, -10.0, 180.0)
 
+    assert renderer.is_closed is False
     renderer.render()
     render_app.sync.assert_called_once_with(data=data)
+    render_app.is_closed = True
+    assert renderer.is_closed is True
     renderer.close()
+    render_app.is_closed = False
+    assert renderer.is_closed is True
     renderer.close()
     assert render_app.__exit__.call_count == 1
 
