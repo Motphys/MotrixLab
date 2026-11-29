@@ -3,9 +3,16 @@
 
 """Execution-level behavior of compiled MotrixSim write programs."""
 
+from pathlib import Path
+
+import numpy as np
 import pytest
 import torch
 
+from motrix_env_core.config.scene.base import SceneCfg
+from motrix_env_core.config.sim import SimCfg
+from motrix_env_core.sim.write import AddBodyLinearVelocityWrite, BodyLinearVelocityWrite
+from motrix_env_motrixsim.runtime import MotrixSimBackend
 from motrix_env_motrixsim.write_compiler import _MotrixSimWriteProgram
 
 
@@ -84,3 +91,103 @@ def test_write_program_skips_empty_selection() -> None:
     _program(native).execute(torch.tensor([], dtype=torch.int64))
 
     assert native.execute_calls == []
+
+
+@pytest.fixture
+def floating_backend(tmp_path: Path) -> MotrixSimBackend:
+    scene_file = tmp_path / "floating.xml"
+    scene_file.write_text("""<mujoco><worldbody>
+      <body name="first" pos="0 0 2"><freejoint/>
+        <geom type="sphere" size="0.1" mass="1"/>
+        <body name="arm" pos="0 0 0.3">
+          <joint name="hinge" type="hinge"/>
+          <geom type="sphere" size="0.1" mass="1"/>
+        </body>
+      </body>
+      <body name="second" pos="2 0 2"><freejoint/>
+        <geom type="sphere" size="0.1" mass="1"/>
+      </body>
+      <body name="fixed" pos="4 0 2">
+        <geom type="sphere" size="0.1"/>
+      </body>
+    </worldbody></mujoco>""")
+    return MotrixSimBackend(SceneCfg(file=scene_file), SimCfg(gravity=(0, 0, 0)), 4)
+
+
+@pytest.mark.integration
+def test_add_body_linear_velocity_accumulates_only_selected_rows_and_dofs(floating_backend: MotrixSimBackend) -> None:
+    backend = floating_backend
+    data = backend._data
+    initial_pos = data.dof_pos.copy()
+    initial_vel = np.arange(data.dof_vel.size, dtype=np.float32).reshape(data.dof_vel.shape) / 10
+    data.set_dof_vel(initial_vel)
+    # Reverse model order to protect the declared body-to-buffer-column mapping.
+    bodies = ("second", "first")
+    program = backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(bodies)})
+    buffer = program.buffer("kick")
+    assert buffer.shape == (4, 2, 3)
+    deltas = torch.arange(1, buffer.numel() + 1, dtype=torch.float32).reshape(buffer.shape) / 8
+    buffer.copy_(deltas)
+    selected = torch.tensor([3, 1], dtype=torch.int64)
+    expected_vel = initial_vel.copy()
+
+    for _ in range(2):
+        program.execute(selected)
+        for column, name in enumerate(bodies):
+            indices = backend._model.get_body(name).floatingbase.dof_vel_indices[:3]
+            expected_vel[np.ix_([1, 3], indices)] += deltas[[1, 3], column].numpy()
+        # Comparing the full state also protects unselected rows, angular DOFs,
+        # and articulated-joint velocities from unintended changes.
+        np.testing.assert_allclose(data.dof_vel, expected_vel)
+        np.testing.assert_array_equal(data.dof_pos, initial_pos)
+        torch.testing.assert_close(buffer, deltas)
+
+
+@pytest.mark.integration
+def test_add_body_linear_velocity_reset_applies_delta_after_defaults(floating_backend: MotrixSimBackend) -> None:
+    backend = floating_backend
+    data = backend._data
+    default_pos = data.dof_pos.copy()
+    default_vel = data.dof_vel.copy()
+    initial_pos = default_pos.copy()
+    base = backend._model.get_body("first").floatingbase
+    initial_pos[:, base.dof_pos_indices[:3]] += 0.5
+    initial_vel = np.full_like(default_vel, 3.0)
+    data.reset(backend._model, initial_pos, initial_vel)
+    program = backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(("first",))}, reset=True)
+    program.buffer("kick").fill_(0.25)
+    expected_pos = initial_pos.copy()
+    expected_pos[[1, 3]] = default_pos[[1, 3]]
+    expected_vel = initial_vel.copy()
+    expected_vel[[1, 3]] = default_vel[[1, 3]]
+    expected_vel[np.ix_([1, 3], base.dof_vel_indices[:3])] += 0.25
+
+    # Repeated reset-enabled execution must not accumulate onto the prior kick.
+    for _ in range(2):
+        program.execute(torch.tensor([3, 1]))
+        np.testing.assert_array_equal(data.dof_pos, expected_pos)
+        np.testing.assert_allclose(data.dof_vel, expected_vel)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("other", [BodyLinearVelocityWrite(("first",)), AddBodyLinearVelocityWrite(("first",))])
+@pytest.mark.parametrize("add_first", [False, True])
+def test_add_body_linear_velocity_rejects_overlapping_writes(
+    floating_backend: MotrixSimBackend,
+    other: BodyLinearVelocityWrite | AddBodyLinearVelocityWrite,
+    add_first: bool,
+) -> None:
+    writes = {"kick": AddBodyLinearVelocityWrite(("first",)), "other": other}
+    if not add_first:
+        writes = dict(reversed(writes.items()))
+    with pytest.raises(ValueError, match="conflict on DOF velocity index"):
+        floating_backend.write_compiler.compile(writes)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("bodies", [(), ("first", "first"), ("missing",), ("fixed",)])
+def test_add_body_linear_velocity_rejects_invalid_targets(
+    floating_backend: MotrixSimBackend, bodies: tuple[str, ...]
+) -> None:
+    with pytest.raises((ValueError, KeyError)):
+        floating_backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(bodies)})

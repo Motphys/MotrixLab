@@ -80,27 +80,28 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 `ManagerBasedEnvCfg.events` 是按声明顺序执行的 `dict[str, EventCfg]`。
 每个配置指定严格为正且有限的 `interval_range_s=(low, high)`，并构造
-`EventTerm(dispatch, *static, reads=..., writes=...)`。事件调度独立于 evaluate/observe/reset
-数值调度，不使用 Numba 或 `@dispatch`。
+`EventTerm(dispatch, *static, sim_writes=...)`。事件调度独立于 evaluate/observe/reset
+数值调度，不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
+持有 dispatch、静态参数和独立复制的写声明映射，不以 frozen 机制绕过初始化。
+`ManagerContext` 由环境的 resolved program 持有，每次通过
+`EventManager.apply_interval(ctx, dt)` 显式传入；事件管理器不保存构造或执行 context。
 
 ```text
 apply_action → interval events → physics → read → evaluate → done reset → observe
 ```
 
-`EventManager` 为每个 term 独立编译 read program 和 `WriteProgram(reset=False)`。
-到期时仅刷新选中行，并调用以下普通 Torch 函数：
+`EventManager` 为每个 term 独立编译 `WriteProgram(reset=False)`，不提供事件专用读取。
+到期时调用以下普通 Torch 函数：
 
 ```python
 def event(ctx: ManagerContext, env_ids: torch.Tensor,
-          sim_reads: Mapping[str, torch.Tensor],
           sim_writes: Mapping[str, torch.Tensor], *static) -> None: ...
 ```
 
-`ctx` 与 `sim_reads` 保持 N 行布局，只有 `sim_reads[...][env_ids]` 是本次更新的输入；
-不要从 `ctx.sim` 读取本次事件的最新物理状态。`sim_writes` 为独立的紧凑 K 行 scratch，
+`ctx` 保持 N 行布局；`ctx.sim` 是普通任务快照，不会因事件写入刷新。`sim_writes` 为独立的紧凑 K 行 scratch，
 第 j 行对应 `env_ids[j]`，term 必须填满所有声明的输出。runtime 按原始行号 scatter 到
-backend-owned write buffers，再执行选中行。事件间顺序读写，因此两个同时到期的
-velocity kick 会累加，不会基于旧快照覆盖前一个结果。下一次普通 physics 后读取自然刷新
+backend-owned write buffers，再执行选中行。事件按声明顺序写入；两个同时到期的
+原生增量 velocity kick 会累加，不需要读取中间状态。下一次普通 physics 后读取自然刷新
 reward/termination/observation，无需额外刷新整个任务 read arena。
 
 每个环境独立保存 float64 绝对 deadline；控制时钟按 `ctrl_dt` 推进。在首个达到 deadline
@@ -118,6 +119,11 @@ specialization 成本，是否编译应由具体负载测量决定，不与每�
 `motrix_env_core.mdp.events.RootVelocityKickCfg` 提供世界坐标 XYZ 速度增量，
 不是力或冲量；幅度为零的轴保持不变。G1 walk preset 启用 5–10 秒间隔、XY 各 1 m/s
 幅度的 push；设置 `cfg.events = {}` 可关闭。其他 humanoid preset 不隐式启用 push。
+该 term 仅采样 delta，使用 backend-neutral `AddBodyLinearVelocityWrite` 映射到 MotrixSim
+原生 `AddBodyLinearVelocity`，直接在当前线速度 DOF 上累加，不读取 root velocity 或
+link kinematics；Z 增量为零即保留当前 Z 速度。buffer 不自动清零，重复执行继续累加；
+每次触发都完整填写本次 delta。此处是 additive 扰动，不等同 Holosoma locomotion 的
+绝对 XY 速度覆盖语义，也不宣称两者训练 parity。
 
 ### Partial reset
 

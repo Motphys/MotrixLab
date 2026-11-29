@@ -337,7 +337,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def physics_step(self) -> None:
         if self._event_manager is not None:
             with self.perf.scope("interval_events"):
-                self._event_manager.apply_interval(self._cfg.ctrl_dt)
+                assert self._compiled_manager_program is not None
+                self._event_manager.apply_interval(self._compiled_manager_program.context, self._cfg.ctrl_dt)
         self.sim.step(self._cfg.sim_substeps, result=self.engine_error_codes)
 
     @property
@@ -615,8 +616,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
 
         self._compiled_manager_program = ManagerProgramResolver(self).build()
-        if self._event_manager is not None:
-            self._event_manager.bind_context(self._compiled_manager_program.context)
         self._torch_runtime = TorchManagerRuntime(self, self._compiled_manager_program)
         return self._torch_runtime.task_program()
 

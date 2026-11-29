@@ -11,22 +11,20 @@ import torch
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventTerm
-from motrix_env_core.sim.read import LinkLinearVelocityQuery
-from motrix_env_core.sim.write import BodyLinearVelocityWrite
+from motrix_env_core.sim.write import AddBodyLinearVelocityWrite
 
 
 def root_velocity_kick(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
-    sim_reads: Mapping[str, torch.Tensor],
     sim_writes: Mapping[str, torch.Tensor],
     max_velocity: tuple[float, float, float],
 ) -> None:
     """Add a world-frame velocity delta; preserve axes with zero amplitude."""
     out = sim_writes["velocity"]
-    out.copy_(sim_reads["velocity"][env_ids].unsqueeze(1))
+    # The backend adds this delta directly to current velocity; no state read.
     # Static amplitudes follow the backend output, not Torch's default device.
-    out.add_((ctx.rand.uniform_like(out) * 2.0 - 1.0) * out.new_tensor(max_velocity))
+    out.copy_((ctx.rand.uniform_like(out) * 2.0 - 1.0) * out.new_tensor(max_velocity))
 
 
 @configclass(kw_only=True)
@@ -34,7 +32,8 @@ class RootVelocityKickCfg(EventCfg):
     """Add independently sampled world XYZ velocity, not force or impulse.
 
     ``body`` selects a compiled scene body by its scene-object key. The
-    default XY amplitude matches Holosoma G1; Z is preserved. Configure the
+    default disturbs XY only; Z is preserved. This adds a delta, unlike
+    Holosoma locomotion's absolute XY velocity replacement. Configure the
     interval explicitly on this event and remove it from ``events`` to disable.
     """
 
@@ -50,8 +49,7 @@ class RootVelocityKickCfg(EventCfg):
         return EventTerm(
             root_velocity_kick,
             tuple(self.max_velocity),
-            reads={"velocity": LinkLinearVelocityQuery(link=root)},
-            writes={"velocity": BodyLinearVelocityWrite(bodies=(root,))},
+            sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=(root,))},
         )
 
 

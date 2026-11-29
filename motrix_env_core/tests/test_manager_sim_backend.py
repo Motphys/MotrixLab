@@ -535,7 +535,6 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
 def _event_controls(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
-    sim_reads: Mapping[str, torch.Tensor],
     sim_writes: Mapping[str, torch.Tensor],
 ) -> None:
     sim_writes["ctrl"].fill_(3.0)
@@ -544,7 +543,7 @@ def _event_controls(
 @configclass(kw_only=True)
 class _ControlEventCfg(EventCfg):
     def __call__(self, ctx: BuildContext) -> EventTerm:
-        return EventTerm(_event_controls, reads={}, writes={"ctrl": CtrlTargetsWrite(actuators=("routed",))})
+        return EventTerm(_event_controls, sim_writes={"ctrl": CtrlTargetsWrite(actuators=("routed",))})
 
 
 def _event_position_reward(ctx: ManagerContext) -> torch.Tensor:
