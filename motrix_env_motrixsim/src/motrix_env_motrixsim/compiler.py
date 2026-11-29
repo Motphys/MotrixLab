@@ -26,6 +26,7 @@ from motrix_env_core.config.scene.geometry import FlatTerrainCfg, GeomCfg, HFiel
 from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
+    ActuatorForceSensorCfg,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -307,6 +308,16 @@ class MotrixSimSceneCompiler(SceneCompiler[mtx.SceneModel]):
         return mtx.msd.FrameSensorRef.object(self._object_type(cfg.ref_object_type, cfg.ref_object_name))
 
     def _append_sensor(self, world: mtx.msd.World, name: str, cfg: SceneSensorCfg) -> None:
+        if isinstance(cfg, ActuatorForceSensorCfg):
+            # Native building panics on an unknown actuator; reject at the
+            # scene boundary with an ordinary configuration error instead.
+            if cfg.actuator not in {actuator.name for actuator in world.actuators}:
+                raise ValueError(f"Actuator force sensor {name!r} references unknown actuator {cfg.actuator!r}")
+            sensor = mtx.msd.ActuatorSensor()
+            sensor.name = name
+            sensor.actuator = cfg.actuator
+            world.sensors.actuator.append(sensor)
+            return
         if isinstance(cfg, ContactSensorCfg):
             sensor = mtx.msd.ContactSensor()
             sensor.name = name
