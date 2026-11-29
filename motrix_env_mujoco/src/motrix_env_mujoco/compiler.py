@@ -33,6 +33,7 @@ from motrix_env_core.config.scene.geometry import FlatTerrainCfg, GeomCfg, HFiel
 from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
+    ActuatorForceSensorCfg,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -315,6 +316,14 @@ class MuJoCoSceneCompiler(SceneCompiler[mj.MjModel]):
         raise TypeError(f"MuJoCo does not support scene object config {type(cfg).__name__}")
 
     def _append_sensor(self, spec: mj.MjSpec, name: str, cfg: SceneSensorCfg) -> None:
+        if isinstance(cfg, ActuatorForceSensorCfg):
+            spec.add_sensor(
+                name=name,
+                type=mj.mjtSensor.mjSENS_ACTUATORFRC,
+                objtype=mj.mjtObj.mjOBJ_ACTUATOR,
+                objname=cfg.actuator,
+            )
+            return
         if isinstance(cfg, RaycastCameraSensorCfg):
             raise NotImplementedError(f"MuJoCo does not support RaycastCameraSensorCfg sensor {name!r}")
         if isinstance(cfg, ContactSensorCfg):

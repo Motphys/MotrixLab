@@ -32,6 +32,7 @@ from motrix_env_core.config.scene.geometry import FlatTerrainCfg, GeomCfg, HFiel
 from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
+    ActuatorForceSensorCfg,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -60,6 +61,7 @@ from motrix_env_core.config.scene.validation import validate_scene_cfg
 
 __all__ = [
     "ActuatorCfg",
+    "ActuatorForceSensorCfg",
     "BodyCfg",
     "ContactReportField",
     "CompositeTerrainGeneratorCfg",
