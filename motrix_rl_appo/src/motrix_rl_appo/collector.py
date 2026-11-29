@@ -25,7 +25,7 @@ from motrix_rl.transport.weight_channel import weight_receiver_for
 from motrix_rl.worker import Worker
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
-from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection
+from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
 
 
 def publish_chunk(
@@ -88,18 +88,39 @@ class ChunkCollector:
         self._warned_timeout_approximation = False
         self.returns = torch.zeros(env.num_envs, device=self.env_device)
         self.lengths = torch.zeros(env.num_envs, dtype=torch.long, device=self.env_device)
-        obs_dim = self.state.obs.policy.shape[-1]
-        critic_dim = self.state.obs.value_or_policy.shape[-1]
-        action_dim = env.action_space.shape[0]
-        self._storage: dict[str, torch.Tensor] = {
-            "obs": torch.empty((env.num_envs, cfg.rollout_steps, obs_dim), device=storage_device),
-            "critic_obs": torch.empty((env.num_envs, cfg.rollout_steps, critic_dim), device=storage_device),
-            "actions": torch.empty((env.num_envs, cfg.rollout_steps, action_dim), device=storage_device),
-            "rewards": torch.empty((env.num_envs, cfg.rollout_steps), device=storage_device),
-            "dones": torch.empty((env.num_envs, cfg.rollout_steps), dtype=torch.bool, device=storage_device),
-            "behaviour_logp": torch.empty((env.num_envs, cfg.rollout_steps), device=storage_device),
-            "last_critic_obs": torch.empty((env.num_envs, critic_dim), device=storage_device),
+        spec = env.observation_spec
+        self.dims = CollectorMetadata(
+            spec.policy.space.shape[0],
+            spec.value_or_policy.space.shape[0],
+            env.action_space.shape[0],
+            spec.policy.history_length,
+            spec.value_or_policy.history_length,
+            spec.value is None,
+        )
+        schema = chunk_schema(
+            cfg.rollout_steps,
+            spec.policy.frame_space.shape[0],
+            spec.value_or_policy.frame_space.shape[0],
+            self.dims.action_dim,
+            critic_history=self.dims.critic_history,
+            critic_uses_policy=self.dims.critic_uses_policy,
+        )
+        self._storage = {
+            field.name: torch.empty(schema.slot_shape(field, env.num_envs), dtype=field.dtype, device=storage_device)
+            for field in schema.fields
         }
+        # Only the legacy no-final-obs timeout approximation needs a full owned
+        # pre-action critic input after env.step overwrites borrowed outputs.
+        self._pre_action_critic = (
+            torch.empty((env.num_envs, self.dims.critic_dim), device=device) if self.dims.critic_history > 1 else None
+        )
+
+    def _copy_observation(self, name: str, observation: torch.Tensor, history: int, step: int) -> None:
+        if history == 1:
+            self._storage[name][:, step].copy_(observation)
+        else:
+            window = observation.reshape(self.env.num_envs, history, -1)
+            self._storage[name][:, step].copy_(window[:, -1])
 
     @torch.no_grad()
     def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], dict[str, float]]:
@@ -113,8 +134,11 @@ class ChunkCollector:
         lengths: list[int] = []
         for step in range(self.cfg.rollout_steps):
             obs = self.state.obs.policy.to(self.device)
-            chunk["obs"][:, step].copy_(obs)
-            chunk["critic_obs"][:, step].copy_(self.state.obs.value_or_policy)
+            self._copy_observation("obs", obs, self.dims.obs_history, step)
+            if not self.dims.critic_uses_policy:
+                self._copy_observation("critic_obs", self.state.obs.value_or_policy, self.dims.critic_history, step)
+            if self._pre_action_critic is not None:
+                self._pre_action_critic.copy_(self.state.obs.value_or_policy)
             actions, logp = self.actor.sample(obs)
             chunk["actions"][:, step].copy_(actions)
             chunk["behaviour_logp"][:, step].copy_(logp)
@@ -133,7 +157,12 @@ class ChunkCollector:
                     ids = timeout.nonzero(as_tuple=False).flatten().to(self.device)
                     # Step may overwrite borrowed environment observations. The
                     # carrier already owns the actual pre-action critic input.
-                    values = self.critic(chunk["critic_obs"][:, step].to(self.device)[ids])
+                    if self._pre_action_critic is not None:
+                        critic_obs = self._pre_action_critic
+                    else:
+                        name = "obs" if self.dims.critic_uses_policy else "critic_obs"
+                        critic_obs = chunk[name][:, step].to(self.device)
+                    values = self.critic(critic_obs[ids])
                 else:
                     # Final observations are compact, not indexed by original env id.
                     selected = timeout[final.env_ids]
@@ -180,6 +209,9 @@ class CollectorWorker(Worker):
                 env.observation_spec.policy.space.shape[0],
                 env.observation_spec.value_or_policy.space.shape[0],
                 env.action_space.shape[0],
+                env.observation_spec.policy.history_length,
+                env.observation_spec.value_or_policy.history_length,
+                env.observation_spec.value is None,
             )
             self.startup.send(dims)
             if not self.startup.poll(self.cfg.worker_timeout):

@@ -32,6 +32,7 @@ from motrix_rl.transport.weight_channel import (
 from motrix_rl.worker import WorkerHandle, WorkerRuntime
 from motrix_rl_appo.collector import CollectorWorker
 from motrix_rl_appo.config import AppoCfg
+from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.learner import APPOLearner
 from motrix_rl_appo.networks import build_actor
 from motrix_rl_appo.transport import (
@@ -175,7 +176,7 @@ class AppoTrainer(TrainerBase):
                 error_tx,
                 startup_tx,
                 metrics_queue,
-            ).start(ctx, name="appo-collector", runtime=WorkerRuntime(torch_num_threads=1, seed=seed))
+            ).start(ctx, name="appo-collector", runtime=WorkerRuntime(seed=seed))
             error_tx.close()
             startup_tx.close()
             wait_ready(worker, error_rx, startup_rx, cfg.worker_timeout)
@@ -193,7 +194,14 @@ class AppoTrainer(TrainerBase):
                 GpuIpcWeightSender(weights, device) if weight_transport == "cuda_ipc" else HostWeightSender(weights)
             )
             sender.publish(modules, norms)
-            schema = chunk_schema(cfg.rollout_steps, dims)
+            schema = chunk_schema(
+                cfg.rollout_steps,
+                dims.obs_dim // dims.obs_history,
+                dims.critic_dim // dims.critic_history,
+                dims.action_dim,
+                critic_history=dims.critic_history,
+                critic_uses_policy=dims.critic_uses_policy,
+            )
             if transport == "cuda_ipc":
                 # Parent owns the allocation until the collector has stopped.
                 slots = torch.empty(
@@ -204,6 +212,7 @@ class AppoTrainer(TrainerBase):
             else:
                 ring = HostTransitionRing(schema, cfg.queue_chunks, context.num_envs)
                 ring_connection = ring
+            history = ChunkHistory(dims.obs_history, dims.critic_history, dims.critic_uses_policy)
             startup_rx.send(CollectorConnection(ring_connection, weights, sender.params, str(chunk_device)))
             writer = SummaryWriter(log_dir=str(context.run_dir))
             last_received = time.monotonic()
@@ -217,7 +226,7 @@ class AppoTrainer(TrainerBase):
                     stop.wait(0.001)
                     continue
                 ingest_started = time.monotonic()
-                batch = take_chunk(ring, device)
+                batch = take_chunk(ring, device, history)
                 # Host wall time for owned copies/enqueues; no extra CUDA sync.
                 ingest_s = time.monotonic() - ingest_started
                 try:
