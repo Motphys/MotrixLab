@@ -49,6 +49,7 @@ def _tiny_delay_manager(num_envs: int = 2, num_actuators: int = 3, lo: int = 0, 
     # and unrelated command resets. No history algorithm is duplicated here.
     env = ManagerEnv.__new__(ManagerEnv)
     env._num_envs = num_envs
+    env._event_manager = None
     controls = torch.empty((num_envs, num_actuators), dtype=torch.float32)
     env._action_manager = SimpleNamespace(
         cfgs={},

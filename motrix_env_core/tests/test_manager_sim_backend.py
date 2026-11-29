@@ -19,6 +19,7 @@ from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm, ManagerActionsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.events import EventCfg, EventTerm
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -529,6 +530,99 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
         torch.testing.assert_close(runtime.dof_pos[untouched], before[untouched])
     assert write_addresses
     assert set(write_addresses) == {env._sim_reset_runtime.buffers[0].data_ptr()}
+
+
+def _event_controls(
+    ctx: ManagerContext,
+    env_ids: torch.Tensor,
+    sim_reads: Mapping[str, torch.Tensor],
+    sim_writes: Mapping[str, torch.Tensor],
+) -> None:
+    sim_writes["ctrl"].fill_(3.0)
+
+
+@configclass(kw_only=True)
+class _ControlEventCfg(EventCfg):
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(_event_controls, reads={}, writes={"ctrl": CtrlTargetsWrite(actuators=("routed",))})
+
+
+def _event_position_reward(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.sim["dof_pos"][:, 0]
+
+
+@configclass(kw_only=True)
+class _EventPositionRewardCfg(RewardTermCfg):
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        return RewardTerm(_event_position_reward)
+
+
+def _event_position_termination(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.sim["dof_pos"][:, 0] > 2.0
+
+
+@configclass(kw_only=True)
+class _EventPositionTerminationCfg(TerminationTermCfg):
+    def __call__(self, ctx: BuildContext) -> TerminationTerm:
+        return TerminationTerm(_event_position_termination)
+
+
+def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Compile mechanics are tested separately; this protects lifecycle wiring.
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    cfg = _FakeManagerCfg(
+        ctrl_dt=0.02,
+        events={"control": _ControlEventCfg(interval_range_s=(0.04, 0.04))},
+        rewards={"position": _EventPositionRewardCfg(weight=1.0)},
+    )
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.initialize()
+    backend = env.sim
+    original_step = backend.step
+
+    def step(substeps: int, result: torch.Tensor | None = None) -> None:
+        backend.dof_pos.add_(backend.ctrl_targets[:, 1:2])
+        original_step(substeps, result)
+
+    monkeypatch.setattr(backend, "step", step)
+    actions = torch.zeros(3, 1)
+    env.step(actions)
+    manager = env._event_manager
+    deadlines = manager._events[0].deadlines.clone()
+    env.reset(torch.tensor([2]), sim_reset_ids=torch.tensor([0]))
+    torch.testing.assert_close(manager._events[0].deadlines[:2], deadlines[:2])
+    assert manager._events[0].deadlines[2] > deadlines[2]
+    before = backend.dof_pos.clone()
+    state = env.step(actions)
+    # Rows 0/1 fire now; row 2 was episode-reset and its timer restarts.
+    expected = before + 0.25 * cfg.sim_substeps
+    expected[:2] += 3.0
+    torch.testing.assert_close(state.obs["policy"], expected)
+    torch.testing.assert_close(state.reward, expected[:, 0] * cfg.ctrl_dt)
+    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.tensor([3.0, 3.0, 0.0]))
+    assert manager._elapsed == pytest.approx(2 * cfg.ctrl_dt)
+
+
+def test_interval_event_affects_current_transition_termination(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    cfg = _FakeManagerCfg(
+        ctrl_dt=0.02,
+        events={"control": _ControlEventCfg(interval_range_s=(0.02, 0.02))},
+        terminations={"position": _EventPositionTerminationCfg()},
+    )
+    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    backend = env.sim
+    original_step = backend.step
+
+    def step(substeps: int, result: torch.Tensor | None = None) -> None:
+        backend.dof_pos.add_(backend.ctrl_targets[:, 1:2])
+        original_step(substeps, result)
+
+    monkeypatch.setattr(backend, "step", step)
+    state = env.step(torch.zeros(2, 1))
+    assert state.terminated.tolist() == [True, True]
+    assert len(backend.reset_calls) == 2  # Initialization plus current-transition auto-reset.
+    assert state.episode_steps.tolist() == [0, 0]
 
 
 def test_manager_frontend_does_not_import_motrixsim() -> None:
