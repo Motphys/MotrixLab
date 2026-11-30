@@ -221,6 +221,16 @@ class LinkMassWrite(SimWrite):
 
 
 @dataclass(frozen=True)
+class LinkInertiaWrite(SimWrite):
+    """Actual link-local inertia tensors: (N, L, 6), ordered xx, yy, zz, xy, xz, yz."""
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_link_inertia(name, self)
+
+
+@dataclass(frozen=True)
 class LinkComWrite(SimWrite):
     """Link center-of-mass overrides in declared order: ``(N, L, 3)``."""
 
@@ -365,6 +375,10 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_link_mass(self, name: str, write: LinkMassWrite) -> None:
         """Record body mass overrides."""
+
+    def compile_link_inertia(self, name: str, write: LinkInertiaWrite) -> None:
+        """Record actual link-local COM inertia overrides."""
+        raise NotImplementedError("This backend does not support link inertia writes")
 
     @abc.abstractmethod
     def compile_link_com(self, name: str, write: LinkComWrite) -> None:
