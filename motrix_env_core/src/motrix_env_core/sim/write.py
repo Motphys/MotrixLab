@@ -144,6 +144,23 @@ class BodyLinearVelocityWrite(SimWrite):
 
 
 @dataclass(frozen=True)
+class AddBodyLinearVelocityWrite(SimWrite):
+    """Add world-frame linear velocity deltas, shape ``(N, B, 3)``, in m/s.
+
+    Targets must be floating bodies. Each execution adds the selected buffer
+    rows to current velocity; buffers are not consumed or cleared. Position,
+    angular velocity and articulated-joint velocity remain unchanged. With
+    reset enabled, deltas apply after reset. Set/add writes targeting the same
+    velocity DOFs within one program conflict, just like two set writes.
+    """
+
+    bodies: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_add_body_linear_velocity(name, self)
+
+
+@dataclass(frozen=True)
 class BodyAngularVelocityWrite(SimWrite):
     """Floating-base world angular velocities in body order: ``(N, B, 3)``."""
 
@@ -320,6 +337,10 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_body_linear_velocity(self, name: str, write: BodyLinearVelocityWrite) -> None:
         """Record floating-body world linear velocity writes."""
+
+    def compile_add_body_linear_velocity(self, name: str, write: AddBodyLinearVelocityWrite) -> None:
+        """Record velocity increments, or reject backends without native support."""
+        raise NotImplementedError(f"{type(self).__name__} does not support AddBodyLinearVelocityWrite.")
 
     @abc.abstractmethod
     def compile_body_angular_velocity(self, name: str, write: BodyAngularVelocityWrite) -> None:

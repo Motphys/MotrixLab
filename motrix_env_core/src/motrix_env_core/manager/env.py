@@ -19,6 +19,7 @@ from motrix_env_core.config.sim_reset import ManagerResetCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionManager, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandManager, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.events import EventCfg, EventManager
 from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
@@ -130,6 +131,7 @@ class ManagerBasedEnvCfg(EnvCfg):
     backend: str | None = None
     sim_reset: ManagerResetCfg = ManagerResetCfg()
     commands: dict[str, CommandCfg] = field(default_factory=dict)
+    events: dict[str, EventCfg] = field(default_factory=dict)
     actions: dict[str, ActionCfg] = field(default_factory=dict)
     queries: SimQueriesCfg = SimQueriesCfg()
     observations: ManagerObservationsCfg | dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg]] = (
@@ -236,6 +238,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
     def _initialize_manager_state(self) -> None:
         self.metrics: dict[str, torch.Tensor] = {}
+        self._event_manager: EventManager | None = None
         self._task_program: TorchTaskProgram | None = None
         self._kernel_buffers: tuple[Any, ...] | None = None
         self._sim_reset_requested = torch.zeros((self.num_envs, 1), dtype=torch.bool)
@@ -269,6 +272,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             actuators=tuple(self.model.actuators),
         )
         manager_context = self.build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
+        self._event_manager = EventManager(cfg.events, manager_context, self.sim) if cfg.events else None
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self.termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)
         self._register_metrics(self.termination_manager.metrics)
@@ -331,6 +335,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         return self.sim.num_actuators
 
     def physics_step(self) -> None:
+        if self._event_manager is not None:
+            with self.perf.scope("interval_events"):
+                assert self._compiled_manager_program is not None
+                self._event_manager.apply_interval(self._compiled_manager_program.context, self._cfg.ctrl_dt)
         self.sim.step(self._cfg.sim_substeps, result=self.engine_error_codes)
 
     @property
@@ -521,6 +529,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         """Torch-control-plane reset shared by the public wrapper and the
         internal auto-reset flow."""
         if env_ids.numel():
+            if self._event_manager is not None:
+                self._event_manager.reset(env_ids)
             self.observation_manager.reset(env_ids)
             with self.perf.scope("action_reset"):
                 self._action_manager.reset(env_ids)

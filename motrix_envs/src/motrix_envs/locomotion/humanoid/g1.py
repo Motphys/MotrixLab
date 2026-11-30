@@ -12,6 +12,7 @@ from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import HFieldTerrainCfg, SystemCameraCfg
 from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.mdp.events import RootVelocityKickCfg
 from motrix_env_core.mdp.rewards import TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg
 from motrix_env_core.mdp.terminations import CollidingTerminationCfg
 from motrix_envs.config.scene import StandardSceneObjsCfg
@@ -127,7 +128,8 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
         ),
         # Holosoma g1_29dof_randomization parity: reset-time kp/kd, friction,
         # mass, and base-com randomization plus per-episode gait-period jitter
-        # and a [0, 1]-step control delay. Push disturbance is not included.
+        # and a [0, 1]-step control delay. Interval pushes add world XY velocity.
+        events={"push": RootVelocityKickCfg(interval_range_s=(5.0, 10.0))},
         actions=humanoid_cfg.WalkActionsCfg(
             joint_position=JointPositionActionCfg(
                 action_scale=0.25,
