@@ -1,9 +1,0 @@
-{
-  "source_sha": "3de5076a158e99b9b19e83b41c8e78bbd7f483ae",
-  "torch": "2.9.1+cu128",
-  "rsl_rl": "4.0.1",
-  "motrixsim_core": "1.0.0",
-  "gpu": "NVIDIA GeForce RTX 5090",
-  "comment": "https://github.com/Motphys/MotrixLab/pull/196#issuecomment-7236028183",
-  "scope": "PPO scalar vs log only; APPO cancelled by user before any APPO run"
-}

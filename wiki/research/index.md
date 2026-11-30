@@ -6,8 +6,6 @@
 
 ## 文档
 
-- [Go2 PPO 动作标准差参数化对照](./go2-ppo-std-comparison.md)：scalar/log 单变量完整训练、三种子 flat 与单种子 rough 有限评估、训练曲线及复现边界。
-
 - [APPO 训练效果与性能评测](./appo-evaluation.md)：三项四足任务、learner执行优化与数据/权重GPU传输的统一实验记录，包含负面结果和证据边界。
 - [研究资料](./assets/index.md)：文档引用的训练曲线等静态资料。
 - [SAC 与 FastSAC 算法原理入门](./sac-and-fastsac-primer.md)：面向初学者解释 SAC 的 soft return、critic target、actor loss、温度系数，以及当前 FastSAC 实现中的代码对应关系。
