@@ -19,8 +19,8 @@ from motrix_env_core.manager import (
     TerminationTermCfg,
 )
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
-from motrix_env_core.sim.model import BodyInertiasQuery, BodyMassesQuery, GeomFrictionQuery, LinkCenterOfMassQuery
-from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkInertiaWrite, LinkMassWrite
+from motrix_env_core.sim.model import BodyMassesQuery, GeomFrictionQuery, LinkCenterOfMassQuery
+from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkMassWrite
 from motrix_envs.locomotion.wbt.cfg import ResetCfg, RewardsCfg, TerminationsCfg
 from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, G1WbtEnvCfg
 from motrix_envs.locomotion.wbt.mdp.rewards import JointPositionRewardCfg
@@ -53,14 +53,12 @@ def reset_carry_dynamics(
     sim_writes: Mapping[str, torch.Tensor],
     friction: torch.Tensor,
     mass: torch.Tensor,
-    inertia: torch.Tensor,
     com: torch.Tensor,
 ) -> None:
     # Samples belong to lanes, not episodes. A simulator reset restores defaults,
     # so reapply the same physical parameters for every selected lane.
     sim_writes["friction"][:] = friction[env_ids]
     sim_writes["mass"][:] = mass[env_ids]
-    sim_writes["inertia"][:] = inertia[env_ids]
     sim_writes["com"][:] = com[env_ids]
 
 
@@ -78,7 +76,6 @@ class CarryDynamicsResetCfg(ResetTermCfg):
         links = tuple(model.bodies["robot"].link_names[i] for i in selected.tolist())
         friction = model.others["carry_floor_friction"].expand(ctx.num_envs, 1, 3).clone()
         mass = masses[selected].expand(ctx.num_envs, -1).clone()
-        inertia = model.others["carry_link_inertias"][selected].expand(ctx.num_envs, -1, -1).clone()
         com = model.others["carry_torso_com"].expand(ctx.num_envs, 1, 3).clone()
         if self.enabled:
             # Match the original independent mass/COM streams; floor sampling
@@ -89,7 +86,6 @@ class CarryDynamicsResetCfg(ResetTermCfg):
                 np.random.default_rng(mass_seed).uniform(*self.link_mass_scale, size=mass.shape), dtype=mass.dtype
             )
             mass *= factors
-            inertia *= factors[..., None]
             friction[:, 0, 0] = torch.as_tensor(
                 floor_rng.uniform(*self.ground_sliding_friction, size=ctx.num_envs), dtype=friction.dtype
             )
@@ -101,12 +97,10 @@ class CarryDynamicsResetCfg(ResetTermCfg):
             reset_carry_dynamics,
             friction,
             mass,
-            inertia,
             com,
             writes={
                 "friction": GeomFrictionWrite(("floor",)),
                 "mass": LinkMassWrite(links),
-                "inertia": LinkInertiaWrite(links),
                 "com": LinkComWrite(("torso_link",)),
             },
         )
@@ -186,7 +180,6 @@ class Sbto005MassComEnvCfg(G1WbtEnvCfg):
             {
                 "carry_floor_friction": GeomFrictionQuery(name="floor"),
                 "carry_link_masses": BodyMassesQuery(body=body),
-                "carry_link_inertias": BodyInertiasQuery(body=body),
                 "carry_torso_com": LinkCenterOfMassQuery(name="torso_link"),
             }
         )
@@ -201,7 +194,7 @@ class Sbto005MassComEnvCfg(G1WbtEnvCfg):
 def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     """Track a robot-only carrying motion with Unitree G1.
 
-    zh_CN: Unitree G1 空手跟踪搬箱动作，随机化质量、惯量、躯干质心与地面摩擦。
+    zh_CN: Unitree G1 空手跟踪搬箱动作，随机化质量、躯干质心与地面摩擦。
     """
     return Sbto005MassComEnvCfg(motion_files=(str(MOTION_DIR / "sub3_realbox_dummy_hands_robot_only_sbto.npz"),))
 

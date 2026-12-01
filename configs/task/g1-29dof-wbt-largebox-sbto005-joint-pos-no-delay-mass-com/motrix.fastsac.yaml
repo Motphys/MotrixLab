@@ -7,7 +7,6 @@ task:
   env: g1-29dof-wbt-largebox-sbto005-joint-pos-no-delay-mass-com
   rllib: motrix
   algo: fastsac
-  train_backend: torch
 num_envs: 2048
 play_num_envs: 16
 seed: 2
