@@ -35,7 +35,7 @@ from motrix_env_core.manager.kernel_data import (
 from motrix_env_core.manager.observations import ObservationGroupEntry, ObsTerm
 from motrix_env_core.manager.rewards import RewardTerm
 from motrix_env_core.manager.terminations import TerminationTerm
-from motrix_env_core.sim import PhysicsReadProgram, SimDataQuery
+from motrix_env_core.sim import ReadProgram, SimDataQuery
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ class ResolvedManagerProgram:
     persistent state, so it is built once and never rebuilt.
     """
 
-    sim_data: PhysicsReadProgram
+    sim_data: ReadProgram
     layout: ManagerLayout
     context: ManagerContext
     command_updates: tuple[CommandUpdateHook, ...]
@@ -282,7 +282,7 @@ class ManagerSimInput:
     query: SimDataQuery
 
 
-def _manager_sim_inputs(sim_data: PhysicsReadProgram) -> Mapping[str, ManagerSimInput]:
+def _manager_sim_inputs(sim_data: ReadProgram) -> Mapping[str, ManagerSimInput]:
     inputs = {key: ManagerSimInput(sim_data.view(key), sim_data.query(key)) for key in sim_data.keys}
     return MappingProxyType(inputs)
 

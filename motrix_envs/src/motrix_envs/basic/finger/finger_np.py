@@ -85,13 +85,13 @@ class FingerEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_sim_model_queries(cfg))
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
         self._cfg = cfg
 
         dof_lower, dof_upper = self.model.others["dof_position_limits"]
         self._joint_limit_low, self._joint_limit_high = _sanitize_joint_limits(dof_lower, dof_upper)
 
-        self._joint_resets = self.sim.write_compiler.compile(
+        self._joint_resets = self.sim.compile_writes(
             {
                 "joints_position": JointPositionWrite(("proximal", "distal", "hinge")),
                 "joints_velocity": JointVelocityWrite(("proximal", "distal", "hinge")),
@@ -99,7 +99,7 @@ class FingerEnv(DirectEnv):
             reset=True,
         )
         self._target_reset = (
-            self.sim.write_compiler.compile(
+            self.sim.compile_writes(
                 {
                     "target_position": BodyPositionWrite(("target_vis",)),
                     "target_rotation": BodyRotationWrite(("target_vis",)),

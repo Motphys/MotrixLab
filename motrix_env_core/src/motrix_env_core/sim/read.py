@@ -11,6 +11,9 @@ from typing import Any
 import torch
 
 
+# Physical parameter queries here read current effective per-world values.
+# Import them from this module: same-named queries in ``sim.model`` (and the
+# existing ``sim`` facade) describe nominal model metadata, not runtime state.
 # Name fields hold concrete strings so query dataclasses remain valid,
 # serializable declarations before backend compilation.
 @dataclass(frozen=True, kw_only=True)
@@ -266,10 +269,88 @@ class ActuatorCtrlQuery(SimDataQuery):
         compiler.compile_actuator_ctrl(key)
 
 
+class OverrideParameterQuery(SimDataQuery):
+    """Read an overridable parameter's effective value, including its default.
+
+    Values remain valid until parameter overrides change or worlds are reset.
+    Native mutations outside compiled writes require explicit invalidation.
+    """
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActuatorKpQuery(OverrideParameterQuery):
+    """Effective per-world actuator proportional gains, shape ``(N, A)``.
+
+    Targets retain declaration order; reads include current simulator overrides.
+    Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
+    """
+
+    actuators: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_actuator_kp(key, self.actuators)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActuatorDampingQuery(OverrideParameterQuery):
+    """Effective per-world actuator damping, shape ``(N, A)``.
+
+    Targets retain declaration order; reads include current simulator overrides.
+    Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
+    """
+
+    actuators: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_actuator_damping(key, self.actuators)
+
+
+@dataclass(frozen=True, kw_only=True)
+class GeomFrictionQuery(OverrideParameterQuery):
+    """Effective sliding, torsional and rolling friction, shape ``(N, G, 3)``.
+
+    Targets retain declaration order; reads include current simulator overrides.
+    Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
+    """
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_geom_friction(key, self.geoms)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LinkMassQuery(OverrideParameterQuery):
+    """Effective per-world link masses, shape ``(N, L)``.
+
+    Targets retain declaration order; reads include current simulator overrides.
+    Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
+    """
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_link_mass(key, self.links)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LinkCenterOfMassQuery(OverrideParameterQuery):
+    """Effective link-local centers of mass, shape ``(N, L, 3)``.
+
+    Targets retain declaration order; reads include current simulator overrides.
+    Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
+    """
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_link_center_of_mass(key, self.links)
+
+
 class SimDataQueryCompiler(abc.ABC):
     """Compile neutral simulator-data queries into one backend read program."""
 
-    def compile(self, queries: Mapping[str, SimDataQuery]) -> PhysicsReadProgram:
+    def compile(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         """Compile every named query through its typed backend hook.
 
         Args:
@@ -287,7 +368,7 @@ class SimDataQueryCompiler(abc.ABC):
         """Reset per-compile accumulation before dispatch; default no-op."""
 
     @abc.abstractmethod
-    def _build_program(self) -> PhysicsReadProgram:
+    def _build_program(self) -> ReadProgram:
         """Assemble the read program from values recorded during dispatch.
 
         Returns:
@@ -399,6 +480,26 @@ class SimDataQueryCompiler(abc.ABC):
             sensors: Ordered sensor names to read.
         """
 
+    def compile_actuator_kp(self, key: str, actuators: tuple[str, ...]) -> None:
+        """Compile effective physical parameters in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorKpQuery")
+
+    def compile_actuator_damping(self, key: str, actuators: tuple[str, ...]) -> None:
+        """Compile effective physical parameters in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorDampingQuery")
+
+    def compile_geom_friction(self, key: str, geoms: tuple[str, ...]) -> None:
+        """Compile effective physical parameters in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomFrictionQuery")
+
+    def compile_link_mass(self, key: str, links: tuple[str, ...]) -> None:
+        """Compile effective physical parameters in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkMassQuery")
+
+    def compile_link_center_of_mass(self, key: str, links: tuple[str, ...]) -> None:
+        """Compile effective physical parameters in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkCenterOfMassQuery")
+
     def compile_raycast_camera_image(self, key: str, sensor: str, field: str) -> None:
         """Compile a camera image field; unsupported backends fail explicitly."""
         raise NotImplementedError(f"{type(self).__name__} does not support raycast camera images")
@@ -482,7 +583,7 @@ class SimDataQueryCompiler(abc.ABC):
         """
 
 
-class PhysicsReadProgram(abc.ABC):
+class ReadProgram(abc.ABC):
     """One backend's compiled executable physical read program.
 
     Built once by :meth:`SimBackend.compile_reads` from the complete
@@ -491,6 +592,12 @@ class PhysicsReadProgram(abc.ABC):
     while every declared key stays servable, the authoritative arena is
     private, ``execute`` is the only writer, and consumers read only through
     the stable read-only logical views the program serves.
+
+    Effective parameter snapshots contain actual backend readbacks, not requested
+    write values. Compiled parameter writes and resets invalidate selected rows;
+    each reader refreshes its own snapshot on its next execution. Dynamic state
+    remains live on every execution. Native mutations outside compiled writes
+    require ``SimBackend.invalidate_effective_parameters`` before the next read.
     """
 
     @property

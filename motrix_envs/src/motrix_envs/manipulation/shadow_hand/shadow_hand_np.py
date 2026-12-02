@@ -109,14 +109,14 @@ class ShadowHandReposeEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._target_writes = self.sim.write_compiler.compile(
+        self._target_writes = self.sim.compile_writes(
             {
                 "target_pos": KinematicBodyPositionWrite(("target",)),
                 "target_rot": KinematicBodyRotationWrite(("target",)),
             }
         )
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._reset_program = self.sim.compile_writes(
             {
                 "hand_position": BodyJointPositionWrite("rh_forearm"),
                 "hand_velocity": BodyJointVelocityWrite("rh_forearm"),

@@ -36,7 +36,7 @@ from motrix_env_core.manager.terminations import (
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     ModelQuery,
-    PhysicsReadProgram,
+    ReadProgram,
     SimQueriesCfg,
 )
 from motrix_env_core.sim.backend import SimBackend
@@ -118,7 +118,7 @@ class _FakeWriteCompiler:
         return _FakeWriteProgram(self._backend, writes, reset)
 
 
-class _FakeReadProgram(PhysicsReadProgram):
+class _FakeReadProgram(ReadProgram):
     """Reads the fake runtime's in-memory DOF state into a program-owned arena."""
 
     def __init__(self, backend: "_FakeBackend", queries: dict) -> None:
@@ -197,7 +197,7 @@ class _FakeBackend(SimBackend):
         del scene, queries
         return _core_model()
 
-    def compile_reads(self, queries) -> PhysicsReadProgram:
+    def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
     @property

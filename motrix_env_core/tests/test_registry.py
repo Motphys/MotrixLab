@@ -22,11 +22,11 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import ModelQuery
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
 from motrix_env_core.sim.model import SimModel
-from motrix_env_core.sim.read import PhysicsReadProgram
+from motrix_env_core.sim.read import ReadProgram
 from motrix_env_core.sim.registry import register_sim_backend
 
 
-class _EmptyReadProgram(PhysicsReadProgram):
+class _EmptyReadProgram(ReadProgram):
     """Serves an empty declared query set."""
 
     @property
@@ -82,7 +82,7 @@ class _FakeRegistryBackend(SimBackend):
             init_dof_pos=np.zeros((0,), dtype=np.float32),
         )
 
-    def compile_reads(self, queries) -> PhysicsReadProgram:
+    def _compile_reads(self, queries) -> ReadProgram:
         assert not queries
         return _EmptyReadProgram()
 

@@ -552,7 +552,7 @@ def test_walk_task_gyro_config_compiles_for_each_robot(robot_name):
     robot = cfg.scene.objs.robot
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     reads = backend.compile_reads({"gyro": _sim_data_queries(cfg)["gyro"]})
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {"angular_velocity": BodyAngularVelocityWrite((robot.resolved_base_link_name,))}, reset=True
     )
     velocity = np.asarray([0.4, -0.5, 0.6], dtype=np.float32)
@@ -597,7 +597,7 @@ def test_walk_gyro_query_reads_renamed_model_sensor_with_scene_affixes(tmp_path,
     queries = _sim_data_queries(cfg)
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     reads = backend.compile_reads({"gyro": queries["gyro"]})
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {"angular_velocity": BodyAngularVelocityWrite((robot.resolved_base_link_name,))}, reset=True
     )
     velocity = np.asarray([[0.4, -0.5, 0.6], [-0.7, 0.8, -0.9]], dtype=np.float32)

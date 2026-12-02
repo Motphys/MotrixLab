@@ -10,7 +10,7 @@ import torch
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import SimBackend, SimBackendCapabilities
 from motrix_env_core.sim.model import SimModelCompiler
-from motrix_env_core.sim.read import PhysicsReadProgram
+from motrix_env_core.sim.read import ReadProgram
 from motrix_env_mujoco.compiler import MuJoCoSceneCompiler
 
 
@@ -52,7 +52,7 @@ class MuJoCoSimBackend(SimBackend):
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
         raise NotImplementedError(self._GAP)
 
-    def compile_reads(self, queries) -> PhysicsReadProgram:
+    def _compile_reads(self, queries) -> ReadProgram:
         raise NotImplementedError(self._GAP)
 
     @property

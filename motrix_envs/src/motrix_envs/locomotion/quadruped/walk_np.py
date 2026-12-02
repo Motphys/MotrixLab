@@ -188,9 +188,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_sim_model_queries(cfg))
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
         self._base_link_name = robot.resolved_base_link_name
-        self._reset_program = self.sim.write_compiler.compile(
+        self._reset_program = self.sim.compile_writes(
             {
                 "base_position": BodyPositionWrite((self._base_link_name,)),
                 "base_rotation": BodyRotationWrite((self._base_link_name,)),
@@ -283,7 +283,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             randomize_writes["mass"] = LinkMassWrite((self._base_link_name,))
         if self._randomize_base_com:
             randomize_writes["com"] = LinkComWrite((self._base_link_name,))
-        self._randomize_writes = self.sim.write_compiler.compile(randomize_writes) if randomize_writes else None
+        self._randomize_writes = self.sim.compile_writes(randomize_writes) if randomize_writes else None
 
         self.feet_contact = torch.zeros((num_envs, self._num_feet), dtype=torch.bool)
         self._last_feet_contact = torch.zeros((num_envs, self._num_feet), dtype=torch.bool)

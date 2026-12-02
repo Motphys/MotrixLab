@@ -154,7 +154,7 @@ class QuadrupedEnv(DirectEnv):
             data_queries, model_queries = _LOCOMOTION_DATA_QUERIES, _LOCOMOTION_MODEL_QUERIES
         self.model = self.sim.compile_model(model_queries)
         self.sim_data = self.sim.compile_reads(data_queries)
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
         resets = {
             "torso_position": BodyPositionWrite(("torso",)),
             "torso_rotation": BodyRotationWrite(("torso",)),
@@ -172,7 +172,7 @@ class QuadrupedEnv(DirectEnv):
                     "ball_angular_velocity": BodyAngularVelocityWrite(("ball",)),
                 }
             )
-        self._reset_program = self.sim.write_compiler.compile(resets, reset=True)
+        self._reset_program = self.sim.compile_writes(resets, reset=True)
         self._torso_reset_position = self._reset_program.buffer("torso_position")[:, 0]
         self._torso_reset_rotation = self._reset_program.buffer("torso_rotation")[:, 0]
         self._torso_reset_linear_velocity = self._reset_program.buffer("torso_linear_velocity")[:, 0]

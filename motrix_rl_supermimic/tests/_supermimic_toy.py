@@ -33,7 +33,7 @@ from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.backend import RenderConfig, SimBackend
 from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, ModelQuery, SimModel
-from motrix_env_core.sim.read import DofPositionQuery, DofVelocityQuery, PhysicsReadProgram, SimDataQuery
+from motrix_env_core.sim.read import DofPositionQuery, DofVelocityQuery, ReadProgram, SimDataQuery
 from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
 
 TARGETS = (0.0, 0.5, -0.5, 1.0)
@@ -109,7 +109,7 @@ class ToyWorldStateCfg(WorldStateTermCfg):
         return ToyJointState(size=2)
 
 
-class _ToyReads(PhysicsReadProgram):
+class _ToyReads(ReadProgram):
     def __init__(self, backend: _ToyBackend, queries: Mapping[str, SimDataQuery]) -> None:
         self.backend = backend
         self.queries = dict(queries)
@@ -195,7 +195,7 @@ class _ToyBackend(SimBackend):
             init_dof_pos=torch.zeros(1),
         )
 
-    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> PhysicsReadProgram:
+    def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         return _ToyReads(self, queries)
 
     def compile_writes(

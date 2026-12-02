@@ -123,7 +123,7 @@ def test_add_body_linear_velocity_accumulates_only_selected_rows_and_dofs(floati
     data.set_dof_vel(initial_vel)
     # Reverse model order to protect the declared body-to-buffer-column mapping.
     bodies = ("second", "first")
-    program = backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(bodies)})
+    program = backend.compile_writes({"kick": AddBodyLinearVelocityWrite(bodies)})
     buffer = program.buffer("kick")
     assert buffer.shape == (4, 2, 3)
     deltas = torch.arange(1, buffer.numel() + 1, dtype=torch.float32).reshape(buffer.shape) / 8
@@ -154,7 +154,7 @@ def test_add_body_linear_velocity_reset_applies_delta_after_defaults(floating_ba
     initial_pos[:, base.dof_pos_indices[:3]] += 0.5
     initial_vel = np.full_like(default_vel, 3.0)
     data.reset(backend._model, initial_pos, initial_vel)
-    program = backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(("first",))}, reset=True)
+    program = backend.compile_writes({"kick": AddBodyLinearVelocityWrite(("first",))}, reset=True)
     program.buffer("kick").fill_(0.25)
     expected_pos = initial_pos.copy()
     expected_pos[[1, 3]] = default_pos[[1, 3]]
@@ -181,7 +181,7 @@ def test_add_body_linear_velocity_rejects_overlapping_writes(
     if not add_first:
         writes = dict(reversed(writes.items()))
     with pytest.raises(ValueError, match="conflict on DOF velocity index"):
-        floating_backend.write_compiler.compile(writes)
+        floating_backend.compile_writes(writes)
 
 
 @pytest.mark.integration
@@ -190,4 +190,4 @@ def test_add_body_linear_velocity_rejects_invalid_targets(
     floating_backend: MotrixSimBackend, bodies: tuple[str, ...]
 ) -> None:
     with pytest.raises((ValueError, KeyError)):
-        floating_backend.write_compiler.compile({"kick": AddBodyLinearVelocityWrite(bodies)})
+        floating_backend.compile_writes({"kick": AddBodyLinearVelocityWrite(bodies)})

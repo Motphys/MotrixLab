@@ -28,7 +28,7 @@ from motrix_env_core.sim.model import (
     SimModel,
     SimModelCompiler,
 )
-from motrix_env_core.sim.read import PhysicsReadProgram, SimDataQuery
+from motrix_env_core.sim.read import ReadProgram, SimDataQuery
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
 from motrix_env_motrixsim.kinematics import kinematic_tree
 from motrix_env_motrixsim.renderer import MotrixSimRenderer
@@ -364,7 +364,6 @@ class MotrixSimBackend(SimBackend):
         super().__init__(scene, sim, num_envs, render=render)
         self._model: mtx.SceneModel = MotrixSimSceneCompiler().compile(scene, sim, render=render)
         self._data: mtx.SceneData = mtx.SceneData(self._model, batch=[num_envs])
-        self._num_envs = num_envs
         self._step_status = np.zeros(num_envs, dtype=np.int32)
         self._model_compiler = MotrixSimModelCompiler(self._model)
         self._write_compiler = MotrixSimWriteCompiler(self._model, self._data)
@@ -373,7 +372,7 @@ class MotrixSimBackend(SimBackend):
     def model_compiler(self) -> SimModelCompiler:
         return self._model_compiler
 
-    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> PhysicsReadProgram:
+    def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         return compile_read_program(self._model, self._data, queries)
 
     @property
