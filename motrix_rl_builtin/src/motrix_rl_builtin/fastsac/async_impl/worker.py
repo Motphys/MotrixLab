@@ -7,8 +7,9 @@ The collector process (CPU) runs the env + inference policy and feeds the shared
 transition ring; the learner process (GPU) drains the ring, trains, publishes
 weights, and sends normalized training payloads to the parent. The parent owns
 panel rendering, TensorBoard/live logging, and checkpoint event recording. Both are spawned by
-:class:`~motrix_rl_builtin.fastsac.async_impl.train.Trainer`. Entry functions are module-level
-so ``torch.multiprocessing`` (``spawn``) can pickle them by qualified name.
+:class:`~motrix_rl_builtin.fastsac.async_impl.train.Trainer`. Workers store explicit
+configuration and IPC handles; the core worker bootstrap applies logging,
+placement and runtime settings before their task runs.
 
 Build helpers (``build_env`` / ``build_agent``) are shared with the single-process
 (M0) path so both trainers construct env/agent identically.
@@ -17,33 +18,24 @@ Build helpers (``build_env`` / ``build_agent``) are shared with the single-proce
 from __future__ import annotations
 
 import logging
-import os
-import random
-import sys
 import time
-import traceback
-from contextlib import contextmanager
+from dataclasses import dataclass
 from multiprocessing.queues import Queue
 from pathlib import Path
 from queue import Empty, Full
-from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import torch
-
-if TYPE_CHECKING:
-    from torch.utils.tensorboard import SummaryWriter
 
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
-from motrix_rl.device import resolve_default_device
-from motrix_rl.numa import apply_binding, pin_worker_cpus, resolve_worker_cpus
+from motrix_rl.numa import pin_worker_cpus, resolve_worker_cpus
+from motrix_rl.worker import Worker
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
-from motrix_rl_builtin.fastsac.async_impl.stats import timing_mean
+from motrix_rl_builtin.fastsac.async_impl.learner_stats import LearnerStatsPublisher
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
     FinalObsStorage,
@@ -61,16 +53,6 @@ from motrix_rl_builtin.fastsac.config import FastSacCfg
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
 logger = logging.getLogger(__name__)
-
-
-def set_seed(seed: int | None) -> None:
-    if seed is None:
-        return
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
 
 
 def build_env(
@@ -123,7 +105,6 @@ def build_agent(
     device: torch.device,
     action_scale: torch.Tensor | None,
     action_bias: torch.Tensor | None,
-    writer: SummaryWriter | None = None,
     world_size: int = 1,
     final_obs_bootstrap: bool = False,
     observation_spec: ObservationSpec | None = None,
@@ -132,8 +113,7 @@ def build_agent(
 
     ``dims`` is ``(obs_dim, critic_obs_dim, act_dim)``. ``action_scale`` /
     ``action_bias`` map the tanh-squashed policy output to the env action
-    range (``None`` = identity). ``writer`` is the parent-created
-    TensorBoard writer; ``world_size`` is the DDP learner-rank count.
+    range (``None`` = identity). ``world_size`` is the DDP learner-rank count.
     ``final_obs_bootstrap`` enables the replay buffer's terminal-observation
     storage for time-limit-truncated bootstrapping.
     """
@@ -147,7 +127,6 @@ def build_agent(
         device=device,
         action_scale=action_scale,
         action_bias=action_bias,
-        writer=writer,
         world_size=world_size,
         final_obs_bootstrap=final_obs_bootstrap,
         observation_spec=observation_spec,
@@ -175,224 +154,137 @@ def _install_graceful_sigint(control: Control) -> None:
         pass
 
 
-@contextmanager
-def inherit_log_stdio(log_file: Path):
-    """Parent-side spawn guard: point fd 1/2 at the worker's log file while starting it.
+@dataclass(kw_only=True)
+class CollectorWorker(Worker):
+    """Collect transitions with child-owned environment and inference endpoints."""
 
-    Spawn children inherit the parent's terminal fds and re-import
-    torch/simulator modules BEFORE their entry function runs
-    (``_configure_process_logging``), so import-time prints (library banners,
-    profiler messages, warnings) would land raw on the shared terminal and
-    jitter the parent's live panel. Holding the log file on fd 1/2 across
-    ``Process.start()`` makes the child inherit it from its first
-    instruction; the parent's own fds are restored immediately afterwards.
-    """
-    log_fd = os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-    saved_stdout, saved_stderr = os.dup(1), os.dup(2)
-    try:
-        os.dup2(log_fd, 1)
-        os.dup2(log_fd, 2)
-        yield
-    finally:
-        os.dup2(saved_stdout, 1)
-        os.dup2(saved_stderr, 2)
-        os.close(saved_stdout)
-        os.close(saved_stderr)
-        os.close(log_fd)
+    env_spec: EnvBuildSpec
+    cfg: FastSacCfg
+    num_envs: int
+    dims: tuple[int, int, int]
+    action_scale: torch.Tensor
+    action_bias: torch.Tensor
+    ring: HostTransitionRing | RingCursors
+    weights: WeightChannelShared
+    control: Control
+    collector_data_queue: Queue
+    num_iterations: int
+    logging_interval: int
+    is_resume: bool
+    seed: int | None
+    handshake: StartupHandshake
+    collector_device: torch.device
+    collector_id: int = 0
+    final_store: FinalObsStorage | None = None
 
-
-def _configure_process_logging(log_file: Path) -> None:
-    """Route worker logs (e.g. manager env startup) to a file, not the terminal.
-
-    The parent renders the live panel on the shared terminal; raw worker log
-    bytes would tear the rich Live frames apart. Startup records stay
-    inspectable under the run's ``logs/`` directory; errors additionally
-    travel the error-queue channel as before.
-    """
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        filename=str(log_file),
-        filemode="a",
-        force=True,
-    )
-    # Hard hat: dup the log file onto stdout/stderr so C-level output
-    # (third-party import banners, library warnings) can never reach the
-    # shared terminal and tear the parent's Rich panel.
-    log_fd = os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-    os.dup2(log_fd, 1)
-    os.dup2(log_fd, 2)
-    os.close(log_fd)
-
-
-def run_collector_process(
-    env_spec: EnvBuildSpec,
-    cfg: FastSacCfg,
-    num_envs: int,
-    dims: tuple[int, int, int],
-    action_scale: torch.Tensor,
-    action_bias: torch.Tensor,
-    ring: HostTransitionRing | RingCursors,
-    weights: WeightChannelShared,
-    control: Control,
-    collector_data_queue: Queue,
-    error_queue: Queue,
-    num_iterations: int,
-    logging_interval: int,
-    is_resume: bool,
-    seed: int | None,
-    run_dir: str,
-    handshake: StartupHandshake,
-    collector_device: torch.device,
-    collector_id: int = 0,
-    numa_node: int | None = None,
-    cpus: list[int] | None = None,
-    final_store: FinalObsStorage | None = None,
-) -> None:
-    role = f"collector[{collector_id}]"
-    _install_graceful_sigint(control)
-    try:
-        log_dir = Path(run_dir) / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        _configure_process_logging(log_dir / f"collector{collector_id}.log")
-        # Bind before any env / staging allocation: the memory policy only
-        # affects future pages, so this must be the first thing the worker does.
-        # The binding itself was decided by the parent topology pass.
-        apply_binding(role, numa_node, cpus or [])
-        set_seed(seed)
-        opts = cfg.trainer.async_options
-        pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
-        obs_dim, critic_obs_dim, act_dim = dims
-        device = torch.device("cpu")
-        env_started = time.perf_counter()
-        env = build_env(env_spec, num_envs, device, seed=seed)
-        logger.info(
-            "collector startup: env build (scene + manager kernels) finished in %.3fs",
-            time.perf_counter() - env_started,
-        )
-        # Handshake: build the endpoints from the slot tensors the learners
-        # shipped before the collector is wired up. Weight slots come from
-        # the publishing learner (rank 0), CUDA-IPC transition-ring slots
-        # from the learner that drains this collector's ring (its owner —
-        # always rank 0 in the single-learner topology).
-        weight_slots = handshake.await_weight_slots(collector_id)
-        ring_slots = handshake.await_ring_slots(collector_id)
-        weight_rx = weight_receiver_for(weights, weight_slots)
-        if isinstance(ring, RingCursors):
-            if ring_slots is None:
-                raise RuntimeError("the learner shipped no transition-ring slots for the IPC ring handshake")
-            ring = GpuIpcTransitionRing(
-                ring,
-                ring_slots,
-                fastsac_transition_schema(
-                    env.observation_spec.policy.frame_space.shape[-1],
-                    env.observation_spec.value_or_policy.frame_space.shape[-1],
-                    act_dim,
-                ),
-                opts.ring_capacity,
-                num_envs,
-                payload_store=final_store,
+    def run(self) -> None:
+        ring = self.ring
+        _install_graceful_sigint(self.control)
+        env: FastSacEnvWrap | None = None
+        collector: Collector | None = None
+        try:
+            opts = self.cfg.trainer.async_options
+            pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
+            obs_dim, critic_obs_dim, act_dim = self.dims
+            device = torch.device("cpu")
+            env_started = time.perf_counter()
+            env = build_env(self.env_spec, self.num_envs, device, seed=self.seed)
+            logger.info(
+                "collector startup: env build (scene + manager kernels) finished in %.3fs",
+                time.perf_counter() - env_started,
             )
-        collector = Collector(
-            env,
-            cfg,
-            obs_dim,
-            act_dim,
-            action_scale,
-            action_bias,
-            ring,
-            weight_rx,
-            control,
-            collector_device=collector_device,
-            is_resume=is_resume,
-            collector_id=collector_id,
-        )
-        collector.reset()
-        collector.sync_weights()
-        warmup_started = time.perf_counter()
-        collector.warmup_inference()
-        logger.info(
-            "collector startup: inference warmup (torch.compile + CUDA graphs) finished in %.3fs",
-            time.perf_counter() - warmup_started,
-        )
+            # Handshake: build the endpoints from the slot tensors the learners
+            # shipped before the collector is wired up. Weight slots come from
+            # the publishing learner (rank 0), CUDA-IPC transition-ring slots
+            # from the learner that drains this collector's ring (its owner —
+            # always rank 0 in the single-learner topology).
+            weight_slots = self.handshake.await_weight_slots(self.collector_id)
+            ring_slots = self.handshake.await_ring_slots(self.collector_id)
+            weight_rx = weight_receiver_for(self.weights, weight_slots)
+            if isinstance(ring, RingCursors):
+                if ring_slots is None:
+                    raise RuntimeError("the learner shipped no transition-ring slots for the IPC ring handshake")
+                ring = GpuIpcTransitionRing(
+                    ring,
+                    ring_slots,
+                    fastsac_transition_schema(
+                        env.observation_spec.policy.frame_space.shape[-1],
+                        env.observation_spec.value_or_policy.frame_space.shape[-1],
+                        act_dim,
+                    ),
+                    opts.ring_capacity,
+                    self.num_envs,
+                    payload_store=self.final_store,
+                )
+            collector = Collector(
+                env,
+                self.cfg,
+                obs_dim,
+                act_dim,
+                self.action_scale,
+                self.action_bias,
+                ring,
+                weight_rx,
+                self.control,
+                collector_device=self.collector_device,
+                is_resume=self.is_resume,
+                collector_id=self.collector_id,
+            )
+            collector.reset()
+            collector.sync_weights()
+            warmup_started = time.perf_counter()
+            collector.warmup_inference()
+            logger.info(
+                "collector startup: inference warmup (torch.compile + CUDA graphs) finished in %.3fs",
+                time.perf_counter() - warmup_started,
+            )
 
-        # Startup barrier: report readiness and hold until every worker (all
-        # collectors AND learners) has booted, so stepping starts in lockstep
-        # — warmup counters, weight generations and generation merge align
-        # from step one instead of converging mid-run.
-        handshake.report_ready("collector", collector_id)
-        handshake.wait_for_start(control)
-        if control.stop:
-            return
+            # Startup barrier: report readiness and hold until every worker (all
+            # collectors AND learners) has booted, so stepping starts in lockstep
+            # — warmup counters, weight generations and generation merge align
+            # from step one instead of converging mid-run.
+            self.handshake.report_ready("collector", self.collector_id)
+            self.handshake.wait_for_start(self.control)
+            if self.control.stop:
+                return
 
-        # First snapshot once a few steps have landed: the parent's panel
-        # quiescence gate opens early (not after a full logging window of
-        # silence) while the handoff progress view gets to show real steps,
-        # and the snapshot already carries a little real data. The
-        # per-interval send below then replaces it.
-        first_stats_steps = 10
-        first_stats_sent = False
+            # First snapshot once a few steps have landed: the parent's panel
+            # quiescence gate opens early (not after a full logging window of
+            # silence) while the handoff progress view gets to show real steps,
+            # and the snapshot already carries a little real data. The
+            # per-interval send below then replaces it.
+            first_stats_steps = 10
+            first_stats_sent = False
 
-        while not control.stop and control.collector_steps_at(collector_id) < num_iterations:
-            if not collector.step_once():
-                time.sleep(opts.idle_sleep_s)  # ring full -> backpressure
-                continue
-            steps = control.collector_steps_at(collector_id)
-            if not first_stats_sent and steps >= first_stats_steps:
-                first_stats_sent = True
-                collector_data_queue.put(collector.snapshot_stats())
-            elif steps % max(logging_interval, 1) == 0:
-                # replace any stale snapshot so the learner always sees the latest.
-                try:
-                    while True:
-                        collector_data_queue.get_nowait()
-                except Empty:
-                    pass
-                collector_data_queue.put(collector.snapshot_stats())
-    except BaseException:
-        if not isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit)):
-            # Ctrl+C is an operator action, not a defect: the stop flag is
-            # already set by the SIGINT handler; don't spam async_errors.
-            error_queue.put((role, traceback.format_exc()))
-        raise
-    finally:
-        control.set_stop()  # signal the learner if the collector exits for any reason
+            while not self.control.stop and self.control.collector_steps_at(self.collector_id) < self.num_iterations:
+                if not collector.step_once():
+                    time.sleep(opts.idle_sleep_s)  # ring full -> backpressure
+                    continue
+                steps = self.control.collector_steps_at(self.collector_id)
+                if not first_stats_sent and steps >= first_stats_steps:
+                    first_stats_sent = True
+                    self.collector_data_queue.put(collector.snapshot_stats())
+                elif steps % max(self.logging_interval, 1) == 0:
+                    # replace any stale snapshot so the learner always sees the latest.
+                    try:
+                        while True:
+                            self.collector_data_queue.get_nowait()
+                    except Empty:
+                        pass
+                    self.collector_data_queue.put(collector.snapshot_stats())
+        finally:
+            self.control.set_stop()  # signal the learner if the collector exits for any reason
+            try:
+                if collector is not None:
+                    collector.close()
+            finally:
+                if env is not None:
+                    env.close()
 
 
 # ------------------------------------------------------------------ learner process
-def run_learner_process(
-    cfg: FastSacCfg,
-    num_envs: int,
-    dims: tuple[int, int, int],
-    action_scale: torch.Tensor,
-    action_bias: torch.Tensor,
-    rings: list[HostTransitionRing | RingCursors],
-    weights: list[WeightChannelShared],
-    control: Control,
-    error_queue,
-    num_iterations: int,
-    logging_interval: int,
-    save_interval: int,
-    run_dir: str,
-    checkpoint_dir: str,
-    checkpoint_format: str,
-    resume_from: str | None,
-    seed: int | None,
-    handshake: StartupHandshake,
-    all_rings: list[HostTransitionRing],
-    weight_ipc: list[bool],
-    collector_ids: list[int],
-    learner_data_queue: Queue,
-    learner_cpus: list[int] | None = None,
-    learner_numa_node: int | None = None,
-    rank: int = 0,
-    num_learners: int = 1,
-    rendezvous_file: str | None = None,
-    learner_device: str | None = None,
-    final_stores: list[FinalObsStorage] | None = None,
-    notify_checkpoints: bool = False,
-    observation_spec: ObservationSpec | None = None,
-) -> None:
+@dataclass(kw_only=True)
+class LearnerWorker(Worker):
     """One learner process; ``rank 0`` additionally owns stats aggregation,
     logging and checkpointing.
 
@@ -408,349 +300,291 @@ def run_learner_process(
     counts are derived from the global progress basis (see
     ``Learner.maybe_train``).
     """
-    is_primary = num_learners == 1 or rank == 0
-    if num_learners > 1:
-        import torch.distributed as dist
-    else:
-        dist = None
-    _install_graceful_sigint(control)
-    _learner_log_dir = Path(run_dir) / "logs"
-    _learner_log_dir.mkdir(parents=True, exist_ok=True)
-    _configure_process_logging(_learner_log_dir / (f"learner{rank}.log" if num_learners > 1 else "learner.log"))
-    try:
-        apply_binding(f"learner[{rank}]" if num_learners > 1 else "learner", learner_numa_node, learner_cpus)
-        set_seed(None if seed is None else seed + rank)
-        opts = cfg.trainer.async_options
-        pin_worker_cpus(resolve_worker_cpus(opts.learner_cpu_cores, "learner_cpu_cores"))
-        num_collectors = len(all_rings)
-        if learner_device is not None:
-            device = torch.device(learner_device)
-        elif cfg.device:
-            device = torch.device(cfg.device)
-        else:
-            device = resolve_default_device()
-        if num_learners > 1:
-            if device.type != "cuda" or device.index is None:
-                raise ValueError(f"multi-learner requires explicit indexed CUDA learner devices, got {device}")
-            torch.cuda.set_device(device)
-            # Bounded collective timeout: with the default 30-minute timeout a
-            # rank waiting on a crashed/blocked peer hangs until the parent's
-            # force-kill instead of unwinding through its own error path.
-            import datetime as _dt
 
-            dist.init_process_group(
-                "nccl",
-                init_method=f"file://{rendezvous_file}",
-                rank=rank,
-                world_size=num_learners,
-                timeout=_dt.timedelta(seconds=90),
+    cfg: FastSacCfg
+    num_envs: int
+    dims: tuple[int, int, int]
+    action_scale: torch.Tensor
+    action_bias: torch.Tensor
+    rings: list[HostTransitionRing | RingCursors]
+    weights: list[WeightChannelShared]
+    control: Control
+    num_iterations: int
+    logging_interval: int
+    save_interval: int
+    run_dir: str
+    checkpoint_dir: str
+    checkpoint_format: str
+    resume_from: str | None
+    handshake: StartupHandshake
+    all_rings: list[HostTransitionRing | RingCursors]
+    weight_ipc: list[bool]
+    collector_ids: list[int]
+    learner_data_queue: Queue
+    rank: int = 0
+    num_learners: int = 1
+    rendezvous_file: str | None = None
+    learner_device: torch.device
+    final_stores: list[FinalObsStorage] | None = None
+    notify_checkpoints: bool = False
+    observation_spec: ObservationSpec | None = None
+
+    def run(self) -> None:
+        is_primary = self.num_learners == 1 or self.rank == 0
+        if self.num_learners > 1:
+            import torch.distributed as dist
+        else:
+            dist = None
+        _install_graceful_sigint(self.control)
+        try:
+            opts = self.cfg.trainer.async_options
+            pin_worker_cpus(resolve_worker_cpus(opts.learner_cpu_cores, "learner_cpu_cores"))
+            num_collectors = len(self.all_rings)
+            device = self.learner_device
+            if self.num_learners > 1:
+                if device.type != "cuda" or device.index is None:
+                    raise ValueError(f"multi-learner requires explicit indexed CUDA learner devices, got {device}")
+                torch.cuda.set_device(device)
+                # Bounded collective timeout: with the default 30-minute timeout a
+                # rank waiting on a crashed/blocked peer hangs until the parent's
+                # force-kill instead of unwinding through its own error path.
+                import datetime as _dt
+
+                dist.init_process_group(
+                    "nccl",
+                    init_method=f"file://{self.rendezvous_file}",
+                    rank=self.rank,
+                    world_size=self.num_learners,
+                    timeout=_dt.timedelta(seconds=90),
+                )
+            # Replay buffer sized by THIS rank's env shard: each learner drains only
+            # its collectors' rings, so every ingested batch carries
+            # num_envs // num_learners envs (env-level sharding keeps each env's
+            # full trajectory — and n-step adjacency — inside one rank). The batch
+            # math still divides the GLOBAL batch_size by world_size, so per-rank
+            # sample rows == batch_size / num_learners, matching DDP averaging.
+            agent_started = time.perf_counter()
+            agent = build_agent(
+                self.cfg,
+                self.dims,
+                self.num_envs // self.num_learners,
+                device,
+                self.action_scale,
+                self.action_bias,
+                world_size=self.num_learners,
+                final_obs_bootstrap=self.final_stores is not None,
+                observation_spec=self.observation_spec,
             )
-        # Replay buffer sized by THIS rank's env shard: each learner drains only
-        # its collectors' rings, so every ingested batch carries
-        # num_envs // num_learners envs (env-level sharding keeps each env's
-        # full trajectory — and n-step adjacency — inside one rank). The batch
-        # math still divides the GLOBAL batch_size by world_size, so per-rank
-        # sample rows == batch_size / num_learners, matching DDP averaging.
-        agent_started = time.perf_counter()
-        agent = build_agent(
-            cfg,
-            dims,
-            num_envs // num_learners,
-            device,
-            action_scale,
-            action_bias,
-            world_size=num_learners,
-            final_obs_bootstrap=final_stores is not None,
-            observation_spec=observation_spec,
-        )
-        if resume_from:
-            ckpt = torch.load(resume_from, map_location=device, weights_only=False)
-            agent.load_state_dict(ckpt, load_optimizers=True)
-        logger.info(
-            "learner startup: agent build%s finished in %.3fs",
-            " + checkpoint load" if resume_from else "",
-            time.perf_counter() - agent_started,
-        )
+            if self.resume_from:
+                ckpt = torch.load(self.resume_from, map_location=device, weights_only=False)
+                agent.load_state_dict(ckpt, load_optimizers=True)
+            logger.info(
+                "learner startup: agent build%s finished in %.3fs",
+                " + checkpoint load" if self.resume_from else "",
+                time.perf_counter() - agent_started,
+            )
 
-        resume_step = control.collector_steps // num_collectors  # full-batch equivalents
-        per_collector_envs = num_envs // num_collectors
-        # Build one sender endpoint per collector owned by this rank and ship
-        # the slot tensors BEFORE
-        # the first publish so each collector (blocking on its handshake queue)
-        # builds the matching receiver from step one. The IPC transition-ring
-        # slots ship in the same one-shot message: this process is the owner
-        # (it allocated the device tensor and must keep it alive), the
-        # collector maps it through the queue's CUDA-IPC reducers.
-        # Transport per channel was decided by the parent topology pass
-        # (weight_channels, indexed per collector); this process only
-        # constructs the endpoints — the bundle spec (sized by the parent
-        # with one throwaway CPU actor) already fixes both transports'
-        # buffer sizes.
-        weight_txs = []
-        for j, shared in enumerate(weights):
-            channel = collector_ids[j]
-            # CUDA-IPC device slots when the topology resolved IPC for this
-            # channel (the collector infers on this rank's GPU), host
-            # shared-memory slots otherwise; this rank is the exporter (its
-            # CUDA context must keep the slot tensors alive).
-            tx = GpuIpcWeightSender(shared, device) if weight_ipc[j] else HostWeightSender(shared)
-            handshake.ship_weight_slots(channel, tx.params)
-            weight_txs.append(tx)
-        # Wrap RingCursors into GpuIpcTransitionRing (allocating the device slots
-        # and shipping them to the collector) BEFORE building the endpoints —
-        # the endpoints must hold the FINAL ring objects the drain path uses.
-        for j, ring in enumerate(rings):
-            collector_id = collector_ids[j]
-            ring_slots = None
-            if isinstance(ring, RingCursors):
-                if device.type != "cuda":
-                    raise RuntimeError("the IPC transition ring was selected but the learner device is not CUDA")
-                obs_dim, critic_obs_dim, act_dim = dims
-                schema = fastsac_transition_schema(agent.rb.n_obs, agent.rb.n_critic_obs, act_dim)
-                ring_slots = torch.zeros(
-                    opts.ring_capacity,
-                    per_collector_envs,
-                    schema.feature_width,
-                    dtype=torch.float32,
-                    device=device,
-                )
-                rings[j] = GpuIpcTransitionRing(
-                    ring,
-                    ring_slots,
-                    schema,
-                    opts.ring_capacity,
-                    per_collector_envs,
-                    payload_store=final_stores[j] if final_stores is not None else None,
-                )
-            handshake.ship_ring_slots(collector_id, ring_slots)
+            resume_step = self.control.collector_steps // num_collectors  # full-batch equivalents
+            per_collector_envs = self.num_envs // num_collectors
+            # Build one sender endpoint per collector owned by this rank and ship
+            # the slot tensors BEFORE
+            # the first publish so each collector (blocking on its handshake queue)
+            # builds the matching receiver from step one. The IPC transition-ring
+            # slots ship in the same one-shot message: this process is the owner
+            # (it allocated the device tensor and must keep it alive), the
+            # collector maps it through the queue's CUDA-IPC reducers.
+            # Transport per channel was decided by the parent topology pass
+            # (weight_channels, indexed per collector); this process only
+            # constructs the endpoints — the bundle spec (sized by the parent
+            # with one throwaway CPU actor) already fixes both transports'
+            # buffer sizes.
+            weight_txs = []
+            for j, shared in enumerate(self.weights):
+                channel = self.collector_ids[j]
+                # CUDA-IPC device slots when the topology resolved IPC for this
+                # channel (the collector infers on this rank's GPU), host
+                # shared-memory slots otherwise; this rank is the exporter (its
+                # CUDA context must keep the slot tensors alive).
+                tx = GpuIpcWeightSender(shared, device) if self.weight_ipc[j] else HostWeightSender(shared)
+                self.handshake.ship_weight_slots(channel, tx.params)
+                weight_txs.append(tx)
+            # Wrap RingCursors into GpuIpcTransitionRing (allocating the device slots
+            # and shipping them to the collector) BEFORE building the endpoints —
+            # the endpoints must hold the FINAL ring objects the drain path uses.
+            for j, ring in enumerate(self.rings):
+                collector_id = self.collector_ids[j]
+                ring_slots = None
+                if isinstance(ring, RingCursors):
+                    if device.type != "cuda":
+                        raise RuntimeError("the IPC transition ring was selected but the learner device is not CUDA")
+                    obs_dim, critic_obs_dim, act_dim = self.dims
+                    schema = fastsac_transition_schema(agent.rb.n_obs, agent.rb.n_critic_obs, act_dim)
+                    ring_slots = torch.zeros(
+                        opts.ring_capacity,
+                        per_collector_envs,
+                        schema.feature_width,
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                    self.rings[j] = GpuIpcTransitionRing(
+                        ring,
+                        ring_slots,
+                        schema,
+                        opts.ring_capacity,
+                        per_collector_envs,
+                        payload_store=self.final_stores[j] if self.final_stores is not None else None,
+                    )
+                self.handshake.ship_ring_slots(collector_id, ring_slots)
 
-        endpoints = [CollectorEndpoint(ring=rings[j], weight_sender=weight_txs[j]) for j in range(len(weight_txs))]
+            endpoints = [
+                CollectorEndpoint(ring=self.rings[j], weight_sender=weight_txs[j]) for j in range(len(weight_txs))
+            ]
 
-        learner = Learner(
-            agent,
-            cfg,
-            endpoints,
-            control,
-            ddp_rank=rank if num_learners > 1 else None,
-        )
-        learner._last_train_gstep = resume_step  # lockstep basis continues from the checkpoint
-        learner.publish_weights()  # give every collector an initial policy before it warms up
+            learner = Learner(
+                agent,
+                self.cfg,
+                endpoints,
+                self.control,
+                ddp_rank=self.rank if self.num_learners > 1 else None,
+            )
+            learner._last_train_gstep = resume_step  # lockstep basis continues from the checkpoint
+            learner.publish_weights()  # give every collector an initial policy before it warms up
 
-        # Elapsed/ETA anchor. The collector's env build (scene compile, kernel
-        # compile) runs concurrently with the learner build and can outlast it by
-        # tens of seconds; timing from this point would bill that startup wait
-        # to elapsed and the first window's rates. The anchor moves to the
-        # first ingested collector batch below.
-        start_time = time.time()
-        start_anchored = False
-        last_log_time = start_time
-        last_log_step = resume_step
-        train_started = False
-        # First payload goes out immediately (step 0) so the parent's panel
-        # quiescence gate opens as soon as collectors take their first steps,
-        # instead of after a silent full log window; resume keeps window
-        # alignment.
-        if logging_interval > 0 and resume_step:
-            next_log = ((resume_step // logging_interval) + 1) * logging_interval
-        else:
-            next_log = 0
-        next_save = ((resume_step // save_interval) + 1) * save_interval if save_interval > 0 else 0
-        t_learn_win = 0.0  # wall-clock spent in learner train calls this log window
-        learner_train_samples_ms: list[float] = []
-        learner_drain_samples_ms: list[float] = []
-        learner_breakdown_samples_ms: dict[str, list[float]] = {}
-        learner_ring_wait_samples_ms: list[float] = []
-        learner_gate_wait_samples_ms: list[float] = []
-        last_checkpoint_path: str | None = None
-        # The parent process renders the panel and writes TensorBoard: this
-        # worker ships one compact payload per log window (all learner ranks
-        # send — workers are peers, the parent is the recorder).
+            stats = LearnerStatsPublisher(
+                self.learner_data_queue,
+                rank=self.rank,
+                interval=self.logging_interval,
+                resume_step=resume_step,
+                now=time.monotonic(),
+            )
+            next_save = ((resume_step // self.save_interval) + 1) * self.save_interval if self.save_interval > 0 else 0
 
-        # Startup barrier: report readiness and hold until every worker booted
-        # (see run_collector_process). Weight slots were already shipped and
-        # the initial weights published, so collectors blocking on their
-        # handshakes complete as soon as every learner reaches this point.
-        handshake.report_ready("learner", rank)
-        handshake.wait_for_start(control)
-        if control.stop:
-            return
+            # Startup barrier: report readiness and hold until every worker booted
+            # (see CollectorWorker). Weight slots were already shipped and
+            # the initial weights published, so collectors blocking on their
+            # handshakes complete as soon as every learner reaches this point.
+            self.handshake.report_ready("learner", self.rank)
+            self.handshake.wait_for_start(self.control)
+            if self.control.stop:
+                return
 
-        # Each collector runs until its own counter reaches num_iterations; the
-        # aggregate (sum) therefore reaches num_iterations * num_collectors.
-        total_collector_steps = num_iterations * num_collectors
-        while not control.stop and control.collector_steps < total_collector_steps:
-            # Progress basis: full num_envs-batch equivalents — the aggregate
-            # counter counts per-collector batches of per_collector_envs
-            # transitions each, so dividing by num_collectors recovers the
-            # sync-trainer "iteration collects num_envs transitions" unit
-            # (identical to the raw counter when num_collectors == 1). All
-            # ranks read the same shared value.
-            step = control.collector_steps // num_collectors
-            control.global_step = step
-            t_drain = time.perf_counter()
-            ingested = learner.drain()
-            if ingested:
-                if not start_anchored:
-                    start_time = time.time()
-                    last_log_time = start_time
-                    start_anchored = True
-                learner_drain_samples_ms.append((time.perf_counter() - t_drain) * 1000.0)
-            t_l = time.perf_counter()
-            # One decision path for both topologies: updates are gated on the
-            # global progress basis (identical on every DDP rank; the single
-            # learner's own position when num_collectors == 1).
-            trained = learner.maybe_train(step)
-            first_update = trained and not train_started
-            if trained:
-                train_started = True
-                elapsed_learn_s = time.perf_counter() - t_l
-                t_learn_win += elapsed_learn_s
-                learner_train_samples_ms.append(elapsed_learn_s * 1000.0)
-                # Keep the raw total cost of one agent.update(n) call. The
-                # timing tree uses total-cost semantics, not per-gradient-step
-                # normalization.
-                for key, value in learner.agent._last_update_timing_ms.items():
-                    learner_breakdown_samples_ms.setdefault(key, []).append(value)
-                learner_breakdown_samples_ms.setdefault("publish", []).append(learner._last_publish_ms)
-            else:
-                # warmup or starved: avoid a hot spin.
-                t_idle = time.perf_counter()
-                time.sleep(opts.idle_sleep_s)
-                idle_ms = (time.perf_counter() - t_idle) * 1000.0
-                if ingested == 0:
-                    # No ring slot was available: learner is waiting for collector data.
-                    learner_ring_wait_samples_ms.append(idle_ms)
+            # Each collector runs until its own counter reaches num_iterations; the
+            # aggregate (sum) therefore reaches num_iterations * num_collectors.
+            total_collector_steps = self.num_iterations * num_collectors
+            while not self.control.stop and self.control.collector_steps < total_collector_steps:
+                # Progress basis: full num_envs-batch equivalents — the aggregate
+                # counter counts per-collector batches of per_collector_envs
+                # transitions each, so dividing by num_collectors recovers the
+                # sync-trainer "iteration collects num_envs transitions" unit
+                # (identical to the raw counter when num_collectors == 1). All
+                # ranks read the same shared value.
+                step = self.control.collector_steps // num_collectors
+                self.control.global_step = step
+                t_drain = time.perf_counter()
+                ingested = learner.drain()
+                if ingested:
+                    stats.anchor_record(time.monotonic())
+                    stats.record_drain(time.perf_counter() - t_drain)
+                t_l = time.perf_counter()
+                # One decision path for both topologies: updates are gated on the
+                # global progress basis (identical on every DDP rank; the single
+                # learner's own position when num_collectors == 1).
+                trained = learner.maybe_train(step)
+                if trained:
+                    stats.record_train(
+                        time.perf_counter() - t_l,
+                        breakdown_ms=agent._last_update_timing_ms,
+                        publish_ms=learner._last_publish_ms,
+                    )
                 else:
-                    # Data arrived, but replay/batch readiness still gated training.
-                    learner_gate_wait_samples_ms.append(idle_ms)
-            if step >= next_log or first_update:
-                # Publish first-update completion immediately: the startup
-                # handoff must not wait an entire user logging interval.
-                # One compact payload per log window to the parent (panel +
-                # TensorBoard live there; see train.py). All ranks send.
-                now = time.time()
-                sps = (step - last_log_step) * num_envs / max(now - last_log_time, 1e-6)
-                warming = step < agent.cfg.learning_starts
-                metrics_log = None
-                if train_started and not warming:
-                    # Window-aggregated diagnostics only (means + extremes
-                    # since the last log window): single-update events between
-                    # log points stay visible, mirroring holosoma's averaged
-                    # meter logging. train_started just gates "training
-                    # started".
-                    metrics_log = learner.agent.window_metrics.stats_and_reset()
-                learn_pct = 100.0 * t_learn_win / max(now - last_log_time, 1e-9)
-                learner_items: dict[str, Any] = {}
-                if learner_drain_samples_ms:
-                    learner_items["drain"] = timing_mean(learner_drain_samples_ms)
-                if learner_ring_wait_samples_ms:
-                    learner_items["ring wait"] = timing_mean(learner_ring_wait_samples_ms)
-                if learner_gate_wait_samples_ms:
-                    learner_items["gate wait"] = timing_mean(learner_gate_wait_samples_ms)
-                update_items = {key: timing_mean(values) for key, values in learner_breakdown_samples_ms.items()}
-                if update_items:
-                    # publish is a child stage of the learner update in the
-                    # panel, so include it in the displayed update total too.
-                    if "publish" in update_items and "total" in update_items:
-                        update_items["total"] += update_items["publish"]
-                    learner_items["update"] = update_items
-                payload = {
-                    "rank": rank,
-                    "step": step,
-                    "sps": sps,
-                    "updates": learner.update_idx,
-                    "training_started": train_started,
-                    "metrics": metrics_log,
-                    "warming": warming,
-                    "learn_ms": timing_mean(learner_train_samples_ms) if learner_train_samples_ms else 0.0,
-                    "learn_pct": learn_pct,
-                    "learner_timing": learner_items,
-                    "buffer_size": agent.rb.num_stored * agent.num_envs,
-                    "buffer_capacity": agent.rb.buffer_size * agent.num_envs,
-                    # bare RingCursors (IPC transport) carry no size; the
-                    # wrapped GpuIpcTransitionRing lives in this worker.
-                    "ring_fill": [None if isinstance(ring, RingCursors) else ring.size() for ring in all_rings],
-                    "weight_version": max((tx.version for tx in weight_txs), default=None),
-                    "checkpoint_path": last_checkpoint_path,
-                }
-                # Never block the training loop on a slow panel consumer:
-                # drop the window's payload if the queue is full (the next
-                # window's numbers supersede it anyway).
-                try:
-                    learner_data_queue.put_nowait(payload)
-                except Full:
-                    pass
-                last_log_time, last_log_step = now, step
-                t_learn_win = 0.0
-                learner_train_samples_ms = []
-                learner_drain_samples_ms = []
-                learner_breakdown_samples_ms = {}
-                learner_ring_wait_samples_ms = []
-                learner_gate_wait_samples_ms = []
-                # Recompute the window edge (not +=) so the immediate first
-                # payload cannot shift every later window off the interval.
-                next_log = ((step // logging_interval) + 1) * logging_interval if logging_interval > 0 else 0
+                    # warmup or starved: avoid a hot spin.
+                    t_idle = time.perf_counter()
+                    time.sleep(opts.idle_sleep_s)
+                    stats.record_idle(time.perf_counter() - t_idle, ring_empty=ingested == 0)
+                if stats.due(step):
+                    # First payload/update bypass the interval; ring sampling and
+                    # metric host conversion happen only at publication boundaries.
+                    self._publish_stats(stats, learner, weight_txs, step)
 
-            if is_primary and save_interval > 0 and step >= next_save and step > 0:
-                agent.global_step = step
+                if is_primary and self.save_interval > 0 and step >= next_save and step > 0:
+                    agent.global_step = step
+                    learner.wait_ingest()  # checkpoint reads the rb tensors
+                    path = Path(self.checkpoint_dir) / f"model_{step:07d}.pt"
+                    torch.save(agent.state_dict(), path)
+                    checkpoints.record_checkpoint_artifact(
+                        Path(self.run_dir),
+                        checkpoints.LATEST_TRAINING_STATE,
+                        path,
+                        checkpoints.TRAINING_STATE,
+                        checkpoint_format=self.checkpoint_format,
+                    )
+                    logger.info("saved checkpoint %s", path)
+                    # A notice per save for live metrics, separate from the log-window
+                    # payload: this step's payload already went out above, and a save
+                    # after the last log window would otherwise never reach the parent.
+                    # Never blocks the learner, like the log payloads.
+                    if self.notify_checkpoints:
+                        try:
+                            self.learner_data_queue.put_nowait(
+                                {"rank": self.rank, "checkpoint_saved": {"step": step, "path": str(path)}}
+                            )
+                        except Full:
+                            logger.warning("learner data queue full; checkpoint notice for %s dropped", path)
+                    next_save += self.save_interval
+
+            # A short or partial last window must reach the parent too.
+            self._publish_stats(stats, learner, weight_txs, self.control.collector_steps // num_collectors)
+
+            if self.num_learners > 1:
+                # All ranks have consumed the identical global step count, so the
+                # collectives inside update() are matched; this barrier aligns
+                # teardown so no rank destroys the process group while another is
+                # still inside a collective.
+                dist.barrier()
+            if is_primary:
+                # final checkpoint (identical structure to sync fastsac)
+                agent.global_step = self.control.collector_steps // num_collectors
                 learner.wait_ingest()  # checkpoint reads the rb tensors
-                path = Path(checkpoint_dir) / f"model_{step:07d}.pt"
-                torch.save(agent.state_dict(), path)
+                ckpt_path = checkpoints.final_checkpoint_path(self.checkpoint_format, Path(self.run_dir))
+                ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(agent.state_dict(), ckpt_path)
                 checkpoints.record_checkpoint_artifact(
-                    Path(run_dir),
+                    Path(self.run_dir),
                     checkpoints.LATEST_TRAINING_STATE,
-                    path,
+                    ckpt_path,
                     checkpoints.TRAINING_STATE,
-                    checkpoint_format=checkpoint_format,
+                    checkpoint_format=self.checkpoint_format,
                 )
-                last_checkpoint_path = str(path)
-                logger.info("saved checkpoint %s", path)
-                # A notice per save for live metrics, separate from the log-window
-                # payload: this step's payload already went out above, and a save
-                # after the last log window would otherwise never reach the parent.
-                # Never blocks the learner, like the log payloads.
-                if notify_checkpoints:
-                    try:
-                        learner_data_queue.put_nowait(
-                            {"rank": rank, "checkpoint_saved": {"step": step, "path": str(path)}}
-                        )
-                    except Full:
-                        logger.warning("learner data queue full; checkpoint notice for %s dropped", path)
-                next_save += save_interval
+                checkpoints.record_checkpoint_artifact(
+                    Path(self.run_dir),
+                    checkpoints.BEST_POLICY,
+                    ckpt_path,
+                    checkpoints.POLICY,
+                    checkpoint_format=self.checkpoint_format,
+                )
+                logger.info("saved checkpoint to %s", ckpt_path)
+        finally:
+            self.control.set_stop()  # tell the collectors to exit, including failed DDP startup
+            if self.num_learners > 1 and dist.is_initialized():
+                dist.destroy_process_group()
 
-        if num_learners > 1:
-            # All ranks have consumed the identical global step count, so the
-            # collectives inside update() are matched; this barrier aligns
-            # teardown so no rank destroys the process group while another is
-            # still inside a collective.
-            dist.barrier()
-        if is_primary:
-            # final checkpoint (identical structure to sync fastsac)
-            agent.global_step = control.collector_steps // num_collectors
-            learner.wait_ingest()  # checkpoint reads the rb tensors
-            ckpt_path = checkpoints.final_checkpoint_path(checkpoint_format, Path(run_dir))
-            ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(agent.state_dict(), ckpt_path)
-            checkpoints.record_checkpoint_artifact(
-                Path(run_dir),
-                checkpoints.LATEST_TRAINING_STATE,
-                ckpt_path,
-                checkpoints.TRAINING_STATE,
-                checkpoint_format=checkpoint_format,
-            )
-            checkpoints.record_checkpoint_artifact(
-                Path(run_dir),
-                checkpoints.BEST_POLICY,
-                ckpt_path,
-                checkpoints.POLICY,
-                checkpoint_format=checkpoint_format,
-            )
-            logger.info("saved checkpoint to %s", ckpt_path)
-    except BaseException:
-        if not isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit)):
-            error_queue.put((f"learner[{rank}]" if num_learners > 1 else "learner", traceback.format_exc()))
-        raise
-    finally:
-        if num_learners > 1:
-            dist.destroy_process_group()
-        control.set_stop()  # tell the collectors to exit
+    def _publish_stats(
+        self,
+        stats: LearnerStatsPublisher,
+        learner: Learner,
+        weight_txs: list[GpuIpcWeightSender | HostWeightSender],
+        step: int,
+    ) -> None:
+        agent = learner.agent
+        stats.publish(
+            step,
+            now=time.monotonic(),
+            warming=step < agent.cfg.learning_starts,
+            updates=learner.update_idx,
+            buffer_size=agent.rb.num_stored * agent.num_envs,
+            buffer_capacity=agent.rb.buffer_size * agent.num_envs,
+            # Bare IPC cursors have no size; wrapped rings live in this worker.
+            ring_fill=[None if isinstance(ring, RingCursors) else ring.size() for ring in self.all_rings],
+            weight_version=max((tx.version for tx in weight_txs), default=None),
+            metrics_window=agent.window_metrics,
+        )

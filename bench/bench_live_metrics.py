@@ -10,7 +10,7 @@ metrics alone. Faulty scenarios break the jsonl disk (slow, stuck for good,
 failing) or the ingest service (slow, never answering, refusing connections),
 and one breaks both at once.
 
-The report gives the wall time of each ``scalars`` call on the training
+The report gives the wall time of each ``record/advance/flush`` dispatch on the training
 thread, the loop's throughput against ``off`` (``off, control`` repeats ``off``
 and shows the noise floor), and what reached the disk and the service. Only the
 training loop is measured: closing is not timed, and a faulty scenario closes
@@ -42,8 +42,8 @@ from pathlib import Path
 import numpy as np
 
 from motrix_bench import BenchmarkConfig, PreparedCase, run_case
-from motrix_rl.metrics import JSONL_FILENAME, HttpSink, JsonlSink, MetricsLogger
-from motrix_rl.training_logger import TrainingLogger
+from motrix_rl.log.live import JSONL_FILENAME, HttpSink, JsonlSink, MotrixLiveLogger
+from motrix_rl.log.training_logger import TrainingLogger
 
 _HEADERS = [
     "scenario",
@@ -243,7 +243,7 @@ def _repeat_to(once, step_ms: float):
     return step
 
 
-def _live(scenario: _Scenario, run_dir: Path, args, services: dict[str, _Service], down_url: str) -> MetricsLogger:
+def _live(scenario: _Scenario, run_dir: Path, args, services: dict[str, _Service], down_url: str) -> MotrixLiveLogger:
     jsonl = None
     path = run_dir / JSONL_FILENAME
     if scenario.jsonl == _OK:
@@ -258,17 +258,17 @@ def _live(scenario: _Scenario, run_dir: Path, args, services: dict[str, _Service
     http = None
     if scenario.http is not None:
         http = HttpSink(down_url if scenario.http == _DOWN else services[scenario.http].url)
-    return MetricsLogger("bench", jsonl=jsonl, http=http) if jsonl or http else MetricsLogger.disabled()
+    return MotrixLiveLogger("bench", jsonl=jsonl, http=http) if jsonl or http else MotrixLiveLogger.disabled()
 
 
 def _run(scenario: _Scenario, args, workload, services: dict[str, _Service], down_url: str) -> _Result:
     with tempfile.TemporaryDirectory() as tmp:
         run_dir = Path(tmp)
         live = _live(scenario, run_dir, args, services, down_url)
-        log = TrainingLogger(run_dir, live)
+        log = TrainingLogger(run_dir, live, live_only_prefixes=("sys/",))
         values = {f"train/key_{index}": float(index) for index in range(args.keys)}
         sys_samples = {"sys/cpu_percent": 50.0, "sys/mem_used_gb": 8.0}
-        log.scalars({}, 0, env_steps=0)  # opens TensorBoard (a one-off startup cost) before timing; sends nothing
+        log._open_tensorboard()  # Exclude backend startup from timed dispatch; emit no warmup records.
 
         emit_ns = []
         iteration = 0
@@ -279,7 +279,9 @@ def _run(scenario: _Scenario, args, workload, services: dict[str, _Service], dow
             if iteration % args.log_every == 0:
                 values["train/key_0"] = float(iteration)
                 emit_started = time.perf_counter_ns()
-                log.scalars(values, iteration, env_steps=iteration * 4096, live_extra=lambda: sys_samples)
+                log.record(values | sys_samples)
+                log.advance(iterations=iteration - log.iteration, env_steps=iteration * 4096 - log.env_steps)
+                log.flush(force=True)
                 emit_ns.append(time.perf_counter_ns() - emit_started)
             iteration += 1
 
@@ -318,7 +320,9 @@ def main() -> None:
     parser.add_argument("--step-ms", type=float, default=2.0, help="Target duration of one workload step.")
     parser.add_argument("--workload", choices=["numpy", "python"], default="numpy", help="What a step spends time on.")
     parser.add_argument("--matrix", type=int, default=256, help="Side of the square matmul in the numpy workload.")
-    parser.add_argument("--log-every", type=int, default=1, help="Iterations between scalars() calls (1 = worst case).")
+    parser.add_argument(
+        "--log-every", type=int, default=1, help="Iterations between record/flush dispatches (1 = worst case)."
+    )
     parser.add_argument("--keys", type=int, default=40, help="Scalars per record.")
     parser.add_argument("--repeats", type=int, default=5, help="Runs per scenario; throughput is the median.")
     parser.add_argument("--disk-delay", type=float, default=0.5, help="Stall per batch for the slow-disk scenario.")

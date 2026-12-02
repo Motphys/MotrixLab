@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import time
 
-import numpy as np
 import torch
 from torch import nn
 
+from motrix_rl.console.timing import PerfTimingWindow
+from motrix_rl.log.collector_stats import CollectorStats, CollectorStatsTracker
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
     FinalObsPayload,
@@ -85,12 +86,7 @@ class Collector:
         self.control = control
         self.collector_id = collector_id
         self.is_resume = is_resume
-        # Env-internal step profiling (Perf on the wrapped env, when present)
-        # feeds the panel's env_step sub-stage tree. ``env.env`` is the
-        # FastSacEnvWrap contract for reaching the original environment.
-        self._env_perf = getattr(env.env, "perf", None)
-        if self._env_perf is not None:
-            self._env_perf.enable()
+        self._perf_window = PerfTimingWindow(env.env.perf)
         self._learning_starts = acfg.learning_starts
 
         self.actor = Actor(
@@ -144,31 +140,16 @@ class Collector:
         # rollout state
         self.obs = None
         self.critic_obs = None
-        # episode bookkeeping (owned here since the collector sees reward/done)
-        self.ep_return = torch.zeros(self.num_envs, device=self.env_device)
-        self.ep_len = torch.zeros(self.num_envs, device=self.env_device)
-        self.recent_returns: list[float] = []
-        self.recent_lengths: list[float] = []
-        self.n_episodes = 0
-        self.term_accum: dict[str, float] = {}
-        self.term_count = 0
-        self.last_env_metrics: dict[str, float] = {}
-        # windowed collector timing (wall-clock spent producing one env-step batch)
-        self._collect_t = 0.0
-        self._sample_actions_t = 0.0
-        self._env_step_t = 0.0
-        self._push_t = 0.0
-        self._bookkeep_t = 0.0
-        self._sync_t = 0.0
-        self._sync_wait_writer_t = 0.0
-        self._sync_host_snapshot_t = 0.0
-        self._sync_actor_load_t = 0.0
-        self._wait_t = 0.0
+        self.stats = CollectorStatsTracker(
+            collector_id, num_envs=self.num_envs, device=self.env_device, perf_window=self._perf_window
+        )
+        self._sync_stage_seconds = {"sync.wait_writer": 0.0, "sync.host_snapshot": 0.0, "sync.actor_load": 0.0}
         self._wait_started: float | None = None
-        self._collect_n = 0
 
     def reset(self) -> None:
         self.obs, self.critic_obs = self.env.reset()
+        self.stats.reset()
+        self._perf_window.start()
 
     def _autocast(self):
         if self._amp_enabled:
@@ -213,9 +194,9 @@ class Collector:
             flat_params=None if self._flat_params is None else {"actor": self._flat_params},
         )
         if record_timing:
-            self._sync_wait_writer_t += wait_writer_s
-            self._sync_host_snapshot_t += host_snapshot_s
-            self._sync_actor_load_t += actor_load_s
+            self._sync_stage_seconds["sync.wait_writer"] = wait_writer_s
+            self._sync_stage_seconds["sync.host_snapshot"] = host_snapshot_s
+            self._sync_stage_seconds["sync.actor_load"] = actor_load_s
 
     @property
     def policy_lag(self) -> int:
@@ -235,9 +216,8 @@ class Collector:
                 self._wait_started = now
             return False
 
-        if self._wait_started is not None:
-            self._wait_t += now - self._wait_started
-            self._wait_started = None
+        wait_s = now - self._wait_started if self._wait_started is not None else 0.0
+        self._wait_started = None
 
         steps = self.control.collector_steps_at(self.collector_id)
         warming = steps < self._learning_starts
@@ -274,103 +254,44 @@ class Collector:
         )
         t_bookkeep = time.perf_counter()
 
-        # episode bookkeeping (mirrors sync agent.py collect phase)
-        self.ep_return += rewards
-        self.ep_len += 1
-        done_idx = torch.nonzero(terminated | truncated, as_tuple=False).flatten()
-        if done_idx.numel():
-            # Vectorized: one batched gather + clear instead of per-episode
-            # Python-level scalar indexing — early in training hundreds of
-            # dones per step make the scalar loop dominate bookkeeping.
-            self.recent_returns.extend(self.ep_return[done_idx].tolist())
-            self.recent_lengths.extend(self.ep_len[done_idx].tolist())
-            self.ep_return[done_idx] = 0.0
-            self.ep_len[done_idx] = 0.0
-            self.n_episodes += int(done_idx.numel())
-        self.recent_returns = self.recent_returns[-100:]
-        self.recent_lengths = self.recent_lengths[-100:]
-
-        info = result.info
-        reward_terms = info.get("Reward")
-        if reward_terms:
-            for k, v in reward_terms.items():
-                self.term_accum[k] = self.term_accum.get(k, 0.0) + float(v.mean())
-            self.term_count += 1
-        self.last_env_metrics = {k: float(np.mean(v)) for k, v in info.get("metrics", {}).items()}
+        self.stats.record_step(
+            rewards,
+            terminated | truncated,
+            reward_terms=result.info.get("Reward", {}),
+            metrics=result.info.get("metrics", {}),
+        )
 
         self.obs = result.obs
         self.critic_obs = result.critic_obs
         self.control.inc_collector_steps(self.collector_id)
         t_sync = time.perf_counter()
 
+        for key in self._sync_stage_seconds:
+            self._sync_stage_seconds[key] = 0.0
         if self.control.collector_steps_at(self.collector_id) % max(self.async_options.weight_poll_interval, 1) == 0:
             self.sync_weights(record_timing=True)
         t_done = time.perf_counter()
 
-        self._collect_t += t_done - t_sample
-        self._sample_actions_t += t_env - t_sample
-        self._env_step_t += t_payload - t_env
-        self._push_t += t_bookkeep - t_push
-        self._bookkeep_t += t_sync - t_bookkeep
-        self._sync_t += t_done - t_sync
-        self._collect_n += 1
+        self.stats.record_timings(
+            {
+                "collect": t_done - t_sample,
+                "wait": wait_s,
+                "sample_actions": t_env - t_sample,
+                "env_step": t_payload - t_env,
+                "push": t_bookkeep - t_push,
+                "bookkeep": t_sync - t_bookkeep,
+                "sync": t_done - t_sync,
+                **self._sync_stage_seconds,
+            }
+        )
         return True
 
     # ------------------------------------------------------------------ stats
-    def snapshot_stats(self) -> dict:
-        """Compact rollout-stats snapshot for the learner's log panel.
+    def snapshot_stats(self) -> CollectorStats:
+        """Report framework-maintained observation and profiler windows."""
+        self.stats.set_diagnostics({"policy_lag": float(self.policy_lag)})
+        return self.stats.snapshot()
 
-        Resets the windowed reward-term accumulator so each snapshot reflects the
-        interval since the last call. Used by the M1 collector process to ship
-        episode/reward info to the learner process (which owns logging).
-        """
-        rr, rl = self.recent_returns, self.recent_lengths
-        term_means = {k: v / max(self.term_count, 1) for k, v in self.term_accum.items()}
-        stats = {
-            "collector_id": self.collector_id,
-            "return": (sum(rr) / len(rr)) if rr else float("nan"),
-            "ep_len": (sum(rl) / len(rl)) if rl else float("nan"),
-            "episodes": self.n_episodes,
-            "reward_terms": term_means,
-            "env_metrics": dict(self.last_env_metrics),
-            "policy_lag": self.policy_lag,
-            # Average wall-clock milliseconds per successful env-step batch.
-            # Nested stages use dotted paths (``sync.wait_writer``,
-            # ``env_step.physics.read``): the panel rebuilds one tree from
-            # them with a single rule, so key prefixes never encode structure.
-            "timing_ms": {
-                "collect": self._collect_t * 1000.0 / max(self._collect_n, 1),
-                "wait": self._wait_t * 1000.0 / max(self._collect_n, 1),
-                "sample_actions": self._sample_actions_t * 1000.0 / max(self._collect_n, 1),
-                "env_step": self._env_step_t * 1000.0 / max(self._collect_n, 1),
-                "push": self._push_t * 1000.0 / max(self._collect_n, 1),
-                "bookkeep": self._bookkeep_t * 1000.0 / max(self._collect_n, 1),
-                "sync": self._sync_t * 1000.0 / max(self._collect_n, 1),
-                "sync.wait_writer": self._sync_wait_writer_t * 1000.0 / max(self._collect_n, 1),
-                "sync.host_snapshot": self._sync_host_snapshot_t * 1000.0 / max(self._collect_n, 1),
-                "sync.actor_load": self._sync_actor_load_t * 1000.0 / max(self._collect_n, 1),
-            },
-        }
-        env_perf = self._env_perf
-        if env_perf is not None:
-            for path, mean_ms in env_perf.stage_mean_ms("step").items():
-                if "." in path:
-                    # Only the first sub-stage level is reported: a parent's
-                    # total already includes its children, so deeper paths
-                    # would duplicate time without adding actionable signal.
-                    continue
-                stats["timing_ms"][f"env_step.{path}"] = mean_ms
-            env_perf.reset()
-        self.term_accum, self.term_count = {}, 0
-        self._collect_t = 0.0
-        self._sample_actions_t = 0.0
-        self._env_step_t = 0.0
-        self._push_t = 0.0
-        self._bookkeep_t = 0.0
-        self._sync_t = 0.0
-        self._sync_wait_writer_t = 0.0
-        self._sync_host_snapshot_t = 0.0
-        self._sync_actor_load_t = 0.0
-        self._wait_t = 0.0
-        self._collect_n = 0
-        return stats
+    def close(self) -> None:
+        """Release profiling ownership without closing the borrowed environment."""
+        self._perf_window.close()

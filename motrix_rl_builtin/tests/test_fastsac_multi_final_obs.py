@@ -75,7 +75,7 @@ def _learner(rings, *, device="cpu", n_steps=1, buffer_size=8, staging=False):
         device=device,
         final_obs_bootstrap=True,
     )
-    learner.agent.window_metrics = SimpleNamespace(add=lambda *args, **kwargs: None)
+    learner.agent.window_metrics = SimpleNamespace(record=lambda *args, **kwargs: None)
     # IDs address this rank's replay, not global DDP environment IDs.
     learner.ddp_rank = 2
     if staging:

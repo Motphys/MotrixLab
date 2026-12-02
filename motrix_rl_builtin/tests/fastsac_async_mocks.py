@@ -16,10 +16,10 @@ test_fastsac_live_metrics.py.
 
 from __future__ import annotations
 
-import inspect
 import queue
 import threading
 from collections.abc import Callable
+from dataclasses import fields
 from types import SimpleNamespace
 
 import torch
@@ -66,8 +66,9 @@ class ThreadProcess:
 
     @property
     def arguments(self) -> dict:
-        """The worker entry point's arguments by parameter name."""
-        return inspect.signature(self.target).bind(*self.args, **self.kwargs).arguments
+        """The bootstrap task's dataclass fields, without copying shared IPC state."""
+        task = self.args[0]
+        return {field.name: getattr(task, field.name) for field in fields(task)}
 
     def _run(self) -> None:
         self.exitcode = self._script(self)
@@ -81,6 +82,9 @@ class ThreadProcess:
     def join(self, timeout: float | None = None) -> None:
         self._thread.join(timeout)
 
+    def close(self) -> None:
+        self.args[5].close()
+
     def terminate(self) -> None:
         pass
 
@@ -91,11 +95,10 @@ class ThreadProcess:
 class ThreadSpawnContext:
     """Thread-backed stand-in for ``mp.get_context("spawn")``.
 
-    ``scripts`` maps the worker entry point (``run_learner_process`` /
-    ``run_collector_process``) to the script its threads run.
+    ``scripts`` maps the bootstrap task type to the script its threads run.
     """
 
-    def __init__(self, scripts: dict[Callable, Callable[[ThreadProcess], int]]) -> None:
+    def __init__(self, scripts: dict[type, Callable[[ThreadProcess], int]]) -> None:
         self.scripts = scripts
         self.processes: list[ThreadProcess] = []
 
@@ -106,6 +109,6 @@ class ThreadSpawnContext:
         return threading.Event()
 
     def Process(self, target, args=(), kwargs=None, name=None) -> ThreadProcess:  # noqa: N802
-        process = ThreadProcess(self.scripts[target], target, args, kwargs, name)
+        process = ThreadProcess(self.scripts[type(args[0])], target, args, kwargs, name)
         self.processes.append(process)
         return process

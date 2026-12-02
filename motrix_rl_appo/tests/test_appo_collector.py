@@ -76,7 +76,7 @@ def test_chunk_alignment_timeout_and_endpoint() -> None:
     cfg.algorithm.gamma = 0.5
     env = FakeEnv()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
-    chunk, returns, lengths, _ = collector.collect()
+    chunk, returns, lengths, _, _ = collector.collect()
     torch.testing.assert_close(chunk["obs"][:, :, 0], torch.tensor([[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]]))
     torch.testing.assert_close(chunk["critic_obs"], chunk["obs"] + 10)
     torch.testing.assert_close(chunk["actions"], chunk["obs"] * 10)
@@ -91,6 +91,22 @@ def test_chunk_alignment_timeout_and_endpoint() -> None:
     env.obs.add_(100)
     env.value.add_(100)
     assert chunk["last_critic_obs"][0, 0] == 13
+
+
+def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks() -> None:
+    class DelayedEnv(FakeEnv):
+        def step(self, actions: torch.Tensor) -> ArrayEnvState:
+            self.actions.append(actions.clone())
+            done = torch.full((3,), len(self.actions) == 3, dtype=torch.bool)
+            return self.state(done, torch.zeros(3, dtype=torch.bool))
+
+    collector = ChunkCollector(DelayedEnv(), FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
+    _, returns, lengths, _, _ = collector.collect()
+    assert returns == [] and lengths == []
+    _, returns, lengths, _, _ = collector.collect()
+    assert returns == [3.0] * 3 and lengths == [3] * 3
+    _, returns, lengths, _, _ = collector.collect()
+    assert returns == [] and lengths == []
 
 
 def test_borrowed_carrier_reuse_only_after_publication() -> None:
@@ -119,7 +135,7 @@ def test_timeout_without_final_obs_uses_owned_pre_action_value_and_warns_once(ca
     cfg = AppoCfg(rollout_steps=2)
     cfg.algorithm.gamma = 0.5
     collector = ChunkCollector(FakeEnv(missing_final=True), FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
-    chunk, returns, _, _ = collector.collect()
+    chunk, returns, _, _, _ = collector.collect()
     # Row2 is timeout-only: start values13,14, not overwritten next values14,15.
     # Row1 is both terminated and truncated and must never bootstrap.
     torch.testing.assert_close(chunk["rewards"], torch.tensor([[1.0, 1.0], [1.0, 1.0], [7.5, 8.0]]))
@@ -140,3 +156,35 @@ def test_partial_final_observations_remain_a_contract_error() -> None:
     )
     with pytest.raises(RuntimeError, match="do not cover"):
         collector.collect()
+
+
+def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks(monkeypatch) -> None:
+    class RewardEnv(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.term = torch.zeros(3)
+
+        def step(self, actions):
+            state = super().step(actions)
+            self.term.fill_(len(self.actions))
+            state.reward_terms["alive"] = self.term
+            return state
+
+    env = RewardEnv()
+    collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
+    # Recording device samples never synchronizes via item; only chunk drain does.
+    original_record = collector._reward_terms.record
+
+    def record_without_host_conversion(name, value):
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.Tensor, "item", lambda self: pytest.fail("per-step item"))
+            original_record(name, value)
+
+    monkeypatch.setattr(collector._reward_terms, "record", record_without_host_conversion)
+    chunk, returns, lengths, _, terms = collector.collect()
+    assert terms == {"alive": 1.5}
+    assert returns == [1.0] * 4  # raw returns not bootstrap reward or reward-term sum
+    assert lengths == [1] * 4
+    _, _, _, _, next_terms = collector.collect()
+    assert next_terms == {"alive": 3.5}
+    assert terms == {"alive": 1.5}  # prior report owns the scalar snapshot

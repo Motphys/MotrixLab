@@ -39,7 +39,7 @@ def _run_trainer(tmp_path, monkeypatch, pi_ema, *, cuda_overlap=False, cuda_ipc=
     from motrix_rl_supermimic.provider import SuperMimicProvider
 
     from motrix_rl.contracts import TrainerContext
-    from motrix_rl.metrics import MetricsLogger
+    from motrix_rl.log.live import MotrixLiveLogger
 
     cfg = SuperMimicCfg(
         device=learner_device if cuda_overlap or cuda_ipc else "cpu",
@@ -90,7 +90,7 @@ def _run_trainer(tmp_path, monkeypatch, pi_ema, *, cuda_overlap=False, cuda_ipc=
         rl_cfg=cfg,
         logging=None,
         checkpoint=None,
-        metrics=MetricsLogger.disabled(),
+        metrics=MotrixLiveLogger.disabled(),
     )
     import motrix_rl_supermimic.trainer as trainer_module
 
@@ -214,7 +214,7 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
     from motrix_rl_supermimic.trainer import SuperMimicTrainer
 
     from motrix_rl.contracts import TrainerContext
-    from motrix_rl.metrics import MetricsLogger
+    from motrix_rl.log.live import MotrixLiveLogger
 
     cfg = SuperMimicCfg(device="cpu", agent=AgentCfg(hidden=16, pi_ref_skip=True))
     monkeypatch.setattr(ToyEnvCfg, "reference_action", lambda self: _RandomReference())
@@ -261,7 +261,7 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
         rl_cfg=cfg,
         logging=None,
         checkpoint=None,
-        metrics=MetricsLogger.disabled(),
+        metrics=MotrixLiveLogger.disabled(),
     )
     trainer = SuperMimicTrainer(context=context)
     if checkpoint_goal_frames != play_env.cfg.goal_frames:
@@ -277,7 +277,7 @@ def test_resume_uses_checkpoint_root_before_nonpersistent_reference_factory(tmp_
     from motrix_rl_supermimic.trainer import SuperMimicTrainer
 
     from motrix_rl.contracts import TrainerContext
-    from motrix_rl.metrics import MetricsLogger
+    from motrix_rl.log.live import MotrixLiveLogger
 
     register_toy()
     cfg = SuperMimicCfg(device="cpu", agent=AgentCfg(hidden=8, pi_ref_skip=True))
@@ -299,7 +299,7 @@ def test_resume_uses_checkpoint_root_before_nonpersistent_reference_factory(tmp_
         rl_cfg=cfg,
         logging=None,
         checkpoint=None,
-        metrics=MetricsLogger.disabled(),
+        metrics=MotrixLiveLogger.disabled(),
         resume_from=checkpoint_path,
     )
     import motrix_rl_supermimic.trainer as trainer_module

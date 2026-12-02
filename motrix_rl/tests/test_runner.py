@@ -14,7 +14,7 @@ from motrix_env_core import registry as env_registry
 from motrix_rl import frameworks, runner, runs, utils
 from motrix_rl.config import CheckpointConfig, LoggingConfig, TaskMeta, TrainConfig
 from motrix_rl.frameworks import RlFramework
-from motrix_rl.metrics import JSONL_FILENAME
+from motrix_rl.log.live import JSONL_FILENAME
 
 RUNNING_FIXTURE = Path(__file__).parent / "fixtures" / "metrics_v1" / "motrixlab_running.json"
 

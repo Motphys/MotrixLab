@@ -44,10 +44,10 @@ _RUN_ID_INVALID = re.compile(r"[^A-Za-z0-9._-]")
 
 # How long the interpreter waits at exit for sinks still writing or sending (see _join_at_exit).
 EXIT_TIMEOUT = 5.0
-_OPEN: weakref.WeakSet[MetricsLogger] = weakref.WeakSet()
+_OPEN: weakref.WeakSet[MotrixLiveLogger] = weakref.WeakSet()
 
 
-class MetricsLogger:
+class MotrixLiveLogger:
     """Emits ``motrix.metrics/v1`` records to a jsonl file and an ingest service.
 
     Every record gets one ``seq`` and goes to every sink, so a jsonl written
@@ -85,12 +85,12 @@ class MetricsLogger:
             _OPEN.add(self)
 
     @classmethod
-    def disabled(cls) -> MetricsLogger:
+    def disabled(cls) -> MotrixLiveLogger:
         """A logger whose methods do nothing."""
         return cls("disabled")
 
     @classmethod
-    def from_env(cls, run_dir: str | Path, *, role: str = "trainer") -> MetricsLogger:
+    def from_env(cls, run_dir: str | Path, *, role: str = "trainer") -> MotrixLiveLogger:
         """Build the logger the ``MOTRIX_METRICS_*`` environment asks for."""
         url = os.environ.get("MOTRIX_METRICS_URL", "")
         jsonl = os.environ.get("MOTRIX_METRICS_JSONL", "").strip().lower() in _TRUTHY

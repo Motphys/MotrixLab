@@ -9,20 +9,26 @@ import logging
 import multiprocessing as mp
 import random
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
 from multiprocessing.connection import Connection
 from pathlib import Path
 from queue import Empty
 
 import numpy as np
 import torch
-from torch.utils.tensorboard import SummaryWriter
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import create_renderer
 from motrix_rl import checkpoints
+from motrix_rl.console.boot import BootWorker
+from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
+from motrix_rl.log.python_logging import scoped_file_logging
+from motrix_rl.log.training_logger import TrainingLogger
+from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import (
     GpuIpcWeightSender,
@@ -34,6 +40,7 @@ from motrix_rl_appo.collector import CollectorWorker
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.learner import APPOLearner
+from motrix_rl_appo.metrics import TIMING_KEYS, StageTimings, metric_values
 from motrix_rl_appo.networks import build_actor
 from motrix_rl_appo.transport import (
     CollectorConnection,
@@ -47,22 +54,24 @@ from motrix_rl_appo.transport import (
 logger = logging.getLogger(__name__)
 
 
-def check_worker(worker: WorkerHandle, errors: Connection) -> None:
-    if errors.poll():
-        try:
-            message = errors.recv()
-        except EOFError:
-            message = None
-        if message is not None:
-            raise RuntimeError(f"APPO collector failed:\n{message}")
+def check_worker(worker: WorkerHandle) -> None:
+    worker.check()
     if not worker.is_alive:
         raise RuntimeError(f"APPO collector exited unexpectedly (exitcode={worker.exitcode})")
 
 
-def wait_ready(worker: WorkerHandle, errors: Connection, ready: Connection, timeout: float) -> None:
+def wait_ready(
+    worker: WorkerHandle,
+    ready: Connection,
+    timeout: float,
+    *,
+    on_wait: Callable[[], None] | None = None,
+) -> None:
     started = time.monotonic()
     while not ready.poll(0.01):
-        check_worker(worker, errors)
+        check_worker(worker)
+        if on_wait is not None:
+            on_wait()
         if time.monotonic() - started > timeout:
             raise TimeoutError(f"No APPO collector startup metadata for {timeout}s")
 
@@ -75,7 +84,7 @@ def stop_worker(worker: WorkerHandle) -> None:
     if worker.is_alive:
         worker.kill()
         worker.join(timeout=5)
-    worker.process.close()
+    worker.close()
 
 
 def rng_state() -> dict:
@@ -137,14 +146,6 @@ class AppoTrainer(TrainerBase):
         transport = resolve_transport(cfg.transition_transport, device, collector_device)
         weight_transport = resolve_transport(cfg.weight_transport, device, collector_device)
         chunk_device = collector_device if transport == "cuda_ipc" else torch.device("cpu")
-        logger.info(
-            "APPO transition transport=%s weight_transport=%s chunk_device=%s learner=%s collector=%s",
-            transport,
-            weight_transport,
-            chunk_device,
-            device,
-            collector_device,
-        )
         checkpoint = (
             torch.load(context.resume_from, map_location=device, weights_only=False) if context.resume_from else None
         )
@@ -157,132 +158,173 @@ class AppoTrainer(TrainerBase):
         np.random.seed(seed)
         torch.manual_seed(seed)
         ctx = mp.get_context("spawn")
-        stop = ctx.Event()
-        error_rx, error_tx = ctx.Pipe(duplex=False)
-        startup_rx, startup_tx = ctx.Pipe()
-        metrics_queue = ctx.Queue(maxsize=cfg.queue_chunks + 1)
-        worker: WorkerHandle | None = None
-        writer: SummaryWriter | None = None
-        started = time.monotonic()
-        try:
-            worker = CollectorWorker(
-                context.env_name,
-                context.sim,
-                context.num_envs,
-                seed,
-                cfg,
-                str(collector_device),
-                stop,
-                error_tx,
-                startup_tx,
-                metrics_queue,
-            ).start(ctx, name="appo-collector", runtime=WorkerRuntime(seed=seed))
-            error_tx.close()
-            startup_tx.close()
-            wait_ready(worker, error_rx, startup_rx, cfg.worker_timeout)
-            dims = startup_rx.recv()
-            learner = APPOLearner(cfg, dims.obs_dim, dims.critic_dim, dims.action_dim, device)
-            if checkpoint is not None:
-                learner.load_state_dict(checkpoint["learner"])
-                restore_rng(checkpoint["rng"])
-            modules = {"actor": learner.actor, "critic": learner.critic}
-            norms = {"actor_norm": learner.actor.obs_normalizer, "critic_norm": learner.critic.obs_normalizer}
-            spec = inference_spec(learner.actor, learner.critic, dims)
-            # Keep shared stats and sender allocations alive until the child exits.
-            weights = WeightChannelShared(spec)
-            sender = (
-                GpuIpcWeightSender(weights, device) if weight_transport == "cuda_ipc" else HostWeightSender(weights)
+        with ExitStack() as resources:
+            session = TrainingPanelSession.open(title=f"{context.env_name}/motrix.appo", screen=True)
+            resources.callback(session.close)
+            log_dir = context.run_dir / "logs"
+            resources.enter_context(scoped_file_logging("motrix_rl_appo", log_dir / "learner.log"))
+            training_log = TrainingLogger(
+                context.run_dir,
+                context.metrics,
+                interval=context.logging.interval,
+                initial_iteration=checkpoint["iteration"] if checkpoint else 0,
+                initial_env_steps=checkpoint["learner"]["global_step"] if checkpoint else 0,
+                reductions=dict.fromkeys(TIMING_KEYS, "mean"),
             )
-            sender.publish(modules, norms)
-            schema = chunk_schema(
-                cfg.rollout_steps,
-                dims.obs_dim // dims.obs_history,
-                dims.critic_dim // dims.critic_history,
-                dims.action_dim,
-                critic_history=dims.critic_history,
-                critic_uses_policy=dims.critic_uses_policy,
-            )
-            if transport == "cuda_ipc":
-                # Parent owns the allocation until the collector has stopped.
-                slots = torch.empty(
-                    (cfg.queue_chunks, context.num_envs, schema.feature_width), device=device, dtype=torch.float32
+            resources.callback(training_log.close)
+            stop = ctx.Event()
+            startup_rx, startup_tx = ctx.Pipe()
+            resources.callback(startup_rx.close)
+            resources.callback(startup_tx.close)
+            metrics_queue = ctx.Queue(maxsize=cfg.queue_chunks + 1)
+            resources.callback(metrics_queue.join_thread)
+            resources.callback(metrics_queue.close)
+            try:
+                logger.info(
+                    "APPO transition transport=%s weight_transport=%s chunk_device=%s learner=%s collector=%s",
+                    transport,
+                    weight_transport,
+                    chunk_device,
+                    device,
+                    collector_device,
                 )
-                ring_connection = GpuRingConnection(RingCursors(), slots, schema, cfg.queue_chunks, context.num_envs)
-                ring = ring_connection.endpoint()
-            else:
-                ring = HostTransitionRing(schema, cfg.queue_chunks, context.num_envs)
-                ring_connection = ring
-            history = ChunkHistory(dims.obs_history, dims.critic_history, dims.critic_uses_policy)
-            startup_rx.send(CollectorConnection(ring_connection, weights, sender.params, str(chunk_device)))
-            writer = SummaryWriter(log_dir=str(context.run_dir))
-            last_received = time.monotonic()
-            episode_returns: list[float] = []
-            episode_lengths: list[int] = []
-            while learner.update_count < cfg.max_iterations:
-                check_worker(worker, error_rx)
-                if not ring.has_next():
-                    if time.monotonic() - last_received > cfg.worker_timeout:
-                        raise TimeoutError(f"No APPO collector chunk for {cfg.worker_timeout}s")
-                    stop.wait(0.001)
-                    continue
-                ingest_started = time.monotonic()
-                batch = take_chunk(ring, device, history)
-                # Host wall time for owned copies/enqueues; no extra CUDA sync.
-                ingest_s = time.monotonic() - ingest_started
-                try:
-                    record = metrics_queue.get(timeout=cfg.worker_timeout)
-                except Empty as exc:
-                    check_worker(worker, error_rx)
-                    raise TimeoutError("Missing APPO collector metrics for published chunk") from exc
-                last_received = time.monotonic()
-                update_started = time.monotonic()
-                metrics = learner.update(batch)
-                optimize_s = time.monotonic() - update_started
-                publish_started = time.monotonic()
+                boot = session.boot_panel(
+                    (
+                        BootWorker("collector", log_dir / "collector.log"),
+                        BootWorker("learner", log_dir / "learner.log"),
+                    )
+                )
+                boot.message("starting collector")
+                worker = CollectorWorker(
+                    context.env_name,
+                    context.sim,
+                    context.num_envs,
+                    seed,
+                    cfg,
+                    str(collector_device),
+                    stop,
+                    startup_tx,
+                    metrics_queue,
+                ).start(
+                    ctx,
+                    name="appo-collector",
+                    runtime=WorkerRuntime(seed=seed, log_path=log_dir / "collector.log"),
+                )
+                resources.callback(stop_worker, worker)
+                resources.callback(stop.set)
+                startup_tx.close()
+                boot.message("waiting for collector environment metadata")
+                wait_ready(
+                    worker,
+                    startup_rx,
+                    cfg.worker_timeout,
+                    on_wait=boot.refresh,
+                )
+                dims = startup_rx.recv()
+                boot.mark_ready("collector")
+                boot.message("building learner")
+                learner = APPOLearner(cfg, dims.obs_dim, dims.critic_dim, dims.action_dim, device)
+                if checkpoint is not None:
+                    learner.load_state_dict(checkpoint["learner"])
+                    restore_rng(checkpoint["rng"])
+                modules = {"actor": learner.actor, "critic": learner.critic}
+                norms = {"actor_norm": learner.actor.obs_normalizer, "critic_norm": learner.critic.obs_normalizer}
+                spec = inference_spec(learner.actor, learner.critic, dims)
+                # Keep shared stats and sender allocations alive until the child exits.
+                weights = WeightChannelShared(spec)
+                sender = (
+                    GpuIpcWeightSender(weights, device) if weight_transport == "cuda_ipc" else HostWeightSender(weights)
+                )
                 sender.publish(modules, norms)
-                weight_publish_s = time.monotonic() - publish_started
-                # Wall-clock boundaries only; publication owns its required CUDA completion.
-                update_s = time.monotonic() - update_started
-                episode_returns.extend(record.returns)
-                episode_lengths.extend(record.lengths)
-                metrics.update(
-                    {
-                        "collector/latency_s": record.latency_s,
-                        "collector/weight_lag": float(record.published_version - record.weight_version),
-                        "collector/queue_depth": float(ring.size()),
-                        "learner/update_s": update_s,
-                        "learner/optimize_s": optimize_s,
-                        "learner/weight_publish_s": weight_publish_s,
-                        "learner/ingest_s": ingest_s,
-                        "env_steps": float(learner.global_step),
-                        "wall_s": time.monotonic() - started,
-                    }
+                boot.mark_ready("learner")
+                schema = chunk_schema(
+                    cfg.rollout_steps,
+                    dims.obs_dim // dims.obs_history,
+                    dims.critic_dim // dims.critic_history,
+                    dims.action_dim,
+                    critic_history=dims.critic_history,
+                    critic_uses_policy=dims.critic_uses_policy,
                 )
-                metrics.update({f"env/{key}": value for key, value in record.env_metrics.items()})
-                iteration = learner.update_count
-                if iteration % max(context.logging.interval, 1) == 0 or iteration == cfg.max_iterations:
-                    if episode_returns:
-                        # Raw completed-episode return, without timeout bootstrap.
-                        metrics["Train/mean_reward"] = float(np.mean(episode_returns))
-                        metrics["Train/mean_episode_length"] = float(np.mean(episode_lengths))
-                        episode_returns.clear()
-                        episode_lengths.clear()
-                    for name, value in metrics.items():
-                        writer.add_scalar(name, value, iteration)
-                    context.metrics.scalars(metrics, step=iteration, env_steps=learner.global_step)
-                if context.checkpoint.interval > 0 and iteration % context.checkpoint.interval == 0:
-                    self._save(learner, seed, context.checkpoint_dir / f"checkpoint_{iteration}.pt")
-            self._save(learner, seed, checkpoints.final_checkpoint_path(context.checkpoint_format, context.run_dir))
-        finally:
-            stop.set()
-            if worker is not None:
-                stop_worker(worker)
-            for pipe in (error_rx, error_tx, startup_rx, startup_tx):
-                pipe.close()
-            metrics_queue.close()
-            metrics_queue.join_thread()
-            if writer is not None:
-                writer.close()
+                if transport == "cuda_ipc":
+                    # Parent owns the allocation until the collector has stopped.
+                    slots = torch.empty(
+                        (cfg.queue_chunks, context.num_envs, schema.feature_width), device=device, dtype=torch.float32
+                    )
+                    ring_connection = GpuRingConnection(
+                        RingCursors(), slots, schema, cfg.queue_chunks, context.num_envs
+                    )
+                    ring = ring_connection.endpoint()
+                else:
+                    ring = HostTransitionRing(schema, cfg.queue_chunks, context.num_envs)
+                    ring_connection = ring
+                history = ChunkHistory(dims.obs_history, dims.critic_history, dims.critic_uses_policy)
+                startup_rx.send(CollectorConnection(ring_connection, weights, sender.params, str(chunk_device)))
+                boot.start()
+                panel = session.metrics_panel(
+                    total_iterations=cfg.max_iterations,
+                    initial_iteration=training_log.iteration,
+                    initial_env_steps=training_log.env_steps,
+                    reductions=training_log.reductions,
+                    default_reduction=training_log.default_reduction,
+                )
+                metrics_logger = TrainingMetrics(
+                    [training_log, panel],
+                    initial_iteration=training_log.iteration,
+                    initial_env_steps=training_log.env_steps,
+                )
+                metrics_logger.start()
+                last_received = time.monotonic()
+                while learner.update_count < cfg.max_iterations:
+                    check_worker(worker)
+                    if not ring.has_next():
+                        if time.monotonic() - last_received > cfg.worker_timeout:
+                            raise TimeoutError(f"No APPO collector chunk for {cfg.worker_timeout}s")
+                        metrics_logger.flush()
+                        stop.wait(0.001)
+                        continue
+                    ingest_started = time.monotonic()
+                    batch = take_chunk(ring, device, history)
+                    # Host wall time for owned copies/enqueues; no extra CUDA sync.
+                    ingest_s = time.monotonic() - ingest_started
+                    try:
+                        record = metrics_queue.get(timeout=cfg.worker_timeout)
+                    except Empty as exc:
+                        check_worker(worker)
+                        raise TimeoutError("Missing APPO collector metrics for published chunk") from exc
+                    last_received = time.monotonic()
+                    update_started = time.monotonic()
+                    metrics = learner.update(batch)
+                    optimize_s = time.monotonic() - update_started
+                    publish_started = time.monotonic()
+                    sender.publish(modules, norms)
+                    weight_publish_s = time.monotonic() - publish_started
+                    # Wall-clock boundaries only; publication owns its required CUDA completion.
+                    update_s = time.monotonic() - update_started
+                    metrics_logger.record_episodes(record.returns, record.lengths)
+                    metrics_logger.record(
+                        metric_values(
+                            metrics,
+                            record,
+                            StageTimings(ingest_s, optimize_s, weight_publish_s, update_s),
+                            queue_depth=ring.size(),
+                        )
+                    )
+                    metrics_logger.advance(
+                        iterations=learner.update_count - metrics_logger.iteration,
+                        env_steps=learner.global_step - metrics_logger.env_steps,
+                    )
+                    iteration = learner.update_count
+                    metrics_logger.flush(force=iteration == cfg.max_iterations)
+                    if context.checkpoint.interval > 0 and iteration % context.checkpoint.interval == 0:
+                        path = context.checkpoint_dir / f"checkpoint_{iteration}.pt"
+                        self._save(learner, seed, path)
+                        metrics_logger.checkpoint(str(path))
+                final_path = checkpoints.final_checkpoint_path(context.checkpoint_format, context.run_dir)
+                self._save(learner, seed, final_path)
+                metrics_logger.checkpoint(str(final_path))
+            except BaseException:
+                logger.exception("APPO learner failed")
+                raise
 
     def play(self, policy: str) -> None:
         context = self.context

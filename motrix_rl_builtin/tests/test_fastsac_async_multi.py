@@ -4,7 +4,6 @@
 strict-UTD accounting across sharded slots, stats aggregation and NUMA
 helper selection. Process-level behavior is covered by end-to-end training."""
 
-import math
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +12,9 @@ from fastsac_async_mocks import make_mock_learner
 from motrix_rl_builtin.fastsac.async_impl.learner import Learner
 from motrix_rl_builtin.fastsac.async_impl.stats import aggregate_collector_stats
 from motrix_rl_builtin.fastsac.async_impl.transport import Control, HostTransitionRing, fastsac_transition_schema
+
+from motrix_rl.console.panel import TimingNode
+from motrix_rl.log.collector_stats import CollectorStats
 
 
 def test_control_aggregates_per_collector_steps() -> None:
@@ -128,42 +130,39 @@ def test_single_ring_drain_batches_multiple_slots() -> None:
     assert ring.read_completed_count == 3
 
 
-def _snapshot(collector_id: int, ret: float, episodes: int, lag: int, collect_ms: float) -> dict:
-    return {
-        "collector_id": collector_id,
-        "return": ret,
-        "ep_len": 100.0,
-        "episodes": episodes,
-        "reward_terms": {"alive": 0.5},
-        "env_metrics": {},
-        "policy_lag": lag,
-        "timing_ms": {"collect": collect_ms},
-    }
+def _snapshot(collector_id: int, ret: float, episodes: int, lag: int, collect_ms: float) -> CollectorStats:
+    return CollectorStats(
+        collector_id=collector_id,
+        mean_return=ret,
+        mean_episode_length=100.0,
+        episodes=episodes,
+        reward_terms={"alive": 0.5},
+        env_metrics={},
+        diagnostics={"policy_lag": lag},
+        timings=(TimingNode("collect", collect_ms),),
+    )
 
 
 def test_aggregate_collector_stats_merges_snapshots() -> None:
     per_collector = {0: _snapshot(0, 10.0, 4, 1, 8.0), 1: _snapshot(1, 20.0, 6, 3, 12.0)}
     stats = aggregate_collector_stats(per_collector)
 
-    assert stats["return"] == pytest.approx(15.0)
-    assert stats["episodes"] == 10
-    assert stats["policy_lag"] == 3
-    assert stats["timing_ms"]["collect"] == pytest.approx(10.0)
+    assert stats.mean_return == pytest.approx(15.0)
+    assert stats.policy_lag == 3
+    assert stats.timings["timing/collector/collect_s"] == pytest.approx(0.010)
 
 
 def test_aggregate_collector_stats_skips_missing_collectors() -> None:
     stats = aggregate_collector_stats({0: _snapshot(0, 10.0, 4, 1, 8.0), 1: None})
 
-    assert stats["return"] == pytest.approx(10.0)
-    assert stats["episodes"] == 4
+    assert stats.mean_return == pytest.approx(10.0)
 
 
 def test_aggregate_collector_stats_defaults_without_snapshots() -> None:
     stats = aggregate_collector_stats({0: None, 1: None})
 
-    assert math.isnan(stats["return"])
-    assert stats["episodes"] == 0
-    assert stats["policy_lag"] == 0
+    assert stats.mean_return is None
+    assert stats.policy_lag == 0
 
 
 def test_extend_batch_matches_repeated_extend_including_wraparound() -> None:

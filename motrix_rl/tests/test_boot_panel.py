@@ -7,9 +7,12 @@ the log region must therefore keep a constant line count and line width (no
 wrapping) and tolerate workers that have not created their log file yet.
 """
 
+from io import StringIO
 from pathlib import Path
 
-from motrix_rl_builtin.fastsac.async_impl.panels import BootPanel, worker_log_tail
+from rich.console import Console
+
+from motrix_rl.console.boot import BootPanel, BootWorker, worker_log_tail
 
 
 def test_tail_shows_placeholder_before_any_log_exists(tmp_path: Path) -> None:
@@ -114,50 +117,60 @@ def test_tail_wrap_keeps_display_line_count_capped_at_max_lines(tmp_path: Path) 
     assert lines[-1].endswith("short")
 
 
-def test_boot_panel_render_fits_terminal_height(tmp_path: Path, monkeypatch) -> None:
-    from rich.console import Console
-
-    (tmp_path / "collector0.log").write_text("c-line\n")
-    monkeypatch.setattr("motrix_rl_builtin.fastsac.async_impl.panels.Console", lambda: Console(width=100, height=20))
-    panel = BootPanel(
-        title="env/motrix.fastsac — worker startup",
-        log_dir=tmp_path,
-        log_names=["collector0.log", "learner.log"],
-        workers=[("collector", 0), ("learner", 0)],
-    )
-
-    probe = Console(width=100, height=20, force_terminal=True, file=open("/dev/null", "w"))
-    rendered = ["".join(seg.text for seg in row) for row in probe.render_lines(panel.render({("collector", 0)}))]
-
-    assert len(rendered) == 20  # full-height frame, never taller
-    assert any("ready" in ln for ln in rendered)
-    assert any("booting" in ln for ln in rendered)
-    assert any("c-line" in ln for ln in rendered)
+def render_frame(
+    panel: BootPanel,
+    workers: list[BootWorker],
+    *,
+    ready: set[str] = set(),
+    started: bool = False,
+    message: str = "",
+) -> list[str]:
+    return [
+        "".join(segment.text for segment in row)
+        for row in panel.console.render_lines(panel.render(workers, ready=ready, started=started, message=message))
+    ]
 
 
-def test_boot_panel_handoff_mode_renders_progress_and_gate(tmp_path: Path, monkeypatch) -> None:
-    from rich.console import Console
+def test_boot_panel_render_fits_terminal_height(tmp_path: Path) -> None:
+    log = tmp_path / "unrelated-filename.log"
+    log.write_text("c-line\n")
+    panel = BootPanel("env/framework", Console(width=100, height=20, file=StringIO()))
+    rendered = render_frame(panel, [BootWorker("collector[0]", log), BootWorker("learner[0]")], ready={"collector[0]"})
 
-    (tmp_path / "collector0.log").write_text("c-line\n")
-    import motrix_rl_builtin.fastsac.async_impl.panels as panels
+    assert len(rendered) == 20
+    text = "\n".join(rendered)
+    assert "ready" in text and "booting" in text and "c-line" in text
+    assert "collector[0]" in text
+    assert "unrelated-filename" not in text
 
-    devnull = open("/dev/null", "w")
-    monkeypatch.setattr(panels, "Console", lambda: Console(width=100, height=20, force_terminal=True, file=devnull))
-    panel = panels.BootPanel(
-        "env/motrix.fastsac",
-        tmp_path,
-        ["collector0.log", "learner.log"],
-        [("collector", 0), ("learner", 0)],
-    )
-    probe = Console(width=100, height=20, force_terminal=True, file=devnull)
-    boot = ["".join(s.text for s in row) for row in probe.render_lines(panel.render({("collector", 0)}))]
-    handoff = ["".join(s.text for s in row) for row in probe.render_lines(panel.render(set(), gate="g", starting=True))]
 
-    # Boot phase: ready/booting statuses; the reserved gate line is blank.
-    boot_text = "\n".join(boot)
-    assert "ready" in boot_text and "booting" in boot_text and "c-line" in boot_text
-    # Handoff phase: same frame height, every worker "starting", gate line filled.
-    handoff_text = "\n".join(handoff)
+def test_boot_panel_handoff_preserves_geometry(tmp_path: Path) -> None:
+    log = tmp_path / "worker.log"
+    log.write_text("c-line\n")
+    panel = BootPanel("env/framework", Console(width=100, height=20, file=StringIO()))
+    boot = render_frame(panel, [BootWorker("worker", log)], ready={"worker"})
+    log.write_text("x" * 5000 + "\n")
+    handoff = render_frame(panel, [BootWorker("worker", log)], started=True, message="panel data — waiting")
+
     assert len(handoff) == len(boot) == 20
-    assert handoff_text.count("starting") == 2
-    assert "│ g" in handoff_text  # gate line filled inside the outer frame
+    assert all(len(line) == 100 for line in boot + handoff)
+    assert "starting" in "\n".join(handoff)
+    assert "panel data — waiting" in "\n".join(handoff)
+
+
+def test_boot_panel_supports_workers_without_logs() -> None:
+    panel = BootPanel("env/framework", Console(width=80, height=20, file=StringIO()))
+    rendered = render_frame(panel, [BootWorker("local worker")], ready={"local worker"}, message="initializing")
+
+    assert len(rendered) == 20
+    text = "\n".join(rendered)
+    assert "local worker" in text and "ready" in text and "initializing" in text
+    assert "waiting for worker logs" not in text
+
+
+def test_boot_panel_supports_empty_worker_list() -> None:
+    panel = BootPanel("env/framework", Console(width=80, height=20, file=StringIO()))
+    rendered = render_frame(panel, [], message="preparing workers")
+
+    assert len(rendered) == 20
+    assert "preparing workers" in "\n".join(rendered)

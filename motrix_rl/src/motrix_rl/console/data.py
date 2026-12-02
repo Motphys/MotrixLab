@@ -12,20 +12,9 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
-
-from motrix_rl.system_metrics import (
-    CpuLoad,
-    CpuLoadSampler,
-    GpuDeviceUsage,
-    GpuMemoryUsageSampler,
-    GpuUtilizationSampler,
-    MemoryUsage,
-    MemoryUsageSampler,
-    sample_gpu_devices,
-)
 
 
 @dataclass(frozen=True)
@@ -153,31 +142,3 @@ class ScalarWindow:
         self._minimums.clear()
         self._maximums.clear()
         return result
-
-
-@dataclass(frozen=True)
-class PanelSystemStats:
-    cpu_load: CpuLoad | None
-    gpu_utilization_percent: float | None
-    memory_usage: MemoryUsage | None
-    gpu_memory_usage: MemoryUsage | None
-    gpu_devices: Sequence[GpuDeviceUsage] | None
-
-
-class PanelSystemSampler:
-    """Sample host resources once for a panel frame."""
-
-    def __init__(self) -> None:
-        self._cpu = CpuLoadSampler()
-        self._gpu = GpuUtilizationSampler()
-        self._memory = MemoryUsageSampler()
-        self._gpu_memory = GpuMemoryUsageSampler()
-
-    def sample(self) -> PanelSystemStats:
-        return PanelSystemStats(
-            cpu_load=self._cpu.sample(),
-            gpu_utilization_percent=self._gpu.sample(),
-            memory_usage=self._memory.sample(),
-            gpu_memory_usage=self._gpu_memory.sample(),
-            gpu_devices=sample_gpu_devices(self._gpu, self._gpu_memory),
-        )
