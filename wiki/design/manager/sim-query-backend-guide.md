@@ -3,17 +3,17 @@
 ## 摘要
 
 本文说明如何为 MotrixLab 接入一个 simulator backend 的读侧。Backend 在
-`SimBackend.compile_reads` 中编译出一个可执行的 `PhysicsReadProgram`，runtime 反复执行它：
+`SimBackend.compile_reads` 中编译出一个可执行的 `ReadProgram`，runtime 反复执行它：
 
 ```text
-SimBackend.compile_reads  ->  PhysicsReadProgram.execute
+SimBackend.compile_reads  ->  ReadProgram.execute
       （编译一次）                （每个 step / reset 执行）
 ```
 
 - `compile_reads`：将框架预解析后的完整 `Mapping[str, SimDataQuery]` 声明集（可能含重复）
-  降低为一个 `PhysicsReadProgram`——先做 backend-private 的名称/handle 解析
+  降低为一个 `ReadProgram`——先做 backend-private 的名称/handle 解析
   （通常组合一个 `SimQueryResolver`），折叠相等声明，组装出自管内存布局的可执行程序；
-- `PhysicsReadProgram`：可执行编译产物，物理内存布局完全由 program 自管：私有 arena
+- `ReadProgram`：可执行编译产物，物理内存布局完全由 program 自管：私有 arena
   （连续扁平 `float32` destination storage，不对外暴露，execute 是唯一写入者）、
   `view(key)`（按声明 key 返回 arena 上的稳定只读 logical view）、`query(key)`（该 key
   下被服务的已解析声明）、`keys`（全部被服务的声明 key）、`execute(env_ids)`（把
@@ -29,14 +29,14 @@ SimBackend.compile_reads  ->  PhysicsReadProgram.execute
 
 ```python
 class MySimBackend(SimBackend):
-    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> PhysicsReadProgram: ...
+    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram: ...
 ```
 
 方法内部使用 backend 自己的 model 与 batched data source（构造时已编译好）。可以像
 MotrixSim 一样把降级逻辑写成模块函数、方法一行委托，便于测试直接喂假 model/data：
 
 ```python
-def compile_read_program(model, source, queries: Mapping[str, SimDataQuery]) -> PhysicsReadProgram:
+def compile_read_program(model, source, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
     resolver = _MySimQueryResolver(model)
     ...
 
@@ -177,7 +177,7 @@ row width     = 7
 `float32[num_envs * 总行宽]`）、决定每个 query 的数据落在哪一段、并为每个声明 key 构建一个只读 view：
 
 ```python
-class _MyReadProgram(PhysicsReadProgram):
+class _MyReadProgram(ReadProgram):
     def __init__(self, source, declared, canonical_keys) -> None:
         self._source = source
         self._declared = dict(declared)
@@ -217,12 +217,12 @@ class _MyReadProgram(PhysicsReadProgram):
 - view 只读（`writeable = False`），arena 的唯一写入者是 `execute`；
 - framework 不创建或替换 views——inputs 直接来自 `program.view(key)`。
 
-## 5. 实现 `PhysicsReadProgram.execute`
+## 5. 实现 `ReadProgram.execute`
 
 目的地内在于 program。建议单次调用覆盖 full 与 partial：
 
 ```python
-class _MyReadProgram(PhysicsReadProgram):
+class _MyReadProgram(ReadProgram):
     def execute(self, env_ids=None) -> None:
         if env_ids is not None and (env_ids.dtype != np.int64 or env_ids.ndim != 1):
             raise TypeError("Partial simulator read env_ids must be a one-dimensional int64 ndarray.")

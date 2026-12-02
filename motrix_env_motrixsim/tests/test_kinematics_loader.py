@@ -66,7 +66,7 @@ def test_tree_matches_simulator_fk(g1):
     q = rng.uniform(-0.5, 0.5, size=len(tree.joint_names))
     qd = rng.uniform(-1, 1, size=len(tree.joint_names))
 
-    program = backend.write_compiler.compile(
+    program = backend.compile_writes(
         {
             "body_position": BodyPositionWrite((base_link,)),
             "body_rotation": BodyRotationWrite((base_link,)),

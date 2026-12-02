@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from motrix_env_core.perf import active_perf_scope
-from motrix_env_core.sim import PhysicsReadProgram, SimDataQuery, SimDataQueryCompiler
+from motrix_env_core.sim import ReadProgram, SimDataQuery, SimDataQueryCompiler
 
 FloatArray: TypeAlias = np.ndarray
 
@@ -58,6 +58,14 @@ class _ResolvedQuery:
     trailing_shape: tuple[int, ...] | None = None
 
 
+@dataclass(frozen=True)
+class _ResolvedHostQuery:
+    # Native 1.0 query sources do not expose these effective parameters. Resolve
+    # public batched getters once; cache refreshes always use actual readbacks.
+    getters: tuple[Callable[[mtx.SceneData], np.ndarray], ...]
+    trailing_shape: tuple[int, ...]
+
+
 class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
     """Compile semantic queries into one MotrixSim physical read program."""
 
@@ -83,10 +91,11 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
 
     def _begin_compile(self) -> None:
         self._resolved = {}
+        self._host: dict[str, _ResolvedHostQuery] = {}
         self._camera_sources = {}
         self._image_views = {}
 
-    def _build_program(self) -> PhysicsReadProgram:
+    def _build_program(self) -> ReadProgram:
         native = tuple(self._resolved.values())
         if any(isinstance(query.source, mtx.query.LinkNetContactForces) for query in native):
             self._model.reports.contact_forces = True
@@ -99,6 +108,7 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
             declared=self._declared,
             canonical_keys=self._canonical_keys,
             image_views=self._image_views,
+            host=self._host,
         )
 
     def _record(
@@ -108,6 +118,53 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         trailing_shape: tuple[int, ...] | None = None,
     ) -> None:
         self._resolved[key] = _ResolvedQuery(key, source, trailing_shape)
+
+    def compile_actuator_kp(self, key: str, actuators: tuple[str, ...]) -> None:
+        targets = self._actuators(key, actuators)
+        if any(not isinstance(target, mtx.PositionActuator) for target in targets):
+            raise ValueError(f"Simulator query {key!r} requires position actuators for kp.")
+        self._host[key] = _ResolvedHostQuery(tuple(target.get_kp_override for target in targets), (len(targets),))
+
+    def compile_actuator_damping(self, key: str, actuators: tuple[str, ...]) -> None:
+        targets = self._actuators(key, actuators)
+        if any(not isinstance(target, (mtx.PositionActuator, mtx.GeneralActuator)) for target in targets):
+            raise ValueError(f"Simulator query {key!r} requires position or general actuators for damping.")
+        self._host[key] = _ResolvedHostQuery(
+            tuple(
+                target.get_kd_override if isinstance(target, mtx.PositionActuator) else target.get_damping_override
+                for target in targets
+            ),
+            (len(targets),),
+        )
+
+    def compile_geom_friction(self, key: str, geoms: tuple[str, ...]) -> None:
+        names = self._validate_names(geoms, key, "geoms")
+        targets = tuple(self._get_geom(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_friction_override for target in targets), (len(targets), 3)
+        )
+
+    def compile_link_mass(self, key: str, links: tuple[str, ...]) -> None:
+        indices = self._link_indices(key, links)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(self._model.links[index].get_mass_override for index in indices), (len(indices),)
+        )
+
+    def compile_link_center_of_mass(self, key: str, links: tuple[str, ...]) -> None:
+        indices = self._link_indices(key, links)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(self._model.links[index].get_center_of_mass_override for index in indices), (len(indices), 3)
+        )
+
+    def _actuators(self, key: str, names: tuple[str, ...]) -> tuple[mtx.Actuator, ...]:
+        names = self._validate_names(names, key, "actuators")
+        targets = []
+        for name in names:
+            target = self._model.get_actuator(name)
+            if target is None:
+                raise KeyError(f"Simulator query {key!r} references unknown actuator {name!r}.")
+            targets.append(target)
+        return tuple(targets)
 
     def compile_body_joint_position(self, key: str, body: str) -> None:
         body = self._get_body(self._validate_name(body, key), key)
@@ -344,11 +401,14 @@ class _BatchQueryRead:
     resolved: Mapping[str, _ResolvedQuery]
 
 
-class _MotrixSimReadProgram(PhysicsReadProgram):
+class _MotrixSimReadProgram(ReadProgram):
     """Executable batch-query program bound to one MotrixSim scene state.
 
-    The program-owned native buffer is the authoritative arena; logical query
-    views alias the same storage.
+    Native fields alias the program-owned native buffer. Effective physical
+    parameters use a separate program-owned host arena filled by public batched
+    getters: getter output is copied, while served tensors alias stable storage.
+    Every execution reads actual parameter values for the selected rows.
+    Core adds caching when this program is compiled through a backend.
     """
 
     def __init__(
@@ -358,6 +418,7 @@ class _MotrixSimReadProgram(PhysicsReadProgram):
         declared: Mapping[str, SimDataQuery],
         canonical_keys: Mapping[str, str],
         image_views: Mapping[str, tuple[str, int, int, int, int, int]],
+        host: Mapping[str, _ResolvedHostQuery],
     ) -> None:
         self._read = read
         self._source = source
@@ -378,6 +439,18 @@ class _MotrixSimReadProgram(PhysicsReadProgram):
                 field.offset,
                 shape,
             )
+        self._host = host
+        self._parameter_arena = torch.zeros(
+            (num_envs, sum(int(np.prod(query.trailing_shape)) for query in host.values())), dtype=torch.float32
+        )
+        parameter_views: dict[str, torch.Tensor] = {}
+        offset = 0
+        for key, query in host.items():
+            width = int(np.prod(query.trailing_shape))
+            parameter_views[key] = self._parameter_arena[:, offset : offset + width].view(
+                num_envs, *query.trailing_shape
+            )
+            offset += width
         # Camera fields alias a single native pixel-major sensor read. Slice
         # before squeezing so vector/scalar views retain the native row stride.
         raw_views = dict(self._views)
@@ -387,7 +460,7 @@ class _MotrixSimReadProgram(PhysicsReadProgram):
             self._views[key] = view[..., 0] if channels == 1 else view
         # Duplicate declarations alias the canonical region: one physical read.
         for alias, canonical in canonical_keys.items():
-            if alias != canonical:
+            if alias != canonical and canonical in self._views:
                 self._views[alias] = self._views[canonical]
         for key, view in self._views.items():
             if view.dtype != np.float32:
@@ -409,14 +482,20 @@ class _MotrixSimReadProgram(PhysicsReadProgram):
             warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
             for key, view in self._views.items():
                 self._tensors[key] = tensors_by_view.setdefault(id(view), torch.from_numpy(view))
+        self._tensors.update(parameter_views)
+        for alias, canonical in canonical_keys.items():
+            if alias != canonical:
+                self._tensors[alias] = self._tensors[canonical]
 
     @property
     def arena_bytes(self) -> int:
-        return int(self._read.program.buffer.nbytes)
+        return int(
+            self._read.program.buffer.nbytes + self._parameter_arena.numel() * self._parameter_arena.element_size()
+        )
 
     @property
     def keys(self) -> tuple[str, ...]:
-        return tuple(self._views)
+        return tuple(self._tensors)
 
     def query(self, key: str) -> SimDataQuery:
         return self._declared[key]
@@ -440,14 +519,34 @@ class _MotrixSimReadProgram(PhysicsReadProgram):
         # caller's stage (e.g. transition/reset in the console timing tree).
         with active_perf_scope("read"):
             self._read.program.execute(self._source, env_ids=ids)
+            if self._host and (ids is None or ids.size):
+                self._read_parameters(None if ids is None else torch.from_numpy(ids), self._tensors)
+
+    def _read_parameters(self, env_ids: torch.Tensor | None, destinations: Mapping[str, torch.Tensor]) -> None:
+        # Only the native bridge uses NumPy; core coordinates cached executions.
+        if env_ids is None:
+            source = self._source
+            mask = None
+        else:
+            mask = np.zeros(self._source.shape[0], dtype=bool)
+            mask[env_ids.cpu().numpy()] = True
+            source = self._source.get(mask)
+        for key, query in self._host.items():
+            destination = destinations[key].numpy()
+            for column, getter in enumerate(query.getters):
+                values = getter(source)
+                if mask is None:
+                    np.copyto(destination[:, column], values)
+                else:
+                    destination[mask, column] = values
 
 
 def compile_read_program(
     model: mtx.SceneModel,
     source: mtx.SceneData,
     queries: Mapping[str, SimDataQuery],
-) -> PhysicsReadProgram:
-    """Compile fixed semantic queries into one MotrixSim batch-query program."""
+) -> ReadProgram:
+    """Compile live native reads; cache coordination belongs to core."""
     # Memory planning is backend-owned: collapse equal declarations onto
     # one region, then serve every declared key as an alias of it.
     canonical_queries: dict[str, SimDataQuery] = {}

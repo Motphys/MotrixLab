@@ -190,8 +190,12 @@ class KinematicBodyRotationWrite(SimWrite):
         compiler.compile_kinematic_body_rotation(name, self)
 
 
+class ParameterOverrideWrite(SimWrite):
+    """Mutate overridable physical parameters, invalidating effective readbacks."""
+
+
 @dataclass(frozen=True)
-class ActuatorKpWrite(SimWrite):
+class ActuatorKpWrite(ParameterOverrideWrite):
     """Actuator kp overrides in declared order: ``(N, A)``."""
 
     actuators: tuple[str, ...]
@@ -201,7 +205,7 @@ class ActuatorKpWrite(SimWrite):
 
 
 @dataclass(frozen=True)
-class ActuatorDampingWrite(SimWrite):
+class ActuatorDampingWrite(ParameterOverrideWrite):
     """Actuator damping overrides in declared order: ``(N, A)``."""
 
     actuators: tuple[str, ...]
@@ -211,7 +215,7 @@ class ActuatorDampingWrite(SimWrite):
 
 
 @dataclass(frozen=True)
-class LinkMassWrite(SimWrite):
+class LinkMassWrite(ParameterOverrideWrite):
     """Link mass overrides in declared order: ``(N, L)``."""
 
     links: tuple[str, ...]
@@ -221,7 +225,7 @@ class LinkMassWrite(SimWrite):
 
 
 @dataclass(frozen=True)
-class LinkComWrite(SimWrite):
+class LinkComWrite(ParameterOverrideWrite):
     """Link center-of-mass overrides in declared order: ``(N, L, 3)``."""
 
     links: tuple[str, ...]
@@ -231,7 +235,7 @@ class LinkComWrite(SimWrite):
 
 
 @dataclass(frozen=True)
-class GeomFrictionWrite(SimWrite):
+class GeomFrictionWrite(ParameterOverrideWrite):
     """Geom friction overrides in declared order: ``(N, G, 3)``."""
 
     geoms: tuple[str, ...]
@@ -241,7 +245,7 @@ class GeomFrictionWrite(SimWrite):
 
 
 @dataclass(frozen=True)
-class GeomSizeWrite(SimWrite):
+class GeomSizeWrite(ParameterOverrideWrite):
     """Absolute primitive sizes in declared order: ``(N, G, 3)``.
 
     Components follow :class:`motrix_env_core.sim.model.GeomSpec`: radius for

@@ -51,7 +51,7 @@ class BounceBallEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._marker_writes = self.sim.write_compiler.compile(
+        self._marker_writes = self.sim.compile_writes(
             {
                 "height_pos": KinematicBodyPositionWrite(("target_height_marker",)),
                 "height_rot": KinematicBodyRotationWrite(("target_height_marker",)),
@@ -59,8 +59,8 @@ class BounceBallEnv(DirectEnv):
                 "paddle_rot": KinematicBodyRotationWrite(("paddle_home_marker",)),
             },
         )
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._reset_program = self.sim.compile_writes(
             {
                 "arm_position": JointPositionWrite(tuple(f"Joint{i}" for i in range(1, 7))),
                 "arm_velocity": JointVelocityWrite(tuple(f"Joint{i}" for i in range(1, 7))),

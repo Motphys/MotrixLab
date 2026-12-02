@@ -164,7 +164,7 @@ class StewartEnv(DirectEnv):
         # Body-state writes are per-body programs: the disturbance stage is
         # written every substep during control, the ball once at reset.
         self._body_state_writes = {
-            body: self.sim.write_compiler.compile(
+            body: self.sim.compile_writes(
                 {
                     f"{body}_position": BodyPositionWrite((body,)),
                     f"{body}_rotation": BodyRotationWrite((body,)),
@@ -174,8 +174,8 @@ class StewartEnv(DirectEnv):
             )
             for body in ("disturb_stage", "ball")
         }
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._reset_program = self.sim.compile_writes(
             {
                 "stage_position": BodyPositionWrite(("disturb_stage",)),
                 "stage_rotation": BodyRotationWrite(("disturb_stage",)),

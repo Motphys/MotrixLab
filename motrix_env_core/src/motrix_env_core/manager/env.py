@@ -39,7 +39,7 @@ from motrix_env_core.manager.terminations import (
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.sim import (
     ModelQuery,
-    PhysicsReadProgram,
+    ReadProgram,
     SimDataQuery,
     SimQueriesCfg,
 )
@@ -299,7 +299,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                             raise ValueError(f"Unequal declarations under term-arg key {key!r}.")
                         declared[key] = arg
         merged = _merge_query_declarations(declared, (), label="simulator data")
-        self.sim_data: PhysicsReadProgram = self.sim.compile_reads(merged)
+        self.sim_data: ReadProgram = self.sim.compile_reads(merged)
 
     def build_context(
         self,

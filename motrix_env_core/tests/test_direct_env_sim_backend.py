@@ -21,7 +21,7 @@ from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
     ModelQuery,
-    PhysicsReadProgram,
+    ReadProgram,
 )
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, SimModel
@@ -57,7 +57,7 @@ class _FakeWriteProgram(WriteProgram):
         return self._buffers[name]
 
     def execute(self, env_ids=None) -> None:
-        ids = np.arange(self._backend.num_envs, dtype=np.int64) if env_ids is None else env_ids
+        ids = np.arange(self._backend.num_envs, dtype=np.int64) if env_ids is None else env_ids.cpu().numpy()
         if self._reset:
             self._backend.reset_calls.append((ids.copy(), self.buffer("state_position")[ids].copy()))
             self._backend.dof_pos[ids] = self.buffer("state_position")[ids]
@@ -77,7 +77,7 @@ class _FakeWriteCompiler:
         return _FakeWriteProgram(self._backend, writes, reset)
 
 
-class _FakeReadProgram(PhysicsReadProgram):
+class _FakeReadProgram(ReadProgram):
     """Owns one contiguous buffer with one region per whole-space runtime key."""
 
     def __init__(self, backend: "_FakeBackend", queries: dict) -> None:
@@ -162,7 +162,7 @@ class _FakeBackend(SimBackend):
         del scene, queries
         return _core_model()
 
-    def compile_reads(self, queries) -> PhysicsReadProgram:
+    def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
     @property
@@ -227,7 +227,6 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
         )
 
     def reset(self, env_ids: torch.Tensor):
-        env_ids = env_ids.detach().cpu().numpy()
         rows = len(env_ids)
         dof_pos = np.full((rows, self.num_dof_pos), 2.0, dtype=np.float32)
         dof_vel = np.full((rows, self.num_dof_vel), 1.0, dtype=np.float32)

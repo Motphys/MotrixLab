@@ -64,7 +64,7 @@ class _Backend(SimBackend):
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
         raise AssertionError("Interval scheduling must not step physics")
 
-    def compile_reads(self, queries):
+    def _compile_reads(self, queries):
         raise AssertionError("Interval events must not compile simulator reads")
 
     def compile_writes(

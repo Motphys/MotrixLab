@@ -101,7 +101,7 @@ def test_motrixsim_runtime_reset_restores_default_state():
     assert model.actuators == ()
 
     # A scene without DOF resets to backend defaults without any value channels.
-    program = backend.write_compiler.compile({"ctrl": CtrlTargetsWrite()}, reset=True)
+    program = backend.compile_writes({"ctrl": CtrlTargetsWrite()}, reset=True)
     program.execute(torch.tensor([0, 1], dtype=torch.int64))
 
 
@@ -274,7 +274,7 @@ def test_named_joint_reset_follows_declared_order_and_partial_selection():
     cfg = registry.make_env_config("dm-finger-spin", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     joints = ("hinge", "proximal", "distal")
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {"joints_position": JointPositionWrite(joints), "joints_velocity": JointVelocityWrite(joints)}, reset=True
     )
     read = backend.compile_reads(
@@ -299,7 +299,7 @@ def test_full_dof_reset_preserves_unsorted_environment_id_values():
 
     cfg = registry.make_env_config("dm-finger-spin", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 3)
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {"joint_position": JointPositionWrite(("hinge",)), "joint_velocity": JointVelocityWrite(("hinge",))},
         reset=True,
     )
@@ -322,7 +322,7 @@ def test_body_dof_reset_matches_body_query_layout():
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
     body = cfg.scene.objs.robot.resolved_base_link_name
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {"body_position": BodyJointPositionWrite(body), "body_velocity": BodyJointVelocityWrite(body)}, reset=True
     )
     read = backend.compile_reads(
@@ -349,7 +349,7 @@ def test_reset_compilation_rejects_conflicting_targets():
     cfg = registry.make_env_config("dm-finger-spin", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     with pytest.raises(ValueError, match="conflict"):
-        backend.write_compiler.compile(
+        backend.compile_writes(
             {
                 "joint_position": JointPositionWrite(("hinge",)),
                 "joint_position_again": JointPositionWrite(("hinge",)),
@@ -364,7 +364,7 @@ def test_body_state_reset_is_visible_to_link_queries():
     cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
     body = "torso"
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    reset = backend.write_compiler.compile(
+    reset = backend.compile_writes(
         {
             "body_position": BodyPositionWrite((body,)),
             "body_rotation": BodyRotationWrite((body,)),
@@ -408,7 +408,7 @@ def test_named_joint_queries_reject_unknown_joints():
 
 def test_motrixsim_reset_program_validates_environment_ids():
     backend = _make_backend(SceneCfg(), SimCfg(), num_envs=2)
-    program = backend.write_compiler.compile({"ctrl": CtrlTargetsWrite()}, reset=True)
+    program = backend.compile_writes({"ctrl": CtrlTargetsWrite()}, reset=True)
 
     with pytest.raises(TypeError, match="integer tensor"):
         program.execute(np.asarray([0], dtype=np.int32))
@@ -437,7 +437,7 @@ def test_ctrl_targets_write_routes_named_actuators_through_native_plan():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 3)
     actuator_names = tuple(actuator.name for actuator in backend._model.actuators)
     reordered = (actuator_names[-1], actuator_names[0])
-    ctrl = backend.write_compiler.compile({"ctrl": CtrlTargetsWrite(reordered)})
+    ctrl = backend.compile_writes({"ctrl": CtrlTargetsWrite(reordered)})
 
     assert ctrl.buffer("ctrl").shape == (3, 2)
     ctrl.buffer("ctrl")[:] = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
@@ -459,7 +459,7 @@ def test_partial_env_ids_leave_other_rows_untouched_with_native_writes():
     cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
     body = "torso"
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
-    program = backend.write_compiler.compile(
+    program = backend.compile_writes(
         {
             "body_position": BodyPositionWrite((body,)),
             "body_rotation": BodyRotationWrite((body,)),
@@ -484,7 +484,7 @@ def test_ctrl_targets_reject_duplicated_actuators_with_stable_message():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     name = backend._model.actuators[0].name
     with pytest.raises(ValueError, match="both target actuator"):
-        backend.write_compiler.compile(
+        backend.compile_writes(
             {
                 "first": CtrlTargetsWrite((name,)),
                 "second": CtrlTargetsWrite((name,)),
@@ -498,7 +498,7 @@ def test_mixed_dof_and_native_writes_execute_in_one_program():
     cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
     body = "torso"
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
-    program = backend.write_compiler.compile(
+    program = backend.compile_writes(
         {
             "joint_position": BodyJointPositionWrite(body),
             "base_position": BodyPositionWrite((body,)),

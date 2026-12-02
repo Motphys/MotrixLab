@@ -43,7 +43,7 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     link = backend._model.get_link("object")
     mass = link.get_mass_override(backend._data).copy()
     inertia = link.get_inertia_override(backend._data).copy()
-    program = backend.write_compiler.compile({"size": GeomSizeWrite(names)})
+    program = backend.compile_writes({"size": GeomSizeWrite(names)})
     assert program.buffer("size").shape == (3, 2, 3)
     scales = torch.tensor([[0.97, 0.85], [1.0, 1.0], [1.03, 1.15]])
     program.buffer("size").copy_(nominal * scales.unsqueeze(-1))
@@ -66,7 +66,7 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     assert after.others["geoms"] == metadata
 
     # Reset only selected rows; unselected randomized dimensions survive.
-    reset = backend.write_compiler.compile({"size": GeomSizeWrite(names)}, reset=True)
+    reset = backend.compile_writes({"size": GeomSizeWrite(names)}, reset=True)
     reset.buffer("size").copy_(nominal.expand(3, -1, -1))
     reset.execute(torch.tensor([0]))
     expected = nominal[1].expand(3, -1).clone()
@@ -83,7 +83,7 @@ def test_size_changes_collision_detection(tmp_path: Path) -> None:
       </body>
     </worldbody></mujoco>""")
     backend = MotrixSimBackend(SceneCfg(file=scene_file), SimCfg(gravity=(0, 0, 0)), 2)
-    program = backend.write_compiler.compile({"size": GeomSizeWrite(("box",))})
+    program = backend.compile_writes({"size": GeomSizeWrite(("box",))})
     program.buffer("size").copy_(torch.tensor([[[0.1, 0.1, 0.1]], [[0.2, 0.1, 0.1]]]))
     program.execute()
     backend.step(1)
@@ -95,4 +95,4 @@ def test_size_changes_collision_detection(tmp_path: Path) -> None:
 @pytest.mark.parametrize("names", [(), ("box", "box"), ("missing",), ("floor",)])
 def test_size_write_rejects_invalid_targets(backend: MotrixSimBackend, names: tuple[str, ...]) -> None:
     with pytest.raises((ValueError, KeyError)):
-        backend.write_compiler.compile({"size": GeomSizeWrite(names)})
+        backend.compile_writes({"size": GeomSizeWrite(names)})

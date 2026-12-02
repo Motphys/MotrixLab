@@ -52,9 +52,9 @@ class LqrEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
         joints = tuple(f"q{i}" for i in range(cfg.expected_nq))
-        self._reset_program = self.sim.write_compiler.compile(
+        self._reset_program = self.sim.compile_writes(
             {"state_position": JointPositionWrite(joints), "state_velocity": JointVelocityWrite(joints)}, reset=True
         )
         self._reset_position = self._reset_program.buffer("state_position")

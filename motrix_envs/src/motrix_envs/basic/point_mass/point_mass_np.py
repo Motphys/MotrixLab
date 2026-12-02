@@ -42,8 +42,8 @@ class PointMassEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._reset_program = self.sim.compile_writes(
             {
                 "point_mass_position": JointPositionWrite(("point_mass_x", "point_mass_y")),
                 "point_mass_velocity": JointVelocityWrite(("point_mass_x", "point_mass_y")),

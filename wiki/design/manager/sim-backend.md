@@ -7,7 +7,7 @@
 不接触具体 simulator 类型。
 
 Manager runtime 与任务配置见 [Manager Runtime](./runtime.md) 和 [Manager Task API](./task-authoring.md)。读侧细节见
-[PhysicsReadProgram](./sim-read-program.md)，reset write 的声明式设计见 [Reset Write Program 设计](../reset-program.md)。
+[ReadProgram](./sim-read-program.md)，reset write 的声明式设计见 [Reset Write Program 设计](../reset-program.md)。
 
 ## 1. 边界
 
@@ -17,7 +17,7 @@ DirectEnv / ManagerEnv
     ▼
 SimBackend(scene, sim, num_envs)
     ├── model_compiler
-    ├── compile_reads -> PhysicsReadProgram
+    ├── compile_reads -> ReadProgram
     ├── write_compiler -> WriteProgram (普通写入 / reset=True)
     ├── step(substeps)
     ├── 可选 create_renderer / sample_terrain_height
@@ -45,7 +45,7 @@ class SimBackend(abc.ABC):
     @property
     def model_compiler(self) -> SimModelCompiler: ...
 
-    def compile_reads(self, queries) -> PhysicsReadProgram: ...
+    def compile_reads(self, queries) -> ReadProgram: ...
 
     @property
     def write_compiler(self) -> SimWriteCompiler: ...
@@ -64,7 +64,7 @@ class SimBackend(abc.ABC):
 - `others`：环境显式声明的 `ModelQuery` 结果。
 
 backend 的内部 model/data/layout 不属于公共接口。需要 simulator 数据时，环境必须声明 `SimDataQuery` 并使用编译后的
-`PhysicsReadProgram`；不得从 backend 取得原始 state。
+`ReadProgram`；不得从 backend 取得原始 state。
 
 ## 3. 读写职责
 

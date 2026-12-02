@@ -95,7 +95,7 @@ class AnymalCEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_sim_model_queries(cfg))
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
-        self._heading_writes = self.sim.write_compiler.compile(
+        self._heading_writes = self.sim.compile_writes(
             {
                 "robot_pos": KinematicBodyPositionWrite(("robot_heading_arrow",)),
                 "robot_rot": KinematicBodyRotationWrite(("robot_heading_arrow",)),
@@ -103,14 +103,14 @@ class AnymalCEnv(DirectEnv):
                 "desired_rot": KinematicBodyRotationWrite(("desired_heading_arrow",)),
             },
         )
-        self._target_writes = self.sim.write_compiler.compile(
+        self._target_writes = self.sim.compile_writes(
             {
                 "target_pos": KinematicBodyPositionWrite(("target_marker",)),
                 "target_rot": KinematicBodyRotationWrite(("target_marker",)),
             }
         )
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._reset_program = self.sim.compile_writes(
             {
                 "base_position": BodyPositionWrite((cfg.asset.body_name,)),
                 "base_rotation": BodyRotationWrite((cfg.asset.body_name,)),

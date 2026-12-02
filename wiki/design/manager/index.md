@@ -17,7 +17,7 @@
 
 - [Manager SimBackend 设计](./sim-backend.md)
   定义 backend-neutral SimBackend、模型查询、读写编译、reset 和 backend registry 边界。
-- [读侧编译：SimBackend.compile_reads 与 PhysicsReadProgram](./sim-read-program.md)
+- [读侧编译：SimBackend.compile_reads 与 ReadProgram](./sim-read-program.md)
   定义 query declaration、read program、稳定 logical view、physical deduplication 和 partial read 契约。
 - [SimDataQuery Backend 接入指南](./sim-query-backend-guide.md)
   面向 simulator backend 接入者，说明 typed query resolver、physical planning、logical view 和测试验收。

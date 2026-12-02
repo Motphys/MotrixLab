@@ -21,9 +21,15 @@ import torch
 
 from motrix_env_core.config import SimCfg
 from motrix_env_core.config.scene import SceneCfg
+from motrix_env_core.sim.effective_parameters import (
+    CachedParameterReadProgram,
+    CombinedReadProgram,
+    EffectiveParameterCache,
+    InvalidatingWriteProgram,
+)
 from motrix_env_core.sim.model import ModelQuery, SimModel, SimModelCompiler
-from motrix_env_core.sim.read import PhysicsReadProgram
-from motrix_env_core.sim.write import SimWrite, SimWriteCompiler, WriteProgram
+from motrix_env_core.sim.read import OverrideParameterQuery, ReadProgram, SimDataQuery
+from motrix_env_core.sim.write import ParameterOverrideWrite, SimWrite, SimWriteCompiler, WriteProgram
 
 
 @dataclass(frozen=True)
@@ -130,7 +136,16 @@ class SimBackend(abc.ABC):
         feed the model compiler both of its inputs.
         """
         self._scene = scene
-        del sim, num_envs, render
+        self._effective_parameters = EffectiveParameterCache(num_envs)
+        del sim, render
+
+    def invalidate_effective_parameters(self, env_ids: torch.Tensor | None = None) -> None:
+        """Invalidate snapshots after parameter mutations outside compiled writes.
+
+        Compiled parameter writes and resets invalidate automatically. Existing
+        read views change only when their own read program executes again.
+        """
+        self._effective_parameters.invalidate(env_ids)
 
     @property
     @abc.abstractmethod
@@ -147,15 +162,33 @@ class SimBackend(abc.ABC):
     def num_actuators(self) -> int:
         """Number of actuators in the canonical actuator order."""
 
-    @abc.abstractmethod
-    def compile_reads(self, queries) -> PhysicsReadProgram:
-        """Lower the complete declared query set into one fixed read program.
+    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
+        """Compile live state and independently cached effective parameter reads.
 
-        ``queries`` carries concrete simulator-data query declarations;
-        duplicates may be present. The backend owns
-        the memory planning: it must serve ``view(key)`` for **every** declared
-        key — equal queries may share one physical region — and each served
-        view must be float32 with leading dimension ``num_envs``.
+        Native programs own their readback storage. Core coordinates which
+        parameter rows need refreshing without exposing cache state to backends.
+        """
+        parameters = {}
+        state = {}
+        for key, query in queries.items():
+            if isinstance(query, OverrideParameterQuery):
+                parameters[key] = query
+            else:
+                state[key] = query
+        if not parameters:
+            return self._compile_reads(queries)
+        cached = CachedParameterReadProgram(self._compile_reads(parameters), self._effective_parameters)
+        if not state:
+            return cached
+        return CombinedReadProgram(tuple(queries), self._compile_reads(state), cached)
+
+    @abc.abstractmethod
+    def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
+        """Compile uncached native readbacks, serving stable views for every key.
+
+        Equal declarations may share storage. Every served view must be float32
+        with leading dimension ``num_envs``. Each execution refreshes the selected
+        rows from actual simulator values, including effective parameters.
         """
 
     @abc.abstractmethod
@@ -213,19 +246,20 @@ class SimBackend(abc.ABC):
     ) -> WriteProgram:
         """Lower named write declarations into one executable write program.
 
-        Convenience twin of :meth:`compile_reads` and :meth:`compile_model`
-        for the write path: it forwards to :attr:`write_compiler`, so
-        backends without live write support report the gap when the property
-        is accessed.
+        Native compilation handles execution semantics; core attaches parameter
+        invalidation for reset and physical parameter mutations.
         """
-        return self.write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+        program = self.write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+        invalidates = reset or any(isinstance(write, ParameterOverrideWrite) for write in writes.values())
+        return InvalidatingWriteProgram(program, self._effective_parameters) if invalidates else program
 
     @property
     def write_compiler(self) -> SimWriteCompiler:
         """Return the compiler bound to this backend's model and live data.
 
         Optional capability: backends without live write support report the
-        gap when the property is accessed.
+        gap when the property is accessed. Use ``compile_writes`` for programs
+        that participate in automatic effective parameter invalidation.
         """
         raise NotImplementedError(f"{type(self).__name__} does not provide write compilation")
 

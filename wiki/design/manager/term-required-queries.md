@@ -43,7 +43,7 @@ RewardTerm(
 - 每个 distinct query（按 dataclass 相等去重）登记进 `_term_query_keys`，合成 key 为
   `terms.args[i]`（`i` 按收集顺序递增）；多个 term 传入相等 query 时共享同一 key。
 - 合成 key 与任务声明一起进入 `_merge_query_declarations` 合并，随后一次性交给
-  `SimBackend.compile_reads` 编译为 `PhysicsReadProgram`。
+  `SimBackend.compile_reads` 编译为 `ReadProgram`。
 
 ## 3. 合并规则：key 单一属主，不等即报错
 
