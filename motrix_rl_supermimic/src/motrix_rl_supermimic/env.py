@@ -103,8 +103,10 @@ class SuperMimicEnv(ManagerEnv):
         if not cfg.world_model_state:
             raise TypeError("SuperMimicEnv requires world-model state terms")
         goal = self.observation_spec["goal"]
-        if goal.history_length != 1:
-            raise ValueError("MBRL goal observation must have history_length=1")
+        if len(goal.space.shape) != 1 or any(
+            term.history_length > 1 for term in self.observation_manager.groups["goal"].terms
+        ):
+            raise ValueError("MBRL goal observation must be flat without temporal history")
         reference = self.command_terms[cfg.reference_command]
         if not isinstance(reference, ReferenceCommand):
             raise TypeError("MBRL reference_command must select a ReferenceCommand")

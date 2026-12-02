@@ -29,6 +29,23 @@ from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
 from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
 
 
+def collector_metadata(env: ArrayEnv) -> CollectorMetadata:
+    """Resolve network dimensions, rejecting unsupported non-vector observations."""
+    spec = env.observation_spec
+    if len(spec.policy.space.shape) != 1 or len(spec.value_or_policy.space.shape) != 1:
+        raise ValueError(
+            "APPO requires flat vector observations; enable flatten_history_dim for observation histories."
+        )
+    return CollectorMetadata(
+        spec.policy.space.shape[0],
+        spec.value_or_policy.space.shape[0],
+        env.action_space.shape[0],
+        spec.policy.history_length,
+        spec.value_or_policy.history_length,
+        spec.value is None,
+    )
+
+
 def publish_chunk(
     ring: HostTransitionRing | GpuIpcTransitionRing,
     chunk: dict[str, torch.Tensor],
@@ -100,14 +117,7 @@ class ChunkCollector:
         )
         self._reward_terms = TensorMetricWindow({}, default_reduction="mean")
         spec = env.observation_spec
-        self.dims = CollectorMetadata(
-            spec.policy.space.shape[0],
-            spec.value_or_policy.space.shape[0],
-            env.action_space.shape[0],
-            spec.policy.history_length,
-            spec.value_or_policy.history_length,
-            spec.value is None,
-        )
+        self.dims = collector_metadata(env)
         schema = chunk_schema(
             cfg.rollout_steps,
             spec.policy.frame_space.shape[0],
@@ -213,14 +223,7 @@ class CollectorWorker(Worker):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
-            dims = CollectorMetadata(
-                env.observation_spec.policy.space.shape[0],
-                env.observation_spec.value_or_policy.space.shape[0],
-                env.action_space.shape[0],
-                env.observation_spec.policy.history_length,
-                env.observation_spec.value_or_policy.history_length,
-                env.observation_spec.value is None,
-            )
+            dims = collector_metadata(env)
             self.startup.send(dims)
             if not self.startup.poll(self.cfg.worker_timeout):
                 raise TimeoutError("APPO learner did not complete collector handshake")

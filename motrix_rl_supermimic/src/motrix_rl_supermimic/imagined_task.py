@@ -30,7 +30,7 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ObsTerm, create_observation_groups
 from motrix_env_core.manager.resolver import ManagerTermResolver, ObservationTermCall
 from motrix_env_core.manager.rewards import RewardTerm, create_reward_terms
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import ObservationSpec
 from motrix_rl_supermimic.imagination import ImaginationContextFactory, ImaginationTerm
 from motrix_rl_supermimic.world_context import WorldContext
 from motrix_rl_supermimic.world_state import WorldStateManager
@@ -180,19 +180,27 @@ class ImaginedTask:
             for name in ("policy", "value", "goal"):
                 if name not in groups:
                     raise ValueError(f"MBRL requires observation group {name!r}")
-            if groups["goal"].history_length != 1:
-                raise ValueError("MBRL goal observation must have history_length=1")
+            for name, group in groups.items():
+                # Only frame-major group histories can be reconstructed from
+                # replay and advanced one frame at a time during imagination.
+                if (
+                    len(group.terms) > 1
+                    and any(term.history_length > 1 for term in group.terms)
+                    and len(group.output_shape) != 2
+                ):
+                    raise ValueError(
+                        f"MBRL imagined observations do not support mixed or term-major multi-term history: {name!r}"
+                    )
+            if any(term.history_length > 1 for term in groups["goal"].terms):
+                raise ValueError("MBRL goal observation must not contain temporal history")
+            if len(groups["goal"].output_shape) != 1:
+                raise ValueError("MBRL goal observation must be flat")
             action_space = Box(
                 np.concatenate([term.action_space.low for term in actions.values()]),
                 np.concatenate([term.action_space.high for term in actions.values()]),
                 dtype=np.float32,
             )
-            observation_spec = ObservationSpec(
-                groups={
-                    name: ObservationGroupSpec(Box(-float("inf"), float("inf"), (group.size,)), group.history_length)
-                    for name, group in groups.items()
-                }
-            )
+            observation_spec = ObservationSpec(groups={name: group.observation_spec for name, group in groups.items()})
             resolver = ManagerTermResolver()
 
             def observation(group_name: str) -> ObsTerm:

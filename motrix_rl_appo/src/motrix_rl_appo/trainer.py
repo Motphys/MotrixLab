@@ -36,7 +36,7 @@ from motrix_rl.transport.weight_channel import (
     WeightChannelShared,
 )
 from motrix_rl.worker import WorkerHandle, WorkerRuntime
-from motrix_rl_appo.collector import CollectorWorker
+from motrix_rl_appo.collector import CollectorWorker, collector_metadata
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.learner import APPOLearner
@@ -340,9 +340,8 @@ class AppoTrainer(TrainerBase):
         )
         if not isinstance(env, ArrayEnv):
             raise TypeError("APPO requires a Torch ArrayEnv frontend")
-        actor = build_actor(
-            context.rl_cfg.actor, env.observation_spec.policy.space.shape[0], env.action_space.shape[0]
-        ).to(device)
+        dims = collector_metadata(env)
+        actor = build_actor(context.rl_cfg.actor, dims.obs_dim, dims.action_dim).to(device)
         checkpoint = torch.load(policy, map_location=device, weights_only=False)
         actor.load_state_dict(checkpoint["learner"]["actor"])
         actor.eval()

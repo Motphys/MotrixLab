@@ -28,6 +28,15 @@ def test_static_spec_derives_time_major_bounds_and_optional_value() -> None:
         group.history_length = 2
 
 
+@pytest.mark.parametrize("length", [1, 3])
+def test_nonflattened_history_spec_preserves_time_axis(length: int) -> None:
+    frame = gym.spaces.Box(np.array([-1, -2], dtype=np.float32), np.array([3, 4], dtype=np.float32))
+    spec = ObservationGroupSpec(frame, length, flatten_history_dim=False)
+    assert spec.space.shape == (length, 2)
+    np.testing.assert_array_equal(spec.space.low, np.repeat(frame.low[None], length, axis=0))
+    np.testing.assert_array_equal(spec.space.high, np.repeat(frame.high[None], length, axis=0))
+
+
 def test_named_groups_and_semantic_conveniences_share_storage() -> None:
     group = ObservationGroupSpec(gym.spaces.Box(-1, 1, (2,)))
     spec = ObservationSpec({"policy": group, "goal": group})
