@@ -330,8 +330,21 @@ def _counter_command(env: _ManagerEnv) -> _CounterCommand:
     return command
 
 
+def _policy_window(values: torch.Tensor, history_length: int) -> torch.Tensor:
+    """Read declared widths (2, 1, 1) as term-major chronological windows."""
+    return torch.cat(
+        [
+            part.reshape(values.shape[0], history_length, width)
+            for part, width in zip(
+                values.split([2 * history_length, history_length, history_length], dim=-1), (2, 1, 1)
+            )
+        ],
+        dim=-1,
+    )
+
+
 @pytest.mark.parametrize("policy_h,value_h", [(1, 1), (3, 1), (2, 3)])
-def test_history_frames_time_major_and_partial_episode_reset(policy_h: int, value_h: int) -> None:
+def test_history_terms_oldest_to_newest_and_partial_episode_reset(policy_h: int, value_h: int) -> None:
     cfg = _ManagerEnvCfg(
         observations={
             "policy": _ManagerPolicyObsCfg(history_length=policy_h),
@@ -344,20 +357,21 @@ def test_history_frames_time_major_and_partial_episode_reset(policy_h: int, valu
     state = env.state
     assert env.observation_spec.policy.space.shape == (4 * policy_h,)
     assert env.observation_spec.value.space.shape == (value_h,)
-    assert env.observation_spec.policy.frame_space.shape == (4,)
-    frames = [env.state.obs.policy[:, -4:].clone()]
-    torch.testing.assert_close(state.obs.policy.reshape(2, policy_h, 4), frames[0][:, None].expand(-1, policy_h, -1))
+    assert env.observation_spec.policy.frame_space.shape == (4 * policy_h,)
+    assert env.observation_spec.policy.history_length == 1
+    frames = [_policy_window(env.state.obs.policy, policy_h)[:, -1].clone()]
+    torch.testing.assert_close(_policy_window(state.obs.policy, policy_h), frames[0][:, None].expand(-1, policy_h, -1))
     for action in (0.1, 0.2, 0.3):
         state = env.step(torch.full((2, 1), action))
-        frames.append(env.state.obs.policy[:, -4:].clone())
+        frames.append(_policy_window(env.state.obs.policy, policy_h)[:, -1].clone())
         expected = ([frames[0]] * policy_h + frames[1:])[-policy_h:]
-        torch.testing.assert_close(state.obs.policy.reshape(2, policy_h, 4), torch.stack(expected, dim=1))
+        torch.testing.assert_close(_policy_window(state.obs.policy, policy_h), torch.stack(expected, dim=1))
     untouched = state.obs.policy[1].clone()
-    frame_untouched = env.state.obs.policy[:, -4:][1].clone()
+    frame_untouched = _policy_window(env.state.obs.policy, policy_h)[:, -1][1].clone()
     env.reset(torch.tensor([0]))
     env.reset_observation(env.state, env_ids=torch.tensor([0]))
-    current = env.state.obs.policy[:, -4:]
-    torch.testing.assert_close(env.state.obs.policy[0].reshape(policy_h, 4), current[0].expand(policy_h, -1))
+    current = _policy_window(env.state.obs.policy, policy_h)[:, -1]
+    torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[0], current[0].expand(policy_h, -1))
     torch.testing.assert_close(env.state.obs.policy[1], untouched)
     torch.testing.assert_close(current[1], frame_untouched)
 
@@ -376,15 +390,15 @@ def test_explicit_sim_only_reset_waits_for_next_control_step(history_length: int
     torch.testing.assert_close(env.state.obs.policy, published)
     torch.testing.assert_close(env.state.episode_steps, steps)
     state = env.step(torch.full((2, 1), 0.2))
-    window = state.obs.policy.reshape(2, history_length, 4)
-    torch.testing.assert_close(window[:, :-1], published.reshape(2, history_length, 4)[:, 1:])
+    window = _policy_window(state.obs.policy, history_length)
+    torch.testing.assert_close(window[:, :-1], _policy_window(published, history_length)[:, 1:])
     torch.testing.assert_close(state.episode_steps, steps + 1)
     assert window[1, -1, 1] == pytest.approx(-1.0 + env.cfg.ctrl_dt)
     assert window[1, -1, 0] == pytest.approx(1.6)
     # Explicit whole-batch publication is an additional frame, not a cache read.
     snapshot = window.clone()
     env.compute_observation(state)
-    updated = state.obs.policy.reshape(2, history_length, 4)
+    updated = _policy_window(state.obs.policy, history_length)
     torch.testing.assert_close(updated[:, :-1], snapshot[:, 1:])
     torch.testing.assert_close(updated[:, -1], snapshot[:, -1])
 
@@ -399,7 +413,7 @@ def test_history_final_preview_owned_frames_and_sim_only_reset() -> None:
     env.initialize()
     state = env.state
     state = env.step(torch.full((2, 1), 0.1))
-    prefix = state.obs.policy.reshape(2, 3, 4).clone()
+    prefix = _policy_window(state.obs.policy, 3).clone()
     # Request a simulator-only reset during the real control step. It changes
     # the endpoint command but must retain this episode's historical prefix.
     evaluate = env._task_program.evaluate_kernel
@@ -413,15 +427,15 @@ def test_history_final_preview_owned_frames_and_sim_only_reset() -> None:
     state = env.step(torch.full((2, 1), 0.2))
     final = state.final_obs
     assert final is not None
-    final_frame = final.obs.policy[:, -4:]
+    final_frame = _policy_window(final.obs.policy, 3)[:, -1]
     torch.testing.assert_close(final.env_ids, torch.tensor([0]))
     expected = torch.cat((prefix[[0], 1:], final_frame[:, None]), dim=1)
-    torch.testing.assert_close(final.obs.policy.reshape(1, 3, 4), expected)
-    frame = env.state.obs.policy[:, -4:]
+    torch.testing.assert_close(_policy_window(final.obs.policy, 3), expected)
+    frame = _policy_window(env.state.obs.policy, 3)[:, -1]
     assert state.episode_steps[1] == 2
     assert frame[1, 1] == -1.0
-    torch.testing.assert_close(state.obs.policy[0].reshape(3, 4), frame[0].expand(3, -1))
-    torch.testing.assert_close(state.obs.policy[1].reshape(3, 4)[:-1], prefix[1, 1:])
+    torch.testing.assert_close(_policy_window(state.obs.policy, 3)[0], frame[0].expand(3, -1))
+    torch.testing.assert_close(_policy_window(state.obs.policy, 3)[1][:-1], prefix[1, 1:])
     saved = final_frame.clone()
     state.episode_steps.zero_()
     env.step(torch.full((2, 1), 0.1))
@@ -447,11 +461,11 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     assert env.observation_spec["goal"].space.shape == (4 * history_length,)
     assert initial.obs.value is None
     torch.testing.assert_close(
-        initial.obs["goal"].reshape(2, history_length, 4),
-        initial.obs["goal"][:, -4:][:, None].expand(-1, history_length, -1),
+        _policy_window(initial.obs["goal"], history_length),
+        _policy_window(initial.obs["goal"], history_length)[:, -1][:, None].expand(-1, history_length, -1),
     )
     state = env.step(torch.full((2, 1), 0.1))
-    prefix = state.obs["goal"].reshape(2, history_length, 4).clone()
+    prefix = _policy_window(state.obs["goal"], history_length).clone()
     state.episode_steps[0] = 2
     state = env.step(torch.full((2, 1), 0.2))
     final = state.final_obs
@@ -459,8 +473,8 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     torch.testing.assert_close(final.env_ids, torch.tensor([0]))
     expected_endpoint = torch.tensor([[1.6, -1.0 + 2 * cfg.ctrl_dt, 0.4, 0.0]])
     expected_final = torch.cat((prefix[[0], 1:], expected_endpoint[:, None]), dim=1)
-    torch.testing.assert_close(final.obs["goal"].reshape(1, history_length, 4), expected_final)
-    goal = state.obs["goal"].reshape(2, history_length, 4)
+    torch.testing.assert_close(_policy_window(final.obs["goal"], history_length), expected_final)
+    goal = _policy_window(state.obs["goal"], history_length)
     torch.testing.assert_close(goal[0], goal[0, -1:].expand(history_length, -1))
     torch.testing.assert_close(goal[1, :-1], prefix[1, 1:])
     saved_final = final.obs["goal"].clone()
@@ -658,7 +672,7 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
     np.testing.assert_array_equal(env.action_terms["test"].state.source, actions[:, :1])
     np.testing.assert_array_equal(env.action_terms["second"].state.source, actions[:, 1:])
     env._refresh_sim_reads()
-    env._task_program.observe_kernel(env.observation_manager.frame_output)
+    env.observation_manager.commit()
     np.testing.assert_array_equal(state.obs.policy, actions)
     assert [(term.name, term.input_slice) for term in env.manager_layout.actions] == [
         ("test", slice(0, 1)),
@@ -1263,3 +1277,55 @@ def test_reward_terms_read_the_current_transition_termination() -> None:
     env.step(torch.full((2, 1), 0.9, dtype=torch.float32))
     assert env.state.terminated.all()
     torch.testing.assert_close(env.state.reward_terms["penalty"], torch.full((2,), -1.0))
+
+
+@pytest.mark.parametrize("override", [None, 0, 1, 3])
+def test_term_histories_and_group_override(override: int | None) -> None:
+    group = _ManagerPolicyObsCfg(
+        history_length=override,
+        injected=_InjectedObservationCfg(scale=3.0, history_length=2),
+        derived=_DerivedObservationCfg(history_length=3),
+    )
+    env = ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2)
+    env.physics_step = lambda: None
+    env.initialize()
+    env.step(torch.full((2, 1), 0.1))
+    state = env.step(torch.full((2, 1), 0.2))
+    lengths = (2, 3, 1) if override is None else (max(1, override),) * 3
+    parts = state.obs.policy.split([2 * lengths[0], lengths[1], lengths[2]], dim=-1)
+    torch.testing.assert_close(parts[0][:, -2], torch.full((2,), 1.6))
+    torch.testing.assert_close(parts[1][:, -1], torch.full((2,), 0.4))
+    torch.testing.assert_close(parts[2][:, -1], torch.arange(2, dtype=torch.float32))
+    assert env.observation_spec.policy.space.shape == (sum((2 * lengths[0], *lengths[1:])),)
+    assert env.observation_spec.policy.history_length == 1
+    if override is None:
+        torch.testing.assert_close(
+            parts[0][0], torch.tensor([1.3, -1 + env.cfg.ctrl_dt, 1.6, -1 + 2 * env.cfg.ctrl_dt])
+        )
+        torch.testing.assert_close(parts[1][0], torch.tensor([0.0, 0.2, 0.4]))
+
+
+@pytest.mark.parametrize("length", [0, 1, 3])
+def test_nonflattened_group_history_matches_observation_spec(length: int) -> None:
+    env = ManagerEnv(
+        _ManagerEnvCfg(observations={"policy": _ManagerPolicyObsCfg(history_length=length, flatten_history_dim=False)}),
+        num_envs=2,
+    )
+    env.physics_step = lambda: None
+    env.initialize()
+    shape = (4,) if length == 0 else (length, 4)
+    assert env.observation_spec.policy.space.shape == shape
+    assert env.observation_spec.policy.frame_space.shape == (4,)
+    assert env.observation_spec.policy.history_length == max(1, length)
+    assert env.state.obs.policy.shape == (2, *shape)
+    env.step(torch.full((2, 1), 0.1))
+    final = env.observation_manager.preview(torch.tensor([1]))
+    assert final.obs.policy.shape == (1, *shape)
+
+
+def test_incompatible_nonflattened_term_histories_fail_at_config_boundary() -> None:
+    group = _ManagerPolicyObsCfg(
+        injected=_InjectedObservationCfg(scale=3.0, history_length=3, flatten_history_dim=False)
+    )
+    with pytest.raises(ValueError, match="cannot concatenate"):
+        ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2)

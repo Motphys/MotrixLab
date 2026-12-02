@@ -5,12 +5,23 @@ import pytest
 import torch
 
 from motrix_env_core.array.env import EnvObs
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationManager
+from motrix_env_core.manager.observations import (
+    ObservationGroupEntry,
+    ObservationManager,
+    ObservationTermEntry,
+    ObsTerm,
+)
 
 
-@pytest.mark.parametrize("history_length", [1, 3])
+def _unused_observe() -> None:
+    pass
+
+
+@pytest.mark.parametrize("history_length", [0, 1, 3])
 def test_observation_manager_owns_commit_reset_and_preview(history_length: int) -> None:
-    manager = ObservationManager({"policy": ObservationGroupEntry("policy", (), 2, history_length)}, 2)
+    term = ObservationTermEntry("state", ObsTerm(2, _unused_observe), 2, history_length)
+    manager = ObservationManager({"policy": ObservationGroupEntry("policy", (term,), 2)}, 2)
+    history_length = max(1, history_length)
     source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     evaluations = 0
 
@@ -45,3 +56,49 @@ def test_observation_manager_owns_commit_reset_and_preview(history_length: int) 
     manager.begin_step()
     manager.commit()
     torch.testing.assert_close(preview.obs.policy, saved)
+
+
+@pytest.mark.parametrize("history_length", [1, 3])
+def test_uniform_unflattened_terms_publish_chronological_frames(history_length: int) -> None:
+    terms = (
+        ObservationTermEntry("position", ObsTerm(2, _unused_observe), 2, history_length, False),
+        ObservationTermEntry("velocity", ObsTerm(1, _unused_observe), 1, history_length, False),
+    )
+    group = ObservationGroupEntry("policy", terms, 3)
+    manager = ObservationManager({"policy": group}, 2)
+    spec = manager.spec.policy
+    assert spec.frame_space.shape == (3,)
+    assert spec.history_length == history_length
+    assert spec.space.shape == (history_length, 3)
+    source = torch.tensor([[1.0, 2.0, 100.0], [3.0, 4.0, 200.0]])
+
+    def observe(outputs: EnvObs) -> None:
+        outputs.policy.copy_(source)
+
+    manager.bind_observe_kernel(observe)
+    manager.publish_reset(torch.arange(2))
+    expected = source[:, None].expand(-1, history_length, -1).clone()
+    initial = manager.observation.policy
+    torch.testing.assert_close(initial, expected)
+    source.add_(10)
+    preview = manager.preview(torch.tensor([1]))
+    endpoint = torch.cat((expected[[1], 1:], source[[1], None]), dim=1)
+    torch.testing.assert_close(preview.obs.policy, endpoint)
+    torch.testing.assert_close(initial, expected)
+    manager.begin_step()
+    manager.reset(torch.tensor([0]))
+    manager.commit()
+    expected = torch.cat((expected[:, 1:], source[:, None]), dim=1)
+    expected[0] = source[0].expand(history_length, -1)
+    torch.testing.assert_close(manager.observation.policy, expected)
+    # Flattening at the policy boundary retains complete frames, not term blocks.
+    torch.testing.assert_close(manager.observation.policy.flatten(1), expected.flatten(1))
+    held = manager.observation.policy.clone()
+    saved_preview = preview.obs.policy.clone()
+    source.add_(10)
+    manager.publish_reset(torch.tensor([1]))
+    torch.testing.assert_close(manager.observation.policy[0], held[0])
+    torch.testing.assert_close(manager.observation.policy[1], source[1].expand(history_length, -1))
+    manager.begin_step()
+    manager.commit()
+    torch.testing.assert_close(preview.obs.policy, saved_preview)

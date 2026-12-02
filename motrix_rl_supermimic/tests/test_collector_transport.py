@@ -44,9 +44,11 @@ from motrix_rl_supermimic import collector
         ),
     ],
 )
-def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weight_ipc):
+@pytest.mark.parametrize("flatten_history", [True, False])
+def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weight_ipc, flatten_history):
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
+    cfg.observations["policy"].flatten_history_dim = flatten_history
     manager = make_toy(num_envs=2, cfg=cfg)
     env = manager
     agent = AgentCfg(hidden=16, z_dim=8)

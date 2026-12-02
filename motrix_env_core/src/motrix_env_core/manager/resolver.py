@@ -686,7 +686,7 @@ class ManagerProgramResolver:
             raise ValueError("Environment observation groups must match the manager config's groups.")
         for name, group in groups.items():
             space = spec[name].space
-            expected = (group.size * group.history_length,)
+            expected = group.output_shape
             if space.shape != expected:
                 raise ValueError(
                     f"Observation group {name!r} space has shape {space.shape}, manager config produces {expected}."

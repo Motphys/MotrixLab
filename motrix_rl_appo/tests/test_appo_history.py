@@ -7,14 +7,28 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import torch
-from motrix_rl_appo.collector import ChunkCollector
+from motrix_rl_appo.collector import ChunkCollector, collector_metadata
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import CollectorMetadata, chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationManager
+from motrix_env_core.manager.observations import (
+    ObservationGroupEntry,
+    ObservationManager,
+    ObservationTermEntry,
+    ObsTerm,
+)
 from motrix_rl.transport.ring import HostTransitionRing
+
+
+def _unused_observe() -> None:
+    pass
+
+
+def _history_group(name: str, size: int, history: int) -> ObservationGroupEntry:
+    entry = ObservationTermEntry("state", ObsTerm(size, _unused_observe), size, history)
+    return ObservationGroupEntry(name, (entry,), size)
 
 
 class RecordingActor:
@@ -36,9 +50,9 @@ class NoisyHistoryEnv:
     action_space = gym.spaces.Box(-np.inf, np.inf, (1,), dtype=np.float32)
 
     def __init__(self, history: int, value_history: int | None) -> None:
-        groups = {"policy": ObservationGroupEntry("policy", (), 2, history)}
+        groups = {"policy": _history_group("policy", 2, history)}
         if value_history is not None:
-            groups["value"] = ObservationGroupEntry("value", (), 3, value_history)
+            groups["value"] = _history_group("value", 3, value_history)
         self.manager = ObservationManager(groups, self.num_envs)
         self.observation_spec = self.manager.spec
         self.generator = torch.Generator().manual_seed(315)
@@ -199,3 +213,15 @@ def test_history_one_schema_remains_direct(critic_uses_policy: bool) -> None:
 def test_history_metadata_rejects_invalid_stack_dimensions(dims: tuple[int, ...]) -> None:
     with pytest.raises(ValueError, match="multiples"):
         CollectorMetadata(*dims)
+
+
+@pytest.mark.parametrize("name", ["policy", "value"])
+def test_appo_rejects_nonflattened_history_before_inferring_network_dimensions(name: str) -> None:
+    env = NoisyHistoryEnv(3, 2)
+    group = _history_group(name, 2, 3)
+    entry = group.terms[0]
+    env.observation_spec.groups[name] = ObservationGroupEntry(
+        name, (ObservationTermEntry(entry.name, entry.term, entry.size, 3, False),), 2
+    ).observation_spec
+    with pytest.raises(ValueError, match="flat vector observations"):
+        collector_metadata(env)
