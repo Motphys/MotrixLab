@@ -123,27 +123,17 @@ def test_format_training_panel_renders_nested_timing_nodes_as_tree() -> None:
     assert "      └─ actor 1.000 ms   33%" in panel
 
 
-def test_format_training_panel_strips_markup_from_group_titles() -> None:
-    stats = TrainingPanelStats(
-        iteration=1,
-        total_iterations=10,
-        steps_per_second=100.0,
-        elapsed_seconds=1.0,
-        mean_return=0.0,
-        mean_episode_length=0.0,
-        buffer_size=0,
-        buffer_capacity=1,
-        collect_ms=2.0,
-        learn_ms=3.0,
-        learn_percent=0.0,
-        timings=(TimingNode("learner [magenta]3.0[/]ms", None, (TimingNode("drain", 0.5),)),),
+@pytest.mark.parametrize("rich", [False, True])
+def test_timing_names_preserve_rank_and_literal_brackets(rich: bool) -> None:
+    stats = _panel_stats(
+        timings=(
+            TimingNode("learner[0]", 1.0, (TimingNode("update[0]", 0.5),)),
+            TimingNode("learner[1]", 2.0, (TimingNode("[magenta]literal[/]", 1.0),)),
+        )
     )
-
-    panel = format_training_panel(stats)
-
-    assert "[magenta]" not in panel
-    assert "learner 3.0ms" in panel
-    assert "drain 0.500" in panel
+    text = _render_panel(stats, view="timing") if rich else format_training_panel(stats)
+    for name in ("learner[0]", "learner[1]", "update[0]", "[magenta]literal[/]"):
+        assert name in text
 
 
 def test_format_training_panel_shows_cpu_load_with_explicit_topology() -> None:
@@ -528,20 +518,22 @@ def test_format_training_panel_hides_buffer_row_without_storage() -> None:
     assert " buffer      3/8" in format_training_panel(_panel_stats(buffer_size=3, buffer_capacity=8))
 
 
-def test_plain_text_fallback_shows_checkpoint_path() -> None:
-    rendered = []
-    monkeypatch = pytest.MonkeyPatch()
+@pytest.mark.parametrize("existing_frame", [False, True])
+def test_plain_text_checkpoint_event_shows_path_and_keeps_latest_notice(monkeypatch, capsys, existing_frame) -> None:
     monkeypatch.setattr(console_module, "open_training_live", lambda: (None, None))
-    monkeypatch.setattr(console_module, "emit_training_panel", lambda live, stats, **k: rendered.append(stats))
-    try:
-        session = TrainingPanelSession.open(title="test", interval_seconds=60.0)
+    with TrainingPanelSession.open(title="test", interval_seconds=60.0) as session:
         phase = session.metrics_panel(total_iterations=100)
-        phase.event("checkpoint_saved", iteration=0, data={"path": "/tmp/ckpt.pt"})
-        stats = _panel_stats(checkpoint_path="/tmp/ckpt.pt")
-        phase._emit(stats)
-    finally:
-        monkeypatch.undo()
-    assert phase._last_checkpoint == "/tmp/ckpt.pt"
+        if existing_frame:
+            phase.record({"train/loss": 1.0})
+            phase.flush()
+        capsys.readouterr()
+        phase.event("checkpoint_saved", iteration=1, data={"path": "/tmp/first.pt"})
+        assert "saved checkpoint" in capsys.readouterr().out
+        phase.event("checkpoint_saved", iteration=2, data={"path": "/tmp/final.pt"})
+        assert "/tmp/final.pt" in capsys.readouterr().out
+        phase.flush(force=True)
+        text = capsys.readouterr().out
+        assert "/tmp/final.pt" in text and "/tmp/first.pt" not in text
 
 
 def test_due_gates_refresh_until_first_submitted_frame(monkeypatch) -> None:

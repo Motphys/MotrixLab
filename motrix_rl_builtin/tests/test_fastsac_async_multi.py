@@ -148,23 +148,20 @@ def test_aggregate_collector_stats_merges_snapshots() -> None:
     stats = aggregate_collector_stats(per_collector)
 
     assert stats.mean_return == pytest.approx(15.0)
-    assert stats.episodes == 10
     assert stats.policy_lag == 3
-    assert stats.timing_ms["collect"] == pytest.approx(10.0)
+    assert stats.timings["timing/collector/collect_s"] == pytest.approx(0.010)
 
 
 def test_aggregate_collector_stats_skips_missing_collectors() -> None:
     stats = aggregate_collector_stats({0: _snapshot(0, 10.0, 4, 1, 8.0), 1: None})
 
     assert stats.mean_return == pytest.approx(10.0)
-    assert stats.episodes == 4
 
 
 def test_aggregate_collector_stats_defaults_without_snapshots() -> None:
     stats = aggregate_collector_stats({0: None, 1: None})
 
     assert stats.mean_return is None
-    assert stats.episodes == 0
     assert stats.policy_lag == 0
 
 

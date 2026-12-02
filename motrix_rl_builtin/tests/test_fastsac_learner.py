@@ -89,7 +89,11 @@ def test_policy_frequency_gating_spans_update_calls() -> None:
 def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations() -> None:
     from queue import Queue
 
-    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+    from motrix_rl_builtin.fastsac.async_impl.stats import (
+        AsyncTrainingStatsAggregator,
+        AsyncTrainingStatsSource,
+        metric_values,
+    )
 
     from motrix_rl.console.panel import TimingNode
     from motrix_rl.log.collector_stats import CollectorStats
@@ -136,11 +140,23 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
                 "buffer_size": 1,
                 "buffer_capacity": 2,
                 "metrics": None,
-                "checkpoint_path": None,
             }
         },
     )
 
+    import copy
+
+    before = copy.deepcopy(source.learner_payloads)
+    expected = metric_values(
+        source, iteration=1, warming=False, updates=1, updates_per_second=None, publishes_per_iteration=None
+    )
+    assert (
+        metric_values(
+            source, iteration=1, warming=False, updates=1, updates_per_second=None, publishes_per_iteration=None
+        )
+        == expected
+    )
+    assert source.learner_payloads == before
     sample = AsyncTrainingStatsAggregator(learning_starts=0).collect(source)
 
     assert sample is not None

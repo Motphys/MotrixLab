@@ -1,13 +1,14 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+from copy import deepcopy
 from types import MappingProxyType
 
 import pytest
 
 from motrix_env_core.perf import Perf
 from motrix_rl.console.panel import TimingNode
-from motrix_rl.console.timing import PerfTimingWindow, timing_nodes_from_paths
+from motrix_rl.console.timing import PerfTimingWindow, timing_metrics, timing_nodes_from_paths
 
 
 def test_empty_timing_paths() -> None:
@@ -66,6 +67,45 @@ def test_total_is_an_ordinary_path_segment() -> None:
     assert timing_nodes_from_paths({"learner.total": 2.0, "learner": 5.0}) == (
         TimingNode("learner", 5.0, (TimingNode("total", 2.0),)),
     )
+
+
+def test_timing_metrics_preserves_parent_and_nested_durations() -> None:
+    nodes = [
+        TimingNode(
+            "update",
+            12.0,
+            (TimingNode("critic", 5.0, (TimingNode("backward", 2.0),)), TimingNode("actor", 0.0)),
+        ),
+        TimingNode("drain", 1.5),
+    ]
+    original = deepcopy(nodes)
+
+    assert timing_metrics(nodes, prefix="timing/learner") == {
+        "timing/learner/update_s": 0.012,
+        "timing/learner/update/critic_s": 0.005,
+        "timing/learner/update/critic/backward_s": 0.002,
+        "timing/learner/update/actor_s": 0.0,
+        "timing/learner/drain_s": 0.0015,
+    }
+    assert nodes == original
+
+
+def test_timing_metrics_keeps_organizational_paths_and_literal_names() -> None:
+    nodes = (
+        TimingNode(
+            "step",
+            None,
+            (TimingNode("physics.solve", 4.0), TimingNode("total", 2.0), TimingNode("empty", None)),
+        ),
+        TimingNode("total", 8.0),
+    )
+
+    assert timing_metrics(nodes, prefix="timing/collector") == {
+        "timing/collector/step/physics.solve_s": 0.004,
+        "timing/collector/step/total_s": 0.002,
+        "timing/collector/total_s": 0.008,
+    }
+    assert timing_metrics((), prefix="timing/collector") == {}
 
 
 @pytest.mark.parametrize("enabled", [False, True])

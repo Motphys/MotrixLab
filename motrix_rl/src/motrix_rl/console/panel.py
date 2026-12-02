@@ -509,6 +509,8 @@ def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> st
         _append_timing_node_lines(lines, root)
     for name, values in _group_metrics(stats.timing_extras).items():
         lines.append(f" {name}(detail) " + "   ".join(_format_metric_items(values)))
+    if stats.checkpoint_path:
+        lines.append(f" saved checkpoint  {stats.checkpoint_path}")
     lines.append("-" * width)
     return "\n".join(lines)
 
@@ -528,7 +530,7 @@ def _append_timing_node_lines(lines: list[str], root: TimingNode) -> None:
     """Render the same timing forest as Rich, with direct-parent shares."""
 
     def label(node: TimingNode) -> str:
-        name = _strip_markup(node.name)
+        name = node.name
         return f"{name} {_format_value(node.duration_ms)} ms" if node.duration_ms is not None else name
 
     lines.append(" " + label(root))
@@ -646,7 +648,7 @@ def _rich_timing_grid(root: TimingNode) -> Table:
             last = index == len(parent.children) - 1
             branch = "└─ " if last else "├─ "
             cells = [
-                Text(prefix + branch + _strip_markup(child.name), style="white"),
+                Text(prefix + branch + child.name, style="white"),
                 f"{_format_value(child.duration_ms)} ms" if child.duration_ms is not None else "",
             ]
             if show_shares:
@@ -1005,9 +1007,11 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
                 row.append(
                     Panel(
                         _rich_timing_grid(root),
-                        title=f"{_strip_markup(root.name)}  {_format_value(root.duration_ms)} ms"
-                        if root.duration_ms is not None
-                        else _strip_markup(root.name),
+                        title=Text(
+                            f"{root.name}  {_format_value(root.duration_ms)} ms"
+                            if root.duration_ms is not None
+                            else root.name
+                        ),
                         border_style="grey37",
                         padding=(0, 1),
                     )

@@ -14,33 +14,18 @@ from typing import Protocol, TypedDict
 
 from motrix_rl.console.data import RateTracker
 from motrix_rl.console.panel import TimingNode
+from motrix_rl.console.timing import timing_metrics
 from motrix_rl.log.collector_stats import CollectorStats
-
-
-def timing_mean(values: list[float]) -> float:
-    """Mean of a non-empty timing sample list."""
-    return sum(values) / len(values)
 
 
 @dataclass(frozen=True)
 class AggregatedCollectorStats:
     mean_return: float | None
     mean_episode_length: float | None
-    episodes: int
     reward_terms: dict[str, float]
     env_metrics: dict[str, float]
     policy_lag: float
-    timing_ms: dict[str, float]
-
-
-def _timing_values(nodes: tuple[TimingNode, ...], prefix: str = "") -> dict[str, float]:
-    values: dict[str, float] = {}
-    for node in nodes:
-        path = f"{prefix}.{node.name}" if prefix else node.name
-        if node.duration_ms is not None:
-            values[path] = node.duration_ms
-        values.update(_timing_values(node.children, path))
-    return values
+    timings: dict[str, float]
 
 
 def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]) -> AggregatedCollectorStats:
@@ -61,11 +46,10 @@ def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]
     return AggregatedCollectorStats(
         mean_return=mean([stats.mean_return for stats in snapshots]),
         mean_episode_length=mean([stats.mean_episode_length for stats in snapshots]),
-        episodes=sum(stats.episodes for stats in snapshots),
         reward_terms=mean_dicts([stats.reward_terms for stats in snapshots]),
         env_metrics=mean_dicts([stats.env_metrics for stats in snapshots]),
         policy_lag=max((stats.diagnostics["policy_lag"] for stats in snapshots), default=0.0),
-        timing_ms=mean_dicts([_timing_values(stats.timings) for stats in snapshots]),
+        timings=mean_dicts([timing_metrics(stats.timings, prefix="timing/collector") for stats in snapshots]),
     )
 
 
@@ -84,8 +68,7 @@ class LearnerPayload(TypedDict, total=False):
     buffer_capacity: float
     metrics: dict[str, float] | None
     ring_fill: list[float | None]
-    weight_version: int
-    checkpoint_path: str | None
+    weight_version: int | None
 
 
 class CheckpointNotice(TypedDict):
@@ -161,137 +144,111 @@ class AsyncTrainingStats:
     step: int
     env_steps: int
     warmup_done: bool
-    updates: int
     scalars: Mapping[str, float]
     checkpoint_notices: tuple[CheckpointNotice, ...] = ()
 
 
+def metric_values(
+    source: AsyncTrainingStatsSource,
+    *,
+    iteration: int,
+    warming: bool,
+    updates: int,
+    updates_per_second: float | None,
+    publishes_per_iteration: float | None,
+) -> dict[str, float]:
+    """Pure FastSAC aggregation and canonical naming; no cadence or mutable baselines."""
+    collectors = aggregate_collector_stats(source.per_collector_stats)
+    payloads = [payload for payload in source.learner_payloads.values() if payload is not None]
+    primary = payloads[0] if payloads else None
+    values: dict[str, float] = {
+        "collector/policy_lag": collectors.policy_lag,
+        "train/UTD": updates / max(iteration, 1),
+        "learner/replay_warming": float(warming),
+        "learner/learn_percent": sum(payload["learn_pct"] for payload in payloads) / len(payloads) if payloads else 0.0,
+        **{f"env/{key}": value for key, value in collectors.env_metrics.items()},
+        **{f"reward/{key}": value for key, value in collectors.reward_terms.items()},
+    }
+    if collectors.mean_return is not None:
+        values["episode/recent_return_mean"] = collectors.mean_return
+    if collectors.mean_episode_length is not None:
+        values["episode/recent_length_mean"] = collectors.mean_episode_length
+    if updates_per_second is not None:
+        values["learner/updates_per_s"] = updates_per_second
+    if publishes_per_iteration is not None:
+        values["learner/weight_publishes_per_iteration"] = publishes_per_iteration
+    for key, value in collectors.timings.items():
+        values["timing/collector/total_s" if key == "timing/collector/collect_s" else key] = value
+    for payload in payloads:
+        root = "learner" if source.num_learners == 1 else f"learner[{payload['rank']}]"
+        prefix = f"timing/{root}"
+        if payload["learn_ms"] is not None:
+            values[f"{prefix}/total_s"] = payload["learn_ms"] / 1000.0
+        values.update(timing_metrics(payload["learner_timing"], prefix=prefix))
+    if primary is not None:
+        fills = primary.get("ring_fill") or []
+        values["collector/ring_fill"] = sum(fill for fill in fills if fill is not None)
+        if primary.get("weight_version") is not None:
+            values["learner/weight_version"] = primary["weight_version"]
+        values["learner/buffer_size"] = primary["buffer_size"]
+        values["learner/buffer_capacity"] = primary["buffer_capacity"]
+        if primary["metrics"] is not None:
+            values.update({f"train/{key}": value for key, value in primary["metrics"].items()})
+    if source.num_collectors > 1:
+        for index, snapshot in source.per_collector_stats.items():
+            if snapshot is not None:
+                values[f"collector/{index}/policy_lag"] = snapshot.diagnostics["policy_lag"]
+            if primary is not None:
+                fills = primary.get("ring_fill") or []
+                fill = fills[index] if index < len(fills) else None
+                if fill is not None:
+                    values[f"collector/{index}/ring_fill"] = fill
+    return values
+
+
 class AsyncTrainingStatsAggregator:
-    """Aggregate source payloads into normalized training statistics."""
+    """Own only successive observation baselines, not source configuration or logging."""
 
     def __init__(self, *, learning_starts: int) -> None:
         self._learning_starts = learning_starts
-        self._num_envs = 0
-        self._num_collectors = 0
-        self._num_learners = 0
         self._update_rate = RateTracker()
-        self._last_observed_step: int | None = None
-        self._last_updates = 0
+        self._last_iteration: int | None = None
         self._last_weight_version = 0
-        self._was_warming = learning_starts > 0
+        self._was_warming: bool | None = None
 
     def collect(self, source: AsyncTrainingStatsSource) -> AsyncTrainingStats | None:
         checkpoint_notices = source.drain()
         if not source.data_ready():
             return None
-        self._num_envs = source.num_envs
-        self._num_collectors = source.num_collectors
-        self._num_learners = source.num_learners
-        if self._last_observed_step is None:
-            self._last_observed_step = source.resume_step
-            self._was_warming = source.resume_step < self._learning_starts
-
-        collector_steps = source.control.collector_steps
-        step = collector_steps // self._num_collectors
-        now = time.monotonic()
-        last_stats = aggregate_collector_stats(source.per_collector_stats)
-        payloads = [payload for payload in source.learner_payloads.values() if payload]
+        iteration = source.control.collector_steps // source.num_collectors
+        payloads = [payload for payload in source.learner_payloads.values() if payload is not None]
         primary = payloads[0] if payloads else None
-        warming = step < self._learning_starts
-        learn_percent = timing_mean([payload["learn_pct"] for payload in payloads]) if payloads else 0.0
-        updates = primary["updates"] if primary else self._last_updates
-        utd = updates / max(step, 1)
-        scalars = self._scalars(
-            last_stats,
-            primary,
-            payloads,
-            source.per_collector_stats,
-            step,
-            now,
-            updates,
-            utd,
-            learn_percent,
+        updates = primary["updates"] if primary is not None else 0
+        updates_per_second = self._update_rate.update(updates, now=time.monotonic())
+        warming = iteration < self._learning_starts
+        was_warming = source.resume_step < self._learning_starts if self._was_warming is None else self._was_warming
+        publishes_per_iteration = None
+        if primary is not None and primary.get("weight_version") is not None:
+            previous_iteration = source.resume_step if self._last_iteration is None else self._last_iteration
+            publishes_per_iteration = (primary["weight_version"] - self._last_weight_version) / max(
+                iteration - previous_iteration, 1
+            )
+        values = metric_values(
+            source,
+            iteration=iteration,
+            warming=warming,
+            updates=updates,
+            updates_per_second=updates_per_second,
+            publishes_per_iteration=publishes_per_iteration,
         )
-        warmup_done = self._was_warming and not warming
+        self._last_iteration = iteration
         self._was_warming = warming
-        self._last_observed_step = step
-        self._last_updates = updates
         if primary is not None and primary.get("weight_version") is not None:
             self._last_weight_version = primary["weight_version"]
         return AsyncTrainingStats(
-            step=step,
-            env_steps=collector_steps * (self._num_envs // self._num_collectors),
-            warmup_done=warmup_done,
-            updates=updates,
-            scalars=scalars,
+            step=iteration,
+            env_steps=source.control.collector_steps * (source.num_envs // source.num_collectors),
+            warmup_done=was_warming and not warming,
+            scalars=values,
             checkpoint_notices=tuple(checkpoint_notices),
         )
-
-    def _scalars(
-        self,
-        last_stats: AggregatedCollectorStats,
-        primary: LearnerPayload | None,
-        payloads: list[LearnerPayload],
-        per_collector_stats: Mapping[int, CollectorStats | None],
-        step: int,
-        now: float,
-        updates: int,
-        utd: float,
-        learn_percent: float,
-    ) -> dict[str, float]:
-        scalars: dict[str, float] = {}
-        if last_stats.mean_return is not None:
-            scalars["episode/recent_return_mean"] = last_stats.mean_return
-        if last_stats.mean_episode_length is not None:
-            scalars["episode/recent_length_mean"] = last_stats.mean_episode_length
-        updates_per_second = self._update_rate.update(updates, now=now)
-        if updates_per_second is not None:
-            scalars["learner/updates_per_s"] = updates_per_second
-        scalars["collector/policy_lag"] = last_stats.policy_lag
-        if primary and primary.get("weight_version") is not None:
-            scalars["learner/weight_publishes_per_iteration"] = (
-                primary["weight_version"] - self._last_weight_version
-            ) / max(step - self._last_observed_step, 1)
-        if primary:
-            fills = primary.get("ring_fill") or []
-            scalars["collector/ring_fill"] = sum(fill for fill in fills if fill is not None)
-            if primary.get("weight_version") is not None:
-                scalars["learner/weight_version"] = primary["weight_version"]
-        scalars["train/UTD"] = utd
-        if self._num_collectors > 1:
-            for index in range(self._num_collectors):
-                stats = per_collector_stats.get(index)
-                if stats:
-                    scalars[f"collector/{index}/policy_lag"] = stats.diagnostics["policy_lag"]
-                if primary:
-                    fill = (primary.get("ring_fill") or [None] * self._num_collectors)[index]
-                    if fill is not None:
-                        scalars[f"collector/{index}/ring_fill"] = fill
-        scalars["learner/replay_warming"] = float(step < self._learning_starts)
-        scalars["learner/learn_percent"] = learn_percent
-        scalars["timing/collector/total_s"] = last_stats.timing_ms.get("collect", 0.0) / 1000.0
-        scalars.update(
-            {
-                f"timing/collector/{key.replace('.', '/')}_s": value / 1000.0
-                for key, value in last_stats.timing_ms.items()
-                if key != "collect"
-            }
-        )
-        for payload in payloads:
-            root = "learner" if self._num_learners == 1 else f"learner[{payload['rank']}]"
-            if payload["learn_ms"] is not None:
-                scalars[f"timing/{root}/total_s"] = payload["learn_ms"] / 1000.0
-            scalars.update(
-                {
-                    f"timing/{root}/{key.replace('.', '/')}_s": value / 1000.0
-                    for key, value in _timing_values(payload["learner_timing"]).items()
-                }
-            )
-        if primary:
-            scalars["learner/buffer_size"] = primary["buffer_size"]
-            scalars["learner/buffer_capacity"] = primary["buffer_capacity"]
-        scalars.update({f"env/{key}": value for key, value in last_stats.env_metrics.items()})
-        scalars.update({f"reward/{key}": value for key, value in last_stats.reward_terms.items()})
-        if primary and primary["metrics"] is not None:
-            scalars.update({f"train/{key}": value for key, value in primary["metrics"].items()})
-        return scalars

@@ -451,7 +451,7 @@ def _snapshot(collector_id: int, stage: _Stage) -> CollectorStats:
     )
 
 
-def _payload(step: int, checkpoint_path: str | None) -> dict:
+def _payload(step: int) -> dict:
     warming = step < LEARNING_STARTS
     return {
         "rank": 0,
@@ -465,7 +465,6 @@ def _payload(step: int, checkpoint_path: str | None) -> dict:
         "buffer_capacity": 12,
         "ring_fill": [1, 2],
         "weight_version": step,
-        "checkpoint_path": checkpoint_path,
     }
 
 
@@ -524,7 +523,6 @@ class _Workers:
         collectors = [p.arguments for p in self.ctx.processes if p is not process]
         logged = self.sink.count("scalars")
         expected_logs = logged
-        checkpoint_path = None
         for stage in self.stages:
             for collector_id, target in enumerate(stage.steps):
                 while control.collector_steps_at(collector_id) < target:
@@ -532,7 +530,7 @@ class _Workers:
             for collector in collectors:
                 collector["collector_data_queue"].put(_snapshot(collector["collector_id"], stage))
             if stage.payload:
-                payload = _payload(control.collector_steps // NUM_COLLECTORS, checkpoint_path)
+                payload = _payload(control.collector_steps // NUM_COLLECTORS)
                 if stage.updates is not None:
                     payload["updates"] = stage.updates
                     payload["training_started"] = stage.updates > 0
@@ -686,7 +684,7 @@ def test_async_learner_updates_rate_reports_zero_after_training_stalls(monkeypat
     collector_queue = queue.Queue()
     learner_queue = queue.Queue()
     collector_queue.put(_snapshot(0, _Stage((20, 20))))
-    learner_queue.put(_payload(20, None))
+    learner_queue.put(_payload(20))
     source = AsyncTrainingStatsSource(
         collector_data_queues=[collector_queue],
         learner_data_queue=learner_queue,
@@ -773,7 +771,7 @@ def test_async_logging_progress_tracks_repeated_and_skipped_polls(tmp_path):
         num_iterations=50,
         resume_step=10,
         per_collector_stats={0: _snapshot(0, _Stage((11, 11))), 1: _snapshot(1, _Stage((11, 11)))},
-        learner_payloads={0: _payload(11, None)},
+        learner_payloads={0: _payload(11)},
     )
     aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
     try:
@@ -803,7 +801,7 @@ def test_async_weight_publish_rate_uses_observation_baseline(monkeypatch):
     collector_queue = queue.Queue()
     learner_queue = queue.Queue()
     collector_queue.put(_snapshot(0, _Stage((10, 10))))
-    learner_queue.put(_payload(10, None))
+    learner_queue.put(_payload(10))
     source = AsyncTrainingStatsSource(
         collector_data_queues=[collector_queue],
         learner_data_queue=learner_queue,
@@ -822,12 +820,12 @@ def test_async_weight_publish_rate_uses_observation_baseline(monkeypatch):
     assert first is not None and first.scalars
 
     control.collector_steps = 15
-    source.learner_payloads[0] = _payload(15, None)
+    source.learner_payloads[0] = _payload(15)
     middle = aggregator.collect(source)
     assert middle is not None and middle.scalars
 
     control.collector_steps = 20
-    source.learner_payloads[0] = _payload(20, None)
+    source.learner_payloads[0] = _payload(20)
     final = aggregator.collect(source)
     assert final is not None and final.scalars
     assert final.scalars["learner/weight_publishes_per_iteration"] == 1.0
@@ -965,13 +963,13 @@ def test_async_update_rate_baselines_first_observation_not_historical_updates(mo
         num_iterations=step + 20,
         resume_step=resume_step,
         per_collector_stats={0: _snapshot(0, _Stage((step, step)))},
-        learner_payloads={0: _payload(step, None)},
+        learner_payloads={0: _payload(step)},
     )
     aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
     first = aggregator.collect(source)
     assert first.scalars
     assert "learner/updates_per_s" not in first.scalars
     control.collector_steps += 10
-    source.learner_payloads[0] = _payload(step + 10, None)
+    source.learner_payloads[0] = _payload(step + 10)
     second = aggregator.collect(source)
     assert second.scalars["learner/updates_per_s"] == 10.0

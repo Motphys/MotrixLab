@@ -12,6 +12,7 @@ from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
+from motrix_rl.console.data import TimingWindow
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
 from motrix_rl.log.collector_stats import CollectorStatsTracker
@@ -20,6 +21,7 @@ from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.config import FastSacCfg
+from motrix_rl_builtin.fastsac.sync.metrics import metric_values
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
 # Enable TF32 matmul on Ampere+ GPUs. SAC training has no precision concern with
@@ -213,13 +215,10 @@ class Trainer(TrainerBase):
 
         obs, critic_obs = env.reset()
         tracker = CollectorStatsTracker(0, num_envs=agent.num_envs, device=device)
-        last_log_step = agent.global_step
         # Reuse the logging interval as the default observation publication cadence.
         # This schedule only drains device observations; sinks own output cadence.
         observation_schedule = IterationLogSchedule(self._context.logging.interval, initial_iteration=agent.global_step)
-        # Per-iteration phase timings are accumulated until the device drain.
-        t_collect = 0.0
-        t_learn = 0.0
+        timing = TimingWindow()
         session = TrainingPanelSession.open(title=f"{self._env_name}/motrix.fastsac")
         panel = session.metrics_panel(
             total_iterations=num_iterations,
@@ -279,41 +278,36 @@ class Trainer(TrainerBase):
                 )
                 obs = next_obs
                 critic_obs = next_critic_obs
-                t_collect += time.perf_counter() - t0
+                collect_s = time.perf_counter() - t0
 
                 # ---------------- learner phase: num_updates gradient steps on a sampled batch
+                learn_s = 0.0
                 if not warming:
                     t1 = time.perf_counter()
                     agent.update(cfg.num_updates)
-                    t_learn += time.perf_counter() - t1
+                    learn_s = time.perf_counter() - t1
 
+                # Both phases use completed batches as their denominator, including
+                # explicit zero learner time for warmup batches.
+                timing.add("collect", collect_s)
+                timing.add("learn", learn_s)
                 local += 1
                 agent.global_step += 1
                 metrics.advance(env_steps=agent.num_envs)
                 final_step = agent.global_step >= num_iterations
                 scalars = {"learner/replay_warming": float(warming)}
                 if observation_schedule.due(agent.global_step) or final_step:
-                    metrics_log = agent.window_metrics.stats_and_reset() if not warming else None
-                    episode_stats = tracker.snapshot()
-                    n_iter_win = max(agent.global_step - last_log_step, 1)
-                    phase_total = t_collect + t_learn
-                    scalars |= {
-                        "collector/reward_mean": float(rewards.mean()),
-                        "learner/buffer_size": agent.rb.num_stored * agent.num_envs,
-                        "learner/buffer_capacity": agent.rb.buffer_size * agent.num_envs,
-                        "learner/learn_percent": 100.0 * t_learn / max(phase_total, 1e-9),
-                        "timing/collector/total_s": t_collect / n_iter_win,
-                        "timing/learner/total_s": t_learn / n_iter_win,
-                        **{f"env/{key}": value for key, value in episode_stats.env_metrics.items()},
-                        **{f"reward/{key}": value for key, value in episode_stats.reward_terms.items()},
-                        **{f"train/{key}": value for key, value in (metrics_log or {}).items()},
-                    }
-                    if episode_stats.mean_return is not None:
-                        scalars["episode/recent_return_mean"] = episode_stats.mean_return
-                    if episode_stats.mean_episode_length is not None:
-                        scalars["episode/recent_length_mean"] = episode_stats.mean_episode_length
-                    last_log_step = agent.global_step
-                    t_collect, t_learn = 0.0, 0.0
+                    scalars = metric_values(
+                        warming=warming,
+                        collector=tracker.snapshot(),
+                        reward_mean=float(rewards.mean()),
+                        buffer_size=agent.rb.num_stored * agent.num_envs,
+                        buffer_capacity=agent.rb.buffer_size * agent.num_envs,
+                        collect_s=timing.mean_ms("collect") / 1000.0,
+                        learn_s=timing.mean_ms("learn") / 1000.0,
+                        train=agent.window_metrics.stats_and_reset() if not warming else None,
+                    )
+                    timing.reset()
                     observation_schedule.mark_logged(agent.global_step)
                 metrics.record(scalars)
                 if warmup_done:

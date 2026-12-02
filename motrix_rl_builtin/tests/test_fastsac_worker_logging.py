@@ -76,6 +76,8 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
     monkeypatch.setattr(worker.checkpoints, "record_checkpoint_artifact", lambda *args, **kwargs: None)
     handshake = SimpleNamespace(report_ready=lambda *args: None, wait_for_start=lambda control: None)
     payloads = PayloadQueue()
+    ring = Mock()
+    ring.size.return_value = 0
     worker.LearnerWorker(
         cfg=SimpleNamespace(
             device="cpu", trainer=SimpleNamespace(async_options=SimpleNamespace(learner_cpu_cores=None, idle_sleep_s=0))
@@ -96,12 +98,14 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
         resume_from=None,
         learner_device=torch.device("cpu"),
         handshake=handshake,
-        all_rings=[SimpleNamespace(size=lambda: 0)],
+        all_rings=[ring],
         weight_ipc=[],
         collector_ids=[],
         learner_data_queue=payloads,
     ).run()
     assert observed_steps == [resume_step, resume_step + 2, resume_step + 5, resume_step + 6]
+    # Sampling shared cursors is restricted to emitted windows, never every loop.
+    assert ring.size.call_count == len(observed_steps)
     first, first_update, aligned = [payloads.get_nowait() for _ in range(3)]
     assert not first["training_started"] and first["learn_ms"] == 0.0
     assert first_update["training_started"] and first_update["metrics"] == {"loss": 1.0}

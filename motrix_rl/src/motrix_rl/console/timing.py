@@ -1,11 +1,11 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build console timing scopes from dotted paths."""
+"""Build console timing scopes and project their durations into canonical metrics."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from motrix_env_core.perf import Perf, PerfNode
@@ -40,6 +40,23 @@ def timing_nodes_from_paths(values: Mapping[str, float]) -> tuple[TimingNode, ..
             branch = branch.children[name]
         branch.duration_ms = duration_ms
     return tuple(child.to_node(name) for name, child in root.children.items())
+
+
+def timing_metrics(nodes: Sequence[TimingNode], *, prefix: str) -> dict[str, float]:
+    """Project explicit millisecond durations into slash-separated seconds metrics.
+
+    Every timed node emits ``prefix/name_s``, including parents with children.
+    Organizational nodes retain their path without emitting a duration. Names
+    are literal path segments (dots are preserved), and ``total`` is ordinary;
+    callers supply any root total metric themselves.
+    """
+    metrics: dict[str, float] = {}
+    for node in nodes:
+        path = f"{prefix}/{node.name}"
+        if node.duration_ms is not None:
+            metrics[f"{path}_s"] = node.duration_ms / 1000.0
+        metrics.update(timing_metrics(node.children, prefix=path))
+    return metrics
 
 
 def timing_node_from_perf(node: PerfNode) -> TimingNode:
