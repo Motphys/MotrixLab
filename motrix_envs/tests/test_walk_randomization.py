@@ -12,7 +12,12 @@ import pytest
 import torch
 
 from motrix_env_core.manager import ManagerEnv
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationManager
+from motrix_env_core.manager.observations import (
+    ObservationGroupEntry,
+    ObservationManager,
+    ObservationTermEntry,
+    ObsTerm,
+)
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionState, JointPositionActionTerm
 from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
@@ -68,7 +73,10 @@ def _tiny_delay_manager(num_envs: int = 2, num_actuators: int = 3, lo: int = 0, 
     env._truncated = torch.zeros(num_envs, dtype=torch.bool)
     env._episode_steps = torch.zeros(num_envs, dtype=torch.long)
     env._final_obs = None
-    env.observation_manager = ObservationManager({"policy": ObservationGroupEntry("policy", (), 1)}, num_envs)
+    observation_term = ObservationTermEntry("unused", ObsTerm(1, lambda: None), 1)
+    env.observation_manager = ObservationManager(
+        {"policy": ObservationGroupEntry("policy", (observation_term,), 1)}, num_envs
+    )
     env._compiled_manager_program = SimpleNamespace(
         context=SimpleNamespace(
             terminated=env.termination_manager.terminated,
