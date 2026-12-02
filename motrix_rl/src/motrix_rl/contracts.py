@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from motrix_rl.metrics import MetricsLogger
+from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
     from motrix_env_core.renderer import RenderConfig
@@ -52,7 +52,7 @@ class TrainerContext(Generic[CfgT]):
     render: RenderConfig | None = None
     resume_from: str | None = None
     # Live metrics for this run; disabled unless the control plane enabled it for training.
-    metrics: MetricsLogger = field(default_factory=MetricsLogger.disabled)
+    metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ class TrainerHandle:
     run: Any
     trainer: TrainerBase
     result_factory: Any = None
-    metrics: MetricsLogger = field(default_factory=MetricsLogger.disabled)
+    metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
     # Extra fields of the ``running`` record (see wiki/design/live-metrics.md).
     run_info: Mapping[str, Any] = field(default_factory=dict)
 

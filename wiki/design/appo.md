@@ -50,6 +50,10 @@ CUDA Graph 捕获固定形状单 minibatch 的 forward/backward、梯度裁剪�
 
 实际性能结果与端到端瓶颈见 [APPO性能评测](../research/appo-evaluation.md#4-learner执行优化)。性能验收必须分别记录初次 compile/capture 成本与同步计时的 steady-state 完整 update；用相同 Go2 batch/network/epoch 规格比较，不能只测单个 kernel 或把异步提交耗时当GPU执行耗时。CPU correctness、CUDA eager/compile/graph多步数值parity、随机排列更新与checkpoint跨模式恢复分别覆盖；实际GPU验证不以skip替代。
 
+## 训练终端
+
+父进程 learner 接入共享终端的方案见 [通用训练终端与 APPO 接入设计](./training-console.md)。该设计定义 consumed-transition FPS、原始 episode 窗口、并发阶段计时、独立刷新与 collector 日志隔离，不改变现有 TensorBoard/live-metrics 输出语义。
+
 ## 验证和比较
 
 低成本测试覆盖 off-policy 手算、terminal/timeout/endpoint、pooled variance、action/logp 对齐、ring wrap-around 所有权、target snapshot、checkpoint round-trip、Hydra/provider 安装与发现。真实进程/仿真测试归 integration。

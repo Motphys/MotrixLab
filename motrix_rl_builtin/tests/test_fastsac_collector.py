@@ -36,6 +36,7 @@ class _CpuEnv:
     """Wrapper stand-in: the collector reads the original env via ``.env``."""
 
     def __init__(self):
+        self.perf = Perf()
         self.num_envs = _NUM_ENVS
         self.last_actions = None
 
@@ -232,14 +233,46 @@ def test_collector_explicit_cpu_placement_and_timing() -> None:
 
     assert collector.step_once()
     stats = collector.snapshot_stats()
-    assert "collect" in stats["timing_ms"]
-    assert "sample_actions" in stats["timing_ms"]
-    assert "sync" in stats["timing_ms"]
-    assert "sync.wait_writer" in stats["timing_ms"]
-    assert "sync.host_snapshot" in stats["timing_ms"]
-    assert "sync.actor_load" in stats["timing_ms"]
+    timings = {node.name: node for node in stats.timings}
+    assert timings["collect"].duration_ms >= 0.0
+    assert timings["sample_actions"].duration_ms >= 0.0
+    assert timings["sync"].duration_ms >= 0.0
+    assert {node.name for node in timings["sync"].children} == {"wait_writer", "host_snapshot", "actor_load"}
+    assert stats.collector_id == collector.collector_id
+    assert stats.episodes == 0
+    assert stats.mean_return is None
+    assert stats.mean_episode_length is None
+    assert stats.diagnostics == {"policy_lag": 0.0}
     assert collector.ring.data["obs"].device.type == "cpu"
     assert collector.ring.data["critic_obs"].device.type == "cpu"
+
+
+def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -> None:
+    collector, _, _, weight_tx = _collector("cpu")
+    # Earlier episodes leave the recent window but remain in the cumulative count.
+    collector.stats.add_episodes([100.0, 100.0], [100.0, 100.0])
+    collector.stats.add_episodes([2.0, 6.0] * 50, [3.0, 7.0] * 50)
+    collector.stats.record_reward_terms({"alive": 2.0})
+    collector.stats.record_reward_terms({"alive": 4.0})
+    collector.stats.set_env_metrics({"error": 0.25})
+    weight_tx.publish({"actor": collector.actor}, {"obs": collector.obs_normalizer})
+
+    stats = collector.snapshot_stats()
+    assert stats.episodes == 102
+    assert stats.mean_return == 4.0
+    assert stats.mean_episode_length == 5.0
+    assert stats.reward_terms == {"alive": 3.0}
+    assert stats.env_metrics == {"error": 0.25}
+    assert stats.diagnostics == {"policy_lag": 1.0}
+
+    collector.stats.set_env_metrics({"error": 0.5})
+    next_stats = collector.snapshot_stats()
+    assert next_stats.episodes == stats.episodes
+    assert next_stats.mean_return == stats.mean_return
+    assert next_stats.mean_episode_length == stats.mean_episode_length
+    assert next_stats.reward_terms == {}
+    assert stats.env_metrics == {"error": 0.25}
+    assert next_stats.env_metrics == {"error": 0.5}
 
 
 def test_collector_reports_env_step_substage_timing() -> None:
@@ -271,15 +304,22 @@ def test_collector_reports_env_step_substage_timing() -> None:
     assert collector.step_once()
     stats = collector.snapshot_stats()
 
-    assert "env_step" in stats["timing_ms"]
-    assert "env_step.apply_action" in stats["timing_ms"]
-    assert "env_step.physics" in stats["timing_ms"]
-    assert stats["timing_ms"]["env_step.apply_action"] >= 0.0
-    # only the first sub-stage level is reported — a parent's total already
-    # includes its children, deeper dotted paths are dropped at the stats layer
-    assert not any(key.count(".") > 1 for key in stats["timing_ms"])
-    # sub-stage aggregation is windowed like the other timings
+    timings = {node.name: node for node in stats.timings}
+    env_step = timings["env_step"]
+    substages = {node.name: node for node in env_step.children}
+    assert set(substages) == {"apply_action", "physics"}
+    assert substages["apply_action"].duration_ms >= 0.0
+    # Preserve nested scopes without adding their cost to the inclusive parent.
+    assert substages["physics"].children[0].name == "read"
+    assert substages["physics"].children[0].duration_ms >= 0.0
+    # Sub-stage aggregation is windowed like the other timings.
     assert env.perf.snapshot() == ()
+    next_stats = collector.snapshot_stats()
+    assert all(node.duration_ms == 0.0 for node in next_stats.timings)
+    next_env_step = next(node for node in next_stats.timings if node.name == "env_step")
+    assert next_env_step.children == ()
+    collector.close()
+    assert not env.perf.enabled
 
 
 def test_collector_uses_resolved_device_without_config_re_resolution() -> None:
@@ -395,6 +435,7 @@ class _BackpressureEnv(_CpuEnv):
     num_envs = 2
 
     def __init__(self):
+        self.perf = Perf()
         self.steps = 0
         self.outputs = None
 
@@ -414,7 +455,7 @@ class _BackpressureEnv(_CpuEnv):
             terminated=torch.zeros(2, dtype=torch.bool),
             truncated=torch.tensor([False, True]),
             final_obs=FinalObs(torch.tensor([1]), EnvObs({"policy": torch.full((1, 3), 7.0)})),
-            info={"Reward": {"alive": np.ones(2)}, "metrics": {"error": np.ones(2)}},
+            info={"Reward": {"alive": np.ones(2)}, "metrics": {"error": 1.0}},
         )
         return self.outputs
 
@@ -490,11 +531,20 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert ring.size() < ring.capacity
     assert ring.is_full()
     obs_before = collector.obs.clone()
+    stats = collector.stats.snapshot()
+    assert stats.episodes == published
+    assert stats.mean_return == 2.0
+    assert stats.mean_episode_length == 1.0
+    assert stats.reward_terms == {"alive": 1.0}
     for _ in range(3):
         assert not collector.step_once()
     assert env.steps == len(calls) == len(pushes) == published
     assert all(pushes)
-    assert control.collector_steps == collector._collect_n == collector.n_episodes == published
+    assert control.collector_steps == published
+    blocked_stats = collector.stats.snapshot()
+    assert blocked_stats.episodes == published
+    assert blocked_stats.reward_terms == {}
+    assert all(node.duration_ms == 0.0 for node in blocked_stats.timings)
     torch.testing.assert_close(collector.obs, obs_before)
 
     count, fields = ring.read_span()
@@ -506,7 +556,12 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert collector.step_once()
     assert env.steps == len(calls) == len(pushes) == published + 1
     assert all(pushes)
-    assert control.collector_steps == collector._collect_n == collector.n_episodes == published + 1
+    assert control.collector_steps == published + 1
+    resumed_stats = collector.stats.snapshot()
+    assert resumed_stats.episodes == published + 1
+    assert resumed_stats.mean_return == 2.0
+    assert resumed_stats.mean_episode_length == 1.0
+    assert resumed_stats.reward_terms == {"alive": 1.0}
     count, fields = ring.read_span()
     assert count == published
     torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(1, published + 1, dtype=torch.float32))
@@ -522,11 +577,13 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     initial_obs, initial_critic = collector.obs, collector.critic_obs
     assert collector.step_once()
     torch.testing.assert_close(collector.obs, torch.full((2, 3), 2.0))
-    torch.testing.assert_close(collector.ep_return, torch.tensor([1.0, 0.0]))
-    assert collector.recent_returns == [2.0]
-    assert collector.recent_lengths == [1.0]
-    assert env.steps == len(calls) == 1
-    assert collector.n_episodes == collector.term_count == collector._collect_n == control.collector_steps == 1
+    stats = collector.stats.snapshot()
+    assert stats.mean_return == 2.0
+    assert stats.mean_episode_length == 1.0
+    assert stats.episodes == 1
+    assert stats.reward_terms == {"alive": 1.0}
+    assert stats.env_metrics == {"error": 1.0}
+    assert env.steps == len(calls) == control.collector_steps == 1
 
     # The environment, action staging, and previous observations may all be
     # reused as soon as step_once returns: the published slot owns its data.

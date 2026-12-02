@@ -6,8 +6,7 @@ from dataclasses import dataclass
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import EnvObs, FinalObs
-from motrix_env_core.base import ABEnv
+from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
 from motrix_rl.utils import env_infos
@@ -43,7 +42,7 @@ class FastSacEnvWrap:
     is therefore the post-reset observation for those environments.
     """
 
-    def __init__(self, env: ABEnv, device: torch.device, render: RenderConfig | None = None) -> None:
+    def __init__(self, env: ArrayEnv, device: torch.device, render: RenderConfig | None = None) -> None:
         action_space = env.action_space
         if not isinstance(action_space, gym.spaces.Box):
             raise TypeError("FastSAC supports only Box action spaces.")
@@ -57,7 +56,7 @@ class FastSacEnvWrap:
         self._renderer = create_renderer(env, render)
 
     @property
-    def env(self) -> ABEnv:
+    def env(self) -> ArrayEnv:
         return self._env
 
     @property

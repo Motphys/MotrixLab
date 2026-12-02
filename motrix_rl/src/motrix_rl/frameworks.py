@@ -24,7 +24,7 @@ from motrix_rl.contracts import (
     TrainerContext,
     TrainerHandle,
 )
-from motrix_rl.metrics import MetricsLogger
+from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
     from motrix_env_core.renderer import RenderConfig
@@ -175,7 +175,7 @@ def create_trainer_context(
     checkpoint: CheckpointConfig,
     render: RenderConfig | None = None,
     resume_from: str | None = None,
-    metrics: MetricsLogger | None = None,
+    metrics: MotrixLiveLogger | None = None,
 ) -> TrainerContext[Any]:
     _validate_runtime_config(logging, checkpoint)
     metadata = run.metadata
@@ -194,7 +194,7 @@ def create_trainer_context(
         checkpoint=checkpoint,
         render=render,
         resume_from=resume_from,
-        metrics=metrics or MetricsLogger.disabled(),
+        metrics=metrics or MotrixLiveLogger.disabled(),
     )
 
 

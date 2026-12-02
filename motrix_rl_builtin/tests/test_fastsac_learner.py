@@ -86,23 +86,67 @@ def test_policy_frequency_gating_spans_update_calls() -> None:
     assert agent.update_idx == 11
 
 
-def test_nest_timing_path_merges_scalar_total_with_children_in_any_order() -> None:
-    from motrix_rl_builtin.fastsac.async_impl.stats import nest_timing_path
+def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations() -> None:
+    from queue import Queue
 
-    # the collector emits a stage's scalar before its dotted sub-stages; the
-    # rebuild must fold it into a "total" instead of nesting under a float
-    tree: dict = {}
-    nest_timing_path(tree, ("physics",), 15.0)
-    nest_timing_path(tree, ("physics", "read"), 12.0)
-    assert tree == {"physics": {"total": 15.0, "read": 12.0}}
+    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
 
-    # reverse order must converge to the same tree
-    tree = {}
-    nest_timing_path(tree, ("physics", "read"), 12.0)
-    nest_timing_path(tree, ("physics",), 15.0)
-    assert tree == {"physics": {"total": 15.0, "read": 12.0}}
+    from motrix_rl.console.panel import TimingNode
+    from motrix_rl.log.collector_stats import CollectorStats
 
-    # stages without sub-stages stay scalar
-    tree = {}
-    nest_timing_path(tree, ("apply_action",), 1.5)
-    assert tree == {"apply_action": 1.5}
+    timings = (
+        TimingNode(
+            "update",
+            9.0,
+            (
+                TimingNode("critic", 6.0, (TimingNode("backward", 4.0),)),
+                TimingNode("actor", None, (TimingNode("forward", 5.0),)),
+            ),
+        ),
+    )
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=[],
+        learner_data_queue=Queue(),
+        control=SimpleNamespace(collector_steps=1),
+        num_envs=1,
+        num_collectors=1,
+        num_learners=1,
+        num_iterations=2,
+        resume_step=0,
+        per_collector_stats={
+            0: CollectorStats(
+                collector_id=0,
+                mean_return=None,
+                mean_episode_length=None,
+                episodes=0,
+                reward_terms={},
+                env_metrics={},
+                diagnostics={"policy_lag": 0.0},
+                timings=(),
+            )
+        },
+        learner_payloads={
+            0: {
+                "rank": 0,
+                "training_started": True,
+                "updates": 1,
+                "learn_ms": 10.0,
+                "learn_pct": 50.0,
+                "learner_timing": timings,
+                "buffer_size": 1,
+                "buffer_capacity": 2,
+                "metrics": None,
+                "checkpoint_path": None,
+            }
+        },
+    )
+
+    sample = AsyncTrainingStatsAggregator(learning_starts=0).collect(source)
+
+    assert sample is not None
+    assert sample.scalars["timing/learner/total_s"] == 0.010
+    assert sample.scalars["timing/learner/update_s"] == 0.009
+    assert sample.scalars["timing/learner/update/critic_s"] == 0.006
+    assert sample.scalars["timing/learner/update/critic/backward_s"] == 0.004
+    assert sample.scalars["timing/learner/update/actor/forward_s"] == 0.005
+    assert "timing/learner/update/actor_s" not in sample.scalars

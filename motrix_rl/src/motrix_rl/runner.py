@@ -11,8 +11,8 @@ from typing import Any
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import backend_runtime, checkpoints, frameworks, runs, utils
 from motrix_rl.config import TaskConfig, TrainConfig
+from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.method import RlMethod
-from motrix_rl.metrics import MetricsLogger
 from motrix_rl.result import TrainResult
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
     resume_from = None
     if config.resume is not None:
         resume_from = str(checkpoints.resolve_resume_checkpoint_path(config.resume))
-    metrics = MetricsLogger.from_env(run.run_dir)
+    metrics = MotrixLiveLogger.from_env(run.run_dir)
     try:
         handle = _create_handle(
             run,
@@ -153,7 +153,7 @@ def _create_handle(
     randomize_seed: bool = False,
     render: RenderConfig | None = None,
     resume_from: str | None = None,
-    metrics: MetricsLogger | None = None,
+    metrics: MotrixLiveLogger | None = None,
 ) -> frameworks.TrainerHandle:
     metadata = run.metadata
     if (

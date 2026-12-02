@@ -3,15 +3,15 @@
 
 """Live metrics emitted by the FastSAC sync and async trainers.
 
-The TensorBoard tag sets below are a compatibility contract: live scalars reuse
-the tags as canonical keys (see wiki/design/live-metrics.md), so renaming a tag
-breaks dashboards as well as existing TensorBoard comparisons.
+Canonical scalar keys are shared by live logging, TensorBoard and panel adapters.
+The tests protect progress axes, missing observations, lifecycle events and the
+live-only system-metrics boundary.
 """
 
 from __future__ import annotations
 
-import contextlib
 import math
+import multiprocessing as mp
 import queue
 import re
 import threading
@@ -26,51 +26,68 @@ import pytest
 import torch
 import torch.utils.tensorboard
 from fastsac_async_mocks import ThreadSpawnContext
-from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+from motrix_rl_builtin.fastsac.async_impl.stats import (
+    AsyncTrainingStatsAggregator,
+    AsyncTrainingStatsSource,
+    aggregate_collector_stats,
+)
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
+from motrix_rl.console import TrainingPanelSession
+from motrix_rl.console.timing import timing_nodes_from_paths
 from motrix_rl.contracts import TrainerContext
-from motrix_rl.metrics import JsonlSink, MetricsLogger
-from motrix_rl.system_metrics import CpuLoad, GpuDeviceUsage, MemoryUsage
+from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.live import JsonlSink, MotrixLiveLogger
+from motrix_rl.log.training_logger import TrainingLogger
+from motrix_rl.log.training_metrics import TrainingMetrics
+from motrix_rl.worker import Worker, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
 
 SYNC_TB_TAGS = {
-    "rollout/mean_return",
-    "rollout/mean_ep_len",
-    "rollout/env_reward",
-    "perf/env_steps_per_s",
-    "perf/collect_ms_per_iter",
-    "perf/learn_ms_per_iter",
-    "perf/learn_pct",
-    "metrics/height",
+    "throughput/env_steps_per_s",
+    "throughput/iterations_per_s",
+    "episode/recent_return_mean",
+    "episode/recent_length_mean",
+    "learner/replay_warming",
+    "learner/buffer_size",
+    "learner/buffer_capacity",
+    "collector/reward_mean",
+    "timing/collector/total_s",
+    "timing/learner/total_s",
+    "learner/learn_percent",
+    "env/height",
     "reward/alive",
     "train/qf_loss",
     "train/actor_loss",
 }
 
 ASYNC_TB_TAGS = {
-    "rollout/mean_return",
-    "rollout/mean_ep_len",
-    "perf/env_steps_per_s",
-    "perf/updates_per_s",
-    "async/policy_lag",
-    "async/weight_publishes_per_iter",
-    "async/ring_fill",
-    "async/weight_version",
-    "async/utd",
-    "async/policy_lag_collector0",
-    "async/policy_lag_collector1",
-    "async/ring_fill_collector0",
-    "async/ring_fill_collector1",
-    "perf/collect_ms_per_batch",
-    "perf/collector_env_step_ms",
-    "perf/collector_sync_ms",
-    "perf/collector_sync.wait_writer_ms",
-    "perf/learn_ms_total",
-    "perf/learn_pct",
-    "metrics/height",
+    "throughput/env_steps_per_s",
+    "throughput/iterations_per_s",
+    "episode/recent_return_mean",
+    "episode/recent_length_mean",
+    "learner/replay_warming",
+    "learner/buffer_size",
+    "learner/buffer_capacity",
+    "learner/updates_per_s",
+    "collector/policy_lag",
+    "learner/weight_publishes_per_iteration",
+    "collector/ring_fill",
+    "learner/weight_version",
+    "train/UTD",
+    "collector/0/policy_lag",
+    "collector/1/policy_lag",
+    "collector/0/ring_fill",
+    "collector/1/ring_fill",
+    "timing/collector/total_s",
+    "timing/collector/env_step_s",
+    "timing/collector/sync_s",
+    "timing/collector/sync/wait_writer_s",
+    "timing/learner/total_s",
+    "learner/learn_percent",
+    "env/height",
     "reward/alive",
     "train/qf_loss",
     "train/actor_loss",
@@ -131,9 +148,9 @@ def _context(tmp_path, rl_cfg, metrics, *, num_envs, logging_interval, save_inte
     )
 
 
-def _logger(tmp_path) -> tuple[MetricsLogger, _RecordingSink]:
+def _logger(tmp_path) -> tuple[MotrixLiveLogger, _RecordingSink]:
     sink = _RecordingSink(tmp_path / "metrics.jsonl")
-    return MetricsLogger("unit-run", jsonl=sink), sink
+    return MotrixLiveLogger("unit-run", jsonl=sink), sink
 
 
 def _events(sink: _RecordingSink) -> list[tuple[str, int]]:
@@ -148,7 +165,7 @@ def _paths(sink: _RecordingSink) -> list[tuple[str, int]]:
     ]
 
 
-ROLLOUT_MEANS = {"rollout/mean_return", "rollout/mean_ep_len"}
+ROLLOUT_MEANS = {"episode/recent_return_mean", "episode/recent_length_mean"}
 
 
 def _event(sink: _RecordingSink, name: str) -> dict:
@@ -156,14 +173,8 @@ def _event(sink: _RecordingSink, name: str) -> dict:
     return record["data"]
 
 
-def _assert_live_matches_tensorboard(
-    sink: _RecordingSink, writer: _RecordingWriter, *, no_episode_steps: tuple[int, ...] = ()
-) -> None:
-    """Each TB log point has one live point: the same tags and values plus fixed ``sys/*`` keys.
-
-    The one difference: at ``no_episode_steps`` (no episode has ended yet) the
-    rollout means are a NaN placeholder that TensorBoard keeps and live leaves out.
-    """
+def _assert_live_matches_tensorboard(sink: _RecordingSink, writer: _RecordingWriter) -> None:
+    """Live and TensorBoard share observed keys and values, apart from system metrics."""
     log_points: list[tuple[int, dict[str, float]]] = []
     for tag, value, step in writer.scalars:
         if not log_points or log_points[-1][0] != step or tag in log_points[-1][1]:
@@ -173,43 +184,10 @@ def _assert_live_matches_tensorboard(
     assert [r["step"] for r in records] == [step for step, _ in log_points]
     for record, (step, tensorboard) in zip(records, log_points):
         live = record["data"]
-        placeholders = ROLLOUT_MEANS if step in no_episode_steps else set()
-        assert {key for key in live if not key.startswith("sys/")} == set(tensorboard) - placeholders
+        assert {key for key in live if not key.startswith("sys/")} == set(tensorboard)
         assert all(SYS_KEY.match(key) for key in live if key.startswith("sys/"))
         for tag, value in tensorboard.items():
-            if tag in placeholders:
-                continue
             assert live[tag] == (None if math.isnan(value) else pytest.approx(value)), tag
-
-
-def test_system_scalars_use_the_fixed_key_list():
-    from motrix_rl.console.metrics import system_scalars
-
-    gib = 1024**3
-    stats = SimpleNamespace(
-        cpu_load=CpuLoad(
-            utilization_percent=37.5,
-            used_logical_cpus=3.0,
-            logical_cpu_count=8,
-            physical_core_count=4,
-            iowait_percent=0.0,
-            steal_percent=0.0,
-            per_core_percent=(37.5,) * 8,
-        ),
-        memory_usage=MemoryUsage(used_bytes=3 * gib, total_bytes=16 * gib),
-        gpu_devices=[
-            GpuDeviceUsage(index=0, utilization_percent=55.0, memory=MemoryUsage(used_bytes=2 * gib, total_bytes=gib)),
-            GpuDeviceUsage(index=1, utilization_percent=None, memory=None),
-        ],
-    )
-
-    assert system_scalars(stats) == {
-        "sys/cpu_percent": 37.5,
-        "sys/mem_used_gb": 3.0,
-        "sys/gpu0/util_percent": 55.0,
-        "sys/gpu0/mem_used_gb": 2.0,
-    }
-    assert system_scalars(SimpleNamespace(cpu_load=None, memory_usage=None, gpu_devices=None)) == {}
 
 
 # ---------------------------------------------------------------- sync trainer
@@ -240,7 +218,7 @@ class _SyncEnv:
             terminated=torch.full((n,), self._t % 2 == 0),
             truncated=torch.zeros(n, dtype=torch.bool),
             final_obs=None,
-            info={"Reward": {"alive": np.full(n, 0.5)}, "metrics": {"height": np.full(n, 0.9)}},
+            info={"Reward": {"alive": np.full(n, 0.5)}, "metrics": {"height": 0.9}},
         )
 
 
@@ -273,7 +251,7 @@ class _SyncAgent:
         self.global_step = state["global_step"]
 
 
-def _train_sync(tmp_path, monkeypatch, *, resume_from=None, diverge_at=None):
+def _train_sync(tmp_path, monkeypatch, *, resume_from=None, diverge_at=None, logging_interval=2):
     from motrix_rl_builtin.fastsac.sync.train import Trainer
 
     writer = _RecordingWriter()
@@ -284,7 +262,13 @@ def _train_sync(tmp_path, monkeypatch, *, resume_from=None, diverge_at=None):
     rl_cfg = SimpleNamespace(trainer=SimpleNamespace(num_learning_iterations=8))
     metrics, sink = _logger(tmp_path)
     context = _context(
-        tmp_path, rl_cfg, metrics, num_envs=num_envs, logging_interval=2, save_interval=4, resume_from=resume_from
+        tmp_path,
+        rl_cfg,
+        metrics,
+        num_envs=num_envs,
+        logging_interval=logging_interval,
+        save_interval=4,
+        resume_from=resume_from,
     )
 
     Trainer(context=context).train()
@@ -295,12 +279,50 @@ def test_sync_trainer_emits_tensorboard_tags_as_live_scalars(tmp_path, monkeypat
     sink, writer = _train_sync(tmp_path, monkeypatch)
 
     scalars = [r for r in sink.records if r["kind"] == "scalars"]
-    assert [r["step"] for r in scalars] == [0, 2, 4, 6]
-    # Iteration global_step has already collected at its log point: env_steps = (global_step + 1) * num_envs,
-    # so the last point of 8 iterations reaches total_steps = 8 * num_envs.
-    assert [r["axes"]["env_steps"] for r in scalars] == [3, 9, 15, 21]
+    assert [r["step"] for r in scalars] == [2, 4, 6, 8]
+    # Steps count completed batches, including the final batch.
+    assert [r["axes"]["env_steps"] for r in scalars] == [6, 12, 18, 24]
     assert {tag for tag, _, _ in writer.scalars} == SYNC_TB_TAGS
-    _assert_live_matches_tensorboard(sink, writer, no_episode_steps=(0,))
+    _assert_live_matches_tensorboard(sink, writer)
+
+
+@pytest.mark.parametrize("interval", [0, 3, 100])
+def test_sync_trainer_logs_final_completed_batch_without_duplicate(tmp_path, monkeypatch, interval):
+    sink, _ = _train_sync(tmp_path, monkeypatch, logging_interval=interval)
+    records = [record for record in sink.records if record["kind"] == "scalars"]
+    steps = [record["step"] for record in records]
+    assert steps[-1] == 8
+    assert len(steps) == len(set(steps))
+    assert records[-1]["axes"]["env_steps"] == 24
+
+
+def test_sync_observations_follow_training_cadence_independently_of_output(tmp_path, monkeypatch):
+    drained_steps = []
+    original_agent_init = _SyncAgent.__init__
+    original_log_init = TrainingLogger.__init__
+
+    def agent_init(self, num_envs, learning_starts):
+        original_agent_init(self, num_envs, learning_starts=0)
+
+        def drain():
+            drained_steps.append(self.global_step)
+            return {"qf_loss": float(self.global_step)}
+
+        self.window_metrics = SimpleNamespace(stats_and_reset=drain)
+
+    def log_init(self, *args, **kwargs):
+        # A sink can choose a slower output cadence without delaying observations.
+        kwargs["interval"] = 100
+        original_log_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(_SyncAgent, "__init__", agent_init)
+    monkeypatch.setattr(TrainingLogger, "__init__", log_init)
+    sink, _ = _train_sync(tmp_path, monkeypatch, logging_interval=3)
+
+    assert drained_steps == [3, 6, 8]
+    records = [record for record in sink.records if record["kind"] == "scalars"]
+    assert [record["step"] for record in records] == [8]
+    assert records[0]["data"]["train/qf_loss"] == 8.0
 
 
 def test_sync_trainer_emits_lifecycle_events(tmp_path, monkeypatch):
@@ -308,7 +330,7 @@ def test_sync_trainer_emits_lifecycle_events(tmp_path, monkeypatch):
 
     assert _events(sink) == [
         ("run_started", 0),
-        ("warmup_done", 3),  # learning_starts iterations in
+        ("warmup_done", 4),  # learning_starts iterations in
         ("checkpoint_saved", 4),
         ("checkpoint_saved", 8),
     ]
@@ -318,14 +340,13 @@ def test_sync_trainer_emits_lifecycle_events(tmp_path, monkeypatch):
     ]
 
 
-def test_sync_trainer_leaves_placeholder_rollout_means_out_of_live(tmp_path, monkeypatch):
-    sink, writer = _train_sync(tmp_path, monkeypatch)
+def test_sync_trainer_omits_missing_rollout_means(tmp_path, monkeypatch):
+    sink, writer = _train_sync(tmp_path, monkeypatch, logging_interval=1)
 
-    # No episode has ended at step 0: TensorBoard keeps its NaN, live leaves the keys out
-    # instead of spending their one nonfinite event on the placeholder.
-    assert all(math.isnan(v) for tag, v, step in writer.scalars if tag in ROLLOUT_MEANS and step == 0)
+    # Missing observations are absent in both outputs, not nonfinite samples.
+    assert not any(tag in ROLLOUT_MEANS and step == 1 for tag, _, step in writer.scalars)
     first = next(r for r in sink.records if r["kind"] == "scalars")
-    assert first["step"] == 0 and not ROLLOUT_MEANS & set(first["data"])
+    assert first["step"] == 1 and not ROLLOUT_MEANS & set(first["data"])
     assert "nonfinite" not in {name for name, _ in _events(sink)}
 
 
@@ -336,7 +357,7 @@ def test_sync_trainer_flags_a_real_divergence(tmp_path, monkeypatch):
         r["data"]["key"]: r["step"] for r in sink.records if r["kind"] == "event" and r["data"]["name"] == "nonfinite"
     }
     # Episodes ending at env step 4 and later carry NaN returns (logged at global_step 4).
-    assert nonfinite["rollout/mean_return"] == 4
+    assert nonfinite["episode/recent_return_mean"] == 4
 
 
 def test_sync_trainer_reports_resume(tmp_path, monkeypatch):
@@ -349,11 +370,10 @@ def test_sync_trainer_reports_resume(tmp_path, monkeypatch):
     assert _events(sink) == [
         ("resumed", 4),
         ("run_started", 4),
-        ("checkpoint_saved", 4),
-        ("warmup_done", 7),  # warmup restarts on resume: the replay buffer is empty
+        ("warmup_done", 8),  # warmup restarts on resume: the replay buffer is empty
         ("checkpoint_saved", 8),
     ]
-    assert [(r["step"], r["axes"]["env_steps"]) for r in sink.records if r["kind"] == "scalars"] == [(4, 15), (6, 21)]
+    assert [(r["step"], r["axes"]["env_steps"]) for r in sink.records if r["kind"] == "scalars"] == [(6, 18), (8, 24)]
 
 
 # ---------------------------------------------------------------- async trainer (parent process)
@@ -369,7 +389,7 @@ class _FastTime:
         self._origin = time.time()
         self._speedup = speedup
 
-    def time(self) -> float:
+    def monotonic(self) -> float:
         return self._origin + (time.time() - self._origin) * self._speedup
 
     def sleep(self, seconds: float) -> None:
@@ -417,33 +437,30 @@ class _Stage(NamedTuple):
     updates: int | None = None
 
 
-def _snapshot(collector_id: int, stage: _Stage) -> dict:
+def _snapshot(collector_id: int, stage: _Stage) -> CollectorStats:
     no_episode = stage.episodes == 0
-    return {
-        "collector_id": collector_id,
-        "return": math.nan if no_episode else stage.mean_return,
-        "ep_len": math.nan if no_episode else 12.0,
-        "episodes": stage.episodes,
-        "reward_terms": {"alive": 0.5},
-        "env_metrics": {"height": 0.9},
-        "policy_lag": collector_id + 1,
-        "timing_ms": {"collect": 2.0, "env_step": 1.0, "sync": 0.5, "sync.wait_writer": 0.2},
-    }
+    return CollectorStats(
+        collector_id=collector_id,
+        mean_return=None if no_episode else stage.mean_return,
+        mean_episode_length=None if no_episode else 12.0,
+        episodes=stage.episodes,
+        reward_terms={"alive": 0.5},
+        env_metrics={"height": 0.9},
+        diagnostics={"policy_lag": collector_id + 1},
+        timings=timing_nodes_from_paths({"collect": 2.0, "env_step": 1.0, "sync": 0.5, "sync.wait_writer": 0.2}),
+    )
 
 
 def _payload(step: int, checkpoint_path: str | None) -> dict:
     warming = step < LEARNING_STARTS
     return {
         "rank": 0,
-        "step": step,
-        "sps": 100.0,
         "updates": 2 * step,
         "training_started": True,
         "metrics": None if warming else {"qf_loss": 0.25, "actor_loss": -1.5},
-        "warming": warming,
         "learn_ms": 1.0,
         "learn_pct": 40.0,
-        "learner_timing": {},
+        "learner_timing": (),
         "buffer_size": 6,
         "buffer_capacity": 12,
         "ring_fill": [1, 2],
@@ -471,7 +488,7 @@ class _Workers:
         crash_collector: int | None = None,
         live: bool = True,
     ) -> None:
-        from motrix_rl_builtin.fastsac.async_impl.worker import run_collector_process, run_learner_process
+        from motrix_rl_builtin.fastsac.async_impl.worker import CollectorWorker, LearnerWorker
 
         self.sink = sink
         self.stages = stages
@@ -479,7 +496,25 @@ class _Workers:
         self.live = live
         self.logging_interval = logging_interval
         self.exitcodes: dict[int, int] = {}
-        self.ctx = ThreadSpawnContext({run_learner_process: self.learner, run_collector_process: self.collector})
+        self.ctx = ThreadSpawnContext({LearnerWorker: self.learner, CollectorWorker: self.collector})
+
+    def start(
+        self,
+        task: Worker,
+        ctx: ThreadSpawnContext,
+        *,
+        name: str,
+        placement: WorkerPlacement,
+        runtime: WorkerRuntime,
+    ) -> WorkerHandle:
+        error_rx, error_tx = mp.Pipe(duplex=False)
+        process = ctx.Process(
+            target=task.run,
+            args=(task, placement, name, runtime, error_rx, error_tx),
+            name=name,
+        )
+        process.start()
+        return WorkerHandle(process, name=name, placement=placement, errors=error_rx)
 
     def learner(self, process) -> int:
         args = process.arguments
@@ -505,7 +540,7 @@ class _Workers:
                 if payload["updates"] == 0:
                     self._wait_until(lambda: args["learner_data_queue"].empty() or control.stop)
                     continue
-                if self.live and payload["step"] % self.logging_interval == 0:
+                if self.live and (control.collector_steps // NUM_COLLECTORS) % self.logging_interval == 0:
                     expected_logs += 1
                     self._wait_until(lambda: self.sink.count("scalars") >= expected_logs or control.stop)
                 else:
@@ -514,7 +549,6 @@ class _Workers:
                 checkpoint_path = str(Path(args["checkpoint_dir"]) / f"model_{step:07d}.pt")
                 args["learner_data_queue"].put({"rank": 0, "checkpoint_saved": {"step": step, "path": checkpoint_path}})
         if self.crash_collector is not None:
-            args["error_queue"].put((f"collector[{self.crash_collector}]", "Traceback: boom\n"))
             self.exitcodes[self.crash_collector] = 1
             self._wait_until(lambda: control.stop)
             return 0
@@ -537,7 +571,13 @@ class _Workers:
         handshake.report_ready("collector", collector_id)
         handshake.wait_for_start(control)
         self._wait_until(lambda: control.stop or collector_id in self.exitcodes)
-        return self.exitcodes.get(collector_id, 0)
+        exitcode = self.exitcodes.get(collector_id, 0)
+        if exitcode:
+            runtime = process.args[3]
+            runtime.log_path.parent.mkdir(parents=True, exist_ok=True)
+            runtime.log_path.write_text("Traceback: boom\n")
+            process.args[5].send_bytes(b"Traceback: boom\n")
+        return exitcode
 
 
 def _train_async(
@@ -568,8 +608,16 @@ def _train_async(
     monkeypatch.setattr(async_train, "resolve_fastsac_topology", lambda *args, **kwargs: topology)
     monkeypatch.setattr(async_train, "actor_param_numel", lambda *args: 0)
     monkeypatch.setattr(async_train, "capture_system_info", lambda **kwargs: {})
-    monkeypatch.setattr(async_train, "spawn_placement", lambda *args: contextlib.nullcontext())
-    monkeypatch.setattr(async_train, "inherit_log_stdio", lambda *args: contextlib.nullcontext())
+    monkeypatch.setattr(
+        async_train.CollectorWorker,
+        "start",
+        lambda task, ctx, **kwargs: workers.start(task, ctx, **kwargs),
+    )
+    monkeypatch.setattr(
+        async_train.LearnerWorker,
+        "start",
+        lambda task, ctx, **kwargs: workers.start(task, ctx, **kwargs),
+    )
     monkeypatch.setattr(async_train.Trainer, "_make_env", lambda self, *args, **kwargs: _ProbeEnv())
     (tmp_path / "metadata.json").write_text("{}")
     rl_cfg = SimpleNamespace(
@@ -588,7 +636,7 @@ def _train_async(
             ),
         ),
     )
-    metrics = MetricsLogger("unit-run", jsonl=workers.sink) if live else MetricsLogger.disabled()
+    metrics = MotrixLiveLogger("unit-run", jsonl=workers.sink) if live else MotrixLiveLogger.disabled()
     context = _context(
         tmp_path,
         rl_cfg,
@@ -609,9 +657,9 @@ def test_async_panel_waits_for_first_learner_update(tmp_path, monkeypatch):
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=30)
     panels = []
     monkeypatch.setattr(
-        async_train.AsyncPanelRenderer,
-        "render",
-        lambda self, sample, **kwargs: panels.append(sample.stats),
+        async_train.TrainingPanelSession,
+        "_draw",
+        lambda self, stats: panels.append(stats),
     )
 
     trainer.train()
@@ -630,10 +678,10 @@ def test_async_run_can_finish_without_any_training_update(tmp_path, monkeypatch)
     assert checkpoints.final_checkpoint_path("pt", tmp_path).exists()
 
 
-def test_async_panel_reports_zero_throughput_after_collection_stalls(monkeypatch):
+def test_async_learner_updates_rate_reports_zero_after_training_stalls(monkeypatch):
     from motrix_rl_builtin.fastsac.async_impl import stats as async_stats
 
-    monkeypatch.setattr(async_stats.time, "time", iter((0.0, 1.0, 2.0, 3.0)).__next__)
+    monkeypatch.setattr(async_stats, "time", SimpleNamespace(monotonic=iter((0.0, 1.0, 2.0, 3.0)).__next__))
     control = SimpleNamespace(collector_steps=20)
     collector_queue = queue.Queue()
     learner_queue = queue.Queue()
@@ -651,7 +699,7 @@ def test_async_panel_reports_zero_throughput_after_collection_stalls(monkeypatch
         per_collector_stats={0: None},
         learner_payloads={0: None},
     )
-    aggregator = AsyncTrainingStatsAggregator(learning_starts=0, logging_interval=10)
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
 
     first = aggregator.collect(source)
     second = aggregator.collect(source)
@@ -660,9 +708,8 @@ def test_async_panel_reports_zero_throughput_after_collection_stalls(monkeypatch
     assert first is not None
     assert second is not None
     assert stalled is not None
-    assert stalled.stats.steps_per_second == 0.0
-    assert stalled.stats.iterations_per_second == 0.0
-    assert not stalled.stats.warming
+    assert stalled.scalars["learner/updates_per_s"] == 0.0
+    assert stalled.scalars["learner/replay_warming"] == 0.0
 
 
 def test_async_trainer_emits_tensorboard_tags_events_and_collector_env_steps(tmp_path, monkeypatch):
@@ -695,14 +742,63 @@ def test_async_trainer_emits_tensorboard_tags_events_and_collector_env_steps(tmp
     # The logger holds a thread and locks: it must never be pickled into a worker.
     assert len(workers.ctx.processes) == NUM_COLLECTORS + 1
     for process in workers.ctx.processes:
-        values = (*process.args, *process.kwargs.values())
-        assert not any(isinstance(value, (MetricsLogger, TrainerContext)) for value in values), process.name
+        values = (*process.args, *process.arguments.values())
+        assert not any(isinstance(value, (MotrixLiveLogger, TrainerContext)) for value in values), process.name
 
 
-def test_async_weight_publish_rate_uses_logging_window_baseline(monkeypatch):
+def test_async_logging_progress_tracks_repeated_and_skipped_polls(tmp_path):
+    metrics, sink = _logger(tmp_path)
+    training_log = TrainingLogger(tmp_path, metrics, interval=10, initial_iteration=10, initial_env_steps=60)
+    session = TrainingPanelSession.open(title="test")
+    panel = session.metrics_panel(
+        total_iterations=50,
+        initial_iteration=training_log.iteration,
+        initial_env_steps=training_log.env_steps,
+        reductions=training_log.reductions,
+        default_reduction=training_log.default_reduction,
+    )
+    training_metrics = TrainingMetrics(
+        [training_log, panel],
+        initial_iteration=training_log.iteration,
+        initial_env_steps=training_log.env_steps,
+    )
+    control = SimpleNamespace(collector_steps=22)
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=[],
+        learner_data_queue=queue.Queue(),
+        control=control,
+        num_envs=6,
+        num_collectors=2,
+        num_learners=1,
+        num_iterations=50,
+        resume_step=10,
+        per_collector_stats={0: _snapshot(0, _Stage((11, 11))), 1: _snapshot(1, _Stage((11, 11)))},
+        learner_payloads={0: _payload(11, None)},
+    )
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+    try:
+        for collector_steps, expected in ((22, (11, 66)), (22, (11, 66)), (23, (11, 69)), (35, (17, 105))):
+            control.collector_steps = collector_steps
+            sample = aggregator.collect(source)
+            assert sample is not None and sample.scalars
+            training_metrics.record(sample.scalars)
+            training_metrics.advance(
+                iterations=sample.step - training_metrics.iteration,
+                env_steps=sample.env_steps - training_metrics.env_steps,
+            )
+            training_metrics.flush()
+            assert (training_log.iteration, training_log.env_steps) == expected
+        training_metrics.event("progress_observed")
+    finally:
+        session.close()
+        training_log.close()
+    assert _events(sink) == [("progress_observed", 17)]
+
+
+def test_async_weight_publish_rate_uses_observation_baseline(monkeypatch):
     from motrix_rl_builtin.fastsac.async_impl import stats as async_stats
 
-    monkeypatch.setattr(async_stats.time, "time", iter((0.0, 1.0, 2.0, 3.0)).__next__)
+    monkeypatch.setattr(async_stats, "time", SimpleNamespace(monotonic=iter((0.0, 1.0, 2.0, 3.0)).__next__))
     control = SimpleNamespace(collector_steps=10)
     collector_queue = queue.Queue()
     learner_queue = queue.Queue()
@@ -720,21 +816,21 @@ def test_async_weight_publish_rate_uses_logging_window_baseline(monkeypatch):
         per_collector_stats={0: None},
         learner_payloads={0: None},
     )
-    aggregator = AsyncTrainingStatsAggregator(learning_starts=0, logging_interval=10)
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
 
     first = aggregator.collect(source)
-    assert first is not None and first.log_record is not None
+    assert first is not None and first.scalars
 
     control.collector_steps = 15
     source.learner_payloads[0] = _payload(15, None)
     middle = aggregator.collect(source)
-    assert middle is not None and middle.log_record is None
+    assert middle is not None and middle.scalars
 
     control.collector_steps = 20
     source.learner_payloads[0] = _payload(20, None)
     final = aggregator.collect(source)
-    assert final is not None and final.log_record is not None
-    assert final.log_record.values["async/weight_publishes_per_iter"] == 1.0
+    assert final is not None and final.scalars
+    assert final.scalars["learner/weight_publishes_per_iteration"] == 1.0
 
 
 @pytest.mark.parametrize("live", [True, False])
@@ -747,7 +843,7 @@ def test_learner_sends_checkpoint_notices_only_for_live_metrics(tmp_path, monkey
     trainer.train()
 
     (learner,) = [process for process in workers.ctx.processes if "learner" in process.name]
-    assert learner.kwargs["notify_checkpoints"] is live
+    assert learner.arguments["notify_checkpoints"] is live
 
 
 def test_async_trainer_reports_worker_crash(tmp_path, monkeypatch):
@@ -755,7 +851,7 @@ def test_async_trainer_reports_worker_crash(tmp_path, monkeypatch):
     workers = _Workers(sink, [_Stage((11, 10))], crash_collector=1)
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=40)
 
-    with pytest.raises(RuntimeError, match="collector 1"):
+    with pytest.raises(WorkerError, match="collector-1"):
         trainer.train()
 
     crash = _event(sink, "worker_crashed")
@@ -763,7 +859,7 @@ def test_async_trainer_reports_worker_crash(tmp_path, monkeypatch):
         "name": "worker_crashed",
         "worker": "fastsac-async-collector-1",
         "exitcode": 1,
-        "error_log": "async_errors/collector[1]_error.log",
+        "error_log": "logs/collector1.log",
     }
     assert (tmp_path / crash["error_log"]).read_text() == "Traceback: boom\n"
     assert "checkpoint_saved" not in {name for name, _ in _events(sink)}
@@ -796,7 +892,7 @@ def test_async_trainer_emits_live_scalars_without_tensorboard(tmp_path, monkeypa
 
     scalars = [r for r in sink.records if r["kind"] == "scalars"]
     assert sorted({r["step"] for r in scalars}) == [10, 20]
-    assert {"rollout/mean_return", "train/qf_loss"} <= set(scalars[-1]["data"])
+    assert {"episode/recent_return_mean", "train/qf_loss"} <= set(scalars[-1]["data"])
 
 
 def test_async_trainer_reports_checkpoints_saved_after_the_last_log_window(tmp_path, monkeypatch):
@@ -808,6 +904,9 @@ def test_async_trainer_reports_checkpoints_saved_after_the_last_log_window(tmp_p
 
     trainer.train()
 
+    records = [record for record in sink.records if record["kind"] == "scalars"]
+    assert records[-1]["step"] == 14
+    assert records[-1]["axes"]["env_steps"] == 84
     checkpoint_dir = tmp_path / "checkpoints"
     assert _paths(sink) == [
         (str(checkpoint_dir / "model_0000010.pt"), 10),
@@ -817,10 +916,20 @@ def test_async_trainer_reports_checkpoints_saved_after_the_last_log_window(tmp_p
     ]
 
 
-def test_async_trainer_leaves_placeholder_rollout_means_out_of_live(tmp_path, monkeypatch):
+def test_collector_aggregation_keeps_real_nan_among_finite_observations():
+    stats = aggregate_collector_stats(
+        {
+            0: _snapshot(0, _Stage((10, 10), mean_return=1.0)),
+            1: _snapshot(1, _Stage((10, 10), mean_return=math.nan)),
+        }
+    )
+    assert math.isnan(stats.mean_return)
+
+
+def test_async_trainer_omits_missing_rollout_means(tmp_path, monkeypatch):
     sink = _RecordingSink(tmp_path / "metrics.jsonl")
     stages = [
-        _Stage((10, 10), episodes=0),  # nothing finished yet: NaN placeholders
+        _Stage((10, 10), episodes=0),  # nothing finished yet: missing means
         _Stage((20, 20)),
         _Stage((30, 30), mean_return=math.nan),  # a real divergence
     ]
@@ -829,11 +938,40 @@ def test_async_trainer_leaves_placeholder_rollout_means_out_of_live(tmp_path, mo
 
     trainer.train()
 
-    _assert_live_matches_tensorboard(sink, writer, no_episode_steps=(10,))
+    _assert_live_matches_tensorboard(sink, writer)
     scalars = {r["step"]: r["data"] for r in sink.records if r["kind"] == "scalars"}
     assert not ROLLOUT_MEANS & set(scalars[10])
-    assert scalars[20]["rollout/mean_return"] == pytest.approx(1.5)
+    assert scalars[20]["episode/recent_return_mean"] == pytest.approx(1.5)
     nonfinite = [
         (r["data"]["key"], r["step"]) for r in sink.records if r["kind"] == "event" and r["data"]["name"] == "nonfinite"
     ]
-    assert nonfinite == [("rollout/mean_return", 30)]
+    assert nonfinite == [("episode/recent_return_mean", 30)]
+
+
+@pytest.mark.parametrize("resume_step", [0, 100])
+def test_async_update_rate_baselines_first_observation_not_historical_updates(monkeypatch, resume_step):
+    from motrix_rl_builtin.fastsac.async_impl import stats as async_stats
+
+    monkeypatch.setattr(async_stats, "time", SimpleNamespace(monotonic=iter((1.0, 3.0)).__next__))
+    step = resume_step + 10
+    control = SimpleNamespace(collector_steps=step)
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=[],
+        learner_data_queue=queue.Queue(),
+        control=control,
+        num_envs=1,
+        num_collectors=1,
+        num_learners=1,
+        num_iterations=step + 20,
+        resume_step=resume_step,
+        per_collector_stats={0: _snapshot(0, _Stage((step, step)))},
+        learner_payloads={0: _payload(step, None)},
+    )
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+    first = aggregator.collect(source)
+    assert first.scalars
+    assert "learner/updates_per_s" not in first.scalars
+    control.collector_steps += 10
+    source.learner_payloads[0] = _payload(step + 10, None)
+    second = aggregator.collect(source)
+    assert second.scalars["learner/updates_per_s"] == 10.0

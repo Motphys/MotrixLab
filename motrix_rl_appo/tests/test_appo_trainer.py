@@ -33,6 +33,12 @@ class FakeWorker:
         self.terminated = False
         self.killed = False
 
+    def check(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.process.close()
+
     def join(self, timeout: float) -> None:
         pass
 
@@ -46,18 +52,16 @@ class FakeWorker:
 
 def test_startup_timeout_and_clean_exit_are_reported() -> None:
     ctx = mp.get_context("spawn")
-    errors, error_tx = ctx.Pipe(duplex=False)
     startup, startup_tx = ctx.Pipe()
     try:
+        waiting = []
         with pytest.raises(TimeoutError, match="startup metadata"):
-            wait_ready(FakeWorker(), errors, startup, timeout=0.001)
+            wait_ready(FakeWorker(), startup, timeout=0.001, on_wait=lambda: waiting.append(True))
+        assert waiting  # startup polling offers a log refresh without weakening the timeout
         with pytest.raises(RuntimeError, match="unexpectedly"):
-            check_worker(FakeWorker(alive=False), errors)
-        error_tx.send("original traceback")
-        with pytest.raises(RuntimeError, match="original traceback"):
-            check_worker(FakeWorker(), errors)
+            check_worker(FakeWorker(alive=False))
     finally:
-        for pipe in (errors, error_tx, startup, startup_tx):
+        for pipe in (startup, startup_tx):
             pipe.close()
 
 
@@ -114,6 +118,32 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
     from motrix_env_core.renderer import RenderConfig
     from motrix_rl_appo import trainer as trainer_module
 
+    forced_updates = []
+    refresh = trainer_module.TrainingMetrics.flush
+
+    def capture_refresh(self, *, force: bool = False) -> None:
+        if force:
+            forced_updates.append((self.iteration, self.env_steps))
+        refresh(self, force=force)
+
+    monkeypatch.setattr(trainer_module.TrainingMetrics, "flush", capture_refresh)
+    from motrix_rl.console.metric_panel import MetricsPanel
+
+    original_update = trainer_module.APPOLearner.update
+    original_metrics_panel = trainer_module.TrainingPanelSession.metrics_panel
+    active_sessions = []
+
+    def capture_metrics_panel(self, **kwargs):
+        phase = original_metrics_panel(self, **kwargs)
+        active_sessions.append(self)
+        return phase
+
+    def require_metrics_stage(self, batch):
+        assert active_sessions and isinstance(active_sessions[-1]._active, MetricsPanel)
+        return original_update(self, batch)
+
+    monkeypatch.setattr(trainer_module.TrainingPanelSession, "metrics_panel", capture_metrics_panel)
+    monkeypatch.setattr(trainer_module.APPOLearner, "update", require_metrics_stage)
     cfg = AppoCfg(
         actor=NetworkCfg(hidden_dims=[8]),
         critic=NetworkCfg(hidden_dims=[8]),
@@ -148,6 +178,12 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
     AppoTrainer(context=replace(context, resume_from=str(final))).train()
     saved = torch.load(final, weights_only=False)
     assert saved["iteration"] == 3 and saved["learner"]["global_step"] == 12
+    assert forced_updates == [(2, 8), (3, 12)]
+    # An already-complete resume still creates a training stage and saves the
+    # final artifact without fabricating another learner update.
+    AppoTrainer(context=replace(context, resume_from=str(final))).train()
+    assert torch.load(final, weights_only=False)["iteration"] == 3
+    assert len(active_sessions) == 3
 
     class OneStepRenderer:
         def __init__(self) -> None:
@@ -215,7 +251,7 @@ def test_real_go2_timeout_hook_and_collector_bootstrap() -> None:
             parameter.zero_()
         critic.mlp[-1].bias.fill_(2.0)
     collector = ChunkCollector(env, actor, critic, cfg, torch.device("cpu"))
-    chunk, returns, lengths, _ = collector.collect()
+    chunk, returns, lengths, _, _ = collector.collect()
     state = env.state
     final = state.final_obs
     assert final is not None
@@ -231,6 +267,69 @@ def test_real_go2_timeout_hook_and_collector_bootstrap() -> None:
     owned = final.obs.value.clone()
     env.step(torch.zeros((2, env.action_space.shape[0])))
     torch.testing.assert_close(final.obs.value, owned)
+
+
+def test_cleanup_failure_still_closes_logging_and_panel(tmp_path, monkeypatch) -> None:
+    import logging
+
+    from motrix_rl_appo import trainer as trainer_module
+
+    closed = []
+
+    class Panel:
+        def boot_panel(self, workers):
+            return self
+
+        def message(self, text):
+            pass
+
+        def refresh(self):
+            pass
+
+        def close(self):
+            closed.append("panel")
+
+    class Log:
+        def __init__(self, run_dir, metrics, **kwargs):
+            pass
+
+        def close(self):
+            closed.append("training_log")
+
+    def fail_startup(*args, **kwargs):
+        raise ValueError("startup failed")
+
+    def fail_cleanup(worker):
+        raise RuntimeError("worker cleanup failed")
+
+    monkeypatch.setattr(trainer_module.TrainingPanelSession, "open", lambda **kwargs: Panel())
+    monkeypatch.setattr(trainer_module, "TrainingLogger", Log)
+    monkeypatch.setattr(trainer_module.CollectorWorker, "start", lambda *args, **kwargs: FakeWorker())
+    monkeypatch.setattr(trainer_module, "wait_ready", fail_startup)
+    monkeypatch.setattr(trainer_module, "stop_worker", fail_cleanup)
+    namespace = logging.getLogger("motrix_rl_appo")
+    original = (namespace.handlers[:], namespace.level, namespace.propagate)
+    cfg = AppoCfg(device="cpu", collector_device="cpu")
+    context = TrainerContext(
+        None,
+        "fake",
+        tmp_path,
+        tmp_path / "checkpoints",
+        None,
+        "pt",
+        2,
+        1,
+        4,
+        cfg,
+        LoggingConfig("tensorboard", 1),
+        CheckpointConfig(1),
+    )
+    with pytest.raises(RuntimeError, match="worker cleanup failed"):
+        AppoTrainer(context=context).train()
+    assert closed == ["training_log", "panel"]
+    assert (namespace.handlers, namespace.level, namespace.propagate) == original
+    text = (tmp_path / "logs" / "learner.log").read_text()
+    assert "Traceback (most recent call last)" in text and "ValueError: startup failed" in text
 
 
 def test_rng_roundtrip() -> None:

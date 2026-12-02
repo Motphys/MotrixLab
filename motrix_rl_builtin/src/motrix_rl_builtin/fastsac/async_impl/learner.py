@@ -355,7 +355,7 @@ class Learner:
         ingested = self._ingest_runs((stacked,), final_payloads=final_payloads)
         if final_payloads is not None:
             events = sum(p.env_ids.numel() for p in final_payloads if p is not None)
-            self.agent.window_metrics.add("final_obs_events", torch.tensor(float(events), device=self.agent.device))
+            self.agent.window_metrics.record("final_obs_events", torch.tensor(float(events), device=self.agent.device))
         for ring in self.rings:
             ring.commit_reads(ingested)
         if self._staging is not None:

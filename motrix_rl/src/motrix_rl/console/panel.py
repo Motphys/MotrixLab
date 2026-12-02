@@ -12,9 +12,13 @@ import shutil
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
+if TYPE_CHECKING:
+    from motrix_rl.console.metric_panel import MetricsPanel
+
+from motrix_rl.console.boot import BootPanel, BootWorker
 from motrix_rl.system_metrics import CpuLoad, GpuDeviceUsage, MemoryUsage
 
 try:  # cbreak keyboard input needs a POSIX terminal; other platforms keep a plain Live
@@ -37,38 +41,83 @@ except ImportError:  # pragma: no cover
     _RICH = False
 
 
+@dataclass(frozen=True, slots=True)
+class TimingNode:
+    """One timing scope; children divide by this scope's explicit duration.
+
+    Durations are milliseconds from the same sampling window. None denotes an
+    organizational node, not an aggregate inferred from its children.
+    """
+
+    name: str
+    duration_ms: float | None
+    children: tuple[TimingNode, ...] = ()
+
+
+@dataclass(frozen=True)
+class ThroughputSummary:
+    """Canonical metric keys projected into the optional throughput summary."""
+
+    env_steps_key: str = "throughput/env_steps_per_s"
+    iterations_key: str = "throughput/iterations_per_s"
+
+
+@dataclass(frozen=True)
+class EpisodeSummary:
+    """Canonical metric keys projected into the optional episode summary."""
+
+    return_key: str = "episode/recent_return_mean"
+    length_key: str = "episode/recent_length_mean"
+
+
+@dataclass(frozen=True)
+class TimingView:
+    """Route one metric namespace to the timing tab without changing stored keys."""
+
+    prefix: str = "timing/"
+    overview: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.prefix or not self.prefix.endswith("/"):
+            raise ValueError("TimingView.prefix must be nonempty and end with '/' ")
+
+
 @dataclass(frozen=True)
 class TrainingPanelStats:
     """Structured stats consumed by the shared RL training panel.
 
     Fields required by the panel layout are explicit dataclass attributes.
-    Backend-specific values belong in the extension dictionaries.
+    Canonical metric keys retain their identity until the rendering boundary.
     """
 
     iteration: int
     total_iterations: int
     steps_per_second: float | None
     elapsed_seconds: float
-    mean_return: float
-    mean_episode_length: float
-    episodes: int
-    buffer_size: float
-    buffer_capacity: float
+    mean_return: float | None
+    mean_episode_length: float | None
     collect_ms: float
     learn_ms: float
     learn_percent: float
     warming: bool = False
+    # Replay/rollout storage occupancy in transitions; None hides the
+    # plain-text buffer row for backends without meaningful storage counts.
+    buffer_size: float | None = None
+    buffer_capacity: float | None = None
     # Rolling-window iteration rate; None = same unavailable-rate semantics as
     # steps_per_second. Falls back to the cumulative average when absent.
     iterations_per_second: float | None = None
-    training_metrics: Mapping[str, Any] | None = None
-    reward_terms: Mapping[str, Any] = field(default_factory=dict)
-    env_metrics: Mapping[str, Any] = field(default_factory=dict)
-    timing_metrics: Mapping[str, Any] = field(default_factory=dict)
-    diagnostics: Mapping[str, Any] = field(default_factory=dict)
-    # Group name -> items. Item values are scalars, or a nested mapping rendered
-    # as an indented sub-tree (e.g. per-process timing with stage breakdowns).
-    timing_groups: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # Iteration already reached before this invocation (resume baseline); rate
+    # and ETA averages must count only progress made during this invocation.
+    initial_iteration: int = 0
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    # Summary projection changes overview presentation, never canonical metrics.
+    overview_hidden_metrics: frozenset[str] = frozenset()
+    show_throughput: bool = True
+    show_episode_summary: bool = True
+    # Independent roots represent concurrent timing scopes, never a serial sum.
+    timings: tuple[TimingNode, ...] = ()
+    timing_extras: Mapping[str, float] = field(default_factory=dict)
     cpu_load: CpuLoad | None = None
     gpu_utilization_percent: float | None = None
     memory_usage: MemoryUsage | None = None
@@ -127,37 +176,103 @@ class _InputLive(Live):
         self._owns_input_fd = False
 
 
-def open_training_live():
+def open_training_live(*, screen: bool = False):
     """Start a rich live panel on TTYs, otherwise return ``(None, None)``."""
     if not _RICH or not sys.stdout.isatty():
         return None, None
     console = Console()
-    live = (_InputLive if _POSIX_TTY else Live)(console=console, auto_refresh=False, vertical_overflow="visible")
+    live = (_InputLive if _POSIX_TTY else Live)(
+        console=console, auto_refresh=False, vertical_overflow="visible", screen=screen
+    )
     live.start()
     return console, live
 
 
-class TrainingPanelSession:
-    """Own one training panel's terminal lifecycle and latest snapshot.
+class BootPanelView:
+    """Phase handle that records startup facts and draws through the session.
 
-    Providers only submit already-aggregated :class:`TrainingPanelStats` values;
-    this object owns Rich/TTY resources, refresh cadence, view input and cleanup.
+    Inputs split by kind: ``boot_panel(workers)`` binds the spawn-fixed
+    structure (identities, log paths) once; ``mark_ready`` and ``start``
+    advance monotonic state; ``message`` overwrites the single phase line;
+    ``refresh`` redraws at the session cadence so log tails keep scrolling.
+    Creating another phase retires this handle; closing the session also makes
+    further events no-ops.
     """
+
+    def __init__(self, session: TrainingPanelSession, workers: Sequence[BootWorker]) -> None:
+        self._session = session
+        self._workers = tuple(workers)
+        self._ready: set[str] = set()
+        self._started = False
+        self._message = ""
+        self._last_refresh = 0.0
+
+    def mark_ready(self, *names: str) -> None:
+        """State: these workers finished booting; the event redraws once."""
+        session = self._session
+        if not session._is_active(self) or not names:
+            return
+        self._ready.update(names)
+        if session.live is not None:
+            self._redraw()
+        else:
+            print(" | ".join(f"{name}: ready" for name in names))
+
+    def start(self) -> None:
+        """State: the barrier released; every worker row shows ``starting``."""
+        session = self._session
+        if not session._is_active(self):
+            return
+        self._started = True
+        if session.live is not None:
+            self._redraw()
+
+    def message(self, text: str) -> None:
+        """Message: overwrite the phase line; changes redraw immediately."""
+        session = self._session
+        if not session._is_active(self) or text == self._message:
+            return
+        self._message = text
+        if session.live is not None:
+            self._redraw()
+        else:
+            print(text)
+
+    def refresh(self) -> None:
+        """Cadence: redraw at the session interval so log tails advance."""
+        session = self._session
+        if not session._is_active(self):
+            return
+        now = time.monotonic()
+        if now - self._last_refresh < session.interval_seconds:
+            return
+        if session.live is not None:
+            self._redraw()
+
+    def _redraw(self) -> None:
+        session = self._session
+        self._last_refresh = time.monotonic()
+        frame = BootPanel(session.title, session.console).render(
+            self._workers, ready=self._ready, started=self._started, message=self._message
+        )
+        session.live.update(frame, refresh=True)
+
+
+class TrainingPanelSession:
+    """Own terminal resources and the identity of the current display phase."""
 
     def __init__(self, *, title: str = "rl", interval_seconds: float = 1.0) -> None:
         self.title = title
         self.interval_seconds = interval_seconds
         self.console = None
         self.live = None
-        self._latest: TrainingPanelStats | None = None
-        self._last_refresh = 0.0
-        self._last_checkpoint: str | None = None
         self._closed = False
+        self._active: BootPanelView | MetricsPanel | None = None
 
     @classmethod
-    def open(cls, *, title: str = "rl", interval_seconds: float = 1.0) -> TrainingPanelSession:
+    def open(cls, *, title: str = "rl", interval_seconds: float = 1.0, screen: bool = False) -> TrainingPanelSession:
         session = cls(title=title, interval_seconds=interval_seconds)
-        session.console, session.live = open_training_live()
+        session.console, session.live = open_training_live(screen=True) if screen else open_training_live()
         return session
 
     def __enter__(self) -> TrainingPanelSession:
@@ -166,40 +281,58 @@ class TrainingPanelSession:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
-    def submit(self, stats: TrainingPanelStats, *, force: bool = False) -> None:
-        """Store the latest stats and refresh when the session cadence allows."""
-        if self._closed:
-            return
-        if self._last_checkpoint is not None and stats.checkpoint_path != self._last_checkpoint:
-            stats = replace(stats, checkpoint_path=self._last_checkpoint)
-        self._latest = stats
-        now = time.monotonic()
-        if force or self._last_refresh == 0.0 or now - self._last_refresh >= self.interval_seconds:
-            self.refresh(force=True)
+    def _is_active(self, phase: BootPanelView | MetricsPanel) -> bool:
+        return not self._closed and self._active is phase
 
-    def checkpoint(self, path: str) -> None:
-        """Show a successfully saved checkpoint on the next panel frame."""
-        self._last_checkpoint = path
-        if self._latest is not None:
-            self._latest = replace(self._latest, checkpoint_path=path)
-            self.refresh(force=True)
-        elif self.console is None:
-            print(f"saved checkpoint {path}")
+    def _activate(self, phase: BootPanelView | MetricsPanel) -> None:
+        self._active = phase
 
-    def refresh(self, *, force: bool = False) -> None:
-        if self._closed or self._latest is None:
-            return
-        now = time.monotonic()
-        if not force and self._last_refresh and now - self._last_refresh < self.interval_seconds:
-            return
-        emit_training_panel(self.live, self._latest, title=self.title)
-        self._last_refresh = now
+    def boot_panel(self, workers: Sequence[BootWorker]) -> BootPanelView:
+        """Replace the current phase with a startup display handle."""
+        phase = BootPanelView(self, workers)
+        self._activate(phase)
+        return phase
+
+    def metrics_panel(
+        self,
+        *,
+        total_iterations: int,
+        initial_iteration: int = 0,
+        initial_env_steps: int = 0,
+        reductions: Mapping[str, Literal["mean", "last"]] | None = None,
+        default_reduction: Literal["mean", "last"] = "last",
+        throughput_summary: ThroughputSummary | None = ThroughputSummary(),
+        episode_summary: EpisodeSummary | None = EpisodeSummary(),
+        timing_view: TimingView = TimingView(),
+    ) -> MetricsPanel:
+        """Replace the current phase with an independent metrics consumer."""
+        from motrix_rl.console.metric_panel import MetricsPanel
+
+        phase = MetricsPanel(
+            self,
+            total_iterations=total_iterations,
+            initial_iteration=initial_iteration,
+            initial_env_steps=initial_env_steps,
+            reductions=reductions,
+            default_reduction=default_reduction,
+            throughput_summary=throughput_summary,
+            episode_summary=episode_summary,
+            timing_view=timing_view,
+        )
+        self._activate(phase)
+        return phase
+
+    def _draw(self, stats: TrainingPanelStats) -> None:
+        emit_training_panel(self.live, stats, title=self.title)
 
     def close(self) -> None:
         if self._closed:
             return
+        from motrix_rl.console.metric_panel import MetricsPanel
+
         try:
-            self.refresh(force=True)
+            if isinstance(self._active, MetricsPanel):
+                self._active.flush(force=True)
         finally:
             self._closed = True
             if self.live is not None:
@@ -228,6 +361,11 @@ def emit_training_panel(live, stats: TrainingPanelStats, *, title: str = "rl") -
         print(format_training_panel(stats, title=title))
 
 
+def _available(value: float | None) -> bool:
+    """A metric is renderable only when it is a finite observation."""
+    return value is not None and math.isfinite(value)
+
+
 def _format_value(value: Any, precision: int = 3, signed: bool = False) -> str:
     if isinstance(value, float):
         sign = "+" if signed else ""
@@ -240,8 +378,23 @@ def _format_value(value: Any, precision: int = 3, signed: bool = False) -> str:
     return str(value)
 
 
-def _format_metric_items(items: Mapping[str, Any], *, precision: int = 3, signed: bool = False) -> list[str]:
-    return [f"{k} {_format_value(v, precision=precision, signed=signed)}" for k, v in items.items()]
+def _group_metrics(
+    metrics: Mapping[str, float], *, hidden: frozenset[str] = frozenset()
+) -> dict[str, list[tuple[str, float]]]:
+    """Derive display groups without changing the canonical metric mapping."""
+    groups: dict[str, list[tuple[str, float]]] = {}
+    for key, value in metrics.items():
+        if key in hidden:
+            continue
+        group, separator, label = key.partition("/")
+        if not separator:
+            group, label = "ungrouped", key
+        groups.setdefault(group, []).append((label, value))
+    return groups
+
+
+def _format_metric_items(items: Sequence[tuple[str, float]]) -> list[str]:
+    return [f"{key} {_format_value(value)}" for key, value in items]
 
 
 def _format_duration(seconds: float) -> str:
@@ -252,10 +405,23 @@ def _format_duration(seconds: float) -> str:
 
 
 def _eta_seconds(stats: TrainingPanelStats) -> float | None:
-    """Remaining-time estimate from the cumulative iteration rate."""
-    if stats.iteration <= 0 or stats.elapsed_seconds <= 0.0:
-        return None
-    rate = stats.iteration / stats.elapsed_seconds
+    """Remaining-time estimate from this invocation's iteration rate.
+
+    The rolling ``iterations_per_second`` is preferred because backends that
+    provide it already exclude pre-resume progress. Otherwise the cumulative
+    average anchors to ``initial_iteration`` so a resumed run does not divide
+    previously accumulated iterations by this invocation's elapsed time; a
+    completed run has no remaining time.
+    """
+    if stats.iteration >= stats.total_iterations:
+        return 0.0
+    if stats.iterations_per_second is not None:
+        rate = stats.iterations_per_second
+    else:
+        done = stats.iteration - stats.initial_iteration
+        if done <= 0 or stats.elapsed_seconds <= 0.0:
+            return None
+        rate = done / stats.elapsed_seconds
     if rate <= 0.0:
         return None
     return (stats.total_iterations - stats.iteration) / rate
@@ -264,9 +430,10 @@ def _eta_seconds(stats: TrainingPanelStats) -> float | None:
 def _iter_rate_text(stats: TrainingPanelStats) -> str:
     if stats.iterations_per_second is not None:
         return f"{stats.iterations_per_second:,.0f} iter/s"
-    if stats.steps_per_second is None:
+    done = stats.iteration - stats.initial_iteration
+    if stats.steps_per_second is None or done <= 0:
         return "warming up" if stats.warming else "measuring…"
-    return f"{stats.iteration / max(stats.elapsed_seconds, 1e-9):,.0f} iter/s"
+    return f"{done / max(stats.elapsed_seconds, 1e-9):,.0f} iter/s"
 
 
 def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> str:
@@ -290,17 +457,20 @@ def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> st
         if stats.steps_per_second is not None
         else ("warming up" if stats.warming else "measuring…")
     )
+    throughput_text = f"{sps_text} - " if stats.show_throughput else ""
     header = (
         f" {title} - iter {stats.iteration}/{stats.total_iterations} ({pct:.1f}%) - "
-        f"{sps_text} - {hms(stats.elapsed_seconds)}{eta_text}"
+        f"{throughput_text}{hms(stats.elapsed_seconds)}{eta_text}"
     )
+    return_text = f"{stats.mean_return:>9.3f}" if _available(stats.mean_return) else "     n/a"
+    length_text = f"{stats.mean_episode_length:>7.1f}" if _available(stats.mean_episode_length) else "    n/a"
     lines = [
         "-" * width,
         header,
         "-" * width,
-        f" rollout     return {stats.mean_return:>9.3f}   "
-        f"ep_len {stats.mean_episode_length:>7.1f}   episodes {stats.episodes:>6d}",
     ]
+    if stats.show_episode_summary:
+        lines.append(f" rollout     return {return_text}   ep_len {length_text}")
     if stats.cpu_load is not None:
         load = stats.cpu_load
         cores = f", {load.physical_core_count}C" if load.physical_core_count is not None else ""
@@ -319,47 +489,26 @@ def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> st
     if gpu_util is not None or gpu_mem is not None:
         parts = [f"{gpu_util:.0f}%" if gpu_util is not None else "n/a", _format_memory(gpu_mem)]
         lines.append(" system      gpu " + "  ".join(parts))
-    metrics = stats.training_metrics
-    buf = f"{si(stats.buffer_size)}/{si(stats.buffer_capacity)}"
-    if metrics is None:
-        message = "warmup - filling replay buffer" if stats.warming else "training metrics unavailable"
-        lines.append(f" train       {message} ({buf})")
-    else:
-        toks = _format_metric_items(metrics)
-        colw = max(len(t) for t in toks) + 2 if toks else 1
-        per_line = max(1, (width - 13) // colw)
+    for name, values in _group_metrics(stats.metrics, hidden=stats.overview_hidden_metrics).items():
+        toks = _format_metric_items(values)
+        prefix = f" {name} "
+        colw = max(len(token) for token in toks) + 2
+        per_line = max(1, (width - len(prefix)) // colw)
         for i in range(0, len(toks), per_line):
-            prefix = " train       " if i == 0 else " " * 13
-            row = "".join(t.ljust(colw) for t in toks[i : i + per_line])
-            lines.append((prefix + row).rstrip())
+            row = "".join(token.ljust(colw) for token in toks[i : i + per_line])
+            lines.append(((prefix if i == 0 else " " * len(prefix)) + row).rstrip())
+    if stats.buffer_capacity:
+        buf = f"{si(stats.buffer_size)}/{si(stats.buffer_capacity)}"
         lines.append(f" buffer      {buf}")
-
-    terms = stats.reward_terms
-    if terms:
-        sorted_terms = dict(sorted(terms.items(), key=lambda kv: -abs(float(kv[1]))))
-        toks = _format_metric_items(sorted_terms, precision=4, signed=True)
-        colw = max(len(t) for t in toks) + 2
-        per_line = max(1, (width - 13) // colw)
-        for i in range(0, len(toks), per_line):
-            prefix = " reward(dt)  " if i == 0 else " " * 13
-            row = "".join(t.ljust(colw) for t in toks[i : i + per_line])
-            lines.append((prefix + row).rstrip())
-
-    env_metrics = stats.env_metrics
-    if env_metrics:
-        toks = _format_metric_items(dict(sorted(env_metrics.items())), signed=True)
-        lines.append(" metrics     " + "   ".join(toks))
 
     # The standalone collect/learn row is for panels without timing groups;
     # tree panels fold those values into their group titles instead.
-    if not stats.timing_groups:
+    if not stats.timings:
         lines.append(f" timing      collect {stats.collect_ms:.1f}ms   learn {stats.learn_ms:.1f}ms")
-    if stats.timing_metrics:
-        lines.append(" timing(detail) " + "   ".join(_format_metric_items(stats.timing_metrics)))
-    for group, items in stats.timing_groups.items():
-        _append_timing_group_lines(lines, group, items, width)
-    if stats.diagnostics:
-        lines.append(" diagnostics " + "   ".join(_format_metric_items(stats.diagnostics)))
+    for root in stats.timings:
+        _append_timing_node_lines(lines, root)
+    for name, values in _group_metrics(stats.timing_extras).items():
+        lines.append(f" {name}(detail) " + "   ".join(_format_metric_items(values)))
     lines.append("-" * width)
     return "\n".join(lines)
 
@@ -369,80 +518,34 @@ def _strip_markup(text: str) -> str:
     return re.sub(r"\[[^\]]*\]", "", text)
 
 
-def _append_timing_group_lines(lines: list[str], group: str, items: Mapping[str, Any], width: int) -> None:
-    """Append one timing group as a tree of aligned ``key value`` token rows.
+def _timing_share(node: TimingNode, parent: TimingNode) -> str | None:
+    if node.duration_ms is None or parent.duration_ms is None or parent.duration_ms <= 0.0:
+        return None
+    return f"{100.0 * node.duration_ms / parent.duration_ms:.0f}%"
 
-    Scalar items flow as wrapped tokens on the group's label column. A nested
-    mapping renders as a tree branch (``├─``/``└─`` by sibling position) whose
-    children form an indented token block, each wrapped row joined with branch
-    glyphs so the hierarchy stays visible. A ``total`` key inside a nested
-    mapping is the node's own aggregate and renders inline after its name.
-    Group titles may carry rich markup; it is stripped for plain text.
-    """
-    group_name = _strip_markup(group)
-    group_width = max(18, len(group_name) + 1)
-    row_prefix = " " * (group_width + 1)
 
-    def token(key: str, value: Any) -> str:
-        return f"{key} {_format_value(value)}"
+def _append_timing_node_lines(lines: list[str], root: TimingNode) -> None:
+    """Render the same timing forest as Rich, with direct-parent shares."""
 
-    def render_block(
-        toks: list[str], first_prefix: str, cont_prefix: str, last_prefix: str, single_prefix: str | None = None
-    ) -> None:
-        if not toks:
-            return
-        colw = max(len(t) for t in toks) + 2
-        per_line = max(1, (width - len(cont_prefix)) // colw)
-        chunks = [toks[i : i + per_line] for i in range(0, len(toks), per_line)]
-        for j, chunk in enumerate(chunks):
-            if len(chunks) == 1:
-                prefix = single_prefix if single_prefix is not None else first_prefix
-            elif j == 0:
-                prefix = first_prefix
-            elif j == len(chunks) - 1:
-                prefix = last_prefix
-            else:
-                prefix = cont_prefix
-            lines.append((prefix + "".join(t.ljust(colw) for t in chunk)).rstrip())
+    def label(node: TimingNode) -> str:
+        name = _strip_markup(node.name)
+        return f"{name} {_format_value(node.duration_ms)} ms" if node.duration_ms is not None else name
 
-    pending: list[str] = []
-    lead = f" {group_name:<{group_width}}"
-    entries = list(items.items())
-    for idx, (key, value) in enumerate(entries):
-        if isinstance(value, Mapping):
-            render_block(pending, lead, row_prefix, row_prefix)
-            pending = []
-            lead = row_prefix
-            branch, hang = ("└─", "   ") if idx == len(entries) - 1 else ("├─", "│  ")
-            below = row_prefix + hang
-            children = dict(value)
-            node_total = children.pop("total", None)
-            label = f"{key} {_format_value(node_total)}" if node_total is not None else f"{key}:"
-            lines.append(f"{row_prefix}{branch} {label}")
-            render_block(
-                [token(k, v) for k, v in children.items()],
-                below + "├─ ",
-                below + "├─ ",
-                below + "└─ ",
-                single_prefix=below + "└─ ",
-            )
-        else:
-            pending.append(token(key, value))
-    render_block(pending, lead, row_prefix, row_prefix)
+    lines.append(" " + label(root))
+
+    def append(parent: TimingNode, prefix: str) -> None:
+        for index, child in enumerate(parent.children):
+            last = index == len(parent.children) - 1
+            share = _timing_share(child, parent)
+            lines.append(prefix + ("└─ " if last else "├─ ") + label(child) + (f"   {share}" if share else ""))
+            append(child, prefix + ("   " if last else "│  "))
+
+    append(root, "   ")
 
 
 def _timing_totals(stats: TrainingPanelStats) -> tuple[float, float]:
     """Return the canonical parent totals stored on TrainingPanelStats."""
     return stats.collect_ms, stats.learn_ms
-
-
-def _timing_group_total(group: str, stats: TrainingPanelStats, index: int) -> float:
-    name = _strip_markup(group).lower()
-    if name.startswith("collector"):
-        return stats.collect_ms
-    if name.startswith("learner") and "idle" not in name:
-        return stats.learn_ms
-    return stats.collect_ms if index == 0 else stats.learn_ms
 
 
 # ---------------------------------------------------------------------------
@@ -462,11 +565,7 @@ def _prototype_metric_cell(
 ):
     from rich.text import Text
 
-    name = _strip_markup(str(key))
-    # Reward terms commonly have descriptive names, so keep a wider label
-    # while still bounding unusual keys to preserve the grid layout.
-    if len(name) > label_width:
-        name = name[: label_width - 3] + "..."
+    name = key
     text = Text(f"{name:<{label_width}} ", style="white")
     color = "white"
     if signed and isinstance(value, (float, int)):
@@ -488,7 +587,7 @@ def _compact_metric_value(value: Any, *, precision: int = 3, signed: bool = Fals
     return f"{value:+.2e}" if signed else f"{value:.2e}"
 
 
-def _rich_compact_metric_grid(items: Mapping[str, Any], *, limit: int | None, precision: int = 3, signed: bool = False):
+def _rich_compact_metric_grid(items: Sequence[tuple[str, float]], *, limit: int | None):
     grid = Table.grid(expand=True, padding=(0, 1))
     # A metric cell is roughly 25–30 terminal columns wide. Adapt the number
     # of columns to the real TTY instead of forcing every group into two.
@@ -498,17 +597,15 @@ def _rich_compact_metric_grid(items: Mapping[str, Any], *, limit: int | None, pr
         grid.add_column(ratio=1)
         if index < column_count - 1:
             grid.add_column(width=1, justify="center")
-    pairs = list(items.items())
+    pairs = list(items)
     visible = pairs if limit is None else pairs[:limit]
-    # Compact grids render one Panel deep (Training/Rewards/Environment), so
+    # Compact grids render one Panel deep, so
     # budget for that panel's border and padding. Each metric cell needs label
     # + separator + 9-char value; deriving the label width from the exact rich
     # column arithmetic keeps every cell on one line down to narrow widths.
     column_width = (terminal_width - 8 - 3 * column_count) // column_count
     label_width = max(12, min(32, column_width - 11))
-    cells = [
-        _prototype_metric_cell(k, v, precision=precision, signed=signed, label_width=label_width) for k, v in visible
-    ]
+    cells = [_prototype_metric_cell(k, v, label_width=label_width) for k, v in visible]
     omitted = 0 if limit is None else len(pairs) - len(visible)
     if omitted:
         from rich.text import Text
@@ -526,32 +623,38 @@ def _rich_compact_metric_grid(items: Mapping[str, Any], *, limit: int | None, pr
     return grid
 
 
-def _rich_timing_grid(items: Mapping[str, Any], *, total: float | None = None):
+def _rich_timing_grid(root: TimingNode) -> Table:
     from rich.text import Text
 
     grid = Table.grid(expand=True, padding=(0, 1))
     grid.add_column(ratio=1)
     grid.add_column(justify="right", width=11)
-    grid.add_column(justify="right", width=8)
-    grid.add_row(Text("STAGE", style="dim"), Text("MEAN", style="dim"), Text("SHARE", style="dim"))
 
-    def append(values: Mapping[str, Any], level: int = 0) -> None:
-        entries = list(values.items())
-        for index, (key, value) in enumerate(entries):
-            branch = "'- " if index == len(entries) - 1 else "|- "
-            prefix = "  " * level + branch
-            if isinstance(value, Mapping):
-                children = dict(value)
-                node_total = children.pop("total", None)
-                if node_total is not None:
-                    share = f"{100.0 * float(node_total) / total:.0f}%" if total else "-"
-                    grid.add_row(Text(prefix + str(key), style="white"), f"{_format_value(node_total)} ms", share)
-                append(children, level + 1)
-            else:
-                share = f"{100.0 * float(value) / total:.0f}%" if total else "-"
-                grid.add_row(Text(prefix + str(key), style="white"), f"{_format_value(value)} ms", share)
+    def has_shares(node: TimingNode) -> bool:
+        return any(_timing_share(child, node) is not None or has_shares(child) for child in node.children)
 
-    append(items)
+    show_shares = has_shares(root)
+    if show_shares:
+        grid.add_column(justify="right", width=8)
+    header = [Text("STAGE", style="dim"), Text("MEAN", style="dim")]
+    if show_shares:
+        header.append(Text("SHARE", style="dim"))
+    grid.add_row(*header)
+
+    def append(parent: TimingNode, prefix: str = "") -> None:
+        for index, child in enumerate(parent.children):
+            last = index == len(parent.children) - 1
+            branch = "└─ " if last else "├─ "
+            cells = [
+                Text(prefix + branch + _strip_markup(child.name), style="white"),
+                f"{_format_value(child.duration_ms)} ms" if child.duration_ms is not None else "",
+            ]
+            if show_shares:
+                cells.append(_timing_share(child, parent) or "")
+            grid.add_row(*cells)
+            append(child, prefix + ("   " if last else "│  "))
+
+    append(root)
     return grid
 
 
@@ -781,14 +884,14 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
             parts.append(footer)
         return Panel(Group(*parts), title=label, border_style="grey37", padding=(0, 1))
 
-    # Overview keeps the five operator-facing cards on one row. Replay-buffer
+    # Overview keeps the enabled operator-facing cards on one row. Replay-buffer
     # occupancy remains available in the training/metrics data, but is not a
     # headline card.
     summary = Table.grid(expand=True, padding=(0, 1))
     # System health contains two side-by-side stacks (CPU/GPU and RAM/VRAM),
     # so give it 1.5x the width of the other cards instead of forcing each
     # value into a narrow half-column.
-    for ratio in (2, 2, 2, 2, 3):
+    for ratio in (2,) * (2 + stats.show_episode_summary + stats.show_throughput) + (3,):
         summary.add_column(ratio=ratio)
     load = stats.cpu_load
 
@@ -835,24 +938,44 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
                 _run_progress_time_text(stats),
             ),
         ),
-        card(
-            "Episode stats",
-            Group(
-                Text(f"return  {stats.mean_return:+.2f}", style="bold green"),
-                Text(f"length  {stats.mean_episode_length:.1f}", style="white"),
-            ),
+        *(
+            [
+                card(
+                    "Episode stats",
+                    Group(
+                        Text(
+                            f"return  {stats.mean_return:+.2f}" if _available(stats.mean_return) else "return  n/a",
+                            style="bold green",
+                        ),
+                        Text(
+                            f"length  {stats.mean_episode_length:.1f}"
+                            if _available(stats.mean_episode_length)
+                            else "length  n/a",
+                            style="white",
+                        ),
+                    ),
+                )
+            ]
+            if stats.show_episode_summary
+            else []
         ),
-        card(
-            "Throughput",
-            Group(
-                Text(
-                    f"{stats.steps_per_second:,.0f} env-steps/s"
-                    if stats.steps_per_second is not None
-                    else ("warming up" if stats.warming else "measuring…"),
-                    style="bold cyan",
-                ),
-                Text(_iter_rate_text(stats), style="white"),
-            ),
+        *(
+            [
+                card(
+                    "Throughput",
+                    Group(
+                        Text(
+                            f"{stats.steps_per_second:,.0f} env-steps/s"
+                            if stats.steps_per_second is not None
+                            else ("warming up" if stats.warming else "measuring…"),
+                            style="bold cyan",
+                        ),
+                        Text(_iter_rate_text(stats), style="white"),
+                    ),
+                )
+            ]
+            if stats.show_throughput
+            else []
         ),
         card(
             "Timing",
@@ -864,46 +987,6 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
         card("System health", system_health),
     )
 
-    # UTD (update-to-data ratio) describes learner/training efficiency, so
-    # keep it with algorithm metrics rather than environment observations.
-    utd_items = {k: v for k, v in stats.diagnostics.items() if str(k).strip().lower() == "utd"}
-    train_items = dict(stats.training_metrics or {})
-    train_items.update(utd_items)
-    train_parts: list[Any] = []
-    if train_items:
-        train_parts.append(_rich_compact_metric_grid(train_items, limit=None))
-    else:
-        train_parts.append(
-            Text("warmup - filling replay buffer" if stats.warming else "training metrics unavailable", style="grey70")
-        )
-    training = Panel(Group(*train_parts), title=f"Training ({len(train_items)})", border_style="grey37", padding=(0, 1))
-    left_blocks: list[Any] = [training]
-    if stats.reward_terms:
-        rewards = dict(sorted(stats.reward_terms.items(), key=lambda kv: -abs(float(kv[1]))))
-        left_blocks.append(
-            Panel(
-                _rich_compact_metric_grid(rewards, limit=None, precision=4, signed=True),
-                title=f"Rewards ({len(rewards)})",
-                border_style="grey37",
-                padding=(0, 1),
-            )
-        )
-
-    env_items = dict(sorted(stats.env_metrics.items()))
-    env_parts: list[Any] = []
-    if env_items:
-        env_parts.append(_rich_compact_metric_grid(env_items, limit=None, signed=True))
-    else:
-        env_parts.append(Text("no environment metrics reported", style="grey70"))
-    other_diagnostics = {k: v for k, v in stats.diagnostics.items() if str(k).strip().lower() != "utd"}
-    if other_diagnostics:
-        env_parts.append(
-            Text(" · ".join(f"{k} {_format_value(v)}" for k, v in other_diagnostics.items()), style="cyan")
-        )
-    environment = Panel(
-        Group(*env_parts), title=f"Environment metrics ({len(env_items)})", border_style="grey37", padding=(0, 1)
-    )
-
     if view == "system":
         lower = Group(_prototype_system_page(stats, load_style, memory_style))
     elif view == "timing":
@@ -911,47 +994,49 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
         columns = Table.grid(expand=True, padding=(0, 1))
         columns.add_column(ratio=1)
         columns.add_column(ratio=1)
-        groups = list(stats.timing_groups.items())
-        for index in range(0, len(groups), 2):
+        roots = stats.timings
+        for index in range(0, len(roots), 2):
             row: list[Any] = []
             for offset in (0, 1):
-                if index + offset >= len(groups):
+                if index + offset >= len(roots):
                     row.append("")
                     continue
-                group, items = groups[index + offset]
-                total = _timing_group_total(group, stats, index + offset)
+                root = roots[index + offset]
                 row.append(
                     Panel(
-                        _rich_timing_grid(items, total=total),
-                        title=f"{_strip_markup(group)}  {total:.1f} ms",
+                        _rich_timing_grid(root),
+                        title=f"{_strip_markup(root.name)}  {_format_value(root.duration_ms)} ms"
+                        if root.duration_ms is not None
+                        else _strip_markup(root.name),
                         border_style="grey37",
                         padding=(0, 1),
                     )
                 )
             columns.add_row(*row)
-        if groups:
+        if roots:
             timing_blocks.append(columns)
-        if stats.timing_metrics:
+        for name, values in _group_metrics(stats.timing_extras).items():
             timing_blocks.append(
                 Panel(
-                    _rich_compact_metric_grid(stats.timing_metrics, limit=None),
-                    title="Timing detail",
-                    border_style="grey37",
-                    padding=(0, 1),
-                )
-            )
-        if stats.diagnostics:
-            timing_blocks.append(
-                Panel(
-                    _rich_compact_metric_grid(stats.diagnostics, limit=None, signed=True),
-                    title="Diagnostics",
+                    _rich_compact_metric_grid(values, limit=None),
+                    title=Text(f"{name} ({len(values)})"),
                     border_style="grey37",
                     padding=(0, 1),
                 )
             )
         lower = Group(*timing_blocks) if timing_blocks else Text("timing details unavailable", style="grey70")
     else:
-        lower = Group(*left_blocks, environment)
+        lower = Group(
+            *(
+                Panel(
+                    _rich_compact_metric_grid(values, limit=None),
+                    title=Text(f"{name} ({len(values)})"),
+                    border_style="grey37",
+                    padding=(0, 1),
+                )
+                for name, values in _group_metrics(stats.metrics, hidden=stats.overview_hidden_metrics).items()
+            )
+        )
     blocks = [summary, lower, _prototype_tabs(stats, view)]
     if stats.checkpoint_path:
         blocks.insert(-1, Text(f"✓ saved checkpoint  {stats.checkpoint_path}", style="green"))

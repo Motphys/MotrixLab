@@ -5,16 +5,13 @@
 
 from __future__ import annotations
 
-from motrix_rl.console.panel import TrainingPanelStats
+from motrix_rl.system_metrics import SystemStats
 
 _GIB = 1024**3
 
-# Rollout means that are a NaN placeholder until the first episode ends.
-ROLLOUT_MEANS = ("rollout/mean_return", "rollout/mean_ep_len")
 
-
-def system_scalars(stats: TrainingPanelStats) -> dict[str, float]:
-    """The fixed ``sys/*`` keys from the samples a panel frame already holds.
+def system_scalars(stats: SystemStats) -> dict[str, float]:
+    """The fixed ``sys/*`` keys from a UI-independent host observation.
 
     Memory is reported in GiB, like the panel. Per-core CPU load is left out on
     purpose: it would spend the service's per-run key budget on large hosts.

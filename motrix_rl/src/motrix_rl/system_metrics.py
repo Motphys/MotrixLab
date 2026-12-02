@@ -18,6 +18,7 @@ import os
 import platform
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -550,3 +551,31 @@ def _software_versions() -> dict[str, str]:
 def _slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return re.sub(r"-+", "-", slug)[:48] or "unknown"
+
+
+@dataclass(frozen=True)
+class SystemStats:
+    cpu_load: CpuLoad | None
+    gpu_utilization_percent: float | None
+    memory_usage: MemoryUsage | None
+    gpu_memory_usage: MemoryUsage | None
+    gpu_devices: Sequence[GpuDeviceUsage] | None
+
+
+class SystemSampler:
+    """Sample host observations for independent logging and display consumers."""
+
+    def __init__(self) -> None:
+        self._cpu = CpuLoadSampler()
+        self._gpu = GpuUtilizationSampler()
+        self._memory = MemoryUsageSampler()
+        self._gpu_memory = GpuMemoryUsageSampler()
+
+    def sample(self) -> SystemStats:
+        return SystemStats(
+            cpu_load=self._cpu.sample(),
+            gpu_utilization_percent=self._gpu.sample(),
+            memory_usage=self._memory.sample(),
+            gpu_memory_usage=self._gpu_memory.sample(),
+            gpu_devices=sample_gpu_devices(self._gpu, self._gpu_memory),
+        )

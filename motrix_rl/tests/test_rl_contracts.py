@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 
 from motrix_rl.contracts import AgentProvider, RlFramework, TrainerBase, TrainerContext, TrainerHandle
-from motrix_rl.metrics import JSONL_FILENAME, JsonlSink, MetricsLogger
+from motrix_rl.log.live import JSONL_FILENAME, JsonlSink, MotrixLiveLogger
 
 
 @dataclass
@@ -66,7 +66,7 @@ class _Trainer(TrainerBase):
 
 
 def _train(tmp_path, error=None):
-    metrics = MetricsLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME))
+    metrics = MotrixLiveLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME))
     handle = TrainerHandle(run=_Run(tmp_path), trainer=_Trainer(error), metrics=metrics, run_info={"total_steps": 8})
     raised = None
     try:
@@ -95,7 +95,7 @@ def test_trainer_handle_does_not_wait_for_a_stuck_sink(tmp_path):
             super()._write_batch(batch)
 
     sink = StuckDisk(tmp_path / JSONL_FILENAME)
-    handle = TrainerHandle(run=_Run(tmp_path), trainer=_Trainer(), metrics=MetricsLogger("run-1", jsonl=sink))
+    handle = TrainerHandle(run=_Run(tmp_path), trainer=_Trainer(), metrics=MotrixLiveLogger("run-1", jsonl=sink))
 
     handle.train()
 

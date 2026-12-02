@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import time
-import traceback
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
@@ -18,6 +17,8 @@ import torch
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
+from motrix_rl.log.collector_stats import CollectorStatsTracker
+from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.ring import HostTransitionRing
@@ -57,12 +58,20 @@ def publish_chunk(
 
 @dataclass(frozen=True)
 class CollectorMetrics:
+    """Per-chunk sideband reported through the metrics queue.
+
+    ``returns``/``lengths`` are raw completed-episode statistics accumulated
+    from unmodified rewards, before any timeout bootstrap reaches the chunk;
+    consumers must not recompute them from the chunk's rewards.
+    """
+
     returns: list[float]
     lengths: list[int]
     latency_s: float
     weight_version: int
     published_version: int
     env_metrics: dict[str, float]
+    reward_terms: dict[str, float]
 
 
 class ChunkCollector:
@@ -86,8 +95,10 @@ class ChunkCollector:
         self.state = env.initialize()
         self.env_device = self.state.obs.policy.device
         self._warned_timeout_approximation = False
-        self.returns = torch.zeros(env.num_envs, device=self.env_device)
-        self.lengths = torch.zeros(env.num_envs, dtype=torch.long, device=self.env_device)
+        self.stats = CollectorStatsTracker(
+            0, num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True
+        )
+        self._reward_terms = TensorMetricWindow({}, default_reduction="mean")
         spec = env.observation_spec
         self.dims = CollectorMetadata(
             spec.policy.space.shape[0],
@@ -123,15 +134,13 @@ class ChunkCollector:
             self._storage[name][:, step].copy_(window[:, -1])
 
     @torch.no_grad()
-    def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], dict[str, float]]:
+    def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], dict[str, float], dict[str, float]]:
         """Return borrowed storage, valid until the next collect call.
 
         The caller must finish publication (including device-copy completion)
         before collecting again and overwriting this carrier.
         """
         chunk = self._storage
-        returns: list[float] = []
-        lengths: list[int] = []
         for step in range(self.cfg.rollout_steps):
             obs = self.state.obs.policy.to(self.device)
             self._copy_observation("obs", obs, self.dims.obs_history, step)
@@ -171,18 +180,18 @@ class ChunkCollector:
                         raise RuntimeError("APPO final observations do not cover all timeout rows")
                     values = self.critic(final.obs.value_or_policy[selected].to(self.device))
                 reward[ids] += self.cfg.algorithm.gamma * values
-            self.returns += state.reward
-            self.lengths += 1
             done = state.done
-            returns.extend(self.returns[done].cpu().tolist())
-            lengths.extend(self.lengths[done].cpu().tolist())
-            self.returns[done] = 0
-            self.lengths[done] = 0
+            self.stats.record_step(state.reward, done, reward_terms={}, metrics={})
+            for name, value in state.reward_terms.items():
+                self._reward_terms.record(name, value.detach().float().mean())
             chunk["rewards"][:, step].copy_(reward)
             chunk["dones"][:, step].copy_(done)
             self.state = state
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
-        return chunk, returns, lengths, self.state.process_metrics()
+        env_metrics = self.state.process_metrics()
+        self.stats.set_env_metrics(env_metrics)
+        episodes = self.stats.take_episodes()
+        return chunk, list(episodes.returns), list(episodes.lengths), env_metrics, self._reward_terms.stats_and_reset()
 
 
 @dataclass(frozen=True)
@@ -194,7 +203,6 @@ class CollectorWorker(Worker):
     cfg: AppoCfg
     policy_device: str
     stop: Event
-    errors: Connection
     startup: Connection
     metrics: Queue
 
@@ -234,7 +242,7 @@ class CollectorWorker(Worker):
             while not self.stop.is_set():
                 receiver.maybe_load(modules, norms, flat)
                 started = time.monotonic()
-                chunk, returns, lengths, env_metrics = collector.collect()
+                chunk, returns, lengths, env_metrics, reward_terms = collector.collect()
                 # A metrics record precedes its ring publication, so the parent
                 # can always pair exactly one record with the next chunk.
                 self.metrics.put(
@@ -245,19 +253,13 @@ class CollectorWorker(Worker):
                         receiver.loaded_version,
                         receiver.version,
                         env_metrics,
+                        reward_terms,
                     )
                 )
                 if not publish_chunk(ring, chunk, self.stop, self.cfg.worker_timeout):
                     return
-        except BaseException:
-            try:
-                self.errors.send(traceback.format_exc())
-            except (BrokenPipeError, EOFError, OSError):
-                pass
-            raise
         finally:
             self.startup.close()
-            self.errors.close()
             # Do not wait for a queue feeder after the consumer has stopped.
             self.metrics.cancel_join_thread()
             self.metrics.close()

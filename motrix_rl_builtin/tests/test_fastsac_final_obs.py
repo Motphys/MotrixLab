@@ -377,7 +377,7 @@ def test_final_payload_ingested_and_released_during_warmup(device):
     learner = make_mock_learner([ring], [])
     learner.agent.device = torch.device(device)
     learner.agent.rb = SimpleReplayBuffer(2, 4, 1, 1, 1, device=device, final_obs_bootstrap=True)
-    learner.agent.window_metrics = SimpleNamespace(add=lambda *args, **kwargs: None)
+    learner.agent.window_metrics = SimpleNamespace(record=lambda *args, **kwargs: None)
     learner._learning_starts = 1000
     learner._last_train_gstep = 0
     learner.ddp_rank = None

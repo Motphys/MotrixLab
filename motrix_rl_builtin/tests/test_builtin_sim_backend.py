@@ -3,7 +3,6 @@
 
 import platform
 from pathlib import Path
-from queue import Empty
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -21,7 +20,7 @@ from motrix_rl_builtin.fastsac.async_impl.transport import (
     fastsac_inference_bundle_spec,
     fastsac_transition_schema,
 )
-from motrix_rl_builtin.fastsac.async_impl.worker import actor_param_numel, run_collector_process
+from motrix_rl_builtin.fastsac.async_impl.worker import CollectorWorker, actor_param_numel
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap, FastSacStepResult
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs
@@ -31,6 +30,7 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RecordConfig, RenderConfig
+from motrix_rl.worker import WorkerRuntime
 
 _NUM_ENVS = 2
 
@@ -112,6 +112,9 @@ def test_fastsac_clips_actions_for_sim_backend() -> None:
 
 class _AsyncEnv:
     def __init__(self, cfg: EnvCfg, num_envs: int = 1, backend=None) -> None:
+        from motrix_env_core.perf import Perf
+
+        self.perf = Perf()
         self._cfg = cfg
         self._num_envs = num_envs
         self._device = torch.device("cpu")
@@ -207,7 +210,6 @@ def _collect_in_spawn(tmp_path) -> tuple[torch.Tensor, ...]:
     control = Control()
     ctx = mp.get_context("spawn")
     collector_data_queue = ctx.Queue(maxsize=2)
-    error_queue = ctx.Queue(maxsize=2)
     weight_tx = HostWeightSender(weights)
     # Ship the real handshake messages: weight slots (publisher learner) and
     # ring slots (draining learner; None for the host HostTransitionRing).
@@ -217,47 +219,36 @@ def _collect_in_spawn(tmp_path) -> tuple[torch.Tensor, ...]:
 
     env_cls = _AsyncTestEnv
     env_spec = EnvBuildSpec(env_cls, EnvCfg(scene=SceneCfg()))
-    process = ctx.Process(
-        target=run_collector_process,
-        kwargs={
-            "env_spec": env_spec,
-            "cfg": cfg,
-            "num_envs": _NUM_ENVS,
-            "dims": dims,
-            "action_scale": action_scale,
-            "action_bias": action_bias,
-            "ring": ring,
-            "weights": weights,
-            "control": control,
-            "collector_data_queue": collector_data_queue,
-            "error_queue": error_queue,
-            "num_iterations": 1,
-            "logging_interval": 1,
-            "is_resume": False,
-            "seed": 7,
-            "run_dir": str(tmp_path),
-            "handshake": handshake,
-            "collector_device": torch.device("cpu"),
-        },
-    )
-
-    process.start()
-    process.join(timeout=15)
-    if process.is_alive():
-        process.terminate()
-        process.join(timeout=5)
-        pytest.fail("collector process did not exit")
-
+    handle = CollectorWorker(
+        env_spec=env_spec,
+        cfg=cfg,
+        num_envs=_NUM_ENVS,
+        dims=dims,
+        action_scale=action_scale,
+        action_bias=action_bias,
+        ring=ring,
+        weights=weights,
+        control=control,
+        collector_data_queue=collector_data_queue,
+        num_iterations=1,
+        logging_interval=1,
+        is_resume=False,
+        seed=7,
+        handshake=handshake,
+        collector_device=torch.device("cpu"),
+    ).start(ctx, runtime=WorkerRuntime(seed=7, log_path=tmp_path / "collector0.log"))
     try:
-        child_error = error_queue.get_nowait()
-    except Empty:
-        child_error = None
+        handle.join(timeout=15)
+        if handle.is_alive:
+            handle.terminate()
+            handle.join(timeout=5)
+            pytest.fail("collector process did not exit")
+        handle.check()
+        assert handle.exitcode == 0
     finally:
         collector_data_queue.close()
-        error_queue.close()
+        handle.close()
 
-    assert child_error is None
-    assert process.exitcode == 0
     assert control.collector_steps == 1
     count, views = ring.read_span()
     assert count >= 1
