@@ -238,10 +238,6 @@ class ObservationManager:
         self.groups = groups
         self.num_envs = num_envs
         self.spec = ObservationSpec({name: group.observation_spec for name, group in groups.items()})
-        self._frame_history_lengths = {
-            name: spec.history_length if not spec.flatten_history_dim else None
-            for name, spec in self.spec.groups.items()
-        }
         self._frame_spec = ObservationSpec(
             {
                 name: ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (group.size,), dtype=np.float32))
@@ -261,16 +257,11 @@ class ObservationManager:
             else _SwapObsBuffer((self._zeros(self._frame_spec), self._zeros(self._frame_spec)))
         )
         self._scratch = self._zeros(self._frame_spec)
-        self._frame_history = {
-            name: torch.zeros((num_envs, self._frame_history_lengths[name], group.size), dtype=torch.float32)
-            for name, group in groups.items()
-            if self._frame_history_lengths[name] is not None and self._frame_history_lengths[name] > 1
-        }
         self._history = {
             (name, term.name): torch.zeros((num_envs, term.history_length, term.size), dtype=torch.float32)
             for name, group in groups.items()
             for term in group.terms
-            if term.history_length > 1 and self._frame_history_lengths[name] is None
+            if term.history_length > 1
         }
 
     def bind_observe_kernel(self, observe_kernel: Callable[[EnvObs], None]) -> None:
@@ -312,13 +303,6 @@ class ObservationManager:
         frame = self._scratch
         output = self._stack_buffer.current
         for name, group in self.groups.items():
-            frame_history_length = self._frame_history_lengths[name]
-            if frame_history_length is not None:
-                window = repeat_observation(frame[name][reset], frame_history_length)
-                if frame_history_length > 1:
-                    self._frame_history[name][reset] = window
-                output[name][reset] = window
-                continue
             parts = []
             offset = 0
             for term in group.terms:
@@ -339,16 +323,6 @@ class ObservationManager:
         """Publish exactly one control-step endpoint, repeat-filling new episodes."""
         self._observe_kernel(self.frame_output)
         for name, group in self.groups.items():
-            frame_history_length = self._frame_history_lengths[name]
-            if frame_history_length is not None:
-                values = self.frame_output[name]
-                if frame_history_length > 1:
-                    window = self._frame_history[name]
-                    window.copy_(append_observation(window, values, self._history_reset))
-                else:
-                    window = values.unsqueeze(1)
-                self.observation[name].copy_(window)
-                continue
             parts = []
             offset = 0
             for term in group.terms:
@@ -368,15 +342,6 @@ class ObservationManager:
         self._observe_kernel(self._scratch)
         stacked = {}
         for name, group in self.groups.items():
-            frame_history_length = self._frame_history_lengths[name]
-            if frame_history_length is not None:
-                values = self._scratch[name][env_ids]
-                stacked[name] = (
-                    append_observation(self._frame_history[name][env_ids], values)
-                    if frame_history_length > 1
-                    else values.unsqueeze(1)
-                )
-                continue
             parts = []
             offset = 0
             for term in group.terms:

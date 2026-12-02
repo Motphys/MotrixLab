@@ -12,7 +12,7 @@ ObservationTermCfg提供`history_length=0`（不启用历史）和`flatten_histo
 
 长度0直接输出本次frame；长度1输出本次frame（不保留旧值），flatten=False时仍保留单帧时间轴。正常commit推进一次，preview用当前endpoint构造临时窗口但不推进；reset后的选中行用新观测repeat-fill，不暴露上一回合历史。这不采用mjlab/IsaacLab某些非更新调用返回旧buffer的语义。
 
-单term组可向ObservationSpec派生统一history metadata。多term在相同正数历史长度且全部`flatten_history_dim=False`时，沿特征轴拼接为`(N,H,sum(term.size))`，metadata描述单帧宽度和H；运行时共用一个frame-major历史buffer，一次更新完整frame，避免逐term更新和拼接历史。Policy可先按单帧特征归一化，再flatten最后两个轴。该布局也适用于SuperMimic：imagined observation head只计算单帧，rollout负责维护历史。
+单term组可向ObservationSpec派生统一history metadata。多term在相同正数历史长度且全部`flatten_history_dim=False`时，沿特征轴拼接为`(N,H,sum(term.size))`，metadata描述单帧宽度和H；运行时统一按term维护历史，再沿最后一维拼接；历史存储方式不改变对外的frame-major布局，也不要求下游传输完整历史。Policy可先按单帧特征归一化，再flatten最后两个轴。该布局也适用于SuperMimic：imagined observation head只计算单帧，rollout负责维护历史。
 
 其他多term组发布完整term-major输入，metadata history=1，避免消费者把它错误重建为整组frame-major历史。各term先flatten再拼接与完整frame先堆叠再flatten的排列不同，checkpoint必须匹配所选布局。统一未flatten历史在policy边界flatten时保留完整frame的时间顺序；单term帧组（例如Wuji Actor）保持原排列。
 
