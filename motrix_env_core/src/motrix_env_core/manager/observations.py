@@ -122,21 +122,12 @@ class ObservationGroupEntry:
         return (*self.terms[0].output_shape[:-1], sum(term.output_shape[-1] for term in self.terms))
 
     @property
-    def frame_history_length(self) -> int | None:
-        """Uniform unflattened term windows share one chronological frame buffer."""
-        first = self.terms[0]
-        if first.history_length > 0 and all(
-            not term.flatten_history_dim and term.history_length == first.history_length for term in self.terms
-        ):
-            return first.history_length
-        return None
-
-    @property
     def observation_spec(self) -> ObservationGroupSpec:
-        if self.frame_history_length is not None:
+        shape = self.output_shape
+        if len(shape) == 2:
             return ObservationGroupSpec(
                 gym.spaces.Box(-np.inf, np.inf, (self.size,), dtype=np.float32),
-                self.frame_history_length,
+                shape[0],
                 flatten_history_dim=False,
             )
         if len(self.terms) == 1:
@@ -189,7 +180,8 @@ def create_observation_groups(
                 if isinstance(group_cfg, ManagerObservationGroupCfg) and group_history is not None
                 else term_cfg.flatten_history_dim
             )
-            _validate_history_length(history_length, f"Observation term {group_name}.{term_name}")
+            if group_history is None:
+                _validate_history_length(history_length, f"Observation term {group_name}.{term_name}")
             entries.append(ObservationTermEntry(term_name, term, resolved_size, history_length, flatten_history_dim))
             group_size += resolved_size
         if entries:
@@ -245,8 +237,11 @@ class ObservationManager:
     def __init__(self, groups: dict[str, ObservationGroupEntry], num_envs: int) -> None:
         self.groups = groups
         self.num_envs = num_envs
-        self._frame_history_lengths = {name: group.frame_history_length for name, group in groups.items()}
         self.spec = ObservationSpec({name: group.observation_spec for name, group in groups.items()})
+        self._frame_history_lengths = {
+            name: spec.history_length if not spec.flatten_history_dim else None
+            for name, spec in self.spec.groups.items()
+        }
         self._frame_spec = ObservationSpec(
             {
                 name: ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (group.size,), dtype=np.float32))

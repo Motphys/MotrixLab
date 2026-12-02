@@ -186,7 +186,7 @@ class ImaginedTask:
                 if (
                     len(group.terms) > 1
                     and any(term.history_length > 1 for term in group.terms)
-                    and group.frame_history_length is None
+                    and len(group.output_shape) != 2
                 ):
                     raise ValueError(
                         f"MBRL imagined observations do not support mixed or term-major multi-term history: {name!r}"
