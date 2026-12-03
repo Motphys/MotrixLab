@@ -411,10 +411,10 @@ class EmpiricalNormalization(nn.Module):
         new_count = self.count + batch_size
         delta = batch_mean - self._mean
         self._mean.copy_(self._mean + delta * (batch_size / new_count))
-        delta2 = batch_mean - self._mean
         m_a = self._var * self.count
         m_b = batch_var * batch_size
-        big_m2 = m_a + m_b + delta2.pow(2) * (self.count * batch_size / new_count)
+        # Use the pre-update difference: a rounded new mean can erase delta2.
+        big_m2 = m_a + m_b + delta.square() * (self.count / new_count) * batch_size
         self._var.copy_(big_m2 / new_count)
         self._std.copy_(self._var.sqrt())
         self.count.copy_(new_count)
@@ -429,11 +429,10 @@ class EmpiricalNormalization(nn.Module):
             l_count = self._local_count + batch_size
             delta = b_mean - self._local_mean
             self._local_mean += delta * (batch_size / l_count)
-            delta2 = b_mean - self._local_mean
             l_m2 = (
                 self._local_var * self._local_count
                 + b_var * batch_size
-                + delta2.pow(2) * (self._local_count * batch_size / l_count)
+                + delta.square() * (self._local_count / l_count) * batch_size
             )
             self._local_var.copy_(l_m2 / l_count)
             self._local_count = l_count
