@@ -13,6 +13,22 @@ from motrix_env_core.math.quaternion import rotation_distance
 from motrix_env_core.mdp.action import JointPositionActionTerm
 
 
+def joint_position_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
+    motion = ctx.commands["motion"]
+    error = motion.clip.joint_pos[motion.steps[:, 0]] - ctx.sim["robot_dof_pos"]
+    return torch.exp(-torch.mean(error * error, dim=-1) / (sigma * sigma))
+
+
+@configclass(kw_only=True)
+class JointPositionRewardCfg(RewardTermCfg):
+    """Exponential tracking reward over the mean squared joint-position error."""
+
+    sigma: float
+
+    def __call__(self, ctx) -> RewardTerm:
+        return RewardTerm(joint_position_reward, float(self.sigma))
+
+
 def global_ref_position_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
     motion = ctx.commands["motion"]
     steps = motion.steps[:, 0]
