@@ -31,6 +31,14 @@ not need to be repeated across environments. Consumers must finish reads before 
 Torch uses the default package index; this does not imply a CPU-only build. The workspace forwards its `cuda`/`rocm` extras
 to this package, so `sh install.sh --gpu cuda` and `sh install.sh --gpu rocm` remain unchanged.
 
+Base packages require `torch>=2.12,<3` for the CPU Inductor mutation-ordering fix used by compiled manager tasks
+([upstream fix](https://github.com/pytorch/pytorch/pull/175623)). The CUDA profile pins Torch 2.12.0 from the CUDA 13.0
+wheel index and requires a CUDA-13-compatible NVIDIA driver; the ROCm profile pins Torch 2.12.0 with ROCm 7.2 and
+Triton 3.7.0. Re-run the selected installation profile after updating the checkout.
+When installing the optional JAX CUDA 12 runtime alongside Torch CUDA 13, the JAX extra requires NCCL 2.29.7 or newer:
+the two NVIDIA NCCL distributions share `libnccl.so.2`, and older CUDA 12 NCCL lacks symbols needed by Torch 2.12.
+Use a complete profile synchronization rather than individually uninstalling either NCCL distribution.
+
 For an external **uv project consuming Git sources**, select one profile and pin the source revision:
 
 ```toml

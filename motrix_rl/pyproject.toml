@@ -43,26 +43,26 @@ dependencies = [
     "onnx==1.20.1",
     # Default training backend; GPU profiles below optionally pin its version
     # and, when consumed from source with uv, its wheel index.
-    "torch>=2.9,<3",
+    "torch>=2.12,<3",
 ]
 
 [project.optional-dependencies]
 cuda = [
-    "torch==2.9.1; sys_platform == 'linux' or sys_platform == 'win32'",
+    "torch==2.12.0; sys_platform == 'linux' or sys_platform == 'win32'",
 ]
 # ROCm wheels are available only for Linux x86_64.
 rocm = [
     "amdsmi; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "torch==2.11.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "triton-rocm==3.6.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch==2.12.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "triton-rocm==3.7.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [tool.uv]
 conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
 
 [[tool.uv.index]]
-name = "pytorch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [[tool.uv.index]]
@@ -73,7 +73,7 @@ explicit = true
 [tool.uv.sources]
 # Keep default installs on PyPI; only explicit GPU extras select these indexes.
 torch = [
-    { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'", extra = "cuda" },
+    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'", extra = "cuda" },
     { index = "pytorch-rocm72", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'", extra = "rocm" },
 ]
 triton-rocm = [
