@@ -19,6 +19,9 @@ dependencies = [
 [project.optional-dependencies]
 jax = [
     "jax[cuda12]==0.4.34; sys_platform == 'linux'",
+    # CUDA 12/13 NCCL wheels share libnccl.so.2; either installed copy must
+    # provide the symbols required by the Torch 2.12 CUDA profile.
+    "nvidia-nccl-cu12>=2.29.7; sys_platform == 'linux'",
     "flax==0.10.4; sys_platform == 'linux'",
     "tensorflow==2.20.0; sys_platform == 'linux'",
 ]
