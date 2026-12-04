@@ -76,7 +76,10 @@ jobs:
           if [ '${{ matrix.python }}' != '3.10' ]; then
             set -- --ignore=motrix_deploy_unitree
           fi
-          .venv/bin/python -m pytest -q --strict-markers --disable-warnings \
+          # TensorBoard can import TensorFlow during collection. Load Triton's
+          # LLVM first to avoid TF 2.20 / Triton 3.7 native symbol collisions.
+          .venv/bin/python -c 'import triton; import pytest; raise SystemExit(pytest.main())' \
+            -q --strict-markers --disable-warnings \
             --durations=20 --junitxml=test-results/${{ matrix.suite }}.xml \
             -m "$selection" "$@"
 
