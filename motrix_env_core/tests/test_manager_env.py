@@ -316,8 +316,10 @@ class _ManagerEnv(ManagerEnv[EnvCfg]):
         num_envs: int = 2,
         rand_seed: int = 1,
         max_episode_seconds: float | None = None,
+        sim_device: str = "cpu",
     ):
         cfg = _ManagerEnvCfg(max_episode_seconds=max_episode_seconds)
+        cfg.sim.device = sim_device
         super().__init__(cfg, num_envs, seed=rand_seed)
 
     def physics_step(self) -> None:
@@ -680,7 +682,7 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
     ]
 
     state.terminated[:] = torch.tensor([False, True])
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
     np.testing.assert_array_equal(env.action_terms["test"].state.reset_flags[:, 0], [False, True])
     np.testing.assert_array_equal(env.action_terms["second"].state.reset_flags[:, 0], [False, True])
 
@@ -858,17 +860,20 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
     assert env._compiled_manager_program is not None
 
 
-def test_reset_keeps_command_metric_alias_for_direct_context() -> None:
-    env = _ManagerEnv(num_envs=2)
+@pytest.mark.parametrize("sim_device", ["cpu", "cpu:0"])
+def test_reset_keeps_command_metric_alias_for_direct_context(sim_device: str) -> None:
+    env = _ManagerEnv(num_envs=2, sim_device=sim_device)
     env.initialize()
     state = env.state
     command = _counter_command(env)
     command.command[:] = 3.0
     state.terminated[:] = torch.tensor([True, False])
 
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
 
     assert command.double.data_ptr() == env.metrics["double"].data_ptr()
+    assert env.device == torch.device(sim_device)
+    assert command.double.device == state.episode_steps.device
     np.testing.assert_allclose(command.command[:, 0], [-1.0, 3.0])
     np.testing.assert_allclose(state.metrics["double"], [0.0, 0.0])
 
@@ -920,7 +925,7 @@ def test_command_term_updates_lifecycle_and_selected_reset_ids() -> None:
     command[:] = torch.tensor([[1.0], [2.0], [3.0]])
     action = env.action_terms["test"]
     state.terminated[:] = torch.tensor([False, True, False])
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
 
     np.testing.assert_array_equal(command[:, 0], [1.0, -1.0, 3.0])
     np.testing.assert_array_equal(np.flatnonzero(action.state.reset_flags[:, 0]), [1])
@@ -1095,7 +1100,7 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     action.state.source[:, 0] = torch.tensor([0.25, 0.5, 0.75])
     state.terminated[:] = torch.tensor([False, True, False])
     env._refresh_sim_reads()
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
     env.reset_observation(state, env_ids=torch.tensor([1]))
 
     np.testing.assert_array_equal(state.obs.policy[:, 2], 0.0)

@@ -37,7 +37,7 @@ def g1():
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
     backend = create_sim_backend("motrixsim")(cfg.scene, SimCfg(), 1)
     base_link = cfg.scene.objs.robot.resolved_base_link_name
-    tree = kinematic_tree(backend._model, base_link)
+    tree = kinematic_tree(backend.model, base_link)
     return backend, tree, base_link
 
 

@@ -123,11 +123,11 @@ def test_backend_headless_target_preserves_live_simulation(monkeypatch):
     # Use the real MSD/model API without starting a GPU render service. Camera
     # output must be configured before build, without changing the live model.
     render_app = MagicMock()
-    monkeypatch.setattr(motrixsim_renderer, "RenderApp", lambda headless=False: render_app)
+    monkeypatch.setattr(MotrixSimBackend, "render_app_type", MagicMock(return_value=render_app))
     config = RenderConfig(headless=True, record=RecordConfig(width=128, height=64))
     backend = MotrixSimBackend(SceneCfg(), SimCfg(), 1, render=config)
-    live_data = backend._data
-    live_model = backend._model
+    live_data = backend.data
+    live_model = backend.model
     renderer = backend.create_renderer(
         config,
         num_envs=1,
@@ -135,9 +135,9 @@ def test_backend_headless_target_preserves_live_simulation(monkeypatch):
     )
     render_model = render_app.launch.call_args.args[0]
     assert render_model is live_model
-    assert backend._model is live_model
+    assert backend.model is live_model
     assert live_model.cameras.system_render_target == "image"
-    assert backend._data is live_data
+    assert backend.data is live_data
     renderer.render()
     render_app.sync.assert_called_once_with(data=live_data)
     renderer.close()

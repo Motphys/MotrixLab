@@ -152,11 +152,16 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
     def __init__(self, cfg: EnvCfgType, num_envs: int = 1):
         self._cfg = cfg
         self._num_envs = num_envs
+        self._sim_device = torch.device(cfg.sim.device)
+        if self._sim_device.index is None:
+            self._sim_device = torch.device(self._sim_device.type)
+        else:
+            self._sim_device = torch.device(self._sim_device.type, self._sim_device.index)
         self.perf = Perf()
-        self.engine_error_codes = torch.zeros(num_envs, dtype=torch.int32)
-        self.engine_error_mask = torch.zeros(num_envs, dtype=torch.bool)
-        self._truncated = torch.zeros(num_envs, dtype=torch.bool)
-        self._episode_steps = torch.zeros(num_envs, dtype=torch.long)
+        self.engine_error_codes = torch.zeros(num_envs, dtype=torch.int32, device=self._sim_device)
+        self.engine_error_mask = torch.zeros(num_envs, dtype=torch.bool, device=self._sim_device)
+        self._truncated = torch.zeros(num_envs, dtype=torch.bool, device=self._sim_device)
+        self._episode_steps = torch.zeros(num_envs, dtype=torch.long, device=self._sim_device)
         self._initialized = False
         self._final_obs: FinalObs | None = None
         self._metrics: dict[str, float | torch.Tensor] = {}
@@ -185,6 +190,10 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self._render_spacing
 
     @property
+    def device(self) -> torch.device:
+        return self._sim_device
+
+    @property
     def num_envs(self) -> int:
         """Get the number of parallel environment rows."""
         return self._num_envs
@@ -202,7 +211,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._truncated.zero_()
         self._episode_steps.zero_()
         self._init_owned_state()
-        self.reset(torch.arange(self._num_envs))
+        self.reset(torch.arange(self._num_envs, device=self._sim_device))
         state = self.state
         with self.perf.scope("observation"):
             self.compute_observation(state)
@@ -220,7 +229,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
 
     def _zeros_box(self, space: gym.spaces.Box) -> torch.Tensor:
         dtype = torch.from_numpy(np.empty((), dtype=space.dtype)).dtype
-        return torch.zeros((self._num_envs, *space.shape), dtype=dtype)
+        return torch.zeros((self._num_envs, *space.shape), dtype=dtype, device=self._sim_device)
 
     def _zeros_obs(self, spec: ObservationSpec) -> EnvObs:
         return EnvObs({name: self._zeros_box(group.space) for name, group in spec.groups.items()})
@@ -230,25 +239,22 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         for name, destination in dst.groups.items():
             destination[mask] = src[name]
 
-    def _reset_done_envs(self) -> None:
+    def _reset_done_envs(self, done: torch.Tensor) -> None:
         """Reset all environment rows marked terminated or truncated."""
         with self.perf.scope("done_mask"):
-            done = self.state.terminated | self._truncated
-            has_done = bool(done.any())
-        if not has_done:
+            env_ids = torch.nonzero(done, as_tuple=False).flatten()
+        if not env_ids.numel():
             return
 
         self._clear_engine_error_rewards()
         with self.perf.scope("select_done"):
-            self._episode_steps[done] = 0
-            env_ids = torch.nonzero(done, as_tuple=False).flatten()
+            self._episode_steps.index_fill_(0, env_ids, 0)
         with self.perf.scope("reset_envs"):
             self.reset(env_ids)
 
     def _clear_engine_error_rewards(self) -> None:
         """Publish a finite failure reward, only from the done/reset slow path."""
-        if bool(self.engine_error_mask.any()):
-            self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
+        self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
 
     @abc.abstractmethod
     def reset(self, env_ids: torch.Tensor) -> None:
@@ -275,7 +281,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """Mark rows that reached the configured episode limit."""
         max_episode_steps = self._max_episode_steps()
         if max_episode_steps:
-            self._truncated[:] = self._episode_steps >= max_episode_steps
+            torch.ge(self._episode_steps, max_episode_steps, out=self._truncated)
 
     @abc.abstractmethod
     def create_renderer(self, config: RenderConfig) -> SimRenderer:
@@ -386,7 +392,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             self.apply_action(actions, state)
         with self.perf.scope("physics"):
             self.physics_step()
-            self.engine_error_mask.copy_(self.engine_error_codes != 0)
+            torch.ne(self.engine_error_codes, 0, out=self.engine_error_mask)
         # TODO: Failed physics rows still participate in the batch transition.
         # Consider excluding them if needed, without a separate reset path.
         with self.perf.scope("transition"):
@@ -399,7 +405,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             with self.perf.scope("final_obs"):
                 self._final_obs = self._capture_final_obs(trunc_ids)
         with self.perf.scope("reset"):
-            self._reset_done_envs()
+            self._reset_done_envs(state.terminated | self._truncated)
         with self.perf.scope("observation"):
             self._pre_compute_observation()
             # The hook may have selected another observation buffer; do not

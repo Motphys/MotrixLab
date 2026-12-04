@@ -40,9 +40,9 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     assert metadata["finger"].geom_type == "capsule"
     assert metadata["box"].geom_type == "box"
     nominal = torch.tensor([metadata[name].size for name in names])
-    link = backend._model.get_link("object")
-    mass = link.get_mass_override(backend._data).copy()
-    inertia = link.get_inertia_override(backend._data).copy()
+    link = backend.model.get_link("object")
+    mass = link.get_mass_override(backend.data).copy()
+    inertia = link.get_inertia_override(backend.data).copy()
     program = backend.compile_writes({"size": GeomSizeWrite(names)})
     assert program.buffer("size").shape == (3, 2, 3)
     scales = torch.tensor([[0.97, 0.85], [1.0, 1.0], [1.03, 1.15]])
@@ -50,17 +50,17 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     program.execute(torch.tensor([2, 0]))
 
     for col, name in enumerate(names):
-        geom = backend._model.get_geom(name)
-        effective = geom.get_size_override(backend._data)
+        geom = backend.model.get_geom(name)
+        effective = geom.get_size_override(backend.data)
         np.testing.assert_allclose(
             effective,
             nominal[col, : effective.shape[-1]].numpy() * scales[:, col, None].numpy(),
         )
-    box = backend._model.get_geom("box")
-    bounds = box.get_local_aabb(backend._data)
+    box = backend.model.get_geom("box")
+    bounds = box.get_local_aabb(backend.data)
     np.testing.assert_allclose(bounds[:, 1], nominal[1].numpy() * scales[:, 1, None].numpy())
-    np.testing.assert_array_equal(link.get_mass_override(backend._data), mass)
-    np.testing.assert_array_equal(link.get_inertia_override(backend._data), inertia)
+    np.testing.assert_array_equal(link.get_mass_override(backend.data), mass)
+    np.testing.assert_array_equal(link.get_inertia_override(backend.data), inertia)
     # Model queries continue to describe defaults, not the last randomized row.
     after = backend.model_compiler.compile(SceneCfg(), {"geoms": GeomSpecsQuery(names=names)})
     assert after.others["geoms"] == metadata
@@ -71,7 +71,7 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     reset.execute(torch.tensor([0]))
     expected = nominal[1].expand(3, -1).clone()
     expected[2] *= 1.15
-    np.testing.assert_allclose(box.get_size_override(backend._data), expected)
+    np.testing.assert_allclose(box.get_size_override(backend.data), expected)
 
 
 def test_size_changes_collision_detection(tmp_path: Path) -> None:

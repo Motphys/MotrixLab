@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import ResolvedManagerProgram
 
 
-def _compile_options() -> dict[str, Any]:
+def _compile_options(device: torch.device) -> dict[str, Any]:
     """Inductor options for compiled term schedules.
 
     The process intra-op pool is capped by batch size by default (see
@@ -56,6 +56,8 @@ def _compile_options() -> dict[str, Any]:
     add throughput. Compiled graphs default to the same pool;
     ``MOTRIX_TORCH_COMPILE_THREADS`` overrides just the graphs.
     """
+    if device.type == "cuda":
+        return {}
     threads = int(os.environ.get("MOTRIX_TORCH_COMPILE_THREADS", "0")) or torch.get_num_threads()
     # Inductor serializes any loop whose per-thread work would fall below
     # ``cpp.min_chunk_size`` (default 512 — with a capped pool that means
@@ -139,7 +141,8 @@ class TorchManagerRuntime:
         self.layout = program.layout
         self.compile_enabled = compile
         self.ctx = program.context
-        _apply_default_thread_cap(env.num_envs)
+        if self.ctx.env_id.device.type == "cpu":
+            _apply_default_thread_cap(env.num_envs)
 
         # Typed call sequences encode the execution contract structurally:
         # evaluate follows the fixed phase order command update hooks ->
@@ -157,7 +160,9 @@ class TorchManagerRuntime:
         self.observations: dict[str, tuple[ObservationTermCall, ...]] = program.observations
         reward_cfgs = env.cfg.reward_cfgs()
         self.reward_weights = torch.tensor(
-            [float(reward_cfgs[term.name].weight) for term in self.layout.rewards], dtype=torch.float32
+            [float(reward_cfgs[term.name].weight) for term in self.layout.rewards],
+            dtype=torch.float32,
+            device=self.ctx.env_id.device,
         )
         # Reset-term compact-write layout mirrors SimResetRuntime.buffers:
         # one entry per declared write, ordered by term then output name.
@@ -251,7 +256,7 @@ class TorchManagerRuntime:
                 hook.function(receiver, ctx)
 
         if self.compile_enabled:
-            return torch.compile(kernel, dynamic=False, options=_compile_options())
+            return torch.compile(kernel, dynamic=False, options=_compile_options(self.ctx.env_id.device))
         return kernel
 
     def _build_compiled_observe(self) -> Callable[[EnvObs], None]:
@@ -264,7 +269,12 @@ class TorchManagerRuntime:
         num_envs = ctx.env_id.shape[0]
         term_bufs = {
             group_name: tuple(
-                torch.empty(num_envs, term.output_slice.stop - term.output_slice.start, dtype=torch.float32)
+                torch.empty(
+                    num_envs,
+                    term.output_slice.stop - term.output_slice.start,
+                    dtype=torch.float32,
+                    device=ctx.env_id.device,
+                )
                 for term in group.terms
             )
             for group_name, group in self.layout.observations.items()
@@ -290,7 +300,7 @@ class TorchManagerRuntime:
                 target.copy_(torch.cat([buf for _call, buf in entries], dim=1))
 
             if self.compile_enabled:
-                return torch.compile(group_kernel, dynamic=False, options=_compile_options())
+                return torch.compile(group_kernel, dynamic=False, options=_compile_options(self.ctx.env_id.device))
             return group_kernel
 
         group_kernels = {group_name: make_group_kernel(entries) for group_name, entries in per_term_plan}
@@ -340,7 +350,7 @@ class TorchManagerRuntime:
                 call.invoke(ctx, env_ids, sim_writes)
 
         if self.compile_enabled:
-            kernel = torch.compile(kernel, dynamic=True, options=_compile_options())
+            kernel = torch.compile(kernel, dynamic=True, options=_compile_options(self.ctx.env_id.device))
 
         last_count: int | None = None
         writes_by_term: tuple[dict[str, torch.Tensor], ...] = ()

@@ -12,6 +12,7 @@ import torch
 from motrix_env_core.config import SimCfg
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_motrixsim import runtime
+from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
 
 
 class _EngineModel:
@@ -36,7 +37,7 @@ class _EngineModel:
 def _backend(monkeypatch):
     model = _EngineModel()
     data = SimpleNamespace(steps=np.zeros(3, dtype=np.int64))
-    monkeypatch.setattr(runtime.MotrixSimSceneCompiler, "compile", lambda self, scene, sim, *, render: model)
+    monkeypatch.setattr(MotrixSimSceneCompiler, "compile", lambda self, scene, sim, *, render: model)
     monkeypatch.setattr(runtime.mtx, "SceneData", lambda *args, **kwargs: data)
     return runtime.MotrixSimBackend(SceneCfg(), SimCfg(), 3), model, data
 

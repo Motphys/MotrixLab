@@ -8,6 +8,12 @@ from __future__ import annotations
 import torch
 
 
+def delayed_actions(action_queue: torch.Tensor, action_ptr: torch.Tensor, delay_steps: torch.Tensor) -> torch.Tensor:
+    """Gather each world's delayed raw action using the shared ring cursor."""
+    slots = (action_ptr - delay_steps) % action_queue.shape[1]
+    return torch.take_along_dim(action_queue, slots[:, None, None], dim=1).squeeze(1)
+
+
 def process_joint_position_actions(
     action_queue: torch.Tensor,
     action_ptr: torch.Tensor,
@@ -41,8 +47,7 @@ def process_joint_position_actions(
     new_ptr = (action_ptr + 1) % width
     current_indices = new_ptr.reshape(1, 1, 1).expand(num_envs, 1, num_actions)
     new_queue = action_queue.scatter(1, current_indices, actions.unsqueeze(1))
-    delayed_indices = ((new_ptr - delay_steps) % width).reshape(num_envs, 1, 1).expand(-1, 1, num_actions)
-    delayed = new_queue.gather(1, delayed_indices).squeeze(1)
+    delayed = delayed_actions(new_queue, new_ptr, delay_steps)
     current = new_queue.gather(1, current_indices).squeeze(1)
     previous_indices = ((new_ptr - 1) % width).reshape(1, 1, 1).expand(num_envs, 1, num_actions)
     previous = new_queue.gather(1, previous_indices).squeeze(1)
@@ -60,4 +65,4 @@ def reset_action_history(action_queue: torch.Tensor, reset_mask: torch.Tensor) -
     return torch.where(reset_mask[:, None, None], torch.zeros_like(action_queue), action_queue)
 
 
-__all__ = ["process_joint_position_actions", "reset_action_history"]
+__all__ = ["delayed_actions", "process_joint_position_actions", "reset_action_history"]

@@ -23,7 +23,7 @@ from motrix_env_core.sim import ModelQuery
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
 from motrix_env_core.sim.model import SimModel
 from motrix_env_core.sim.read import ReadProgram
-from motrix_env_core.sim.registry import register_sim_backend
+from motrix_env_core.sim.registry import create_sim_backend, register_sim_backend
 
 
 class _EmptyReadProgram(ReadProgram):
@@ -88,6 +88,35 @@ class _FakeRegistryBackend(SimBackend):
 
 
 register_sim_backend("fake-registry", lambda: _FakeRegistryBackend)
+
+
+def test_zero_argument_backend_factory_supports_cpu():
+    assert create_sim_backend("fake-registry", "cpu:0") is _FakeRegistryBackend
+    with pytest.raises(ValueError, match="does not support simulation on cuda:0"):
+        create_sim_backend("fake-registry", "cuda:0")
+
+
+def test_backend_device_registration_selects_by_type(monkeypatch):
+    from motrix_env_core.sim import registry as sim_registry
+
+    class AcceleratedBackend(_FakeRegistryBackend):
+        pass
+
+    monkeypatch.setattr(sim_registry, "_sim_backends", {})
+    monkeypatch.setattr(sim_registry, "_discovered", True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    register_sim_backend("fake", lambda: _FakeRegistryBackend)
+    register_sim_backend("fake", lambda: AcceleratedBackend, device="cuda")
+
+    assert sim_registry.list_sim_backends() == ("fake",)
+    assert create_sim_backend("fake") is _FakeRegistryBackend
+    assert create_sim_backend("fake", "cuda") is AcceleratedBackend
+    assert create_sim_backend("fake", "cuda:0") is AcceleratedBackend
+    with pytest.raises(ValueError, match="cuda:1 is unavailable"):
+        create_sim_backend("fake", "cuda:1")
+    with pytest.raises(ValueError, match="already registered for cuda"):
+        register_sim_backend("fake", lambda: AcceleratedBackend, device="cuda")
 
 
 @pytest.fixture(autouse=True)
@@ -260,7 +289,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
 
     factory = RenderBackend
 
-    monkeypatch.setattr(sim_registry, "create_sim_backend", lambda name: factory)
+    monkeypatch.setattr(sim_registry, "create_sim_backend", lambda name, device: factory)
     env_type = DirectRenderEnv if workflow == "direct" else ManagerEnv
     with pytest.raises(BackendConstructionReached):
         env_type(cfg, backend="render-test", headless=headless, record=record)
@@ -283,7 +312,7 @@ def test_environment_creation_rejects_compile_only_backends(workflow, headless, 
         def __init__(self, scene: SceneCfg, sim, num_envs: int) -> None:
             pytest.fail("Compile-only backend must not be constructed by an environment")
 
-    monkeypatch.setitem(sim_registry._sim_backends, "compile-only", lambda: CompileOnlyBackend)
+    monkeypatch.setitem(sim_registry._sim_backends, "compile-only", {"cpu": lambda: CompileOnlyBackend})
     env_name = "core-test-compile-only-env"
     cfg_type = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
     env_base = DirectEnv if workflow == "direct" else ManagerEnv
@@ -443,6 +472,15 @@ class _PluginEnv(DirectEnv[_PluginEnvCfg]):
 def _register_plugin_env(name):
     registry.envcfg(name)(_PluginEnvCfg)
     registry.env(name)(_PluginEnv)
+
+
+def test_resolve_validates_device_override_and_preserves_input():
+    _register_plugin_env("device-override")
+    cfg = registry.make_env_config("device-override")
+    with pytest.raises(ValueError, match="sim.device"):
+        registry.resolve("device-override", cfg, sim_device="meta")
+    assert registry.resolve("device-override", cfg, sim_device="cuda").env_cfg.sim.device == "cuda"
+    assert cfg.sim.device == "cpu"
 
 
 @pytest.mark.parametrize("query", ["contains", "config", "resolve", "make", "list"])

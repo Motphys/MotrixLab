@@ -240,9 +240,12 @@ class GeomPairCollidingQuery(SimDataQuery):
     # The resolved value is tuple[tuple[str, str], ...]. This stays Any because
     # OmegaConf structured configs cannot represent nested tuple annotations.
     pairs: Any
+    # Require the answer to reflect poses written since the last physics step. A reset
+    # rejection sampler writes a pose and checks collisions in that pose before stepping.
+    pose_fresh: bool = False
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_pair_colliding(key, self.pairs)
+        compiler.compile_geom_pair_colliding(key, self.pairs, pose_fresh=self.pose_fresh)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -550,12 +553,17 @@ class SimDataQueryCompiler(abc.ABC):
         """
 
     @abc.abstractmethod
-    def compile_geom_pair_colliding(self, key: str, pairs: tuple[tuple[str, str], ...]) -> None:
+    def compile_geom_pair_colliding(
+        self, key: str, pairs: tuple[tuple[str, str], ...], *, pose_fresh: bool = False
+    ) -> None:
         """Compile collision indicators for ordered geometry pairs.
 
         Args:
             key: Logical name under which the read is exposed.
             pairs: Ordered pairs of geometry names to test for collision.
+            pose_fresh: Require the answer to reflect poses written since the last physics
+                step. Backends whose collision table only refreshes on a physics step must
+                reject this instead of returning stale bits.
         """
 
     @abc.abstractmethod

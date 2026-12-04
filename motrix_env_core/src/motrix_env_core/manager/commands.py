@@ -105,6 +105,7 @@ class CommandManager:
         cfgs: dict[str, CommandCfg],
         build_context: context.BuildContext,
         num_envs: int,
+        device: torch.device,
     ) -> None:
         # Command factories must be independent: the context they receive
         # carries an empty commands mapping (and no actions) by contract.
@@ -119,7 +120,7 @@ class CommandManager:
             )
             self.terms[name] = term
             for metric_name, value in collect_metrics(
-                term, num_envs, context=f"Manager command {name!r}", context_path=("commands", name)
+                term, num_envs, context=f"Manager command {name!r}", context_path=("commands", name), device=device
             ):
                 if metric_name in self.metrics:
                     raise ValueError(f"Duplicate per-environment metric name: {metric_name!r}")

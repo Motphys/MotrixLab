@@ -162,7 +162,10 @@ class AddBodyLinearVelocityWrite(SimWrite):
 
 @dataclass(frozen=True)
 class BodyAngularVelocityWrite(SimWrite):
-    """Floating-base world angular velocities in body order: ``(N, B, 3)``."""
+    """Floating-base world angular velocities in body order, shape ``(N, B, 3)``.
+
+    Conversion to local DOFs uses the base orientation after all preceding writes in the program.
+    """
 
     bodies: tuple[str, ...]
 
@@ -344,7 +347,7 @@ class SimWriteCompiler(abc.ABC):
 
     def compile_add_body_linear_velocity(self, name: str, write: AddBodyLinearVelocityWrite) -> None:
         """Record velocity increments, or reject backends without native support."""
-        raise NotImplementedError(f"{type(self).__name__} does not support AddBodyLinearVelocityWrite.")
+        raise NotImplementedError(f"{type(self).__name__} does not support write {name!r} ({type(write).__name__}).")
 
     @abc.abstractmethod
     def compile_body_angular_velocity(self, name: str, write: BodyAngularVelocityWrite) -> None:
