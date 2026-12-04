@@ -29,7 +29,7 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
     )
     reference = SimpleNamespace(action_space=space, num_envs=3, step=Mock(), close=Mock())
 
-    def make(name, *, mode, num_envs, sim=None):
+    def make(name, *, mode, num_envs, sim=None, sim_device=None):
         assert (name, mode, num_envs, sim) == ("reference", "train", 3, "test-backend")
         return reference
 

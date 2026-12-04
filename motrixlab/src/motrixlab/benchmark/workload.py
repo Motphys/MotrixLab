@@ -9,6 +9,7 @@ Runtime imports are deliberately lazy so workers can apply NUMA placement first.
 from __future__ import annotations
 
 import os
+from functools import partial
 from typing import TYPE_CHECKING
 
 from motrix_bench import PreparedCase
@@ -23,20 +24,19 @@ def load_runtime():
     import numpy as np
 
     from motrix_env_core import registry
-    from motrix_env_core.direct.env import DirectEnv
-    from motrix_env_core.manager import ManagerEnv
+    from motrix_env_core.array.env import ArrayEnv
 
-    return np, registry, (DirectEnv, ManagerEnv)
+    return np, registry, ArrayEnv
 
 
 def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, PreparedCase]:
     """Create one environment and its standard :class:`PreparedCase`."""
-    np, registry, manager_env_type = load_runtime()
+    np, registry, array_env_type = load_runtime()
+    import torch
+
+    torch.manual_seed(config.seed)
     name = config.env_name
-    kwargs = {"mode": config.mode, "num_envs": num_envs}
-    if config.sim_backend is not None:
-        kwargs["sim"] = config.sim_backend
-    env = registry.make(name, **kwargs)
+    env = registry.make(name, mode=config.mode, num_envs=num_envs, sim=config.sim_backend, sim_device=config.sim_device)
     try:
         actual_num_envs = int(env.num_envs)
         if actual_num_envs != num_envs:
@@ -49,13 +49,15 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
             low = np.where(np.isfinite(space.low), space.low, -1.0)
             high = np.where(np.isfinite(space.high), space.high, 1.0)
             actions = np.random.default_rng(config.seed).uniform(low, high, size=shape).astype(space.dtype)
-        if isinstance(env, manager_env_type):
-            import torch
-
-            actions = torch.from_numpy(np.ascontiguousarray(actions))
+        synchronize = None
+        if isinstance(env, array_env_type):
+            actions = torch.from_numpy(np.ascontiguousarray(actions)).to(env.device)
+            if env.device.type == "cuda":
+                synchronize = partial(torch.cuda.synchronize, env.device)
         case = PreparedCase(
             step=lambda: env.step(actions),
             close=lambda: close_env(env),
+            synchronize=synchronize,
             items_per_step=float(actual_num_envs),
             unit="env steps",
         )

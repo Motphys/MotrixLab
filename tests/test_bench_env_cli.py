@@ -1,5 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+import json
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -54,13 +56,21 @@ def test_named_dispatch_renders_env_step_results(benchmark, monkeypatch, capsys)
     assert run_calls[0].warmup == 10
 
 
-def test_named_dispatch_env_step_json(benchmark, monkeypatch, capsys):
-    monkeypatch.setattr(env_benchmark, "run", lambda config: [_result()])
+def test_named_dispatch_env_step_json(benchmark, monkeypatch, capfd):
+    def run(config):
+        print("Python diagnostic")
+        os.write(1, b"native diagnostic\n")
+        return [_result()]
+
+    monkeypatch.setattr(env_benchmark, "run", run)
     monkeypatch.setattr(sys, "argv", ["mxlab bench", "env.step", "--env", "cartpole", "--json"])
     assert benchmark.main() == 0
-    out = capsys.readouterr().out.strip()
-    assert '"benchmark": "env.step"' in out
-    assert '"label": "cartpole (num_envs=2048)"' in out
+    out, err = capfd.readouterr()
+    (result,) = map(json.loads, out.splitlines())
+    assert result["benchmark"] == "env.step"
+    assert result["label"] == "cartpole (num_envs=2048)"
+    assert "Python diagnostic" in err
+    assert "native diagnostic" in err
 
 
 def test_env_step_runs_each_requested_batch(monkeypatch):
@@ -98,3 +108,28 @@ def test_invalid_measurement_options_fail_before_runtime(benchmark, monkeypatch,
     with pytest.raises(SystemExit) as error:
         benchmark.main()
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize("warmup", [0, 2])
+def test_breakdown_profiles_only_the_measured_steps(monkeypatch, warmup):
+    from motrix_env_core.perf import Perf
+
+    workloads = []
+
+    def prepare_case(config, num_envs):
+        perf = Perf()
+        calls = []
+        workloads.append(calls)
+
+        def step():
+            with perf.scope("step"):
+                calls.append(("step", perf.enabled))
+
+        return SimpleNamespace(perf=perf), PreparedCase(step, synchronize=lambda: calls.append(("sync", perf.enabled)))
+
+    monkeypatch.setattr(env_benchmark.workload, "prepare_case", prepare_case)
+    config = env_benchmark.EnvStepConfig(steps=3, warmup=warmup, num_envs=(2,), breakdown=True)
+    (result,) = env_benchmark.run(config)
+    _, profile = workloads
+    assert profile[: 2 * warmup] == [("step", False), ("sync", False)] * warmup
+    assert [enabled for kind, enabled in profile if kind == "step"] == [False] * warmup + [True] * result.steps

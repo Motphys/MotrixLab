@@ -20,7 +20,14 @@ class ProfileResult:
     root: PerfNode
 
 
-def _profile_calls(perf: Perf, function: Callable[[], object], count: int, root_name: str) -> ProfileResult:
+def _profile_calls(
+    perf: Perf,
+    function: Callable[[], object],
+    count: int,
+    root_name: str,
+    *,
+    synchronize: Callable[[], object] | None = None,
+) -> ProfileResult:
     was_enabled = perf.enabled
     perf.reset()
     if not was_enabled:
@@ -29,6 +36,8 @@ def _profile_calls(perf: Perf, function: Callable[[], object], count: int, root_
     try:
         for _ in range(count):
             function()
+            if synchronize is not None:
+                synchronize()
     finally:
         elapsed_seconds = time.perf_counter() - started
         if not was_enabled:
