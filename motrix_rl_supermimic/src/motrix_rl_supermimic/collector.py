@@ -5,7 +5,7 @@
 
 Spawned through :class:`motrix_rl.worker.Worker`. Builds its own real
 environment and sampling runtime, without constructing an imagined TaskMDP.
-Physics runs on CPU; the policy is refreshed from the latest inference
+The policy is refreshed from the latest inference
 bundle before every block."""
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ class CollectorWorker(Worker):
     stop: Event
     errors: Connection
     startup: Connection
+    sim_device: str | None = None
     preregister: str | None = None
     amp_dtype: torch.dtype | None = None
 
@@ -66,7 +67,7 @@ class CollectorWorker(Worker):
             build = env_registry.resolve(self.env_name, sim=self.sim)
             if not isinstance(build.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-            env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
+            env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed, sim_device=self.sim_device)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
             observation_spec = env.observation_spec
@@ -119,9 +120,7 @@ class CollectorWorker(Worker):
                         noise = torch.randn(action.shape, dtype=action.dtype, device=env_device, generator=exploration)
                         action = (action + self.action_noise * noise).clamp(-self.action_limit, self.action_limit)
                         result = env.step(action)
-                        # Both ring producers currently accept host tensors. Keep
-                        # this transfer at transport ingress, not in env computation.
-                        transition = {name: value.cpu() for name, value in env.snapshot_transition(result).items()}
+                        transition = env.snapshot_transition(result)
                         while not ring.push(transition):
                             if self.stop.is_set():
                                 return

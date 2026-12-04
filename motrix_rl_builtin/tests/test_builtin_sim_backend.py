@@ -46,6 +46,7 @@ def _make_env():
         high=np.array([2.0, 3.0], dtype=np.float32),
     )
     env = Mock(spec=DirectEnv)
+    env.device = torch.device("cpu")
     state = ArrayEnvState(
         obs=EnvObs({"policy": torch.zeros((_NUM_ENVS, _OBS_DIM), dtype=torch.float32)}),
         reward=torch.ones(_NUM_ENVS, dtype=torch.float32),
@@ -117,7 +118,7 @@ class _AsyncEnv:
         self.perf = Perf()
         self._cfg = cfg
         self._num_envs = num_envs
-        self._device = torch.device("cpu")
+        self._sim_device = torch.device("cpu")
         self._action_space = gym.spaces.Box(-1.0, 1.0, (_ACT_DIM,), dtype=np.float32)
         self._observation_spec = ObservationSpec(
             {"policy": ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (_OBS_DIM,), dtype=np.float32))}
@@ -307,6 +308,7 @@ def test_async_env_builder_separates_env_render_settings_and_recording(monkeypat
         seed=7,
         headless=True,
         record=options.record,
+        sim_device=None,
     )
     wrapper.assert_called_once_with(env, device, render=options)
     assert result is wrapper.return_value
@@ -323,7 +325,7 @@ def test_sync_env_builder_separates_env_render_settings_and_recording(monkeypatc
     spec = Mock()
     spec.make.return_value = env
     device = torch.device("cpu")
-    instance = SimpleNamespace(_env_spec=spec, _context=SimpleNamespace(seed=7), _device=lambda: device)
+    instance = SimpleNamespace(_env_spec=spec, _context=SimpleNamespace(seed=7), _device=lambda sim_device: device)
     wrapper = Mock()
     monkeypatch.setattr(train, "FastSacEnvWrap", wrapper)
 
@@ -333,8 +335,33 @@ def test_sync_env_builder_separates_env_render_settings_and_recording(monkeypatc
         num_envs=2,
         mode="play",
         seed=7,
+        sim_device=None,
         headless=True,
         record=recording.record,
     )
     wrapper.assert_called_once_with(env, device, render=recording)
     assert result is wrapper.return_value
+
+
+@pytest.mark.parametrize(
+    ("simulation", "configured", "expected"),
+    [("cuda:1", None, "cuda:1"), ("cuda:1", "cuda:0", "cuda:0"), ("cpu", None, "cuda:0")],
+)
+def test_async_play_places_wrapper_and_agent_on_selected_device(monkeypatch, simulation, configured, expected):
+    from motrix_rl_builtin.fastsac.async_impl import train, worker
+
+    trainer = object.__new__(train.Trainer)
+    trainer._env_spec = Mock()
+    trainer._env_spec.make.return_value.device = torch.device(simulation)
+    trainer._rlcfg = SimpleNamespace(device=configured, agent=Mock())
+    trainer._context = SimpleNamespace(seed=7)
+    trainer._writer = None
+    monkeypatch.setattr(worker, "resolve_default_device", lambda: torch.device("cuda:0"))
+    monkeypatch.setattr(worker, "FastSacEnvWrap", lambda env, device, render: Mock(device=device))
+    monkeypatch.setattr(trainer, "_dims", lambda env: (3, 3, 1, 1, 0))
+    make_agent = Mock()
+    monkeypatch.setattr(train, "FastSacAgent", make_agent)
+
+    env = trainer._make_env(2, render=None, mode="play")
+    trainer._make_agent(env)
+    assert env.device == make_agent.call_args.kwargs["device"] == torch.device(expected)

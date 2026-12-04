@@ -51,7 +51,9 @@ def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: i
 
 
 class PPO(BasePPO):
-    _total_custom_rewards: dict[str, torch.Tensor] = {}
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._total_custom_rewards: dict[str, torch.Tensor] = {}
 
     def record_transition(
         self,
@@ -80,12 +82,14 @@ class PPO(BasePPO):
             timestep=timestep,
             timesteps=timesteps,
         )
-        if "Reward" in infos:
+        if self.write_interval <= 0:
+            return
+        if infos.get("Reward"):
             for key, value in infos["Reward"].items():
-                value = torch.tensor(value, device=self.device)
-                self.tracking_data[f"Reward Instant / {key} (max)"].append(torch.max(value).item())
-                self.tracking_data[f"Reward Instant / {key} (min)"].append(torch.min(value).item())
-                self.tracking_data[f"Reward Instant / {key} (mean)"].append(torch.mean(value).item())
+                value = torch.as_tensor(value, device=self.device).detach()
+                self.tracking_data[f"Reward Instant / {key} (max)"].append(torch.max(value))
+                self.tracking_data[f"Reward Instant / {key} (min)"].append(torch.min(value))
+                self.tracking_data[f"Reward Instant / {key} (mean)"].append(torch.mean(value))
                 if key not in self._total_custom_rewards:
                     self._total_custom_rewards[key] = torch.zeros_like(value)
                 self._total_custom_rewards[key] += value
@@ -94,23 +98,27 @@ class PPO(BasePPO):
             if done.any():
                 for key in self._total_custom_rewards:
                     self.tracking_data[f"Reward Total/ {key} (mean)"].append(
-                        torch.mean(self._total_custom_rewards[key][done]).item()
+                        torch.mean(self._total_custom_rewards[key][done])
                     )
                     self.tracking_data[f"Reward Total/ {key} (min)"].append(
-                        torch.min(self._total_custom_rewards[key][done]).item()
+                        torch.min(self._total_custom_rewards[key][done])
                     )
                     self.tracking_data[f"Reward Total/ {key} (max)"].append(
-                        torch.max(self._total_custom_rewards[key][done]).item()
+                        torch.max(self._total_custom_rewards[key][done])
                     )
 
                     self._total_custom_rewards[key] = self._total_custom_rewards[key] * (~done)
 
         if "metrics" in infos:
             for key, value in infos["metrics"].items():
-                tracked_value = torch.tensor(value, device=self.device)
-                self.tracking_data[f"metrics / {key} (max)"].append(torch.max(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (min)"].append(torch.min(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (mean)"].append(torch.mean(tracked_value).item())
+                for reduction in ("max", "min", "mean"):
+                    self.tracking_data[f"metrics / {key} ({reduction})"].append(value)
+
+    def write_tracking_data(self, *, timestep: int, timesteps: int) -> None:
+        for key, samples in self.tracking_data.items():
+            if samples and isinstance(samples[0], torch.Tensor):
+                self.tracking_data[key] = torch.stack(samples).tolist()
+        super().write_tracking_data(timestep=timestep, timesteps=timesteps)
 
 
 class Trainer(SkrlPpoTrainerBase):
@@ -128,6 +136,7 @@ class Trainer(SkrlPpoTrainerBase):
             num_envs=num_envs,
             mode=mode,
             sim=self._sim,
+            sim_device=self._context.sim_device,
             seed=self._context.seed,
             headless=self._render.headless if self._render else False,
             record=self._render.record if self._render else None,

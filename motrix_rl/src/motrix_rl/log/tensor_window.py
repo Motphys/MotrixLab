@@ -62,3 +62,35 @@ class TensorMetricWindow:
         self._minimums.clear()
         self._maximums.clear()
         return result
+
+
+class DeviceEpisodeHistory:
+    """Keep the recent completions on the simulation device, newest first."""
+
+    def __init__(self, num_envs: int, device: torch.device, capacity: int = 100) -> None:
+        self.capacity = capacity
+        self.ids = torch.arange(num_envs, device=device)
+        self.positions = torch.arange(capacity, device=device)
+        self.count = torch.zeros((), device=device, dtype=torch.int64)
+        self.history = torch.zeros((2, capacity), dtype=torch.float64, device=device)
+        self.width = min(num_envs, capacity)
+
+    def append(self, returns: torch.Tensor, lengths: torch.Tensor, done: torch.Tensor) -> None:
+        # Larger environment IDs finish later in the host loop for a tied step.
+        ids = torch.where(done, self.ids, -1).topk(self.width).values.clamp_min_(0)
+        completed = done.sum()
+        new_ids = ids[self.positions.clamp_max(self.width - 1)]
+        old_positions = (self.positions - completed).clamp_min_(0)
+        newest = torch.stack((returns[new_ids].double(), lengths[new_ids]))
+        self.history = torch.where(self.positions < completed, newest, self.history[:, old_positions])
+        self.count.add_(completed)
+
+    def add(self, newest: torch.Tensor) -> None:
+        self.history = torch.cat((newest, self.history), dim=1)[:, : self.capacity]
+        self.count.add_(newest.shape[1])
+
+    def summary(self) -> tuple[float, float, int]:
+        # Empty history naturally reports NaN. Only these three scalars cross devices.
+        means = self.history.sum(dim=1) / self.count.clamp_max(self.capacity)
+        ret, length, count = torch.cat((means, self.count.reshape(1))).tolist()
+        return ret, length, int(count)

@@ -20,6 +20,8 @@ SuperMimic 训练依赖 CUDA。任务包负责环境注册与训练配置，CLI 
 
 训练采用异步采样：collector 运行真实环境，learner 更新世界模型、策略和 critic，并向 collector 发布策略快照。模型与训练设置使用 [`SuperMimicCfg`](src/motrix_rl_supermimic/config.py)，采样进程设置位于 `algo.collector`。
 
+对于支持 Warp 的任务，训练和回放都可以用 `sim_device=cuda:0` 选择 GPU 仿真。同卡采样与学习通过 CUDA IPC 传输 transition。
+
 ## 接入自己的任务
 
 任务以 [`SuperMimicEnvCfg`](src/motrix_rl_supermimic/env.py) 配置真实环境，复用 Manager 的观测、奖励、终止和 reset terms，并声明世界模型需要预测的物理状态及其动力学条件。真实环境由 `SuperMimicEnv` 负责记录训练转移；任务无需另写 collector。

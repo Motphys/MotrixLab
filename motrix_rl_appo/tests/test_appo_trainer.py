@@ -111,8 +111,12 @@ def test_periodic_and_final_checkpoint_manifest_and_warm_state(tmp_path) -> None
 
 
 @pytest.mark.integration
-def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch) -> None:
-    """Protect real spawn/transport/environment/checkpoint integration on CPU."""
+@pytest.mark.parametrize(
+    "sim_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch, sim_device) -> None:
+    """Exercise spawn, transport, checkpointing and playback on the selected simulator."""
     from motrix_rl_appo.networks import build_actor
 
     from motrix_env_core.renderer import RenderConfig
@@ -149,8 +153,7 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         critic=NetworkCfg(hidden_dims=[8]),
         rollout_steps=2,
         max_iterations=2,
-        device="cpu",
-        collector_device="cpu",
+        device="cpu" if sim_device == "cpu" else None,
         worker_timeout=30,
     )
     cfg.algorithm.num_learning_epochs = 1
@@ -168,6 +171,7 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         cfg,
         LoggingConfig("tensorboard", 1),
         CheckpointConfig(1),
+        sim_device=sim_device,
     )
     AppoTrainer(context=context).train()
     final = checkpoints.resume_checkpoint(tmp_path)
@@ -190,9 +194,12 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
             self.closed = False
             self.calls = 0
 
-        def render(self) -> bool:
+        @property
+        def is_closed(self) -> bool:
+            return self.calls > 0
+
+        def render(self) -> None:
             self.calls += 1
-            return False
 
         def close(self) -> None:
             self.closed = True
@@ -207,6 +214,7 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         mean = actor.mean
 
         def tracked_mean(obs: torch.Tensor) -> torch.Tensor:
+            assert obs.device == torch.device(sim_device)
             result = mean(obs)
             observed.append(result.detach().clone())
             torch.testing.assert_close(result, mean(obs))

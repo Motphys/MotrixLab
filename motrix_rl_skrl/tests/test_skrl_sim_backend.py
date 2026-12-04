@@ -28,27 +28,28 @@ _OBS_DIM = 3
 _ACT_DIM = 2
 
 
-def _make_env(history_length: int = 1, value_dim: int | None = None) -> Mock:
+def _make_env(history_length: int = 1, value_dim: int | None = None, *, device: str = "cpu") -> Mock:
     policy_space = gym.spaces.Box(-np.inf, np.inf, (_OBS_DIM,), dtype=np.float32)
     action_space = gym.spaces.Box(
         low=np.array([-2.0, -1.0], dtype=np.float32),
         high=np.array([2.0, 3.0], dtype=np.float32),
     )
     groups = {"policy": ObservationGroupSpec(policy_space, history_length)}
-    observations = {"policy": torch.zeros((_NUM_ENVS, _OBS_DIM * history_length), dtype=torch.float32)}
+    observations = {"policy": torch.zeros((_NUM_ENVS, _OBS_DIM * history_length), dtype=torch.float32, device=device)}
     if value_dim is not None:
         groups["value"] = ObservationGroupSpec(
             gym.spaces.Box(-np.inf, np.inf, (value_dim,), dtype=np.float32), history_length
         )
-        observations["value"] = torch.zeros((_NUM_ENVS, value_dim * history_length), dtype=torch.float32)
+        observations["value"] = torch.zeros((_NUM_ENVS, value_dim * history_length), dtype=torch.float32, device=device)
     observation_spec = ObservationSpec(groups)
     env = Mock(spec=DirectEnv)
+    env.device = torch.device(device)
     state = ArrayEnvState(
         obs=EnvObs(observations),
-        reward=torch.ones(_NUM_ENVS, dtype=torch.float32),
-        terminated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
-        truncated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
-        episode_steps=torch.zeros(_NUM_ENVS, dtype=torch.int64),
+        reward=torch.ones(_NUM_ENVS, dtype=torch.float32, device=device),
+        terminated=torch.zeros(_NUM_ENVS, dtype=torch.bool, device=device),
+        truncated=torch.zeros(_NUM_ENVS, dtype=torch.bool, device=device),
+        episode_steps=torch.zeros(_NUM_ENVS, dtype=torch.int64, device=device),
     )
     env.cfg = SimpleNamespace(max_episode_steps=100)
     env.num_envs = _NUM_ENVS
@@ -106,6 +107,35 @@ def test_rl_trainer_supports_sim_backend(monkeypatch, trainer: str, history_leng
     renderer.close.assert_called_once_with()
 
 
+@pytest.mark.integration
+def test_jax_cuda_step_preserves_outputs_when_environment_reuses_buffers(monkeypatch):
+    jax = pytest.importorskip("jax")
+    if not torch.cuda.is_available() or jax.default_backend() != "gpu":
+        pytest.skip("Requires CUDA in both Torch and JAX")
+
+    env = _make_env(device="cuda:0")
+    wrapped = _wrap_env(monkeypatch, "skrl.jax", env, None)
+
+    def step(_actions):
+        state = env.state
+        state.reward.add_(1)
+        state.terminated.logical_not_()
+        state.truncated.logical_not_()
+        return state
+
+    env.step.side_effect = step
+    actions = jax.numpy.zeros((_NUM_ENVS, _ACT_DIM), device=wrapped.device)
+    _, first_reward, first_terminated, first_truncated, _ = wrapped.step(actions)
+    _, second_reward, second_terminated, second_truncated, _ = wrapped.step(actions)
+
+    np.testing.assert_array_equal(second_reward, 3.0)
+    np.testing.assert_array_equal(second_terminated, False)
+    np.testing.assert_array_equal(second_truncated, False)
+    np.testing.assert_array_equal(first_reward, 2.0)
+    np.testing.assert_array_equal(first_terminated, True)
+    np.testing.assert_array_equal(first_truncated, True)
+
+
 @pytest.mark.parametrize("trainer", _TRAINERS)
 def test_provider_passes_render_init_kwargs_to_registry(monkeypatch, trainer):
     pytest.importorskip("skrl")
@@ -118,7 +148,10 @@ def test_provider_passes_render_init_kwargs_to_registry(monkeypatch, trainer):
         record=RecordConfig(width=640, height=480, path=Path("video.mp4"), fps=30, num_frames=60),
     )
     instance = SimpleNamespace(
-        _env_name="cartpole", _sim="test-sim", _context=SimpleNamespace(seed=7), _render=recording
+        _env_name="cartpole",
+        _sim="test-sim",
+        _context=SimpleNamespace(run=None, sim_device=None, seed=7),
+        _render=recording,
     )
     make = Mock()
     monkeypatch.setattr(module.env_registry, "make", make)
@@ -130,6 +163,7 @@ def test_provider_passes_render_init_kwargs_to_registry(monkeypatch, trainer):
         num_envs=2,
         mode="play",
         sim="test-sim",
+        sim_device=None,
         seed=7,
         headless=True,
         record=recording.record,

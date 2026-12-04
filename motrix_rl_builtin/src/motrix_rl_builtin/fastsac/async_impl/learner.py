@@ -334,6 +334,8 @@ class Learner:
         elif self.rings[0].payload_store is not None:
             # Ring env ids are shard-local; replay ids are local to this rank,
             # with the same collector-order blocks as the transition merge above.
+            # Keep staged payloads on the host until the staging stream ingests them.
+            payload_device = stacked[0].device
             shards = [ring.read_payload_span(len(generations)) for ring in self.rings]
             final_payloads = []
             for generation in zip(*shards):
@@ -341,7 +343,13 @@ class Learner:
                 env_offset = 0
                 for ring, payload in zip(self.rings, generation):
                     if payload is not None:
-                        parts.append(FinalObsPayload(payload.env_ids + env_offset, payload.obs, payload.critic_obs))
+                        parts.append(
+                            FinalObsPayload(
+                                payload.env_ids.to(payload_device) + env_offset,
+                                payload.obs.to(payload_device),
+                                payload.critic_obs.to(payload_device),
+                            )
+                        )
                     env_offset += ring.num_envs
                 final_payloads.append(
                     FinalObsPayload(
