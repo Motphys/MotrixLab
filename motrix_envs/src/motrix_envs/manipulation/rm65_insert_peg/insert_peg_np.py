@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
+from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
@@ -258,15 +258,13 @@ class PegInsertEnv(DirectEnv):
 
         return None
 
-    def compute_observation(self, state: ArrayEnvState):
-        """Build the full observation batch from cached simulator data.
+    def compute_observation(self, state: ArrayEnvState) -> None:
+        state.obs.policy.copy_(self._policy_observation(slice(None)))
 
-        Reads only the cache left by the last read-program execution in the
-        transition; never performs reads itself and never touches reward or
-        termination.
-        """
-        rows = slice(None)
+    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
+        return FinalObs(env_ids, EnvObs({"policy": self._policy_observation(env_ids)}))
 
+    def _policy_observation(self, rows: slice | torch.Tensor) -> torch.Tensor:
         dof_pos = self.get_dof_pos(rows)
         dof_vel = self.get_dof_vel(rows)
         dof_pos_rel = dof_pos[:, : self._num_dof_pos] - self._init_dof_pos
@@ -276,7 +274,7 @@ class PegInsertEnv(DirectEnv):
         peg_pos = inputs["peg_pos"][rows]
         peg_axis = _rotate_vector(inputs["peg_quat"][rows], _Z_AXIS)
 
-        socket_pos = self._socket_pos
+        socket_pos = self._socket_pos[rows]
 
         hand_pos = inputs["hand_pos"][rows]
         left_finger_pos = inputs["left_finger_pos"][rows]
@@ -302,8 +300,8 @@ class PegInsertEnv(DirectEnv):
         peg_to_socket_dist = torch.linalg.norm(peg_to_socket, dim=-1, keepdim=True)
         peg_to_socket_dir = peg_to_socket / (peg_to_socket_dist + 1e-6)
 
-        gripper_state = self._current_gripper_action
-        grasp_success = self._grasp_success.to(torch.float32)
+        gripper_state = self._current_gripper_action[rows]
+        grasp_success = self._grasp_success[rows].to(torch.float32)
         peg_to_socket_dir = peg_to_socket_dir * grasp_success.unsqueeze(-1)
         peg_to_socket_dist = peg_to_socket_dist * grasp_success.unsqueeze(-1)
 
@@ -336,12 +334,7 @@ class PegInsertEnv(DirectEnv):
             obs = torch.nan_to_num(obs, nan=0.0, posinf=1.0, neginf=-1.0)
 
         assert obs.shape == (peg_pos.shape[0], self._obs_dim), f"Expected {self._obs_dim}, got {obs.shape}"
-        # Publish the computed policy observation on the state. The field
-        # name is applied via setattr so static audits can tell this
-        # sanctioned observation-stage write apart from the forbidden
-        # transition-time writes.
-        state.obs.policy.copy_(obs)
-        return None
+        return obs
 
     def compute_transition(self, state: ArrayEnvState):
         """Update reward and termination from the refreshed simulator cache.
