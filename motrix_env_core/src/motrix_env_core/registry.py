@@ -64,13 +64,15 @@ def _construct_env(
     ``sim=None`` lets the constructor fall back to the registered default
     simulator.
     """
-    from motrix_env_core.direct.env import DirectEnv
+    from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
     from motrix_env_core.manager.env import ManagerEnv
 
     output_kwargs = {"headless": headless, "record": record} if headless or record is not None else {}
     if issubclass(env_cls, ManagerEnv):
         return env_cls(env_cfg, num_envs=num_envs, backend=sim, seed=seed, **output_kwargs)
     if issubclass(env_cls, DirectEnv):
+        if seed is not None and isinstance(env_cfg, DirectEnvCfg):
+            env_cfg.seed = seed
         return env_cls(env_cfg, num_envs=num_envs, backend=sim, **output_kwargs)
     raise TypeError(f"Unsupported environment class '{env_cls.__name__}': must inherit DirectEnv or ManagerEnv.")
 
@@ -425,7 +427,7 @@ def make(
         sim: Simulator name resolved through the SimBackend registry
             (:func:`motrix_env_core.sim.registry.create_sim_backend`) and
             injected into manager-based environments.
-        seed: Runtime seed applied to manager-based environment configs.
+        seed: Override the direct task seed or pass a seed to the manager runtime.
         headless: Disable window output independently of the rollout config.
         record: Optional image dimensions and recording settings.
     Returns:

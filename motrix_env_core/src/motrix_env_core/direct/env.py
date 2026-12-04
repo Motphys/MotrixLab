@@ -31,6 +31,9 @@ from motrix_env_core.sim.backend import (
 class DirectEnvCfg(EnvCfg):
     """Base configuration for direct-workflow environments."""
 
+    # Seed for tasks that own a reset random-number generator. None requests a random seed.
+    seed: int | None = None
+
 
 DirectEnvCfgType = TypeVar("DirectEnvCfgType", bound=DirectEnvCfg)
 
