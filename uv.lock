@@ -1468,7 +1468,7 @@ requires-dist = [
     { name = "motrix-env-core", extras = ["video"], marker = "extra == 'all'", editable = "motrix_env_core" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", specifier = ">=2.3,<2.4" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
     { name = "typing-extensions", specifier = ">=4.1" },
 ]
 provides-extras = ["video", "all"]
@@ -1694,7 +1694,7 @@ requires-dist = [
     { name = "omegaconf", specifier = ">=2.3,<2.4" },
     { name = "onnx", specifier = "==1.20.1" },
     { name = "rich", specifier = ">=13" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
     { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'rocm'", specifier = "==2.12.0", index = "https://download.pytorch.org/whl/rocm7.2", conflict = { package = "motrix-rl", extra = "rocm" } },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'cuda') or (sys_platform == 'win32' and extra == 'cuda')", specifier = "==2.12.0", index = "https://download.pytorch.org/whl/cu130", conflict = { package = "motrix-rl", extra = "cuda" } },
     { name = "triton-rocm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'rocm'", specifier = "==3.7.0", index = "https://download.pytorch.org/whl/rocm7.2", conflict = { package = "motrix-rl", extra = "rocm" } },
@@ -1717,7 +1717,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-rl", editable = "motrix_rl" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
 ]
 
 [[package]]
@@ -1744,7 +1744,7 @@ requires-dist = [
     { name = "motrix-rl-appo", editable = "motrix_rl_appo" },
     { name = "motrix-rl-supermimic", editable = "motrix_rl_supermimic" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
 ]
 
 [[package]]
@@ -1763,7 +1763,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-rl", editable = "motrix_rl" },
     { name = "rsl-rl-lib", specifier = ">=4.0,<5.0" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
 ]
 
 [[package]]
@@ -1792,7 +1792,7 @@ requires-dist = [
     { name = "motrix-rl", editable = "motrix_rl" },
     { name = "skrl", specifier = ">=2.1,<2.2" },
     { name = "tensorflow", marker = "sys_platform == 'linux' and extra == 'jax'", specifier = "==2.20.0" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
 ]
 provides-extras = ["jax"]
 
@@ -1812,7 +1812,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-rl", editable = "motrix_rl" },
-    { name = "torch", specifier = "==2.12.0" },
+    { name = "torch", specifier = ">=2.12,<3" },
 ]
 
 [[package]]

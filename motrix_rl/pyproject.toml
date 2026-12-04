@@ -43,7 +43,7 @@ dependencies = [
     "onnx==1.20.1",
     # Default training backend; GPU profiles below optionally pin its version
     # and, when consumed from source with uv, its wheel index.
-    "torch==2.12.0",
+    "torch>=2.12,<3",
 ]
 
 [project.optional-dependencies]

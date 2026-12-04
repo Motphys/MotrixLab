@@ -13,7 +13,7 @@ license = "Apache-2.0"
 dependencies = [
     "motrix-rl==0.5.0",
     "skrl>=2.1,<2.2",
-    "torch==2.12.0",
+    "torch>=2.12,<3",
 ]
 
 [project.optional-dependencies]

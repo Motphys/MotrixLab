@@ -45,7 +45,7 @@ dependencies = [
     "gymnasium==1.1.1",
     "numpy>=1.26",
     "omegaconf>=2.3,<2.4",
-    "torch==2.12.0",
+    "torch>=2.12,<3",
     "typing-extensions>=4.1",
 ]
 
