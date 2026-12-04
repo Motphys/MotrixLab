@@ -192,3 +192,20 @@ def test_rm65_open_cabinet_arm_randomization_fallbacks_use_scalar_config() -> No
         rtol=1e-7,
         atol=0,
     )
+
+
+def test_peg_time_limit_captures_owned_pre_reset_rows() -> None:
+    env = registry.make("peg-insert", num_envs=3)
+    env.initialize()
+    ids = torch.tensor([0, 2])
+    env._episode_steps[ids] = env._max_episode_steps() - 1
+    actions = torch.zeros(3, *env.action_space.shape)
+    state = env.step(actions)
+    final = state.final_obs
+    assert final is not None
+    torch.testing.assert_close(final.env_ids, ids)
+    assert final.obs.policy.shape == state.obs.policy[ids].shape
+    assert not torch.equal(final.obs.policy, state.obs.policy[ids])
+    saved = final.obs.policy.clone()
+    env.step(actions)
+    torch.testing.assert_close(final.obs.policy, saved)
