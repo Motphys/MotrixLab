@@ -19,9 +19,9 @@ from motrix_env_core.config.scene.base import RobotCfg
 from motrix_env_core.sim import BodyAngularVelocityWrite
 from motrix_env_core.sim.model import ActuatorType
 from motrix_env_motrixsim.runtime import MotrixSimBackend
-from motrix_envs.locomotion.quadruped.cfg import RewardScales
-from motrix_envs.locomotion.quadruped.velocity_command import RandomPlanarVelocityBinding
-from motrix_envs.locomotion.quadruped.walk_np import QuadrupedWalkTask, _sim_data_queries
+from motrix_envs.locomotion.quadruped.walk.cfg import RewardScales
+from motrix_envs.locomotion.quadruped.walk.velocity_command import RandomPlanarVelocityBinding
+from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask, _sim_data_queries
 
 
 def _all(value) -> bool:

@@ -10,6 +10,8 @@ inside training graphs.
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 
@@ -24,10 +26,16 @@ __all__ = [
     "so3_exp",
     "so3_log",
     "yaw_mat",
+    "wrap_to_pi",
 ]
 
 # Express 3x3 products as broadcast multiply+sum so torch.compile/inductor
 # can fuse them instead of dispatching tiny batched GEMM/GEMV operations.
+
+
+def wrap_to_pi(angle: torch.Tensor) -> torch.Tensor:
+    """Wrap radians elementwise to ``[-pi, pi)``; positive pi maps to negative pi."""
+    return torch.remainder(angle + math.pi, 2.0 * math.pi) - math.pi
 
 
 def mm3(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:

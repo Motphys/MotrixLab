@@ -11,7 +11,7 @@ from motrix_deploy.profile import DeploymentProfile
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkTaskSpec
 from motrix_env_core import registry
 from motrix_envs.deploy.robot import build_robot_model, build_robot_spec, read_position_servo_gains
-from motrix_envs.locomotion.quadruped.cfg import QuadrupedWalkEnvCfg
+from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedWalkEnvCfg
 
 GO2_COMMAND_SCALES = {
     "go2-walk-flat": np.ones(3, dtype=np.float32),

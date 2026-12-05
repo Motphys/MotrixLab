@@ -81,7 +81,6 @@ class TerminationConfig:
 
 
 @registry.envcfg("panda-blind-insertion")
-@registry.envcfg("panda-insert")
 @configclass
 class PandaBlindInsertEnvCfg(DirectEnvCfg):
     """Panda proprioceptive blind peg insertion (open asset baseline).
@@ -90,6 +89,8 @@ class PandaBlindInsertEnvCfg(DirectEnvCfg):
     side. The actor sees a proprioceptive history, including the joint
     tracking residual and gripper velocity. The critic also sees peg and
     socket geometry.
+
+    zh_CN: Panda 本体感知盲插销插入（开放资产基线）。
     """
 
     scene: SceneCfg = SceneCfg(
@@ -109,5 +110,8 @@ class PandaBlindInsertEnvCfg(DirectEnvCfg):
 
 @registry.envcfg("panda-blind-insertion-2mm")
 def panda_blind_insert_2mm_cfg() -> PandaBlindInsertEnvCfg:
-    """Panda blind insertion with socket offsets up to 2 mm."""
+    """Panda blind insertion with socket offsets up to 2 mm.
+
+    zh_CN: Panda 盲插销插入，插孔偏移最大 2 mm。
+    """
     return PandaBlindInsertEnvCfg(reset=ResetConfig(offset_cap=0.002))

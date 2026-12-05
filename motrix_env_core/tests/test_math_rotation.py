@@ -3,10 +3,42 @@
 
 """Batched torch rotation primitives round-trip under their guard branches."""
 
+import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.math.rotation import mat_to_quat, mm3, mv3, quat_slerp, quat_to_mat, rot_angle_sq, so3_exp
+from motrix_env_core.math.quaternion import from_euler, get_yaw
+from motrix_env_core.math.rotation import (
+    mat_to_quat,
+    mm3,
+    mv3,
+    quat_slerp,
+    quat_to_mat,
+    rot_angle_sq,
+    so3_exp,
+    wrap_to_pi,
+)
+
+
+@pytest.mark.parametrize("namespace", [np, torch], ids=["numpy", "torch"])
+def test_get_yaw_preserves_batched_xyzw_heading(namespace) -> None:
+    euler = namespace.asarray([[[0.3, -0.4, -2.1], [-0.6, 0.5, 1.2]]], dtype=namespace.float64)
+    quaternion = from_euler(euler)
+    yaw = get_yaw(quaternion)
+    assert yaw.shape == (1, 2)
+    assert yaw.dtype == euler.dtype
+    np.testing.assert_allclose(np.asarray(yaw), np.asarray(euler[..., 2]), atol=1e-12)
+    np.testing.assert_allclose(np.asarray(get_yaw(-quaternion)), np.asarray(yaw), atol=1e-12)
+
+
+def test_wrap_to_pi_boundaries_periodicity_and_batch_shape() -> None:
+    angles = torch.tensor([[-3 * torch.pi, -torch.pi, 0.0, torch.pi, 3 * torch.pi]], dtype=torch.float64)
+    expected = torch.tensor([[-torch.pi, -torch.pi, 0.0, -torch.pi, -torch.pi]], dtype=angles.dtype)
+    actual = wrap_to_pi(angles)
+    torch.testing.assert_close(actual, expected)
+    interior = torch.tensor([[-2.4, -0.3], [0.7, 2.5]], dtype=angles.dtype, requires_grad=True)
+    torch.testing.assert_close(wrap_to_pi(interior + 4 * torch.pi), interior)
+    torch.testing.assert_close(torch.autograd.grad(wrap_to_pi(interior).sum(), interior)[0], torch.ones_like(interior))
 
 
 def test_quaternion_layout_roundtrip() -> None:

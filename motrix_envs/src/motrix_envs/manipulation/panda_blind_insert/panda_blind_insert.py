@@ -75,7 +75,6 @@ _SIM_MODEL_QUERIES = {
 
 
 @registry.env("panda-blind-insertion")
-@registry.env("panda-insert")
 @registry.env("panda-blind-insertion-2mm")
 class PandaBlindInsertEnv(DirectEnv):
     """Proprioceptive square-peg insertion with a rigidly attached peg."""

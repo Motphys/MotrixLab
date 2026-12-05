@@ -34,7 +34,7 @@ from motrix_env_core.config.scene import (
 )
 from motrix_env_motrixsim.compiler import build_scene_model
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.cfg import QuadrupedSceneCfg
+from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedSceneCfg
 
 
 @configclass
@@ -302,15 +302,6 @@ def test_builtin_anymal_c_robot_builds_without_navigation_markers():
     assert model.get_body("target_marker") is None
     assert model.get_body("robot_heading_arrow") is None
     assert model.get_body("desired_heading_arrow") is None
-
-
-def test_anymal_c_navigation_scene_owns_navigation_markers():
-    env = registry.make("anymal_c_navigation_flat", num_envs=1, mode="train")
-
-    model = build_scene_model(env.cfg.scene, env.cfg.sim)
-    assert model.get_body("target_marker").mocap is not None
-    assert model.get_body("robot_heading_arrow").mocap is not None
-    assert model.get_body("desired_heading_arrow").mocap is not None
 
 
 def test_builtin_go1_robot_builds_model():

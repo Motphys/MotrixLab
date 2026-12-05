@@ -245,9 +245,11 @@ def get_euler_xyz(q):
     return roll, pitch, yaw
 
 
-def get_yaw(quat):
-    _, _, yaw = get_euler_xyz(quat)
-    return yaw
+def get_yaw(quat: np.ndarray | _torch.Tensor) -> np.ndarray | _torch.Tensor:
+    """Extract z-up yaw in radians from ``(..., 4)`` unit xyzw quaternions."""
+    xp = _array_namespace(quat)
+    x, y, z, w = (quat[..., i] for i in range(4))
+    return xp.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 def from_yaw(yaw):

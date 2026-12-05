@@ -25,11 +25,11 @@ mxlab view env=<env-id>
 | Poster | Env ID | Description | Training Algorithms |
 | --- | --- | --- | --- |
 | <img src="../../_static/images/poster/acrobot.jpg" alt="acrobot" width="240"> | `acrobot` | Swing up and balance an underactuated two-link robot. | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/anymal_c_navigation_flat.jpg" alt="anymal_c_navigation_flat" width="240"> | `anymal_c_navigation_flat` | Navigate ANYmal-C toward a target on flat ground. | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/anymalc-walk-flat.jpg" alt="anymalc-walk-flat" width="240"> | `anymalc-walk-flat` | Track locomotion commands with ANYmal-C on flat ground. | `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/anymalc-navigation-flat.jpg" alt="anymalc-navigation-flat" width="240"> | `anymalc-navigation-flat` | Navigate ANYmal-C toward a target on flat ground. | `motrix.appo` |
+| <img src="../../_static/images/poster/anymalc-walk-flat.jpg" alt="anymalc-walk-flat" width="240"> | `anymalc-walk-flat` | Track locomotion commands with ANYmal-C on flat ground. | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/anymalc-walk-rough.jpg" alt="anymalc-walk-rough" width="240"> | `anymalc-walk-rough` | Track walking commands with ANYmal-C on a procedural rough height field. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/bounce_ball.jpg" alt="bounce_ball" width="240"> | `bounce_ball` | Control a paddle to keep bouncing a table-tennis ball. | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | Move a cart to keep an inverted pendulum upright. | `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | Move a cart to keep an inverted pendulum upright. | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/dex-evt-walk-flat.jpg" alt="dex-evt-walk-flat" width="240"> | `dex-evt-walk-flat` | Control the Dex-EVT humanoid to walk on flat ground. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-walk-rough.jpg" alt="dex-evt-walk-rough" width="240"> | `dex-evt-walk-rough` | Control the Dex-EVT humanoid to walk over uneven terrain. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-wbt-dance.jpg" alt="dex-evt-wbt-dance" width="240"> | `dex-evt-wbt-dance` | Track a bundled dance reference motion with Dex-EVT. | `motrix.fastsac` |
@@ -63,14 +63,17 @@ mxlab view env=<env-id>
 | <img src="../../_static/images/poster/go1-stairs-terrain-walk.jpg" alt="go1-stairs-terrain-walk" width="240"> | `go1-stairs-terrain-walk` | Control Unitree Go1 to walk over stair terrain. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/go1-walk-flat.jpg" alt="go1-walk-flat" width="240"> | `go1-walk-flat` | Track walking commands with Unitree Go1 on flat ground. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/go1-walk-rough.jpg" alt="go1-walk-rough" width="240"> | `go1-walk-rough` | Track walking commands with Unitree Go1 on a procedural rough height field. | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/go2-walk-flat.jpg" alt="go2-walk-flat" width="240"> | `go2-walk-flat` | Track walking commands with Unitree Go2 on flat ground. | `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/go2-walk-rough.jpg" alt="go2-walk-rough" width="240"> | `go2-walk-rough` | Track walking commands with Unitree Go2 on a procedural rough height field. | `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/go2-navigation-flat.jpg" alt="go2-navigation-flat" width="240"> | `go2-navigation-flat` | Navigate Unitree Go2 toward a target on flat ground. | `motrix.appo` |
+| <img src="../../_static/images/poster/go2-walk-flat.jpg" alt="go2-walk-flat" width="240"> | `go2-walk-flat` | Track walking commands with Unitree Go2 on flat ground. | `motrix.appo`, `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/go2-walk-rough.jpg" alt="go2-walk-rough" width="240"> | `go2-walk-rough` | Track walking commands with Unitree Go2 on a procedural rough height field. | `motrix.appo`, `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/k1-walk-flat.jpg" alt="k1-walk-flat" width="240"> | `k1-walk-flat` | Track walking commands with Booster K1 on flat ground. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/k1-walk-rough.jpg" alt="k1-walk-rough" width="240"> | `k1-walk-rough` | Track walking commands with Booster K1 over uneven terrain. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/k1-wbt-freekick.jpg" alt="k1-wbt-freekick" width="240"> | `k1-wbt-freekick` | Track a free-kick reference motion with Booster K1. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-ball-balance.jpg" alt="microduck-ball-balance" width="240"> | `microduck-ball-balance` | Balance on top of a basketball with Microduck. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-walk-flat.jpg" alt="microduck-walk-flat" width="240"> | `microduck-walk-flat` | Track walking commands with Microduck on flat ground. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-walk-rough.jpg" alt="microduck-walk-rough" width="240"> | `microduck-walk-rough` | Track walking commands with Microduck over uneven terrain. | `motrix.fastsac` |
+| <img src="../../_static/images/poster/panda-blind-insertion.jpg" alt="panda-blind-insertion" width="240"> | `panda-blind-insertion` | Panda proprioceptive blind peg insertion (open asset baseline). | `rslrl.ppo` |
+| <img src="../../_static/images/poster/panda-blind-insertion.jpg" alt="panda-blind-insertion-2mm" width="240"> | `panda-blind-insertion-2mm` | Panda blind insertion with socket offsets up to 2 mm. | `rslrl.ppo` |
 | <img src="../../_static/images/poster/peg-insert.jpg" alt="peg-insert" width="240"> | `peg-insert` | Control RM65 to grasp, align, and insert a peg into a socket. | `motrix.fastsac`, `skrl.ppo` |
 | <img src="../../_static/images/poster/pendulum.jpg" alt="pendulum" width="240"> | `pendulum` | Apply joint torque to swing up and balance a pendulum. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/point_mass.jpg" alt="point_mass" width="240"> | `point_mass` | Move a two-dimensional point mass to a random target. | `skrl.ppo` |

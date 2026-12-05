@@ -1,0 +1,11 @@
+<mujoco model="target_marker">
+  <asset>
+    <mesh name="target_marker_mesh" file="assets/arrow.obj" />
+  </asset>
+  <worldbody>
+    <body name="target_marker" pos="0 0 0.05" mocap="true">
+      <geom name="arrow_head" type="mesh" mesh="target_marker_mesh" pos="0 0 0.09"
+        rgba="0 1 0 0.9" contype="0" conaffinity="0" />
+    </body>
+  </worldbody>
+</mujoco>
