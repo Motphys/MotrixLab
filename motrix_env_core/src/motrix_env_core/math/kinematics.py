@@ -136,6 +136,10 @@ class KinematicTree:
         Rs = P.copy()
         V = P.copy()
         W = P.copy()
+        # Unbind once so backward packs joint gradients instead of accumulating
+        # one full-width select/slice scatter per joint.
+        angles = q.unbind(-1)
+        rates = qd.unbind(-1)
         for i in range(self.num_bodies):
             par = self.parent[i]
             if par < 0:
@@ -148,14 +152,14 @@ class KinematicTree:
                 # batches of 3x3 GEMMs. Eager execution keeps native matmul.
                 pi = P[par] + mv3(Rp, self.off_p[i])
                 R_off = mm3(Rp, self.off_R[i])
-                Ri = mm3(R_off, axis_angle_to_mat(self.axes[i], q[..., j]))
+                Ri = mm3(R_off, axis_angle_to_mat(self.axes[i], angles[j]))
                 axis_w = mv3(R_off, self.axes[i])
             else:
                 pi = P[par] + (Rp @ self.off_p[i].unsqueeze(-1)).squeeze(-1)
                 R_off = Rp @ self.off_R[i]
-                Ri = R_off @ axis_angle_to_mat(self.axes[i], q[..., j])
+                Ri = R_off @ axis_angle_to_mat(self.axes[i], angles[j])
                 axis_w = (R_off @ self.axes[i].unsqueeze(-1)).squeeze(-1)
-            wi = W[par] + axis_w * qd[..., j : j + 1]
+            wi = W[par] + axis_w * rates[j].unsqueeze(-1)
             vi = V[par] + torch.cross(W[par], pi - P[par], dim=-1)
             P[i], Rs[i], V[i], W[i] = pi, Ri, vi, wi
         idx = range(self.num_bodies) if bodies is None else bodies

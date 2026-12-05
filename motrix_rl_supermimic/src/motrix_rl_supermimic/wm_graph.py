@@ -3,9 +3,9 @@
 
 """CUDA-graph world-model full-window loss.
 
-The graph owns only the tensor-only loss forward. Sampling, running-normalizer
-updates, backward/gradient clipping and the optimizer step remain in the
-learner loop. The network's prediction de-normalization uses the ``out_norm``
+The graphed callable owns the tensor-only loss forward and its autograd
+backward replay. Sampling, running-normalizer updates, gradient clipping and
+the optimizer step remain in the learner loop. The network's prediction de-normalization uses the ``out_norm``
 statistics while the loss scale uses the ``inc_norm`` statistics; both are
 snapshotted separately and refreshed on every call.
 """

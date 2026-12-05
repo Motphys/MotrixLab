@@ -19,36 +19,36 @@ class AgentCfg:
     z_dim: int = 32
     # Polyak average of the policy weights (decay per update, 0 = off);
     # checkpoints store the average as 'pi_avg'; 'pi'/'pi_live' keep live weights.
-    pi_ema: float = 0.0
+    pi_ema: float = 0.995
     # Semi-implicit world-model integration:
     # velocities are predicted directly, positions follow them plus a small
     # learned correction — rollout positions stop compounding increment error.
-    wm_structured: bool = False
+    wm_structured: bool = True
     # Dedicated world-model MLP width; 0 falls back to ``hidden``.
-    wm_hidden: int = 0
+    wm_hidden: int = 1024
     # Reference-action residual policy: the task's ``reference_action`` module
     # supplies the base action from the goal and the policy outputs a residual.
-    pi_ref_skip: bool = False
+    pi_ref_skip: bool = True
     # Fraction of WM replay windows replaced by their task-mirror image
     # (batch augmentation; 0 disables).
-    wm_mirror: float = 0.0
+    wm_mirror: float = 0.5
 
 
 @dataclass
 class TrainerCfg:
     """Update governance: warmup, update credit, imagination horizon, checkpoints."""
 
-    iterations: int = 320_000
+    iterations: int = 3000
     buffer_steps: int = 1000
     utd: float = 0.4
     horizon: int = 32
     wm_window: int = 8
-    wm_batches: int = 10
+    wm_batches: int = 5
     wm_batch: int = 2048
-    pi_batch: int = 4096
+    pi_batch: int = 2048
     warmup_steps: int = 64
-    wm_only_iters: int = 500
-    lr: float = 2e-4
+    wm_only_iters: int = 0
+    lr: float = 4e-4
     lr_decay_iters: int = 250_000
     gamma: float = 0.99
     lam: float = 0.95
@@ -56,40 +56,44 @@ class TrainerCfg:
     critic_epochs: int = 5
     critic_minibatches: int = 4
     log_every: int = 50
-    ckpt_every: int = 2000
+    ckpt_every: int = 500
     # Policy-lr cosine anneal from x1 to pi_anneal_min after the decay ramp,
     # over pi_anneal_len updates. 0 disables this post-ignition anneal.
-    pi_anneal_len: int = 0
-    pi_anneal_min: float = 0.03
+    pi_anneal_len: int = 1000
+    pi_anneal_min: float = 0.1
     # Optimizer selection: "muon" puts Muon on hidden MLP matrices and fused
     # Adam on the rest; fused Adam is enabled only on CUDA.
-    pi_opt: str = "adam"
-    wm_opt: str = "adam"
+    pi_opt: str = "muon"
+    wm_opt: str = "muon"
     # Policy-lr multiplier applied before the one-shot decay trigger.
-    pi_lr_mult: float = 1.0
+    pi_lr_mult: float = 4.0
     # One-shot policy-lr decay trigger: normalized training return threshold
     # (0 disables) or hard iteration deadline (0 disables), whichever first.
-    lr_decay_ret: float = 0.0
-    lr_decay_by: int = 0
+    lr_decay_ret: float = 0.75
+    lr_decay_by: int = 1400
     lr_decay_len: int = 300
     # MLP autocast precision: "none" or "bf16" (CUDA only); geometry stays fp32.
-    amp: str = "none"
+    amp: str = "bf16"
     compile: bool = False
     compile_wm: bool = False
+    # Fuse per-transition WM statistics and norm updates; requires CUDA.
+    compile_wm_norms: bool = True
     # torch.compile tensor-only loss kernels inside the corresponding CUDA
     # graph path; each option requires its cuda_graph_*_loss flag.
-    compile_actor_kernel: bool = False
-    compile_wm_kernel: bool = False
+    compile_actor_kernel: bool = True
+    compile_wm_kernel: bool = True
     # CUDA-graph capture of the WM/actor loss kernels (mutually exclusive with
     # compile/compile_wm; requires CUDA).
-    cuda_graph_wm_loss: bool = False
-    cuda_graph_actor_loss: bool = False
+    cuda_graph_wm_loss: bool = True
+    cuda_graph_actor_loss: bool = True
+    # Capture one critic MSE/backward/clip/Adam step; requires CUDA.
+    cuda_graph_critic_step: bool = True
     # Cache normalized critic features across the critic Adam epochs.
-    cache_critic_features: bool = False
+    cache_critic_features: bool = True
     # Run the world-model updates on a side CUDA stream concurrently with the
     # actor update; the actor imagines with the WM of the iteration start
     # Requires CUDA; the async loop drives it.
-    overlap_wm: bool = False
+    overlap_wm: bool = True
 
 
 @dataclass
@@ -97,7 +101,7 @@ class CollectorCfg:
     """Collector process topology and policy snapshot cadence."""
 
     block_steps: int = 2
-    queue_blocks: int = 2
+    queue_blocks: int = 8
     snapshot_every: int = 10
     worker_timeout: float = 180.0
     # Device for collector-side policy inference ("cpu" or "cuda[:i]").
@@ -109,7 +113,7 @@ class CollectorCfg:
 
 @dataclass
 class SuperMimicCfg:
-    device: str | None = None
+    device: str | None = "cuda:0"
 
     agent: AgentCfg = field(default_factory=AgentCfg)
     trainer: TrainerCfg = field(default_factory=TrainerCfg)

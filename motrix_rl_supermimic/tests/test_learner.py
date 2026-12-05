@@ -39,7 +39,19 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
     torch.manual_seed(0)
     env = make_toy(num_envs=2, cfg=ToyEnvCfg(goal_frames=2))
     env.initialize()
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=8), trainer=TrainerCfg())
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     learner = Learner(cfg, ImaginedTask(env.cfg.for_imagined(), "cpu"), env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
     steps, n = 5, env.num_envs
     views = {
@@ -78,7 +90,7 @@ def test_toy_training_smoke(tmp_path):
     env = make_toy(num_envs=8, cfg=ToyEnvCfg(goal_frames=2))
     env.initialize()
     cfg = SuperMimicCfg(
-        agent=AgentCfg(hidden=32),
+        agent=AgentCfg(hidden=32, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             iterations=30,
             buffer_steps=128,
@@ -95,6 +107,14 @@ def test_toy_training_smoke(tmp_path):
             lr=3e-3,
             log_every=10,
             ckpt_every=15,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
         ),
     )
     env.initialize()
@@ -134,7 +154,7 @@ def test_cached_critic_matches_uncached_updates(tmp_path):
     env = make_toy(num_envs=4, cfg=ToyEnvCfg(goal_frames=2))
     env.initialize()
     cfg = SuperMimicCfg(
-        agent=AgentCfg(hidden=16),
+        agent=AgentCfg(hidden=16, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             buffer_steps=16,
             horizon=2,
@@ -143,6 +163,15 @@ def test_cached_critic_matches_uncached_updates(tmp_path):
             pi_batch=8,
             critic_epochs=2,
             critic_minibatches=2,
+            cache_critic_features=False,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
         ),
     )
     learner = Learner(cfg, ImaginedTask(env.cfg.for_imagined(), "cpu"), env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
@@ -177,7 +206,26 @@ class _SagittalMirror:
 def test_mirror_augmentation_reflects_only_selected_windows(tmp_path) -> None:
     task = make_toy_task(cfg=ToyEnvCfg(world_model_context={"reference": ReferenceContextCfg()}))
     task.imagination.mirror = _SagittalMirror()
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8, wm_mirror=0.5)), task, 1, 0.02, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_mirror=0.5, wm_hidden=0, pi_ref_skip=False),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+    )
     state = torch.randn(4, 2, task.world_state.size)
     batch = {
         "s": state,
@@ -202,7 +250,26 @@ def test_mirror_augmentation_reflects_only_selected_windows(tmp_path) -> None:
 
 def test_world_model_mirror_requires_task_capability(tmp_path) -> None:
     with pytest.raises(ValueError, match="wm_mirror requires.*mirror"):
-        Learner(SuperMimicCfg(agent=AgentCfg(hidden=8, wm_mirror=0.5)), make_toy_task(), 1, 0.02, "cpu", tmp_path)
+        Learner(
+            SuperMimicCfg(
+                agent=AgentCfg(hidden=8, wm_mirror=0.5, wm_hidden=0, pi_ref_skip=False),
+                trainer=TrainerCfg(
+                    amp="none",
+                    compile_wm_norms=False,
+                    compile_actor_kernel=False,
+                    compile_wm_kernel=False,
+                    cuda_graph_wm_loss=False,
+                    cuda_graph_actor_loss=False,
+                    cuda_graph_critic_step=False,
+                    overlap_wm=False,
+                ),
+            ),
+            make_toy_task(),
+            1,
+            0.02,
+            "cpu",
+            tmp_path,
+        )
 
 
 @pytest.mark.parametrize("normalizer", [None, 0.5])
@@ -214,7 +281,26 @@ def test_extension_data_controls_return_scale_and_checkpoint_metadata(tmp_path, 
     # Every independently assembled task owns its mutable metadata.
     other_task = make_toy_task()
     assert other_task.imagination.evaluation_metadata == {}
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), task, 1, 0.02, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+    )
     assert learner.return_normalizer == (0.02 if normalizer is None else normalizer)
     learner.save(0.0)
     for name in ("last.pt", "policy_0000000.pt"):

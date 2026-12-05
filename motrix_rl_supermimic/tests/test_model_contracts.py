@@ -31,13 +31,40 @@ def test_amp_modes_resolve_and_unknown_precision_is_rejected() -> None:
     ],
 )
 def test_learner_rejects_unavailable_execution_modes(tmp_path, options: dict, message: str) -> None:
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=8), trainer=TrainerCfg(**options))
+    from dataclasses import replace
+
+    trainer = TrainerCfg(
+        amp="none",
+        compile_wm_norms=False,
+        compile_actor_kernel=False,
+        compile_wm_kernel=False,
+        cuda_graph_wm_loss=False,
+        cuda_graph_actor_loss=False,
+        cuda_graph_critic_step=False,
+        overlap_wm=False,
+    )
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=replace(trainer, **options),
+    )
     with pytest.raises(ValueError, match=message):
         Learner(cfg, make_toy_task(), 2, 0.02, "cpu", tmp_path)
 
 
 def test_learner_uses_task_goal_window_and_rejects_mismatched_checkpoint(tmp_path) -> None:
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=8))
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     task = make_toy_task(cfg=ToyEnvCfg(goal_frames=3))
     learner = Learner(cfg, task, 2, 0.02, "cpu", tmp_path)
     assert learner.goal_dim == task.heads.observation_spec["goal"].space.shape[0]
@@ -54,7 +81,26 @@ def test_learner_uses_task_goal_window_and_rejects_mismatched_checkpoint(tmp_pat
 
 def test_learner_world_model_uses_task_control_duration(tmp_path) -> None:
     task = make_toy_task(cfg=ToyEnvCfg(ctrl_dt=0.06))
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), task, 1, task.heads.dt, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        task.heads.dt,
+        "cpu",
+        tmp_path,
+    )
     assert learner.wm.dt == task.heads.dt == 0.06
 
 

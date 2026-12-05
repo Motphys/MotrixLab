@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 from _helpers import make_toy_task
-from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg
+from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 
@@ -73,9 +73,49 @@ def test_model_initialization_restores_stream_when_factory_raises() -> None:
 def test_learner_model_roles_do_not_consume_default_rng_or_couple_widths(tmp_path: Path) -> None:
     task = make_toy_task()
     before = torch.get_rng_state()
-    first = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), task, 1, 0.02, "cpu", tmp_path, seed=17)
+    first = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+        seed=17,
+    )
     torch.testing.assert_close(torch.get_rng_state(), before)
-    second = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8, wm_hidden=16)), task, 1, 0.02, "cpu", tmp_path, seed=17)
+    second = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=16, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+        seed=17,
+    )
     torch.testing.assert_close(torch.get_rng_state(), before)
     for name in ("pi", "critic"):
         for actual, expected in zip(getattr(first, name).parameters(), getattr(second, name).parameters(), strict=True):
@@ -90,14 +130,45 @@ def test_unseeded_learner_model_construction_preserves_default_rng(
     task = make_toy_task()
     before = torch.get_rng_state()
     monkeypatch.setattr(randomness.secrets, "randbits", lambda bits: 51)
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), task, 1, 0.02, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+    )
     assert learner.root_seed == 51
     torch.testing.assert_close(torch.get_rng_state(), before)
 
 
 def test_checkpoint_restores_root_and_learner_default_rng(tmp_path: Path) -> None:
     task = make_toy_task()
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=8))
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     first = Learner(cfg, task, 1, 0.02, "cpu", tmp_path, seed=17)
     first.save(0)
     expected_state = torch.get_rng_state()

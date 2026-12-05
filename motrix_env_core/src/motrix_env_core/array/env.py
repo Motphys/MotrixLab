@@ -368,6 +368,13 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             mutating environment call; retaining the state object does not
             retain their values. Same-device ``Tensor.to()`` need not copy.
 
+            With ``cfg.capture_final_observation=False``, ``final_obs`` is None
+            even on truncation and the capture hook is not called. This skips
+            preview RNG draws; seeded runs remain reproducible within a capture
+            configuration, not necessarily across different configurations.
+            Truncation flags, auto-reset and normal observation publication
+            (including shapes and history) retain their usual semantics.
+
             ``final_obs``, when present, is an owned pre-reset snapshot and
             remains valid across later steps even though the environment's
             current ``final_obs`` is replaced or cleared. Clone any other
@@ -394,10 +401,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         state.terminated.logical_or_(self.engine_error_mask)
         self._episode_steps += 1
         self._update_truncate()
-        trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
-        if trunc_ids.numel():
-            with self.perf.scope("final_obs"):
-                self._final_obs = self._capture_final_obs(trunc_ids)
+        if self._cfg.capture_final_observation:
+            trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
+            if trunc_ids.numel():
+                with self.perf.scope("final_obs"):
+                    self._final_obs = self._capture_final_obs(trunc_ids)
         with self.perf.scope("reset"):
             self._reset_done_envs()
         with self.perf.scope("observation"):
