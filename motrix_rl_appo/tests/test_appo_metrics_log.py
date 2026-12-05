@@ -28,7 +28,7 @@ def test_canonical_latest_scalars_and_mean_timings_share_recent_episode_snapshot
         values = metric_values(
             {"loss": float(iteration), "new_metric": 0.5},
             CollectorMetrics(returns, [10] * len(returns), iteration * 0.1, 2, 5, {"height": 0.4}, {"alive": 0.75}),
-            StageTimings(iteration * 0.01, 0.02, 0.005, 0.03),
+            StageTimings(iteration * 0.01, 0.02, 0.005, 0.03, 0.01),
             queue_depth=3,
         )
         output.record_episodes(returns, [10] * len(returns))
@@ -45,16 +45,16 @@ def test_canonical_latest_scalars_and_mean_timings_share_recent_episode_snapshot
     # Latest recent-100 mean, NOT mean of per-observation means (or interval samples).
     assert values["episode/recent_return_mean"] == 50.5
     assert "episode/completed" not in values
-    assert values["timing/collector/rollout_s"] == pytest.approx(0.15)
-    assert values["timing/learner/ingest_s"] == pytest.approx(0.015)
-    assert values["timing/learner/update_s"] == pytest.approx(0.03)
-    assert values["timing/learner/total_s"] == pytest.approx(0.045)
+    assert values["timing/collector/rollout"] == pytest.approx(0.15)
+    assert values["timing/learner/ingest"] == pytest.approx(0.015)
+    assert values["timing/learner/update"] == pytest.approx(0.03)
+    assert values["timing/learner"] == pytest.approx(0.045)
 
 
 def test_observation_mapping_owns_values_without_extra_state() -> None:
     metrics = {"loss": 1.0}
     values = metric_values(
-        metrics, CollectorMetrics([], [], 0.1, 0, 0, {}, {}), StageTimings(0, 0, 0, 0), queue_depth=0
+        metrics, CollectorMetrics([], [], 0.1, 0, 0, {}, {}), StageTimings(0, 0, 0, 0, 0), queue_depth=0
     )
     metrics["loss"] = 9.0
     assert values["train/loss"] == 1.0

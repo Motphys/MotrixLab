@@ -26,12 +26,6 @@ def _timing_tree(values: Mapping[str, float]) -> tuple[TimingNode, ...]:
     paths: dict[tuple[str, ...], None] = {}
     for key, value in values.items():
         parts = key.split("/")[1:]
-        if not parts or not parts[-1].endswith("_s"):
-            continue
-        if parts[-1] == "total_s":
-            parts.pop()
-        else:
-            parts[-1] = parts[-1][:-2]
         path = tuple(parts)
         if not path:
             continue
@@ -107,11 +101,10 @@ class MetricsPanel:
         for key in values:
             if key.startswith(self._timing_view.prefix):
                 relative = key[len(self._timing_view.prefix) :].split("/")
-                if len(relative) >= 2:
-                    reported.setdefault(relative[0], set()).add(key)
+                reported.setdefault(relative[0], set()).add(key)
         for root, keys in reported.items():
             previous = self._timing_keys.setdefault(root, set())
-            if f"{self._timing_view.prefix}{root}/total_s" in keys:
+            if f"{self._timing_view.prefix}{root}" in keys:
                 # The newest complete report defines this root's key set, but
                 # shared keys keep their pending samples for mean reductions.
                 removed = previous - keys
@@ -180,23 +173,16 @@ class MetricsPanel:
         self._window.clear()
         routed_timing = {key: value for key, value in self._values.items() if key.startswith(self._timing_view.prefix)}
         timing = {"timing/" + key[len(self._timing_view.prefix) :]: value for key, value in routed_timing.items()}
-        extras = {
-            key: value
-            for key, value in routed_timing.items()
-            if not key.endswith("_s")
-            or "/" not in key[len(self._timing_view.prefix) :]
-            or key == self._timing_view.prefix + "total_s"
-        }
         system = self._system.sample()
         now = time.monotonic()
-        collect_ms = timing.get("timing/collector/total_s", 0.0) * 1000.0
-        if "timing/learner/total_s" in timing:
-            learn_ms = timing["timing/learner/total_s"] * 1000.0
+        collect_ms = timing.get("timing/collector", 0.0) * 1000.0
+        if "timing/learner" in timing:
+            learn_ms = timing["timing/learner"] * 1000.0
         else:
             learner_seconds = [
                 value
                 for key, value in timing.items()
-                if re.fullmatch(r"timing/learner\[\d+\]/total_s", key) and math.isfinite(value) and value >= 0.0
+                if re.fullmatch(r"timing/learner\[\d+\]", key) and math.isfinite(value) and value >= 0.0
             ]
             learn_ms = 1000.0 * sum(learner_seconds) / len(learner_seconds) if learner_seconds else 0.0
         summary = self._throughput_summary
@@ -233,7 +219,6 @@ class MetricsPanel:
             buffer_capacity=self._values.get("learner/buffer_capacity"),
             metrics=dict(self._values),
             timings=_timing_tree(timing),
-            timing_extras=extras,
             cpu_load=system.cpu_load,
             gpu_utilization_percent=system.gpu_utilization_percent,
             memory_usage=system.memory_usage,

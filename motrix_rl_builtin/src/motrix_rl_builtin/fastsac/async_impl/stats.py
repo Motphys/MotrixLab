@@ -178,12 +178,12 @@ def metric_values(
     if publishes_per_iteration is not None:
         values["learner/weight_publishes_per_iteration"] = publishes_per_iteration
     for key, value in collectors.timings.items():
-        values["timing/collector/total_s" if key == "timing/collector/collect_s" else key] = value
+        values["timing/collector" if key == "timing/collector/collect" else key] = value
     for payload in payloads:
         root = "learner" if source.num_learners == 1 else f"learner[{payload['rank']}]"
         prefix = f"timing/{root}"
         if payload["learn_ms"] is not None:
-            values[f"{prefix}/total_s"] = payload["learn_ms"] / 1000.0
+            values[prefix] = payload["learn_ms"] / 1000.0
         values.update(timing_metrics(payload["learner_timing"], prefix=prefix))
     if primary is not None:
         fills = primary.get("ring_fill") or []

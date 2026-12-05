@@ -127,11 +127,11 @@ def test_progress_and_rates_start_from_resume_baseline(panel: MetricsPanel, monk
 def test_timing_paths_use_explicit_parent_durations(panel: MetricsPanel) -> None:
     panel.record(
         {
-            "timing/collector/total_s": 0.5,
-            "timing/collector/env_step_s": 0.2,
-            "timing/collector/env_step/physics_s": 0.1,
-            "timing/learner/total_s": 0.4,
-            "timing/learner/update/critic_s": 0.3,
+            "timing/collector": 0.5,
+            "timing/collector/env_step": 0.2,
+            "timing/collector/env_step/physics": 0.1,
+            "timing/learner": 0.4,
+            "timing/learner/update/critic": 0.3,
         }
     )
     panel.flush()
@@ -148,6 +148,18 @@ def test_timing_paths_use_explicit_parent_durations(panel: MetricsPanel) -> None
     assert learner.children[0].children[0].duration_ms == 300.0
 
 
+def test_timing_scope_names_are_literal_and_values_are_seconds(panel: MetricsPanel) -> None:
+    panel.record({"timing/collector": 0.5, "timing/collector/total": 0.2, "timing/collector/parse_s": 0.01})
+    stats = panel.snapshot()
+    collector = stats.timings[0]
+    assert collector.duration_ms == 500.0
+    assert [(child.name, child.duration_ms) for child in collector.children] == [
+        ("total", 200.0),
+        ("parse_s", 10.0),
+    ]
+    assert stats.metrics["timing/collector/parse_s"] == 0.01
+
+
 @pytest.mark.parametrize("flush_between", [False, True], ids=["same-window", "across-frames"])
 @pytest.mark.parametrize("reduction", ["last", "mean"])
 def test_complete_timing_report_replaces_only_its_root(
@@ -158,24 +170,24 @@ def test_complete_timing_report_replaces_only_its_root(
         initial_iteration=0,
         initial_env_steps=0,
         reductions={
-            "timing/learner/total_s": reduction,
-            "timing/learner/update_s": reduction,
-            "timing/learner/removed_s": reduction,
+            "timing/learner": reduction,
+            "timing/learner/update": reduction,
+            "timing/learner/removed": reduction,
         },
     )
     panel.record(
         {
-            "timing/collector/total_s": 0.5,
-            "timing/collector/env_step_s": 0.2,
-            "timing/learner/total_s": 0.1,
-            "timing/learner/update_s": 0.04,
-            "timing/learner/removed_s": 0.02,
+            "timing/collector": 0.5,
+            "timing/collector/env_step": 0.2,
+            "timing/learner": 0.1,
+            "timing/learner/update": 0.04,
+            "timing/learner/removed": 0.02,
             "timing/learner/removed_count": 2.0,
         }
     )
     if flush_between:
         panel.flush(force=True)
-    panel.record({"timing/learner/total_s": 0.3, "timing/learner/update_s": 0.08})
+    panel.record({"timing/learner": 0.3, "timing/learner/update": 0.08})
     panel.flush(force=True)
     stats = panel._latest
     collector, learner = stats.timings
@@ -191,14 +203,14 @@ def test_complete_timing_report_replaces_only_its_root(
     panel.record({"train/loss": 4.0})
     panel.flush(force=True)
     assert panel._latest.timings == stats.timings
-    panel.record({"timing/learner/wait_s": 0.01})
+    panel.record({"timing/learner/wait": 0.01})
     panel.flush(force=True)
     retained_learner = panel._latest.timings[1]
     assert retained_learner.duration_ms == learner.duration_ms
     assert retained_learner.children[0] == learner.children[0]
     assert retained_learner.children[1].name == "wait"
     assert retained_learner.children[1].duration_ms == 10.0
-    panel.record({"timing/collector/total_s": 0.6})
+    panel.record({"timing/collector": 0.6})
     panel.flush(force=True)
     collector, final_learner = panel._latest.timings
     assert collector.duration_ms == 600.0
@@ -211,10 +223,10 @@ def test_timing_mean_retains_all_samples_for_surviving_keys(panel: MetricsPanel)
         total_iterations=100,
         initial_iteration=0,
         initial_env_steps=0,
-        reductions={"timing/learner/total_s": "mean", "timing/learner/update_s": "mean"},
+        reductions={"timing/learner": "mean", "timing/learner/update": "mean"},
     )
-    panel.record({"timing/learner/total_s": [0.1, 0.2], "timing/learner/update_s": [0.01, 0.02]})
-    panel.record({"timing/learner/total_s": [0.3], "timing/learner/update_s": [0.03]})
+    panel.record({"timing/learner": [0.1, 0.2], "timing/learner/update": [0.01, 0.02]})
+    panel.record({"timing/learner": [0.3], "timing/learner/update": [0.03]})
     panel.flush(force=True)
     learner = panel._latest.timings[0]
     assert learner.duration_ms == pytest.approx(200.0)
@@ -224,15 +236,15 @@ def test_timing_mean_retains_all_samples_for_surviving_keys(panel: MetricsPanel)
 @pytest.mark.parametrize("single_learner", [False, True])
 def test_learner_overview_uses_concurrent_worker_mean(panel: MetricsPanel, single_learner: bool) -> None:
     values = {
-        "timing/learner[0]/total_s": 0.1,
-        "timing/learner[1]/total_s": 0.2,
-        "timing/learner[2]/total_s": float("nan"),
-        "timing/learner[3]/total_s": float("inf"),
-        "timing/learner[4]/total_s": -0.1,
-        "timing/learner[0]/update_s": 0.05,
+        "timing/learner[0]": 0.1,
+        "timing/learner[1]": 0.2,
+        "timing/learner[2]": float("nan"),
+        "timing/learner[3]": float("inf"),
+        "timing/learner[4]": -0.1,
+        "timing/learner[0]/update": 0.05,
     }
     if single_learner:
-        values["timing/learner/total_s"] = 0.4
+        values["timing/learner"] = 0.4
     panel.record(values)
     panel.flush(force=True)
     assert panel._latest.learn_ms == pytest.approx(400.0 if single_learner else 150.0)
@@ -407,23 +419,22 @@ def test_missing_throughput_observations_keep_summary_measuring_and_other_metric
 
 
 @pytest.mark.parametrize("overview", [False, True])
-def test_explicit_timing_route_preserves_full_data_and_non_duration_values(overview):
+def test_explicit_timing_route_converts_seconds_and_preserves_metric_keys(overview):
     session = TrainingPanelSession(interval_seconds=0)
     phase = session.metrics_panel(total_iterations=10, timing_view=TimingView(overview=overview))
-    phase.record(
-        {"timing/learner/total_s": 0.5, "timing/learner/update_s": 0.4, "timing/queue_depth": 3.0, "train/loss": 1.0}
-    )
+    phase.record({"timing/learner": 0.5, "timing/learner/update": 0.4, "collector/queue_depth": 3.0, "train/loss": 1.0})
     stats = phase.snapshot()
-    assert stats.metrics["timing/learner/update_s"] == 0.4
-    assert ("timing/learner/update_s" in stats.overview_hidden_metrics) == (not overview)
-    assert stats.timing_extras == {"timing/queue_depth": 3.0}
+    assert stats.metrics["timing/learner/update"] == 0.4
+    assert ("timing/learner/update" in stats.overview_hidden_metrics) == (not overview)
+    assert stats.timings[0].duration_ms == 500.0
+    assert stats.timings[0].children[0].duration_ms == 400.0
     console = Console(record=True, width=160)
     console.print(render_training_panel(stats))
     text = console.export_text()
-    assert ("learner/update_s" in text) == overview
+    assert ("learner/update" in text) == overview
     console.print(render_training_panel(stats, view="timing"))
     text = console.export_text()
-    assert "update" in text and "queue_depth" in text
+    assert "update" in text
     assert "queue_depth" in format_training_panel(stats)
     session.close()
 
@@ -431,10 +442,10 @@ def test_explicit_timing_route_preserves_full_data_and_non_duration_values(overv
 def test_custom_timing_namespace_is_routed_without_hiding_other_prefixes():
     session = TrainingPanelSession(interval_seconds=0)
     phase = session.metrics_panel(total_iterations=2, timing_view=TimingView(prefix="profile/"))
-    phase.record({"profile/collector/total_s": 0.2, "profile/collector/env_s": 0.1, "timing/custom": 2.0})
+    phase.record({"profile/collector": 0.2, "profile/collector/env": 0.1, "timing/custom": 2.0})
     stats = phase.snapshot()
     assert stats.collect_ms == 200.0
     assert stats.timings[0].children[0].name == "env"
-    assert "profile/collector/env_s" in stats.overview_hidden_metrics
+    assert "profile/collector/env" in stats.overview_hidden_metrics
     assert "timing/custom" not in stats.overview_hidden_metrics
     session.close()

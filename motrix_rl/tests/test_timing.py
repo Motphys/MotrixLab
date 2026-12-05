@@ -81,11 +81,11 @@ def test_timing_metrics_preserves_parent_and_nested_durations() -> None:
     original = deepcopy(nodes)
 
     assert timing_metrics(nodes, prefix="timing/learner") == {
-        "timing/learner/update_s": 0.012,
-        "timing/learner/update/critic_s": 0.005,
-        "timing/learner/update/critic/backward_s": 0.002,
-        "timing/learner/update/actor_s": 0.0,
-        "timing/learner/drain_s": 0.0015,
+        "timing/learner/update": 0.012,
+        "timing/learner/update/critic": 0.005,
+        "timing/learner/update/critic/backward": 0.002,
+        "timing/learner/update/actor": 0.0,
+        "timing/learner/drain": 0.0015,
     }
     assert nodes == original
 
@@ -101,9 +101,9 @@ def test_timing_metrics_keeps_organizational_paths_and_literal_names() -> None:
     )
 
     assert timing_metrics(nodes, prefix="timing/collector") == {
-        "timing/collector/step/physics.solve_s": 0.004,
-        "timing/collector/step/total_s": 0.002,
-        "timing/collector/total_s": 0.008,
+        "timing/collector/step/physics.solve": 0.004,
+        "timing/collector/step/total": 0.002,
+        "timing/collector/total": 0.008,
     }
     assert timing_metrics((), prefix="timing/collector") == {}
 
