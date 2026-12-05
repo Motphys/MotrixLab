@@ -593,3 +593,27 @@ def test_inductor_manager_schedule_matches_shared_heads() -> None:
     env.reset(torch.tensor([1]))
     env.step(torch.zeros(2, 1))
     assert env.command_terms["reference"].frame.tolist() == [3, 1]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA simulation")
+def test_warp_transition_and_world_context_stay_on_sim_device(tmp_path):
+    scene = tmp_path / "hinge.xml"
+    scene.write_text(
+        '<mujoco><worldbody><body name="arm"><joint name="joint" type="hinge"/>'
+        '<geom type="capsule" fromto="0 0 0 0 0 .3" size=".03"/></body></worldbody>'
+        '<actuator><velocity joint="joint" name="joint" kv="1" ctrlrange="-1 1"/></actuator></mujoco>'
+    )
+    cfg = ToyEnvCfg(world_model_context={"physical": _PhysicalContextCfg()})
+    cfg.scene.file = str(scene)
+    cfg.sim.device = "cuda:0"
+    env = SuperMimicEnv(cfg, num_envs=2, backend="motrixsim")
+    env.initialize()
+    actions = torch.tensor([[0.25], [-0.25]], device=env.device)
+    transition = env.snapshot_transition(env.step(actions))
+    assert all(field.device == actions.device for field in transition.values())
+    torch.testing.assert_close(transition["a"], actions)
+    normalized = env.world_context.normalize(transition["xi"])
+    torch.testing.assert_close(
+        normalized, (transition["xi"] - actions.new_tensor([1, -2])) / actions.new_tensor([2, 4])
+    )

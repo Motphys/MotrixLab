@@ -11,7 +11,10 @@ Benchmarks themselves never see ``argparse.Namespace``.
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, redirect_stdout
 
 from motrix_bench import BenchmarkConfig, render_results, run_case
 from motrixlab.benchmark.registry import (
@@ -37,6 +40,20 @@ def _measurement_of(config: object, parser) -> BenchmarkConfig:
     return BenchmarkConfig(config.steps, config.warmup)
 
 
+@contextmanager
+def _diagnostics_to_stderr() -> Iterator[None]:
+    # Route both Python writes and native/child-process writes away from JSONL.
+    sys.stdout.flush()
+    original_stdout = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        with redirect_stdout(sys.stderr):
+            yield
+    finally:
+        os.dup2(original_stdout, 1)
+        os.close(original_stdout)
+
+
 def _run_named(argv: list[str]) -> int | None:
     _load_registry()
     if not argv or argv[0] in {"-h", "--help"}:
@@ -57,21 +74,16 @@ def _run_named(argv: list[str]) -> int | None:
     parser = configure_benchmark_parser(spec)
     parser.add_argument("--json", action="store_true", help="Emit one JSON object per result instead of a table.")
     args = parser.parse_args(bench_argv)
-    try:
-        config = spec.build_config(args)
-    except ValueError as error:
-        parser.error(str(error))
-    if spec.run is not None:
-        results = spec.run(config)
-    else:
-        with spec.prepare(config) as case:
-            results = [
-                run_case(
-                    case,
-                    _measurement_of(config, parser),
-                    benchmark=spec.name,
-                )
-            ]
+    with _diagnostics_to_stderr() if args.json else nullcontext():
+        try:
+            config = spec.build_config(args)
+        except ValueError as error:
+            parser.error(str(error))
+        if spec.run is not None:
+            results = spec.run(config)
+        else:
+            with spec.prepare(config) as case:
+                results = [run_case(case, _measurement_of(config, parser), benchmark=spec.name)]
     render_results(results, json_output=args.json)
     return 0
 

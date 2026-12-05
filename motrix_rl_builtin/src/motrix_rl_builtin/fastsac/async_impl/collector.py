@@ -78,7 +78,7 @@ class Collector:
         self.device = collector_device
         if self.device.type == "cuda":
             torch.cuda.set_device(self.device)
-        self.env_device = torch.device("cpu")
+        self.env_device = env.env.device
         self.num_envs = env.num_envs
         self.act_dim = act_dim
         self.ring = ring
@@ -123,19 +123,19 @@ class Collector:
         self._obs_host = None
         self._obs_device = None
         self._actions_host = None
-        if self.device.type in ("cuda", "mps"):
+        if self.device.type in ("cuda", "mps") and self.env_device.type == "cpu":
             pin = self._is_cuda
             self._obs_host = torch.empty((self.num_envs, obs_dim), dtype=torch.float32, pin_memory=pin)
             self._obs_device = torch.empty_like(self._obs_host, device=self.device)
             self._actions_host = torch.empty((self.num_envs, act_dim), dtype=torch.float32, pin_memory=pin)
-            if self._is_cuda and bool(self.async_options.collector_compile):
-                import torch._inductor.config as inductor_config
+        if self._is_cuda and bool(self.async_options.collector_compile):
+            import torch._inductor.config as inductor_config
 
-                inductor_config.compile_threads = 1
-                self._policy_runtime = torch.compile(self._policy, mode="reduce-overhead")
+            inductor_config.compile_threads = 1
+            self._policy_runtime = torch.compile(self._policy, mode="reduce-overhead")
 
-        self._action_scale_cpu = self.actor.action_scale.detach().cpu()
-        self._action_bias_cpu = self.actor.action_bias.detach().cpu()
+        self._action_scale = self.actor.action_scale.detach().to(self.env_device)
+        self._action_bias = self.actor.action_bias.detach().to(self.env_device)
 
         # rollout state
         self.obs = None
@@ -160,8 +160,13 @@ class Collector:
 
     @torch.no_grad()
     def _infer(self, obs: torch.Tensor) -> torch.Tensor:
-        if self.device.type == "cpu":
-            return self._policy_runtime(obs)
+        if self._obs_host is None:
+            with self._autocast():
+                actions = self._policy_runtime(obs.to(self.device))
+            # Graph-backed inference can reuse its output on the next replay.
+            return (
+                actions.clone() if actions.device == self.env_device and self._is_cuda else actions.to(self.env_device)
+            )
 
         self._obs_host.copy_(obs)
         self._obs_device.copy_(self._obs_host, non_blocking=True)
@@ -184,7 +189,7 @@ class Collector:
     def _sample_actions(self, warming: bool) -> torch.Tensor:
         if warming and not self.is_resume:
             actions = torch.empty(self.num_envs, self.act_dim, device=self.env_device).uniform_(-1.0, 1.0)
-            return actions * self._action_scale_cpu + self._action_bias_cpu
+            return actions * self._action_scale + self._action_bias
         return self._infer(self.obs)
 
     def sync_weights(self, *, record_timing: bool = False) -> None:
@@ -232,9 +237,9 @@ class Collector:
             final = self.env.final_frames(result)
             if final is not None:
                 final_payload = FinalObsPayload(
-                    torch.as_tensor(final.env_ids, dtype=torch.long),
-                    torch.as_tensor(final.obs.policy),
-                    torch.as_tensor(final.obs.value_or_policy),
+                    final.env_ids,
+                    final.obs.policy,
+                    final.obs.value_or_policy,
                 )
         rewards = result.reward.detach()
         terminated = result.terminated.detach().long()

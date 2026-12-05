@@ -54,21 +54,21 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         headless: bool = False,
         record: RecordConfig | None = None,
     ):
-        super().__init__(cfg, num_envs)
-        from motrix_env_core.sim.registry import create_sim_backend, default_sim_backend_name
+        from motrix_env_core.sim.registry import create_sim_backend
 
-        factory = create_sim_backend(backend or default_sim_backend_name())
+        factory = create_sim_backend(backend or cfg.backend, cfg.sim.device)
         if not factory.capabilities.env_creation:
             raise ValueError(
                 f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
                 f"{factory.capabilities.env_creation_unavailable_reason}"
             )
+        super().__init__(cfg, num_envs)
         # Construction compiles the scene inside the backend: no compiled
         # artifact crosses the boundary.
         render = RenderConfig(headless=headless, record=record)
         self.sim: SimBackend = factory(cfg.scene, cfg.sim, num_envs, render=render)
-        self._reward = torch.zeros(num_envs)
-        self._terminated = torch.zeros(num_envs, dtype=torch.bool)
+        self._reward = torch.zeros(num_envs, device=self._sim_device)
+        self._terminated = torch.zeros(num_envs, dtype=torch.bool, device=self._sim_device)
         self._obs: EnvObs | None = None
         self._reward_terms: dict[str, torch.Tensor] = {}
 

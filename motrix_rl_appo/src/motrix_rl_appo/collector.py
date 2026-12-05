@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
@@ -208,6 +208,7 @@ class ChunkCollector:
 class CollectorWorker(Worker):
     env_name: str
     sim: str | None
+    sim_device: str | None = field(default=None, kw_only=True)
     num_envs: int
     seed: int
     cfg: AppoCfg
@@ -218,7 +219,14 @@ class CollectorWorker(Worker):
 
     def run(self) -> None:
         try:
-            env = env_registry.make(self.env_name, sim=self.sim, num_envs=self.num_envs, mode="train", seed=self.seed)
+            env = env_registry.make(
+                self.env_name,
+                sim=self.sim,
+                sim_device=self.sim_device,
+                num_envs=self.num_envs,
+                mode="train",
+                seed=self.seed,
+            )
             if not isinstance(env, ArrayEnv):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:

@@ -114,8 +114,9 @@ class SuperMimicEnv(ManagerEnv):
             raise ValueError("ReferenceCommand.frame must be an int64 tensor with shape (num_envs,)")
         self._reference_command = reference
         build = self.build_context()
-        self._world_state = WorldStateManager({name: term(build) for name, term in cfg.world_model_state.items()})
-        self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
+        with torch.device(self.device):
+            self._world_state = WorldStateManager({name: term(build) for name, term in cfg.world_model_state.items()})
+            self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
         self._transition_capture: TransitionCapture | None = None
 
     @property
@@ -125,11 +126,6 @@ class SuperMimicEnv(ManagerEnv):
     @property
     def world_context(self) -> WorldContext:
         return self._world_context
-
-    @property
-    def device(self) -> torch.device:
-        """Device of the initialized Manager runtime and its action tensors."""
-        return self._compiled_manager_program.context.env_id.device
 
     def _init_owned_state(self) -> None:
         super()._init_owned_state()

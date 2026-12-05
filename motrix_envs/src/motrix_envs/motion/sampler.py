@@ -117,7 +117,7 @@ class UniformTimestepsSampler(MotionStartSampler):
 
 def _clip_geometry(clip: WbtMotionClip) -> tuple[np.ndarray, np.ndarray]:
     """Per-clip ``(start, end)`` global frame bounds from the per-frame boundaries."""
-    ends = np.unique(clip.frame_clip_end.numpy())
+    ends = np.unique(clip.frame_clip_end.cpu().numpy())
     starts = np.concatenate(([0], ends[:-1] + 1)).astype(np.int64)
     return starts, ends.astype(np.int64)
 
@@ -181,10 +181,10 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         offsets = np.concatenate(([0], np.cumsum(bins)[:-1]))
         num_bins = int(bins.sum())
         return AdaptiveTimestepsSampler(
-            clip_frame_start=torch.from_numpy(starts),
-            clip_frame_end=torch.from_numpy(ends),
-            clip_bins=torch.from_numpy(bins),
-            bin_clip_offset=torch.from_numpy(offsets),
+            clip_frame_start=torch.as_tensor(starts),
+            clip_frame_end=torch.as_tensor(ends),
+            clip_bins=torch.as_tensor(bins),
+            bin_clip_offset=torch.as_tensor(offsets),
             failed_count=torch.zeros((num_bins,), dtype=torch.float32),
             current_failed=torch.zeros((num_bins,), dtype=torch.float32),
             sampling_cdf=torch.cumsum(torch.full((num_bins,), 1.0 / num_bins), dim=0),
@@ -249,14 +249,14 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         probabilities = self.failed_count + self.uniform_ratio / num_bins
         kernel_size = max(self.kernel_size, 1)
         if kernel_size > 1:
-            kernel = torch.tensor([self.kernel_lambda**i for i in range(kernel_size)], dtype=torch.float32)
+            kernel = probabilities.new_tensor([self.kernel_lambda**i for i in range(kernel_size)])
             kernel /= kernel.sum()
-            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="rep")
+            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="replicate")
             probability = (padded.unfold(2, kernel_size, 1) @ kernel)[0, 0]
         else:
             probability = probabilities
         total = probability.sum()
-        uniform = torch.full((num_bins,), 1.0 / num_bins, dtype=torch.float32)
+        uniform = torch.full_like(probability, 1.0 / num_bins)
         positive = total > 0.0
         probabilities = torch.where(
             positive, probability / torch.where(positive, total, torch.ones_like(total)), uniform
@@ -283,7 +283,7 @@ def per_clip_bins(clip: WbtMotionClip, bin_frames: int) -> tuple[np.ndarray, np.
     frame minimum), so a drawn start never begins on a terminal frame while a
     nonterminal one exists in that clip.
     """
-    ends_per_frame = clip.frame_clip_end.numpy()
+    ends_per_frame = clip.frame_clip_end.cpu().numpy()
     starts = np.concatenate(([0], np.flatnonzero(np.diff(ends_per_frame) != 0) + 1)).astype(np.int64)
     ends = ends_per_frame[starts]
     bin_start = []
@@ -370,8 +370,8 @@ class ReturnTimestepsSampler(MotionStartSampler):
         num_bins = int(bin_start.size)
         num_frames = clip.joint_pos.shape[0]
         return ReturnTimestepsSampler(
-            bin_start=torch.from_numpy(bin_start),
-            bin_span=torch.from_numpy(bin_span),
+            bin_start=torch.as_tensor(bin_start),
+            bin_span=torch.as_tensor(bin_span),
             sampling_cdf=torch.cumsum(torch.full((num_bins,), 1.0 / num_bins), dim=0),
             bin_return=torch.zeros((num_bins,), dtype=torch.float32),
             bin_history=torch.full((num_bins,), 1.0 / max(num_bins, 1), dtype=torch.float32),
@@ -443,14 +443,15 @@ class ReturnTimestepsSampler(MotionStartSampler):
             self.lane_gamma[idx] * (undiscounted / lengths.clamp(min=1.0)) / (1.0 - self.sampling_gamma),
             torch.zeros_like(returns),
         )
-        values = (returns + bootstrap) * episode
+        values = torch.where(reset_episode, returns + bootstrap, 0.0)
         by_bin = torch.zeros_like(self.bin_return)
         counts = torch.zeros_like(self.bin_return)
         by_bin.index_add_(0, self.lane_start_bin[idx], values)
         counts.index_add_(0, self.lane_start_bin[idx], episode)
         touched = counts > 0
-        means = torch.where(touched, by_bin / counts.clamp(min=1.0), self.bin_return)
-        self.bin_return.copy_((1.0 - self.return_ema) * self.bin_return + self.return_ema * means)
+        means = by_bin / counts.clamp(min=1.0)
+        updated = (1.0 - self.return_ema) * self.bin_return + self.return_ema * means
+        self.bin_return.copy_(torch.where(touched, updated, self.bin_return))
 
     def rebuild(self) -> None:
         """Advance the history once per rebuild, then construct the sampling CDF.
@@ -463,7 +464,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
         scaled = -25.0 * self.bin_return / max(self.g_max, 1e-9)
         soft = torch.exp(scaled - scaled.max())
         soft = soft / soft.sum()
-        self.bin_history.mul_(0.999).add_(0.001 * soft)
+        self.bin_history.copy_(0.999 * self.bin_history + 0.001 * soft)
         history = self.bin_history / self.bin_history.sum()
         probability = self.uniform_mix / num_bins + self.return_mix * soft + self.history_mix * history
         probability = probability / probability.sum()

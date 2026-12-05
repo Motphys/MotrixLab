@@ -39,7 +39,7 @@ def _read_param_overrides(env):
     The framework override API is write-only (nominal bases come from declared
     model queries), so verification reads the backend objects directly.
     """
-    model, data = env.sim._model, env.sim._data
+    model, data = env.sim.model, env.sim.data
     kp = np.column_stack([np.asarray(a.get_kp_override(data)).reshape(-1) for a in model.actuators])
     damping = np.column_stack([np.asarray(a.get_kd_override(data)).reshape(-1) for a in model.actuators])
     friction = np.asarray(model.get_geom(env.cfg.ground_geom_name).get_friction_override(data), dtype=np.float32)
@@ -47,8 +47,8 @@ def _read_param_overrides(env):
 
 
 def _read_mass_overrides(env):
-    link = env.sim._model.get_link(env._base_link_name)
-    data = env.sim._data
+    link = env.sim.model.get_link(env._base_link_name)
+    data = env.sim.data
     return (
         np.asarray(link.get_mass_override(data), dtype=np.float32).reshape(-1),
         np.asarray(link.get_center_of_mass_override(data), dtype=np.float32).reshape(-1, 3),
@@ -398,7 +398,7 @@ def test_go2_partial_reset_only_resamples_finished_environments(monkeypatch: pyt
     replacement = np.array([[0.4, -0.2, 0.3]], dtype=np.float32)
     monkeypatch.setattr(env, "resample_commands", lambda num_envs: np.broadcast_to(replacement, (num_envs, 3)).copy())
 
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
 
     np.testing.assert_array_equal(env._commands[[0, 2]], commands[[0, 2]])
     np.testing.assert_array_equal(env._commands[[1]], replacement)

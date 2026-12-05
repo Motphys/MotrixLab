@@ -300,7 +300,7 @@ def test_direct_env_partial_reset_passes_canonical_rows() -> None:
     env.initialize()
     runtime.reset_calls.clear()
     env._terminated[:] = torch.tensor([False, True, False])
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
 
     assert len(runtime.reset_calls) == 1
     env_ids, dof_pos = runtime.reset_calls[0]
@@ -380,3 +380,9 @@ def test_direct_initialize_clears_previous_transition_diagnostics() -> None:
     assert restarted.metrics == {}
     assert restarted.reward_terms == {}
     torch.testing.assert_close(restarted.reward, torch.zeros(2))
+
+
+def test_direct_env_uses_configured_backend_with_explicit_override() -> None:
+    assert isinstance(_FakeDirectEnv(_FakeDirectCfg(backend="fake-direct"), 2).sim, _FakeBackend)
+    cfg = _FakeDirectCfg(backend="not-registered")
+    assert isinstance(_FakeDirectEnv(cfg, 2, backend="fake-direct").sim, _FakeBackend)

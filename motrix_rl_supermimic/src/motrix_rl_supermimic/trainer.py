@@ -1,9 +1,9 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Async trainer: spawn the CPU collector, run the learner on this process.
+"""Async trainer: spawn the physics collector, run the learner on this process.
 
-A CPU physics collector optionally runs policy inference on the GPU. The
+The collector owns real physics and policy inference. The
 learner ingests available transition spans up to the configured block size,
 updates replay and normalizers, then spends update credit on world-model and
 imagination updates. Policy snapshots travel back through the inference-bundle weight
@@ -47,12 +47,13 @@ class SuperMimicTrainer(TrainerBase):
     def __init__(self, *, context: TrainerContext[SuperMimicCfg]) -> None:
         self._context = context
         self._rlcfg = context.rl_cfg
-        self._env_spec = env_registry.resolve(context.env_name, sim=context.sim)
+        self._env_spec = env_registry.resolve(context.env_name, sim=context.sim, sim_device=context.sim_device)
 
     def _device(self) -> torch.device:
         if self._rlcfg.device:
             return torch.device(self._rlcfg.device)
-        return resolve_default_device()
+        sim_device = torch.device(self._env_spec.env_cfg.sim.device)
+        return sim_device if sim_device.type == "cuda" else resolve_default_device()
 
     def train(self) -> None:
         context = self._context
@@ -85,16 +86,19 @@ class SuperMimicTrainer(TrainerBase):
         logging.getLogger(__name__).info(
             "SuperMimic root seed: %d; collector/environment/exploration start fresh (warm resume)", learner.root_seed
         )
-        # Transition and weight transport: CUDA-IPC device slots when the learner and the
-        # collector's policy share one GPU (collector env physics stays on
-        # CPU; only the slot memory moves to the device), else host memory.
         device_t = torch.device(device)
+        if device_t.type == "cuda" and device_t.index is None:
+            device_t = torch.device("cuda", torch.cuda.current_device())
+        sim_device = torch.device(env_cfg.sim.device)
+        if sim_device.type == "cuda" and sim_device.index is None:
+            sim_device = torch.device("cuda", torch.cuda.current_device())
         collector_dev = torch.device(col.policy_device)
         if collector_dev.type == "cuda" and not torch.cuda.is_available():
             raise ValueError("collector.policy_device requires CUDA, but CUDA is unavailable")
         if collector_dev.type == "cuda" and collector_dev.index is None:
-            collector_dev = torch.device("cuda", 0)
-        same_gpu = same_cuda_device(device_t, collector_dev)
+            collector_dev = sim_device if sim_device.type == "cuda" else torch.device("cuda:0")
+        weight_ipc = same_cuda_device(device_t, collector_dev)
+        transition_ipc = same_cuda_device(device_t, sim_device) if sim_device.type == "cuda" else weight_ipc
         # Place the collector's spawn-time and runtime allocations on its
         # inference GPU's local NUMA node; None keeps the OS default.
         collector_node = (
@@ -118,7 +122,7 @@ class SuperMimicTrainer(TrainerBase):
             normalizers=tuple(normalizer_sections),
         )
         shared = WeightChannelShared(bundle_spec)
-        sender = GpuIpcWeightSender(shared, device_t) if same_gpu else HostWeightSender(shared)
+        sender = GpuIpcWeightSender(shared, device_t) if weight_ipc else HostWeightSender(shared)
         sender.publish(modules, normalizers)
 
         ctx = mp.get_context("spawn")
@@ -128,6 +132,7 @@ class SuperMimicTrainer(TrainerBase):
         collector = CollectorWorker(
             env_name=context.env_name,
             sim=context.sim,
+            sim_device=str(sim_device),
             num_envs=context.num_envs,
             seed=learner.root_seed,
             action_noise=t.action_noise,
@@ -183,7 +188,7 @@ class SuperMimicTrainer(TrainerBase):
             )
             if schema.fields != expected_schema.fields:
                 raise ValueError("Real and imagined transition schemas must match")
-            if same_gpu:
+            if transition_ipc:
                 cursors = RingCursors()
                 slots = torch.zeros(
                     (col.queue_blocks, context.num_envs, schema.feature_width), dtype=torch.float32, device=device_t
@@ -262,7 +267,7 @@ class SuperMimicTrainer(TrainerBase):
         env_cfg = self._env_spec.env_cfg
         if not isinstance(env_cfg, SuperMimicEnvCfg):
             raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-        env = self._env_spec.make(num_envs=self._context.play_num_envs, mode="play")
+        env = self._env_spec.make(num_envs=self._context.play_num_envs, mode="play", sim_device=None)
         device = self._device()
         if not isinstance(env, SuperMimicEnv):
             raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")

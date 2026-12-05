@@ -136,7 +136,7 @@ class SimBackend(abc.ABC):
         feed the model compiler both of its inputs.
         """
         self._scene = scene
-        self._effective_parameters = EffectiveParameterCache(num_envs)
+        self._effective_parameters = EffectiveParameterCache(num_envs, device=sim.device)
         del sim, render
 
     def invalidate_effective_parameters(self, env_ids: torch.Tensor | None = None) -> None:

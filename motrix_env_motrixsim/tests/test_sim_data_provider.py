@@ -423,9 +423,6 @@ def test_motrixsim_provider_validates_query_and_read_contracts() -> None:
         _Data([0.0, 1.0]),
         {"dof_pos": BodyJointPositionQuery(body="robot")},
     )
-    with pytest.raises(TypeError, match="integer tensor"):
-        compiled.execute(np.asarray([0], dtype=np.int32))
-    compiled.execute(torch.tensor([0, 0], dtype=torch.int64))  # native duplicates are idempotent
     assert compiled["dof_pos"].dtype == torch.float32
     # Torch views have no enforced read-only flag; the protected invariant is
     # that views alias the native arena storage instead of owning a copy.

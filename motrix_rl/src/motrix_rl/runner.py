@@ -49,6 +49,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
         method,
         task.train_backend,
         device_supports,
+        sim_device=config.sim_device,
     )
     logger.info(
         "Training startup: resolved train backend '%s' in %.3fs (env=%s, num_envs=%d)",
@@ -72,6 +73,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
         train_backend=provider.train_backend,
         algo=method.algo,
         sim=config.sim,
+        sim_device=config.sim_device,
         seed=config.seed,
         checkpoint_format=provider.checkpoint_format,
         runs_root=request.runs_root,
@@ -82,9 +84,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
         time.perf_counter() - step_started,
         run.run_dir,
     )
-    resume_from = None
-    if config.resume is not None:
-        resume_from = str(checkpoints.resolve_resume_checkpoint_path(config.resume))
+    resume_from = None if config.resume is None else str(checkpoints.resolve_resume_checkpoint_path(config.resume))
     metrics = MotrixLiveLogger.from_env(run.run_dir)
     try:
         handle = _create_handle(
@@ -195,6 +195,7 @@ def _running_fields(run: runs.RunContext, provider: frameworks.AgentProvider, co
         "algo": metadata.algo,
         "seed": metadata.seed,
         "sim": metadata.sim,
+        "sim_device": metadata.sim_device,
         "checkpoint_format": metadata.checkpoint_format,
         "family": _METRICS_FAMILIES.get(metadata.algo),
         "job_type": "train",

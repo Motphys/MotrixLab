@@ -3,7 +3,10 @@
 
 """MotrixSim-owned render pipeline: the frontend never touches render types."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import motrixsim as mtx
 import numpy as np
@@ -13,10 +16,8 @@ from motrixsim.render import RenderApp, RenderSettings
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
 
-# The live simulator data is read through this source at every frame: NumPy
-# environments recreate their ``SceneData`` on re-initialization, while batched
-# runtimes mutate one stable instance in place.
-DataSource = Callable[[], mtx.SceneData]
+if TYPE_CHECKING:
+    from motrixsim import gpu
 
 
 class MotrixSimRenderer(SimRenderer):
@@ -28,19 +29,20 @@ class MotrixSimRenderer(SimRenderer):
 
     def __init__(
         self,
-        model: mtx.SceneModel,
-        data_source: DataSource,
+        model: mtx.SceneModel | gpu.SceneModel,
+        data_source: Callable[[], mtx.SceneData | gpu.SceneData],
         config: RenderConfig,
         *,
         num_envs: int,
         render_spacing: float,
         system_camera: SystemCameraCfg,
-    ):
+        render_app: RenderApp | None = None,
+    ) -> None:
         self._data_source = data_source
         self._headless = config.headless
         self._closed = False
         offsets = _render_layout(num_envs, render_spacing)
-        self._render = RenderApp(headless=config.headless)
+        self._render = RenderApp(headless=config.headless) if render_app is None else render_app
         self._render.launch(
             model,
             batch=num_envs,

@@ -403,7 +403,7 @@ def test_partial_reset_hands_canonical_rows_to_runtime_and_clears_ctrl() -> None
     assert runtime.ctrl_targets[1, 1] == np.float32(1.0)
 
     env.termination_manager.terminated[:] = torch.tensor([False, True, False])
-    env._reset_done_envs()
+    env._reset_done_envs(env.state.terminated | env.state.truncated)
 
     assert len(runtime.reset_calls) == 1
     env_ids, rows = runtime.reset_calls[0]

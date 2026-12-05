@@ -100,7 +100,7 @@ def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: 
     for key, view in views.items():
         torch.testing.assert_close(view, expected[key])
     # Native setters bypass compiled writes and require explicit invalidation.
-    backend._model.get_actuator("a2").set_kp_override(backend._data, [31.0, 32.0, 33.0])
+    backend.model.get_actuator("a2").set_kp_override(backend.data, [31.0, 32.0, 33.0])
     backend.invalidate_effective_parameters()
     reads.execute(torch.tensor([1]))
     torch.testing.assert_close(reads["kp"][:, 0], torch.tensor([0.1, 32.0, 0.14]))
@@ -208,7 +208,7 @@ def test_reset_refreshes_effective_parameters_for_selected_rows(backend, reset_f
     # Native 1.0.0 restores link/material overrides but retains actuator gains.
     # Cache correctness follows actual native readback rather than inventing a
     # model-default result for overrides the engine retains.
-    live = compile_read_program(backend._model, backend._data, queries())
+    live = compile_read_program(backend.model, backend.data, queries())
     live.execute()
     for key in reads.keys:
         torch.testing.assert_close(reads[key], live[key])
@@ -234,11 +234,11 @@ def test_native_rejections_and_outliers_use_actual_readbacks(backend) -> None:
 
 def test_standalone_native_reads_are_live_and_backend_requires_invalidation(backend) -> None:
     declared = {"kp": ActuatorKpQuery(actuators=("a1",))}
-    live = compile_read_program(backend._model, backend._data, declared)
+    live = compile_read_program(backend.model, backend.data, declared)
     cached = backend.compile_reads(declared)
     live.execute()
     cached.execute()
-    backend._model.get_actuator("a1").set_kp_override(backend._data, [41.0, 42.0, 43.0])
+    backend.model.get_actuator("a1").set_kp_override(backend.data, [41.0, 42.0, 43.0])
     live.execute()
     cached.execute()
     torch.testing.assert_close(live["kp"].flatten(), torch.tensor([41.0, 42.0, 43.0]))

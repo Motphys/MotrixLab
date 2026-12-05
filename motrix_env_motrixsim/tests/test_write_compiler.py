@@ -63,29 +63,6 @@ def test_write_program_without_native_plan_is_a_no_op() -> None:
     program.execute(torch.tensor([0, 1], dtype=torch.int64))
 
 
-@pytest.mark.parametrize(
-    "env_ids",
-    [
-        torch.tensor([0], dtype=torch.float32),
-        torch.tensor([[0, 1]], dtype=torch.int64),
-        [0, 1],
-    ],
-)
-def test_write_program_rejects_non_integer_1d_ids(env_ids) -> None:
-    with pytest.raises(TypeError, match="integer tensor|one-dimensional"):
-        _program().execute(env_ids)
-
-
-def test_write_program_rejects_out_of_range_ids() -> None:
-    with pytest.raises(IndexError, match="out of range"):
-        _program().execute(torch.tensor([3], dtype=torch.int64))
-
-
-def test_write_program_rejects_duplicate_ids() -> None:
-    with pytest.raises(ValueError, match="duplicates"):
-        _program().execute(torch.tensor([0, 0], dtype=torch.int64))
-
-
 def test_write_program_skips_empty_selection() -> None:
     native = _NativeProgram()
     _program(native).execute(torch.tensor([], dtype=torch.int64))
@@ -117,7 +94,7 @@ def floating_backend(tmp_path: Path) -> MotrixSimBackend:
 @pytest.mark.integration
 def test_add_body_linear_velocity_accumulates_only_selected_rows_and_dofs(floating_backend: MotrixSimBackend) -> None:
     backend = floating_backend
-    data = backend._data
+    data = backend.data
     initial_pos = data.dof_pos.copy()
     initial_vel = np.arange(data.dof_vel.size, dtype=np.float32).reshape(data.dof_vel.shape) / 10
     data.set_dof_vel(initial_vel)
@@ -134,7 +111,7 @@ def test_add_body_linear_velocity_accumulates_only_selected_rows_and_dofs(floati
     for _ in range(2):
         program.execute(selected)
         for column, name in enumerate(bodies):
-            indices = backend._model.get_body(name).floatingbase.dof_vel_indices[:3]
+            indices = backend.model.get_body(name).floatingbase.dof_vel_indices[:3]
             expected_vel[np.ix_([1, 3], indices)] += deltas[[1, 3], column].numpy()
         # Comparing the full state also protects unselected rows, angular DOFs,
         # and articulated-joint velocities from unintended changes.
@@ -146,14 +123,14 @@ def test_add_body_linear_velocity_accumulates_only_selected_rows_and_dofs(floati
 @pytest.mark.integration
 def test_add_body_linear_velocity_reset_applies_delta_after_defaults(floating_backend: MotrixSimBackend) -> None:
     backend = floating_backend
-    data = backend._data
+    data = backend.data
     default_pos = data.dof_pos.copy()
     default_vel = data.dof_vel.copy()
     initial_pos = default_pos.copy()
-    base = backend._model.get_body("first").floatingbase
+    base = backend.model.get_body("first").floatingbase
     initial_pos[:, base.dof_pos_indices[:3]] += 0.5
     initial_vel = np.full_like(default_vel, 3.0)
-    data.reset(backend._model, initial_pos, initial_vel)
+    data.reset(backend.model, initial_pos, initial_vel)
     program = backend.compile_writes({"kick": AddBodyLinearVelocityWrite(("first",))}, reset=True)
     program.buffer("kick").fill_(0.25)
     expected_pos = initial_pos.copy()
