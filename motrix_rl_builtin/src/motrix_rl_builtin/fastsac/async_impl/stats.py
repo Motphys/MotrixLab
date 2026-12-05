@@ -7,15 +7,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from multiprocessing.queues import Queue as ProcessQueue
 from queue import Empty
 from typing import Protocol, TypedDict
 
 from motrix_rl.console.data import RateTracker
-from motrix_rl.console.panel import TimingNode
-from motrix_rl.console.timing import timing_metrics
 from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.timing import TimingReport, TimingWindow
 
 
 @dataclass(frozen=True)
@@ -25,7 +24,6 @@ class AggregatedCollectorStats:
     reward_terms: dict[str, float]
     env_metrics: dict[str, float]
     policy_lag: float
-    timings: dict[str, float]
 
 
 def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]) -> AggregatedCollectorStats:
@@ -49,7 +47,6 @@ def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]
         reward_terms=mean_dicts([stats.reward_terms for stats in snapshots]),
         env_metrics=mean_dicts([stats.env_metrics for stats in snapshots]),
         policy_lag=max((stats.diagnostics["policy_lag"] for stats in snapshots), default=0.0),
-        timings=mean_dicts([timing_metrics(stats.timings, prefix="timing/collector") for stats in snapshots]),
     )
 
 
@@ -63,7 +60,7 @@ class LearnerPayload(TypedDict, total=False):
     updates: int
     learn_ms: float | None
     learn_pct: float
-    learner_timing: tuple[TimingNode, ...]
+    learner_timing: TimingReport
     buffer_size: float
     buffer_capacity: float
     metrics: dict[str, float] | None
@@ -91,6 +88,8 @@ class AsyncTrainingStatsSource:
     per_collector_stats: dict[int, CollectorStats | None]
     learner_payloads: dict[int, LearnerPayload | None]
 
+    pending_timings: TimingWindow = field(default_factory=TimingWindow)
+
     def drain(self) -> list[CheckpointNotice]:
         checkpoint_notices: list[CheckpointNotice] = []
         for queue in self.collector_data_queues:
@@ -98,6 +97,10 @@ class AsyncTrainingStatsSource:
                 while True:
                     snapshot = queue.get_nowait()
                     self.per_collector_stats[snapshot.collector_id] = snapshot
+                    name = "collector" if self.num_collectors == 1 else f"collector[{snapshot.collector_id}]"
+                    self.pending_timings.record(
+                        TimingReport(tuple(replace(root, name=name) for root in snapshot.timings.roots))
+                    )
             except Empty:
                 pass
         try:
@@ -108,6 +111,10 @@ class AsyncTrainingStatsSource:
                     checkpoint_notices.append(notice)
                 else:
                     self.learner_payloads[payload["rank"]] = payload
+                    name = "learner" if self.num_learners == 1 else f"learner[{payload['rank']}]"
+                    self.pending_timings.record(
+                        TimingReport(tuple(replace(root, name=name) for root in payload["learner_timing"].roots))
+                    )
         except Empty:
             pass
         return checkpoint_notices
@@ -146,6 +153,7 @@ class AsyncTrainingStats:
     warmup_done: bool
     scalars: Mapping[str, float]
     checkpoint_notices: tuple[CheckpointNotice, ...] = ()
+    timings: TimingReport = TimingReport()
 
 
 def metric_values(
@@ -177,14 +185,6 @@ def metric_values(
         values["learner/updates_per_s"] = updates_per_second
     if publishes_per_iteration is not None:
         values["learner/weight_publishes_per_iteration"] = publishes_per_iteration
-    for key, value in collectors.timings.items():
-        values["timing/collector/total_s" if key == "timing/collector/collect_s" else key] = value
-    for payload in payloads:
-        root = "learner" if source.num_learners == 1 else f"learner[{payload['rank']}]"
-        prefix = f"timing/{root}"
-        if payload["learn_ms"] is not None:
-            values[f"{prefix}/total_s"] = payload["learn_ms"] / 1000.0
-        values.update(timing_metrics(payload["learner_timing"], prefix=prefix))
     if primary is not None:
         fills = primary.get("ring_fill") or []
         values["collector/ring_fill"] = sum(fill for fill in fills if fill is not None)
@@ -245,10 +245,13 @@ class AsyncTrainingStatsAggregator:
         self._was_warming = warming
         if primary is not None and primary.get("weight_version") is not None:
             self._last_weight_version = primary["weight_version"]
+        timings = source.pending_timings.snapshot()
+        source.pending_timings.clear()
         return AsyncTrainingStats(
             step=iteration,
             env_steps=source.control.collector_steps * (source.num_envs // source.num_collectors),
             warmup_done=was_warming and not warming,
             scalars=values,
+            timings=timings,
             checkpoint_notices=tuple(checkpoint_notices),
         )

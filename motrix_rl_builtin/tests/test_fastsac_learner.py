@@ -95,18 +95,28 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
         metric_values,
     )
 
-    from motrix_rl.console.panel import TimingNode
     from motrix_rl.log.collector_stats import CollectorStats
+    from motrix_rl.log.timing import TimingReport, TimingScope
 
-    timings = (
-        TimingNode(
-            "update",
-            9.0,
-            (
-                TimingNode("critic", 6.0, (TimingNode("backward", 4.0),)),
-                TimingNode("actor", None, (TimingNode("forward", 5.0),)),
+    timings = TimingReport(
+        (
+            TimingScope(
+                "learner",
+                0.010,
+                1,
+                (
+                    TimingScope(
+                        "update",
+                        0.009,
+                        1,
+                        (
+                            TimingScope("critic", 0.006, 1, (TimingScope("backward", 0.004, 1),)),
+                            TimingScope("actor", 0.005, 1, (TimingScope("forward", 0.005, 1),)),
+                        ),
+                    ),
+                ),
             ),
-        ),
+        )
     )
     source = AsyncTrainingStatsSource(
         collector_data_queues=[],
@@ -126,7 +136,7 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
                 reward_terms={},
                 env_metrics={},
                 diagnostics={"policy_lag": 0.0},
-                timings=(),
+                timings=TimingReport(),
             )
         },
         learner_payloads={
@@ -157,12 +167,10 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
         == expected
     )
     assert source.learner_payloads == before
-    sample = AsyncTrainingStatsAggregator(learning_starts=0).collect(source)
-
+    source.learner_data_queue.put(source.learner_payloads[0])
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+    sample = aggregator.collect(source)
     assert sample is not None
-    assert sample.scalars["timing/learner/total_s"] == 0.010
-    assert sample.scalars["timing/learner/update_s"] == 0.009
-    assert sample.scalars["timing/learner/update/critic_s"] == 0.006
-    assert sample.scalars["timing/learner/update/critic/backward_s"] == 0.004
-    assert sample.scalars["timing/learner/update/actor/forward_s"] == 0.005
-    assert "timing/learner/update/actor_s" not in sample.scalars
+    assert sample.timings == timings
+    # A cached observation must never count as another timing sample.
+    assert aggregator.collect(source).timings == TimingReport()

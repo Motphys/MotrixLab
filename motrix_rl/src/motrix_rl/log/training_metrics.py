@@ -10,6 +10,7 @@ from typing import Any
 from motrix_rl.console.data import EpisodeWindow, RateTracker
 from motrix_rl.log.sink import MetricsSink
 from motrix_rl.log.system_metrics import system_scalars
+from motrix_rl.log.timing import TimingReport
 from motrix_rl.system_metrics import SystemSampler
 
 
@@ -78,6 +79,13 @@ class TrainingMetrics:
             self._pending = True
         for sink in self._sinks:
             sink.record(values)
+
+    def record_timings(self, report: TimingReport) -> None:
+        """Share immutable totals; each output owns its aggregation window."""
+        if report.roots:
+            self._pending = True
+        for sink in self._sinks:
+            sink.record_timings(report)
 
     def record_episodes(self, returns: Iterable[float], lengths: Iterable[float]) -> None:
         """Consume newly completed episodes once and publish a shared recent mean.

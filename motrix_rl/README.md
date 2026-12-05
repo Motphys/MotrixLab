@@ -18,6 +18,14 @@ extras. The workspace root requires `motrix-rl-builtin` and `motrix-rl-skrl`, en
 for the built-in demos. The root `skrl-jax` extra adds the JAX backend; `rslrl` adds the optional RSLRL plugin.
 Runtime installation does not force other optional workspace packages.
 
+## Training observations
+
+Providers report scalar observations and structured timing trees through `TrainingMetrics` to independently scheduled
+logs and terminal panels. Timing reports retain accumulated seconds and invocation counts; the panel displays
+root-normalized Time (ms), Share and Calls. Log outputs persist only root and immediate-stage durations in seconds;
+detailed descendants and call counts remain available in the timing panel.
+See the [training statistics design](../wiki/design/training-console.md) for the reporting and aggregation contract.
+
 ## Asynchronous transition transport
 
 `motrix_rl.transport` provides bounded host and CUDA-IPC rings for provider collectors. Transition schemas distinguish

@@ -119,6 +119,26 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
     from motrix_rl_appo import trainer as trainer_module
 
     forced_updates = []
+    queue_depths = []
+    record_metrics = trainer_module.TrainingMetrics.record
+    from motrix_rl.transport.ring import HostTransitionRing
+
+    has_next = HostTransitionRing.has_next
+    first_poll = [True]
+
+    def initially_empty(ring):
+        if first_poll[0]:
+            first_poll[0] = False
+            return False
+        return has_next(ring)
+
+    def capture_metrics(self, values):
+        if "collector/queue_depth" in values:
+            queue_depths.append(values["collector/queue_depth"])
+        record_metrics(self, values)
+
+    monkeypatch.setattr(HostTransitionRing, "has_next", initially_empty)
+    monkeypatch.setattr(trainer_module.TrainingMetrics, "record", capture_metrics)
     refresh = trainer_module.TrainingMetrics.flush
 
     def capture_refresh(self, *, force: bool = False) -> None:
@@ -149,6 +169,9 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         critic=NetworkCfg(hidden_dims=[8]),
         rollout_steps=2,
         max_iterations=2,
+        # A single slot exercises publication-before-sideband ordering under
+        # backpressure: the learner must release its chunk before waiting.
+        queue_chunks=1,
         device="cpu",
         collector_device="cpu",
         worker_timeout=30,
@@ -170,6 +193,8 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         CheckpointConfig(1),
     )
     AppoTrainer(context=context).train()
+    assert queue_depths[0] == 0.0
+    assert any(depth == 1 for depth in queue_depths)
     final = checkpoints.resume_checkpoint(tmp_path)
     saved = torch.load(final, weights_only=False)
     assert saved["iteration"] == 2 and saved["learner"]["global_step"] == 8

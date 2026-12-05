@@ -10,8 +10,8 @@ import numpy as np
 import torch
 
 from motrix_rl.console.data import EpisodeWindow
-from motrix_rl.console.panel import TimingNode
-from motrix_rl.console.timing import PerfTimingWindow, timing_nodes_from_paths
+from motrix_rl.log.perf_timing import PerfTimingWindow
+from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class CollectorStats:
     reward_terms: Mapping[str, float]
     env_metrics: Mapping[str, float]
     diagnostics: Mapping[str, float]
-    timings: tuple[TimingNode, ...]
+    timings: TimingReport
 
 
 @dataclass(frozen=True)
@@ -81,8 +81,7 @@ class CollectorStatsTracker:
         self._episodes = EpisodeWindow(max_episodes=recent_episodes)
         self._reward_sums: dict[str, float] = {}
         self._reward_count = 0
-        self._timing_sums: dict[str, float] = {}
-        self._timing_count = 0
+        self._timing = TimingWindow()
         self._env_metrics: dict[str, float] = {}
         self._diagnostics: dict[str, float] = {}
 
@@ -145,11 +144,9 @@ class CollectorStatsTracker:
     def set_diagnostics(self, values: Mapping[str, float]) -> None:
         self._diagnostics = dict(values)
 
-    def record_timings(self, seconds: Mapping[str, float]) -> None:
-        """Add one successful batch's host-wall durations, in seconds."""
-        for key, value in seconds.items():
-            self._timing_sums[key] = self._timing_sums.get(key, 0.0) + value
-        self._timing_count += 1
+    def record_timings(self, report: TimingReport) -> None:
+        """Accumulate new scope totals and calls, never per-call averages."""
+        self._timing.record(report)
 
     def snapshot(self) -> CollectorStats:
         """Copy observations and reset report windows, retaining recent episodes.
@@ -158,20 +155,19 @@ class CollectorStatsTracker:
         parent duration remains the collector's own inclusive wall measurement.
         """
         episodes = self._episodes.snapshot()
-        timing_ms = {key: seconds * 1000.0 / max(self._timing_count, 1) for key, seconds in self._timing_sums.items()}
-        timings = timing_nodes_from_paths(timing_ms)
+        timings = self._timing.snapshot()
         if self._perf_window is not None:
             children = self._perf_window.snapshot()
-            if children:
-                parent = self._perf_window.parent
-                timings = (
-                    tuple(
-                        TimingNode(node.name, node.duration_ms, children) if node.name == parent else node
-                        for node in timings
-                    )
-                    if any(node.name == parent for node in timings)
-                    else (*timings, TimingNode(parent, None, children))
+            parent = self._perf_window.parent
+
+            def attach(scope: TimingScope) -> TimingScope:
+                if scope.name == parent:
+                    return TimingScope(scope.name, scope.total_s, scope.calls, children)
+                return TimingScope(
+                    scope.name, scope.total_s, scope.calls, tuple(attach(child) for child in scope.children)
                 )
+
+            timings = TimingReport(tuple(attach(root) for root in timings.roots))
         result = CollectorStats(
             collector_id=self._collector_id,
             episodes=episodes.episodes,
@@ -184,6 +180,5 @@ class CollectorStatsTracker:
         )
         self._reward_sums.clear()
         self._reward_count = 0
-        self._timing_sums = dict.fromkeys(self._timing_sums, 0.0)
-        self._timing_count = 0
+        self._timing.clear()
         return result

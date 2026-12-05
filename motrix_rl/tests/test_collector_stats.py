@@ -6,8 +6,8 @@ import pickle
 import pytest
 import torch
 
-from motrix_rl.console.panel import TimingNode
 from motrix_rl.log.collector_stats import CollectorStats, CollectorStatsTracker
+from motrix_rl.log.timing import TimingReport, TimingScope
 
 
 def test_collector_snapshot_round_trips_across_process_serialization() -> None:
@@ -19,7 +19,7 @@ def test_collector_snapshot_round_trips_across_process_serialization() -> None:
         reward_terms={"alive": 0.5},
         env_metrics={"height": 0.9},
         diagnostics={"policy_lag": 3.0},
-        timings=(TimingNode("env_step", 2.0, (TimingNode("physics", 1.0),)),),
+        timings=TimingReport((TimingScope("env_step", 0.002, 1, (TimingScope("physics", 0.001, 1),)),)),
     )
     restored = pickle.loads(pickle.dumps(snapshot))
     assert restored == snapshot
@@ -36,20 +36,21 @@ def test_tracker_retains_recent_episodes_but_resets_report_windows() -> None:
     tracker.set_env_metrics(env)
     tracker.set_diagnostics({"lag": 2.0})
     env["height"] = 9.0
-    tracker.record_timings({"collect": 0.010, "sync": 0.004})
-    tracker.record_timings({"collect": 0.020, "sync": 0.0})
+    tracker.record_timings(TimingReport((TimingScope("collect", 0.010, 1), TimingScope("sync", 0.004, 1))))
+    tracker.record_timings(TimingReport((TimingScope("collect", 0.020, 1),)))
     first = tracker.snapshot()
     assert first.collector_id == 3 and first.episodes == 3
     assert first.mean_return == 4.0 and first.mean_episode_length == 40.0
     assert first.reward_terms == {"a": 3.0, "b": 2.0}
-    durations = {node.name: node.duration_ms for node in first.timings}
-    assert durations["collect"] == pytest.approx(15.0)
-    assert durations["sync"] == pytest.approx(2.0)  # denominator includes skipped polls
+    durations = {node.name: node.total_s for node in first.timings.roots}
+    assert durations["collect"] == pytest.approx(0.030)
+    assert durations["sync"] == pytest.approx(0.004)
+    assert [scope.calls for scope in first.timings.roots] == [2, 1]
     second = tracker.snapshot()
     assert second.episodes == first.episodes and second.mean_return == first.mean_return
     assert second.reward_terms == {}
     assert second.env_metrics == {"height": 0.5} and second.diagnostics == {"lag": 2.0}
-    assert all(node.duration_ms == 0.0 for node in second.timings)
+    assert second.timings == TimingReport()
     tracker.set_env_metrics({"height": 1.0})
     assert first.env_metrics == {"height": 0.5}
     assert first.reward_terms == {"a": 3.0, "b": 2.0}

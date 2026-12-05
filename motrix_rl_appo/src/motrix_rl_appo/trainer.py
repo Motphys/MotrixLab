@@ -40,7 +40,7 @@ from motrix_rl_appo.collector import CollectorWorker, collector_metadata
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.learner import APPOLearner
-from motrix_rl_appo.metrics import TIMING_KEYS, StageTimings, metric_values
+from motrix_rl_appo.metrics import StageTimings, metric_values, timing_report
 from motrix_rl_appo.networks import build_actor
 from motrix_rl_appo.transport import (
     CollectorConnection,
@@ -169,7 +169,6 @@ class AppoTrainer(TrainerBase):
                 interval=context.logging.interval,
                 initial_iteration=checkpoint["iteration"] if checkpoint else 0,
                 initial_env_steps=checkpoint["learner"]["global_step"] if checkpoint else 0,
-                reductions=dict.fromkeys(TIMING_KEYS, "mean"),
             )
             resources.callback(training_log.close)
             stop = ctx.Event()
@@ -274,24 +273,34 @@ class AppoTrainer(TrainerBase):
                 )
                 metrics_logger.start()
                 last_received = time.monotonic()
+                wait_started = last_received
                 while learner.update_count < cfg.max_iterations:
                     check_worker(worker)
+                    # Sample starvation before consuming: the wait branch and
+                    # the pre-consume depth are the only views that can show a
+                    # starved learner; ring.size() after take_chunk is almost
+                    # always zero because the collector runs at most one
+                    # chunk ahead of queue_chunks capacity.
                     if not ring.has_next():
                         if time.monotonic() - last_received > cfg.worker_timeout:
                             raise TimeoutError(f"No APPO collector chunk for {cfg.worker_timeout}s")
+                        metrics_logger.record({"collector/queue_depth": 0.0})
                         metrics_logger.flush()
                         stop.wait(0.001)
                         continue
+                    wait_s = time.monotonic() - wait_started
+                    pending_chunks = ring.size()
                     ingest_started = time.monotonic()
                     batch = take_chunk(ring, device, history)
-                    # Host wall time for owned copies/enqueues; no extra CUDA sync.
-                    ingest_s = time.monotonic() - ingest_started
+                    # Ingest owns copies/enqueues and sideband receipt. The
+                    # collector sends sideband after publication; no extra CUDA sync.
                     try:
                         record = metrics_queue.get(timeout=cfg.worker_timeout)
                     except Empty as exc:
                         check_worker(worker)
                         raise TimeoutError("Missing APPO collector metrics for published chunk") from exc
                     last_received = time.monotonic()
+                    ingest_s = last_received - ingest_started
                     update_started = time.monotonic()
                     metrics = learner.update(batch)
                     optimize_s = time.monotonic() - update_started
@@ -300,13 +309,19 @@ class AppoTrainer(TrainerBase):
                     weight_publish_s = time.monotonic() - publish_started
                     # Wall-clock boundaries only; publication owns its required CUDA completion.
                     update_s = time.monotonic() - update_started
+                    cycle_s = time.monotonic() - wait_started
+                    metrics_logger.record_timings(
+                        timing_report(
+                            record,
+                            StageTimings(ingest_s, optimize_s, weight_publish_s, update_s, wait_s, cycle_s),
+                        )
+                    )
                     metrics_logger.record_episodes(record.returns, record.lengths)
                     metrics_logger.record(
                         metric_values(
                             metrics,
                             record,
-                            StageTimings(ingest_s, optimize_s, weight_publish_s, update_s),
-                            queue_depth=ring.size(),
+                            queue_depth=pending_chunks,
                         )
                     )
                     metrics_logger.advance(
@@ -319,6 +334,8 @@ class AppoTrainer(TrainerBase):
                         path = context.checkpoint_dir / f"checkpoint_{iteration}.pt"
                         self._save(learner, seed, path)
                         metrics_logger.checkpoint(str(path))
+                    # Start the next idle interval after all learner-side work.
+                    wait_started = time.monotonic()
                 final_path = checkpoints.final_checkpoint_path(context.checkpoint_format, context.run_dir)
                 self._save(learner, seed, final_path)
                 metrics_logger.checkpoint(str(final_path))

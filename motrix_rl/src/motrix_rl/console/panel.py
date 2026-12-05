@@ -43,15 +43,16 @@ except ImportError:  # pragma: no cover
 
 @dataclass(frozen=True, slots=True)
 class TimingNode:
-    """One timing scope; children divide by this scope's explicit duration.
+    """Display projection normalized by the root's calls, never by each node's calls.
 
-    Durations are milliseconds from the same sampling window. None denotes an
-    organizational node, not an aggregate inferred from its children.
+    Durations are milliseconds per root call; calls are invocations per root call.
+    Shares always use the root duration, including for deeply nested nodes.
     """
 
     name: str
     duration_ms: float | None
     children: tuple[TimingNode, ...] = ()
+    calls: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -72,14 +73,9 @@ class EpisodeSummary:
 
 @dataclass(frozen=True)
 class TimingView:
-    """Route one metric namespace to the timing tab without changing stored keys."""
+    """Control whether structured timing trees also appear in the overview."""
 
-    prefix: str = "timing/"
     overview: bool = False
-
-    def __post_init__(self) -> None:
-        if not self.prefix or not self.prefix.endswith("/"):
-            raise ValueError("TimingView.prefix must be nonempty and end with '/' ")
 
 
 @dataclass(frozen=True)
@@ -96,8 +92,6 @@ class TrainingPanelStats:
     elapsed_seconds: float
     mean_return: float | None
     mean_episode_length: float | None
-    collect_ms: float
-    learn_ms: float
     learn_percent: float
     warming: bool = False
     # Replay/rollout storage occupancy in transitions; None hides the
@@ -117,7 +111,7 @@ class TrainingPanelStats:
     show_episode_summary: bool = True
     # Independent roots represent concurrent timing scopes, never a serial sum.
     timings: tuple[TimingNode, ...] = ()
-    timing_extras: Mapping[str, float] = field(default_factory=dict)
+    show_timing_overview: bool = False
     cpu_load: CpuLoad | None = None
     gpu_utilization_percent: float | None = None
     memory_usage: MemoryUsage | None = None
@@ -501,14 +495,10 @@ def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> st
         buf = f"{si(stats.buffer_size)}/{si(stats.buffer_capacity)}"
         lines.append(f" buffer      {buf}")
 
-    # The standalone collect/learn row is for panels without timing groups;
-    # tree panels fold those values into their group titles instead.
     if not stats.timings:
-        lines.append(f" timing      collect {stats.collect_ms:.1f}ms   learn {stats.learn_ms:.1f}ms")
+        lines.append(" timing      measuring…")
     for root in stats.timings:
         _append_timing_node_lines(lines, root)
-    for name, values in _group_metrics(stats.timing_extras).items():
-        lines.append(f" {name}(detail) " + "   ".join(_format_metric_items(values)))
     if stats.checkpoint_path:
         lines.append(f" saved checkpoint  {stats.checkpoint_path}")
     lines.append("-" * width)
@@ -520,34 +510,29 @@ def _strip_markup(text: str) -> str:
     return re.sub(r"\[[^\]]*\]", "", text)
 
 
-def _timing_share(node: TimingNode, parent: TimingNode) -> str | None:
-    if node.duration_ms is None or parent.duration_ms is None or parent.duration_ms <= 0.0:
+def _timing_share(node: TimingNode, root: TimingNode) -> str | None:
+    if node.duration_ms is None or root.duration_ms is None or root.duration_ms <= 0.0:
         return None
-    return f"{100.0 * node.duration_ms / parent.duration_ms:.0f}%"
+    return f"{100.0 * node.duration_ms / root.duration_ms:.0f}%"
 
 
 def _append_timing_node_lines(lines: list[str], root: TimingNode) -> None:
-    """Render the same timing forest as Rich, with direct-parent shares."""
+    """Render normalized time, root-relative share and calls for every scope."""
 
     def label(node: TimingNode) -> str:
         name = node.name
-        return f"{name} {_format_value(node.duration_ms)} ms" if node.duration_ms is not None else name
+        duration = f"{_format_value(node.duration_ms)} ms" if node.duration_ms is not None else "—"
+        return f"{name} {duration}   {_timing_share(node, root) or '—'}   {_format_value(node.calls)} calls"
 
     lines.append(" " + label(root))
 
     def append(parent: TimingNode, prefix: str) -> None:
         for index, child in enumerate(parent.children):
             last = index == len(parent.children) - 1
-            share = _timing_share(child, parent)
-            lines.append(prefix + ("└─ " if last else "├─ ") + label(child) + (f"   {share}" if share else ""))
+            lines.append(prefix + ("└─ " if last else "├─ ") + label(child))
             append(child, prefix + ("   " if last else "│  "))
 
     append(root, "   ")
-
-
-def _timing_totals(stats: TrainingPanelStats) -> tuple[float, float]:
-    """Return the canonical parent totals stored on TrainingPanelStats."""
-    return stats.collect_ms, stats.learn_ms
 
 
 # ---------------------------------------------------------------------------
@@ -631,31 +616,26 @@ def _rich_timing_grid(root: TimingNode) -> Table:
     grid = Table.grid(expand=True, padding=(0, 1))
     grid.add_column(ratio=1)
     grid.add_column(justify="right", width=11)
+    grid.add_column(justify="right", width=8)
+    grid.add_column(justify="right", width=8)
+    grid.add_row(*(Text(name, style="dim") for name in ("Scope", "Time (ms)", "Share", "Calls")))
 
-    def has_shares(node: TimingNode) -> bool:
-        return any(_timing_share(child, node) is not None or has_shares(child) for child in node.children)
-
-    show_shares = has_shares(root)
-    if show_shares:
-        grid.add_column(justify="right", width=8)
-    header = [Text("STAGE", style="dim"), Text("MEAN", style="dim")]
-    if show_shares:
-        header.append(Text("SHARE", style="dim"))
-    grid.add_row(*header)
+    def row(node: TimingNode, label: str) -> None:
+        grid.add_row(
+            Text(label, style="white"),
+            _format_value(node.duration_ms) if node.duration_ms is not None else "—",
+            _timing_share(node, root) or "—",
+            _format_value(node.calls),
+        )
 
     def append(parent: TimingNode, prefix: str = "") -> None:
         for index, child in enumerate(parent.children):
             last = index == len(parent.children) - 1
             branch = "└─ " if last else "├─ "
-            cells = [
-                Text(prefix + branch + child.name, style="white"),
-                f"{_format_value(child.duration_ms)} ms" if child.duration_ms is not None else "",
-            ]
-            if show_shares:
-                cells.append(_timing_share(child, parent) or "")
-            grid.add_row(*cells)
+            row(child, prefix + branch + child.name)
             append(child, prefix + ("   " if last else "│  "))
 
+    row(root, root.name)
     append(root)
     return grid
 
@@ -878,7 +858,6 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
     if view not in ("overview", "timing", "system"):
         raise ValueError(f"unknown panel view {view!r}")
     progress = max(0.0, min(1.0, stats.iteration / max(stats.total_iterations, 1)))
-    collect, learn = _timing_totals(stats)
 
     def card(label: str, body: Any, footer: Any = "") -> Panel:
         parts: list[Any] = [body]
@@ -982,8 +961,16 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
         card(
             "Timing",
             Group(
-                Text(f"Collect {collect:.1f} ms", style="bold yellow"),
-                Text(f"Learn {learn:.1f} ms", style="magenta"),
+                *(
+                    Text(
+                        f"{root.name} {_format_value(root.duration_ms)} ms"
+                        if root.duration_ms is not None
+                        else f"{root.name} —",
+                        style="white",
+                    )
+                    for root in stats.timings
+                ),
+                *(() if stats.timings else (Text("measuring…", style="dim"),)),
             ),
         ),
         card("System health", system_health),
@@ -991,7 +978,7 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
 
     if view == "system":
         lower = Group(_prototype_system_page(stats, load_style, memory_style))
-    elif view == "timing":
+    elif view == "timing" or stats.show_timing_overview:
         timing_blocks: list[Any] = []
         columns = Table.grid(expand=True, padding=(0, 1))
         columns.add_column(ratio=1)
@@ -1019,15 +1006,6 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
             columns.add_row(*row)
         if roots:
             timing_blocks.append(columns)
-        for name, values in _group_metrics(stats.timing_extras).items():
-            timing_blocks.append(
-                Panel(
-                    _rich_compact_metric_grid(values, limit=None),
-                    title=Text(f"{name} ({len(values)})"),
-                    border_style="grey37",
-                    padding=(0, 1),
-                )
-            )
         lower = Group(*timing_blocks) if timing_blocks else Text("timing details unavailable", style="grey70")
     else:
         lower = Group(
@@ -1040,6 +1018,19 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
                 )
                 for name, values in _group_metrics(stats.metrics, hidden=stats.overview_hidden_metrics).items()
             )
+        )
+    if view == "overview" and stats.show_timing_overview:
+        lower = Group(
+            lower,
+            *(
+                Panel(
+                    _rich_compact_metric_grid(values, limit=None),
+                    title=Text(f"{name} ({len(values)})"),
+                    border_style="grey37",
+                    padding=(0, 1),
+                )
+                for name, values in _group_metrics(stats.metrics, hidden=stats.overview_hidden_metrics).items()
+            ),
         )
     blocks = [summary, lower, _prototype_tabs(stats, view)]
     if stats.checkpoint_path:

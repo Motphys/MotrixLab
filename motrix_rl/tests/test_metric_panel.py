@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Iterator
-from typing import Literal
 
 import pytest
 from rich.console import Console
@@ -17,6 +16,7 @@ from motrix_rl.console.panel import (
     render_training_panel,
 )
 from motrix_rl.log.accumulator import MetricAccumulator
+from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.system_metrics import SystemStats
 
 
@@ -124,118 +124,91 @@ def test_progress_and_rates_start_from_resume_baseline(panel: MetricsPanel, monk
     assert stats.mean_episode_length is None
 
 
-def test_timing_paths_use_explicit_parent_durations(panel: MetricsPanel) -> None:
-    panel.record(
-        {
-            "timing/collector/total_s": 0.5,
-            "timing/collector/env_step_s": 0.2,
-            "timing/collector/env_step/physics_s": 0.1,
-            "timing/learner/total_s": 0.4,
-            "timing/learner/update/critic_s": 0.3,
-        }
+def test_timing_tree_normalizes_every_scope_by_root_calls(panel: MetricsPanel) -> None:
+    panel.record_timings(
+        TimingReport(
+            (
+                TimingScope(
+                    "collector",
+                    0.4,
+                    2,
+                    (
+                        TimingScope(
+                            "rollout", 0.3, 2, (TimingScope("step", 0.24, 48, (TimingScope("physics", 0.12, 48),)),)
+                        ),
+                    ),
+                ),
+            )
+        )
     )
     panel.flush()
-    collector, learner = panel._latest.timings
-    assert collector.name == "collector"
-    assert collector.duration_ms == 500.0
-    assert collector.children[0].name == "env_step"
-    assert collector.children[0].duration_ms == 200.0
-    assert collector.children[0].children[0].duration_ms == 100.0
-    assert learner.duration_ms == 400.0
-    # Concurrent collector/learner roots do not define a serial percentage.
-    assert panel._latest.learn_percent == 0.0
-    assert learner.children[0].duration_ms is None
-    assert learner.children[0].children[0].duration_ms == 300.0
+    collector = panel._latest.timings[0]
+    assert collector.duration_ms == 200.0
+    assert collector.calls == 1.0
+    step = collector.children[0].children[0]
+    assert step.duration_ms == 120.0
+    assert step.calls == 24.0
+    physics = step.children[0]
+    assert physics.duration_ms == 60.0
+    text = format_training_panel(panel._latest)
+    assert "30%" in text
+    assert "50%" not in text
 
 
-@pytest.mark.parametrize("flush_between", [False, True], ids=["same-window", "across-frames"])
-@pytest.mark.parametrize("reduction", ["last", "mean"])
-def test_complete_timing_report_replaces_only_its_root(
-    panel: MetricsPanel, flush_between: bool, reduction: Literal["last", "mean"]
-) -> None:
-    panel = panel._session.metrics_panel(
-        total_iterations=100,
-        initial_iteration=0,
-        initial_env_steps=0,
-        reductions={
-            "timing/learner/total_s": reduction,
-            "timing/learner/update_s": reduction,
-            "timing/learner/removed_s": reduction,
-        },
+def test_timing_scope_names_are_literal_and_scalars_do_not_create_trees(panel: MetricsPanel) -> None:
+    panel.record({"timing/not_a_report": 4.0})
+    panel.record_timings(
+        TimingReport(
+            (
+                TimingScope(
+                    "collector",
+                    0.5,
+                    1,
+                    (
+                        TimingScope("total", 0.2, 2),
+                        TimingScope("parse_s", 0.01, 1),
+                    ),
+                ),
+            )
+        )
     )
-    panel.record(
-        {
-            "timing/collector/total_s": 0.5,
-            "timing/collector/env_step_s": 0.2,
-            "timing/learner/total_s": 0.1,
-            "timing/learner/update_s": 0.04,
-            "timing/learner/removed_s": 0.02,
-            "timing/learner/removed_count": 2.0,
-        }
-    )
-    if flush_between:
-        panel.flush(force=True)
-    panel.record({"timing/learner/total_s": 0.3, "timing/learner/update_s": 0.08})
+    stats = panel.snapshot()
+    assert stats.metrics["timing/not_a_report"] == 4.0
+    assert [(c.name, c.duration_ms, c.calls) for c in stats.timings[0].children] == [
+        ("total", 200.0, 2.0),
+        ("parse_s", 10.0, 1.0),
+    ]
+
+
+def test_timing_window_accumulates_conditional_calls_and_replaces_last_window(panel: MetricsPanel) -> None:
+    panel.record_timings(TimingReport((TimingScope("collector", 0.2, 1, (TimingScope("reset", 0.04, 1),)),)))
+    panel.record_timings(TimingReport((TimingScope("collector", 0.6, 3),)))
     panel.flush(force=True)
-    stats = panel._latest
-    collector, learner = stats.timings
-    assert collector.duration_ms == 500.0
-    assert collector.children[0].duration_ms == 200.0
-    assert [child.name for child in learner.children] == ["update"]
-    assert "timing/learner/removed_count" not in stats.metrics
-    mean_window = reduction == "mean" and not flush_between
-    assert learner.duration_ms == pytest.approx(200.0 if mean_window else 300.0)
-    assert learner.children[0].duration_ms == pytest.approx(60.0 if mean_window else 80.0)
-
-    # Reports without a new total do not invalidate any existing timing root.
+    root = panel._latest.timings[0]
+    assert root.duration_ms == pytest.approx(200.0)
+    assert root.children[0].duration_ms == pytest.approx(10.0)
+    assert root.children[0].calls == 0.25
     panel.record({"train/loss": 4.0})
     panel.flush(force=True)
-    assert panel._latest.timings == stats.timings
-    panel.record({"timing/learner/wait_s": 0.01})
+    assert panel._latest.timings[0] == root
+    panel.record_timings(TimingReport((TimingScope("collector", 0.1, 1),)))
     panel.flush(force=True)
-    retained_learner = panel._latest.timings[1]
-    assert retained_learner.duration_ms == learner.duration_ms
-    assert retained_learner.children[0] == learner.children[0]
-    assert retained_learner.children[1].name == "wait"
-    assert retained_learner.children[1].duration_ms == 10.0
-    panel.record({"timing/collector/total_s": 0.6})
-    panel.flush(force=True)
-    collector, final_learner = panel._latest.timings
-    assert collector.duration_ms == 600.0
-    assert collector.children == ()
-    assert final_learner == retained_learner
+    assert panel._latest.timings[0].duration_ms == 100.0
+    assert panel._latest.timings[0].children == ()
 
 
-def test_timing_mean_retains_all_samples_for_surviving_keys(panel: MetricsPanel) -> None:
-    panel = panel._session.metrics_panel(
-        total_iterations=100,
-        initial_iteration=0,
-        initial_env_steps=0,
-        reductions={"timing/learner/total_s": "mean", "timing/learner/update_s": "mean"},
+def test_concurrent_roots_keep_independent_denominators(panel: MetricsPanel) -> None:
+    panel.record_timings(
+        TimingReport(
+            (
+                TimingScope("learner[0]", 0.2, 2),
+                TimingScope("learner[1]", 0.6, 3),
+            )
+        )
     )
-    panel.record({"timing/learner/total_s": [0.1, 0.2], "timing/learner/update_s": [0.01, 0.02]})
-    panel.record({"timing/learner/total_s": [0.3], "timing/learner/update_s": [0.03]})
     panel.flush(force=True)
-    learner = panel._latest.timings[0]
-    assert learner.duration_ms == pytest.approx(200.0)
-    assert learner.children[0].duration_ms == pytest.approx(20.0)
-
-
-@pytest.mark.parametrize("single_learner", [False, True])
-def test_learner_overview_uses_concurrent_worker_mean(panel: MetricsPanel, single_learner: bool) -> None:
-    values = {
-        "timing/learner[0]/total_s": 0.1,
-        "timing/learner[1]/total_s": 0.2,
-        "timing/learner[2]/total_s": float("nan"),
-        "timing/learner[3]/total_s": float("inf"),
-        "timing/learner[4]/total_s": -0.1,
-        "timing/learner[0]/update_s": 0.05,
-    }
-    if single_learner:
-        values["timing/learner/total_s"] = 0.4
-    panel.record(values)
-    panel.flush(force=True)
-    assert panel._latest.learn_ms == pytest.approx(400.0 if single_learner else 150.0)
+    assert [root.duration_ms for root in panel._latest.timings] == pytest.approx([100.0, 200.0])
+    assert [root.calls for root in panel._latest.timings] == [1.0, 1.0]
 
 
 def test_replaced_metrics_phase_ignores_events_and_sampling(panel: MetricsPanel, monkeypatch, capsys) -> None:
@@ -407,34 +380,22 @@ def test_missing_throughput_observations_keep_summary_measuring_and_other_metric
 
 
 @pytest.mark.parametrize("overview", [False, True])
-def test_explicit_timing_route_preserves_full_data_and_non_duration_values(overview):
+def test_structured_timing_view_preserves_scalars_and_shows_columns(overview):
     session = TrainingPanelSession(interval_seconds=0)
     phase = session.metrics_panel(total_iterations=10, timing_view=TimingView(overview=overview))
-    phase.record(
-        {"timing/learner/total_s": 0.5, "timing/learner/update_s": 0.4, "timing/queue_depth": 3.0, "train/loss": 1.0}
-    )
+    phase.record({"collector/queue_depth": 3.0, "train/loss": 1.0})
+    phase.record_timings(TimingReport((TimingScope("learner", 0.5, 1, (TimingScope("update", 0.4, 1),)),)))
     stats = phase.snapshot()
-    assert stats.metrics["timing/learner/update_s"] == 0.4
-    assert ("timing/learner/update_s" in stats.overview_hidden_metrics) == (not overview)
-    assert stats.timing_extras == {"timing/queue_depth": 3.0}
+    assert stats.metrics == {"collector/queue_depth": 3.0, "train/loss": 1.0}
+    assert stats.timings[0].children[0].duration_ms == 400.0
     console = Console(record=True, width=160)
-    console.print(render_training_panel(stats))
-    text = console.export_text()
-    assert ("learner/update_s" in text) == overview
     console.print(render_training_panel(stats, view="timing"))
     text = console.export_text()
-    assert "update" in text and "queue_depth" in text
+    assert all(label in text for label in ("Scope", "Time (ms)", "Share", "Calls", "update"))
     assert "queue_depth" in format_training_panel(stats)
-    session.close()
-
-
-def test_custom_timing_namespace_is_routed_without_hiding_other_prefixes():
-    session = TrainingPanelSession(interval_seconds=0)
-    phase = session.metrics_panel(total_iterations=2, timing_view=TimingView(prefix="profile/"))
-    phase.record({"profile/collector/total_s": 0.2, "profile/collector/env_s": 0.1, "timing/custom": 2.0})
-    stats = phase.snapshot()
-    assert stats.collect_ms == 200.0
-    assert stats.timings[0].children[0].name == "env"
-    assert "profile/collector/env_s" in stats.overview_hidden_metrics
-    assert "timing/custom" not in stats.overview_hidden_metrics
+    console = Console(record=True, width=160)
+    console.print(render_training_panel(stats))
+    overview_text = console.export_text()
+    assert "queue_depth" in overview_text
+    assert ("Scope" in overview_text) == overview
     session.close()

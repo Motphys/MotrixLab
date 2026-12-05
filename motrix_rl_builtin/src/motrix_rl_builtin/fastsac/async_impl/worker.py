@@ -480,27 +480,25 @@ class LearnerWorker(Worker):
                 # ranks read the same shared value.
                 step = self.control.collector_steps // num_collectors
                 self.control.global_step = step
-                t_drain = time.perf_counter()
+                t_cycle = time.perf_counter()
+                t_drain = t_cycle
                 ingested = learner.drain()
+                drain_s = time.perf_counter() - t_drain
                 if ingested:
                     stats.anchor_record(time.monotonic())
-                    stats.record_drain(time.perf_counter() - t_drain)
-                t_l = time.perf_counter()
+                stats.record_drain(drain_s)
                 # One decision path for both topologies: updates are gated on the
                 # global progress basis (identical on every DDP rank; the single
                 # learner's own position when num_collectors == 1).
                 trained = learner.maybe_train(step)
-                if trained:
-                    stats.record_train(
-                        time.perf_counter() - t_l,
-                        breakdown_ms=agent._last_update_timing_ms,
-                        publish_ms=learner._last_publish_ms,
-                    )
-                else:
-                    # warmup or starved: avoid a hot spin.
+                stats.record_decision(learner._last_train_timing, trained=trained)
+                if not trained:
+                    # No work is ready: idle sleep is distinct from scheduling
+                    # and readiness waits measured inside maybe_train.
                     t_idle = time.perf_counter()
                     time.sleep(opts.idle_sleep_s)
-                    stats.record_idle(time.perf_counter() - t_idle, ring_empty=ingested == 0)
+                    stats.record_idle(time.perf_counter() - t_idle)
+                stats.record_cycle(time.perf_counter() - t_cycle)
                 if stats.due(step):
                     # First payload/update bypass the interval; ring sampling and
                     # metric host conversion happen only at publication boundaries.

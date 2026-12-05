@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import torch
 import torch.distributed as dist
 
+from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
@@ -218,7 +219,7 @@ class Learner:
         # DDP replica id (multi-learner); None keeps the single-learner path.
         self.ddp_rank = ddp_rank
         self._learning_starts = agent.cfg.learning_starts
-        self._last_publish_ms = 0.0
+        self._last_train_timing = TimingReport()
         # global-progress basis consumed by the last lockstep update call
         # (multi-learner path only); the worker re-bases it on resume.
         self._last_train_gstep = 0
@@ -405,6 +406,7 @@ class Learner:
           rank waits for data rather than skipping — skipping would desync
           the DDP collectives.
         """
+        schedule_started = time.perf_counter()
         is_src = self.ddp_rank in (None, 0)
         n = 0
         if is_src:
@@ -413,44 +415,69 @@ class Learner:
                 delta = gstep - self._last_train_gstep
                 base = self.agent.cfg.num_updates
                 n = base * delta if self.async_options.utd_mode == "strict" else base
+        wait_s = 0.0
+        wait_calls = 0
+        drain_s = 0.0
+        drain_calls = 0
         if self.ddp_rank is not None:
             count_tensor = torch.tensor([n], device=self.agent.device)
             dist.broadcast(count_tensor, src=0)
             n = int(count_tensor[0])
-            # Global readiness does not guarantee THIS rank's shard has data
-            # yet; wait (bounded by the shared stop flag) rather than skipping
-            # the update — skipping would desynchronize the DDP collectives.
-            while self.agent.rb.num_stored == 0 and not self.control.stop:
-                self.drain()
-                time.sleep(self.async_options.idle_sleep_s)
+            schedule_s = time.perf_counter() - schedule_started
+            # Preserve the existing readiness wait and collectives. Only host
+            # boundaries are measured; GPU events/synchronization are not added.
+            if self.agent.rb.num_stored == 0 and not self.control.stop:
+                wait_started = time.perf_counter()
+                while self.agent.rb.num_stored == 0 and not self.control.stop:
+                    drain_started = time.perf_counter()
+                    self.drain()
+                    drain_s += time.perf_counter() - drain_started
+                    drain_calls += 1
+                    time.sleep(self.async_options.idle_sleep_s)
+                wait_s += time.perf_counter() - wait_started
+                wait_calls += 1
+            schedule_started = time.perf_counter()
             if self.control.stop and self.agent.rb.num_stored == 0:
                 n = 0
-        elif self.agent.rb.num_stored == 0:
-            # Single learner: an empty buffer merely DEFERS the update — the
-            # cumulative delta grows, so nothing is lost on the next call.
-            n = 0
+        else:
+            schedule_s = 0.0
+            if self.agent.rb.num_stored == 0:
+                # Defer without consuming the cumulative progress delta.
+                n = 0
+        schedule_s += time.perf_counter() - schedule_started
+        timing = TimingWindow()
+        timing.record(TimingReport((TimingScope("schedule", schedule_s, 1),)))
         if n <= 0:
+            if wait_calls:
+                children = (TimingScope("drain", drain_s, drain_calls),) if drain_calls else ()
+                timing.record(TimingReport((TimingScope("data_wait", wait_s, wait_calls, children),)))
+            self._last_train_timing = timing.snapshot()
             return False
-        # Sampling reads replay-buffer slots the copy stream may still be
-        # filling (staged async H2D ingest); make the compute stream wait for
-        # the in-flight copies first, mirroring the pre-staging event wait.
+        # Existing compute-stream dependency on staged ingest remains unchanged.
         if self._staging is not None:
+            wait_started = time.perf_counter()
             self._staging.wait()
+            wait_s += time.perf_counter() - wait_started
+            wait_calls += 1
+        if wait_calls:
+            children = (TimingScope("drain", drain_s, drain_calls),) if drain_calls else ()
+            timing.record(TimingReport((TimingScope("data_wait", wait_s, wait_calls, children),)))
         self._last_train_gstep = gstep
-        # Publish cadence per gradient step: chunk strict-mode ``n`` back to
-        # ``num_updates``-sized updates (measured 15x more publishes than one
-        # huge update call — collectors act on much fresher weights).
+        # Keep strict-mode update/publication cadence and compiled boundaries.
         base = self.agent.cfg.num_updates
         trained = False
         remaining = n
         while remaining > 0 and not self.control.stop:
+            update_started = time.perf_counter()
             self.agent.update(min(base, remaining))
+            update_s = time.perf_counter() - update_started
+            timing.record(TimingReport((TimingScope("update", update_s, 1, self.agent._last_update_timing.children),)))
             trained = True
             remaining -= base
-            self._last_publish_ms = 0.0
-            started = time.perf_counter()
-            self.publish_if_due()
-            self._last_publish_ms = (time.perf_counter() - started) * 1000.0
+            publish_started = time.perf_counter()
+            if self.publish_if_due():
+                timing.record(TimingReport((TimingScope("weight_publish", time.perf_counter() - publish_started, 1),)))
+        self._last_train_timing = timing.snapshot()
         return trained
 
     # ------------------------------------------------------------------ publish
@@ -496,6 +523,8 @@ class Learner:
         for weights in self.weights:
             weights.publish({"actor": self.agent.actor}, {"obs": self.agent.obs_normalizer})
 
-    def publish_if_due(self) -> None:
+    def publish_if_due(self) -> bool:
         if self.agent.update_idx % max(self.async_options.weight_publish_interval, 1) == 0:
             self.publish_weights()
+            return True
+        return False

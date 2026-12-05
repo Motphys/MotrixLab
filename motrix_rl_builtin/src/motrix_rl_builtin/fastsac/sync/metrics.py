@@ -31,8 +31,6 @@ def metric_values(
         "learner/buffer_size": buffer_size,
         "learner/buffer_capacity": buffer_capacity,
         "learner/learn_percent": 100.0 * learn_s / max(collect_s + learn_s, 1e-9),
-        "timing/collector/total_s": collect_s,
-        "timing/learner/total_s": learn_s,
         **{f"env/{key}": value for key, value in collector.env_metrics.items()},
         **{f"reward/{key}": value for key, value in collector.reward_terms.items()},
         **{f"train/{key}": value for key, value in (train or {}).items()},

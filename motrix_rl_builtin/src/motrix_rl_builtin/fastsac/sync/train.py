@@ -12,11 +12,11 @@ from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
-from motrix_rl.console.data import TimingWindow
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
 from motrix_rl.log.collector_stats import CollectorStatsTracker
 from motrix_rl.log.schedule import IterationLogSchedule
+from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
@@ -289,8 +289,12 @@ class Trainer(TrainerBase):
 
                 # Both phases use completed batches as their denominator, including
                 # explicit zero learner time for warmup batches.
-                timing.add("collect", collect_s)
-                timing.add("learn", learn_s)
+                timing.record(
+                    TimingReport((TimingScope("collector", collect_s, 1), TimingScope("learner", learn_s, 1)))
+                )
+                metrics.record_timings(
+                    TimingReport((TimingScope("collector", collect_s, 1), TimingScope("learner", learn_s, 1)))
+                )
                 local += 1
                 agent.global_step += 1
                 metrics.advance(env_steps=agent.num_envs)
@@ -303,11 +307,11 @@ class Trainer(TrainerBase):
                         reward_mean=float(rewards.mean()),
                         buffer_size=agent.rb.num_stored * agent.num_envs,
                         buffer_capacity=agent.rb.buffer_size * agent.num_envs,
-                        collect_s=timing.mean_ms("collect") / 1000.0,
-                        learn_s=timing.mean_ms("learn") / 1000.0,
+                        collect_s=timing.snapshot().roots[0].total_s,
+                        learn_s=timing.snapshot().roots[1].total_s,
                         train=agent.window_metrics.stats_and_reset() if not warming else None,
                     )
-                    timing.reset()
+                    timing.clear()
                     observation_schedule.mark_logged(agent.global_step)
                 metrics.record(scalars)
                 if warmup_done:
