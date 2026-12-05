@@ -162,10 +162,10 @@ lane-scoped state，不能调用 process/reset callback。具体状态可增加 
 Observation term 将结果写入 caller-owned `out`，必须返回 `None`：
 
 ```python
-def compute(self, ctx: ManagerContext, out: np.ndarray) -> None: ...
+def compute(self, ctx: ManagerContext, out: torch.Tensor) -> None: ...
 ```
 
-Reward term 返回当前 environment 的 scalar，Manager 最终按配置 weight 和 `ctrl_dt` 汇总；加权结果发布到 `state.info["Reward"]`。
+Reward term 返回当前 environment 的 scalar，Manager 最终按配置 weight 和 `ctrl_dt` 汇总；加权结果发布到 `ctx.reward`（与 `state.reward` 别名）。
 
 Termination term 返回单个 environment 的 `bool`：
 

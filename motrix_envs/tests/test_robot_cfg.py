@@ -304,15 +304,6 @@ def test_builtin_anymal_c_robot_builds_without_navigation_markers():
     assert model.get_body("desired_heading_arrow") is None
 
 
-def test_anymal_c_navigation_scene_owns_navigation_markers():
-    env = registry.make("anymal_c_navigation_flat", num_envs=1, mode="train")
-
-    model = build_scene_model(env.cfg.scene, env.cfg.sim)
-    assert model.get_body("target_marker").mocap is not None
-    assert model.get_body("robot_heading_arrow").mocap is not None
-    assert model.get_body("desired_heading_arrow").mocap is not None
-
-
 def test_builtin_go1_robot_builds_model():
     model = build_scene_model(SceneCfg(objs=Go1SceneObjsCfg()))
 

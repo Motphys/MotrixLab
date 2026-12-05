@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from dataclasses import field as dataclasses_field
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
@@ -17,6 +18,7 @@ import torch
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
+from motrix_env_core.perf import PerfNode
 from motrix_rl.log.collector_stats import CollectorStatsTracker
 from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.transport.common import bind_flat_params
@@ -89,6 +91,31 @@ class CollectorMetrics:
     published_version: int
     env_metrics: dict[str, float]
     reward_terms: dict[str, float]
+    # Mean seconds per env.step call over the chunk's rollout steps, flattened
+    # scope paths ("step/physics"); empty when the env exposes no perf
+    # instrumentation.
+    env_timings: dict[str, float] = dataclasses_field(default_factory=dict)
+    # Wall time the previous chunk spent waiting for ring capacity and IPC
+    # write completion; nonzero means the learner consumes slower than the
+    # collector produces. Zero for the first chunk. Reported with one chunk
+    # of lag because the metrics record must precede ring publication.
+    publish_s: float = 0.0
+
+
+def env_perf_timings(env: ArrayEnv) -> dict[str, float]:
+    """Flatten scope totals into seconds per root call, preserving subtree shares."""
+    timings: dict[str, float] = {}
+
+    def emit(node: PerfNode, prefix: str, root_count: int) -> None:
+        path = f"{prefix}{node.name}"
+        timings[path] = node.total_ns / root_count / 1e9
+        for child in node.children:
+            emit(child, f"{path}/", root_count)
+
+    for root in env.perf.snapshot():
+        if root.count > 0:
+            emit(root, "", root.count)
+    return timings
 
 
 class ChunkCollector:
@@ -242,12 +269,26 @@ class CollectorWorker(Worker):
             )
             receiver = weight_receiver_for(connection.weights, connection.weight_params)
             collector = ChunkCollector(env, actor, critic, self.cfg, device, torch.device(connection.chunk_device))
+            publish_s = 0.0
             while not self.stop.is_set():
                 receiver.maybe_load(modules, norms, flat)
                 started = time.monotonic()
-                chunk, returns, lengths, env_metrics, reward_terms = collector.collect()
+                perf = env.perf
+                perf_owns_enable = not perf.enabled
+                perf.reset()
+                perf.enable()
+                try:
+                    chunk, returns, lengths, env_metrics, reward_terms = collector.collect()
+                finally:
+                    if perf_owns_enable:
+                        perf.disable()
+                # Per-call mean seconds, so the env subtree reads like the
+                # bench breakdown of one env.step; shares inside the subtree
+                # stay per-call consistent.
+                env_timings = env_perf_timings(env)
                 # A metrics record precedes its ring publication, so the parent
-                # can always pair exactly one record with the next chunk.
+                # can always pair exactly one record with the next chunk; the
+                # publish wait of the previous chunk rides along one slot late.
                 self.metrics.put(
                     CollectorMetrics(
                         returns,
@@ -257,10 +298,14 @@ class CollectorWorker(Worker):
                         receiver.version,
                         env_metrics,
                         reward_terms,
+                        env_timings,
+                        publish_s,
                     )
                 )
+                publish_started = time.monotonic()
                 if not publish_chunk(ring, chunk, self.stop, self.cfg.worker_timeout):
                     return
+                publish_s = time.monotonic() - publish_started
         finally:
             self.startup.close()
             # Do not wait for a queue feeder after the consumer has stopped.

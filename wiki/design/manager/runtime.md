@@ -2,9 +2,9 @@
 
 ## 摘要
 
-`ManagerEnv` 是基于 `ArrayEnv` 的 NumPy 前端，使用配置声明 action、command、observation、reward、termination 和 reset，
-数值执行由通用 Torch 执行器按整批张量调度（见 [Torch 执行器设计](./torch-executor.md)）。它保持现有环境公共契约：action 和
-observation 使用 NumPy，状态使用 `ArrayEnvState`，仿真通过 backend-neutral 的 `SimBackend` 访问。
+`ManagerEnv` 是基于 `ArrayEnv` 的 Torch 张量前端，使用配置声明 action、command、observation、reward、termination 和 reset，
+数值执行由通用 Torch 执行器按整批张量调度（见 [Torch 执行器设计](./torch-executor.md)）。它保持现有环境公共契约：action、
+observation 和 episode 状态使用 torch 张量，仿真通过 backend-neutral 的 `SimBackend` 访问。
 
 本文集中说明 Manager 的运行时边界、构造与生命周期、term ownership，以及执行和性能约束。任务配置接口见
 [Manager Task API](./task-authoring.md)，仿真后端边界见
@@ -23,11 +23,11 @@ ArrayEnv lifecycle
 
 `ManagerEnv` 与 Direct 环境共享 `ArrayEnv` 生命周期，不是新的数据 backend：
 
-- `ManagerEnv` 继承 `ArrayEnv`，registry 将其归类为 NumPy 前端；
+- `ManagerEnv` 继承 `ArrayEnv`，registry 将其归类为 Torch 张量前端；
 - `DirectEnv` 和 `ManagerEnv` 都通过 registry 的 `sim` 参数选择 `SimBackend`；未指定时使用注册的默认 backend。
 - `motrix_env_core` 的 Manager 代码不得 import 具体 simulator 类型；
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
-- term dispatch 只接收固定的 `ManagerContext` 视图和 flat ndarray/scalar leaves（整批张量）。
+- term dispatch 只接收固定的 `ManagerContext` 视图和 flat tensor/scalar leaves（整批张量）。
 
 `ManagerKernels` 汇集 prephysics、evaluate、observe 和 reset 执行入口及运行期 reward weights；
 `TorchManagerRuntime.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
@@ -49,7 +49,7 @@ ManagerBasedEnvCfg
   -> warm up generated kernels
 ```
 
-配置只描述 term 及其参数，不保存 environment-local 的运行期 ndarray。每个 concrete term 在环境构造时创建并 canonicalize 一次；
+配置只描述 term 及其参数，不保存 environment-local 的运行期数组。每个 concrete term 在环境构造时创建并 canonicalize 一次；
 Manager 持有该 canonical instance，host lifecycle 和 compiled kernel 共享同一份 backing arrays。
 
 Manager group 的顺序是行为契约的一部分：action slice、observation layout 和 term 执行顺序均由配置映射顺序决定。配置字段支持普通
@@ -228,7 +228,7 @@ class ActionTerm:
 
 
 class ManagerContext:
-    env_id: np.ndarray
+    env_id: torch.Tensor
     actions: Mapping[str, ActionState]
     commands: Mapping[str, CommandTerm]
     sim: Mapping[str, torch.Tensor]
@@ -253,7 +253,7 @@ class RewardTerm:
 class TerminationTerm:
     dispatch: Callable[..., torch.Tensor]
     args: tuple[Any, ...]
-    metrics: dict[str, np.ndarray]
+    metrics: dict[str, torch.Tensor]
 
     # dispatch(ctx, *args) -> (N,) bool tensor; metrics written via ctx.metrics
 
@@ -300,7 +300,7 @@ Observation terms use the host-side ``ObservationTerm(size, dispatch, *args)`` f
 
 ## 5. 执行与性能边界
 
-- 只有纯数组计算进入 term dispatch；不得传入 `SceneModel`、`SceneData`、`ArrayEnvState`、`EnvObs`、config 或 `info`；
+- 只有纯张量计算进入 term dispatch；不得传入 `SceneModel`、`SceneData`、环境状态对象、`EnvObs`、config 或 `info`；
 - term 一次调用处理整批张量，写入预分配 output 和 term-owned buffers；
 - Torch 执行器默认以 `torch.compile` 编译整段 term 调度（可回退 eager），不自动转换任意 Python/NumPy 环境方法；
 - 单个环境实例不修改进程级 Torch 线程数，线程策略由训练 runtime 管理；

@@ -1,0 +1,20 @@
+# @package _global_
+# Task go1-navigation-flat: skrl.ppo shared training recipe.
+defaults:
+  - /algo_base@algo: skrl.ppo
+  - _self_
+task:
+  env: go1-navigation-flat
+  rllib: skrl
+  algo: ppo
+  train_backend: null
+num_envs: 2048
+play_num_envs: 16
+seed: 42
+algo:
+  agent:
+    rollouts: 48
+    learning_epochs: 6
+    learning_rate: 0.0003
+  trainer:
+    timesteps: 48000
