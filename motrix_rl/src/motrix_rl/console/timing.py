@@ -45,7 +45,7 @@ def timing_nodes_from_paths(values: Mapping[str, float]) -> tuple[TimingNode, ..
 def timing_metrics(nodes: Sequence[TimingNode], *, prefix: str) -> dict[str, float]:
     """Project explicit millisecond durations into slash-separated seconds metrics.
 
-    Every timed node emits ``prefix/name_s``, including parents with children.
+    Every timed node emits ``prefix/name`` in seconds, including parents with children.
     Organizational nodes retain their path without emitting a duration. Names
     are literal path segments (dots are preserved), and ``total`` is ordinary;
     callers supply any root total metric themselves.
@@ -54,7 +54,7 @@ def timing_metrics(nodes: Sequence[TimingNode], *, prefix: str) -> dict[str, flo
     for node in nodes:
         path = f"{prefix}/{node.name}"
         if node.duration_ms is not None:
-            metrics[f"{path}_s"] = node.duration_ms / 1000.0
+            metrics[path] = node.duration_ms / 1000.0
         metrics.update(timing_metrics(node.children, prefix=path))
     return metrics
 

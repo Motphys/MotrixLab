@@ -72,7 +72,12 @@ class EpisodeSummary:
 
 @dataclass(frozen=True)
 class TimingView:
-    """Route one metric namespace to the timing tab without changing stored keys."""
+    """Route seconds-valued scope paths to the timing tab, displayed in milliseconds.
+
+    Keys retain their literal names; each explicit path supplies that scope's
+    duration, including scopes with children. Non-duration metrics belong outside
+    this namespace.
+    """
 
     prefix: str = "timing/"
     overview: bool = False
@@ -117,7 +122,6 @@ class TrainingPanelStats:
     show_episode_summary: bool = True
     # Independent roots represent concurrent timing scopes, never a serial sum.
     timings: tuple[TimingNode, ...] = ()
-    timing_extras: Mapping[str, float] = field(default_factory=dict)
     cpu_load: CpuLoad | None = None
     gpu_utilization_percent: float | None = None
     memory_usage: MemoryUsage | None = None
@@ -507,8 +511,6 @@ def format_training_panel(stats: TrainingPanelStats, *, title: str = "rl") -> st
         lines.append(f" timing      collect {stats.collect_ms:.1f}ms   learn {stats.learn_ms:.1f}ms")
     for root in stats.timings:
         _append_timing_node_lines(lines, root)
-    for name, values in _group_metrics(stats.timing_extras).items():
-        lines.append(f" {name}(detail) " + "   ".join(_format_metric_items(values)))
     if stats.checkpoint_path:
         lines.append(f" saved checkpoint  {stats.checkpoint_path}")
     lines.append("-" * width)
@@ -1019,15 +1021,6 @@ def render_training_panel(stats: TrainingPanelStats, *, title: str = "rl", view:
             columns.add_row(*row)
         if roots:
             timing_blocks.append(columns)
-        for name, values in _group_metrics(stats.timing_extras).items():
-            timing_blocks.append(
-                Panel(
-                    _rich_compact_metric_grid(values, limit=None),
-                    title=Text(f"{name} ({len(values)})"),
-                    border_style="grey37",
-                    padding=(0, 1),
-                )
-            )
         lower = Group(*timing_blocks) if timing_blocks else Text("timing details unavailable", style="grey70")
     else:
         lower = Group(

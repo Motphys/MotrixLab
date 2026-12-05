@@ -44,8 +44,8 @@ def test_warmup_metrics_preserve_zero_timings_and_omit_missing_observations(coll
         "learner/buffer_size": 6,
         "learner/buffer_capacity": 24,
         "learner/learn_percent": 0.0,
-        "timing/collector/total_s": collect_s,
-        "timing/learner/total_s": 0.0,
+        "timing/collector": collect_s,
+        "timing/learner": 0.0,
         "env/height": 0.75,
         "reward/alive": 0.5,
     }
@@ -82,11 +82,11 @@ def test_sync_timing_means_include_warmup_batches_and_reset_at_observation(tmp_p
     sink, _ = _train_sync(tmp_path, monkeypatch, logging_interval=4)
     records = {record["step"]: record["data"] for record in sink.records if record["kind"] == "scalars"}
 
-    assert records[4]["timing/collector/total_s"] == 1.0
-    assert records[4]["timing/learner/total_s"] == 1.0
+    assert records[4]["timing/collector"] == 1.0
+    assert records[4]["timing/learner"] == 1.0
     assert records[4]["learner/learn_percent"] == 50.0
-    assert records[8]["timing/collector/total_s"] == 1.0
-    assert records[8]["timing/learner/total_s"] == 4.0
+    assert records[8]["timing/collector"] == 1.0
+    assert records[8]["timing/learner"] == 4.0
     assert records[8]["learner/learn_percent"] == 80.0
 
 
@@ -98,6 +98,6 @@ def test_sync_warmup_window_reports_zero_learner_time(tmp_path, monkeypatch):
     sink, _ = _train_sync(tmp_path, monkeypatch, logging_interval=2)
     first = next(record["data"] for record in sink.records if record["kind"] == "scalars")
 
-    assert first["timing/collector/total_s"] == 1.0
-    assert first["timing/learner/total_s"] == 0.0
+    assert first["timing/collector"] == 1.0
+    assert first["timing/learner"] == 0.0
     assert first["learner/learn_percent"] == 0.0
