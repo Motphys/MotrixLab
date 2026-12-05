@@ -186,7 +186,9 @@ def run(cfg: ViewConfig) -> None:
 
     env_name = cfg.env or DEFAULT_ENV_NAME
     try:
-        env = registry.make(env_name, num_envs=cfg.num_envs)
+        # The play variant carries the visualization-only configuration
+        # (e.g. navigation heading arrows) and deterministic evaluation setup.
+        env = registry.make(env_name, num_envs=cfg.num_envs, mode="play")
     except ModuleNotFoundError as exc:
         # Torch-frontend environments import torch when their factory resolves the env class.
         if exc.name == "torch":

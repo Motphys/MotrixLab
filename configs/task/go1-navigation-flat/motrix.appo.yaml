@@ -1,0 +1,32 @@
+# @package _global_
+# Task go1-navigation-flat: motrix.appo shared training recipe.
+defaults:
+  - /algo_base@algo: motrix.appo
+  - _self_
+task:
+  env: go1-navigation-flat
+  rllib: motrix
+  algo: appo
+  train_backend: null
+num_envs: 2048
+play_num_envs: 16
+seed: 42
+checkpoint:
+  interval: 100
+algo:
+  # Match the rslrl.ppo recipe's network capacity for fair comparisons.
+  actor:
+    hidden_dims: [256, 128, 64]
+  critic:
+    hidden_dims: [256, 128, 64]
+  # Keep a deeper collector->learner chunk queue so the GPU learner
+  # stays fed while the CPU collector gathers the next chunk.
+  queue_chunks: 4
+  rollout_steps: 48
+  max_iterations: 1000
+  algorithm:
+    execution: cuda_graph
+    fused_optimizer: true
+    learning_rate: 0.0003
+    desired_kl: 0.01
+    entropy_coef: 0.001

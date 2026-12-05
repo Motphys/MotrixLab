@@ -274,14 +274,22 @@ class AppoTrainer(TrainerBase):
                 )
                 metrics_logger.start()
                 last_received = time.monotonic()
+                wait_started = last_received
                 while learner.update_count < cfg.max_iterations:
                     check_worker(worker)
+                    # Sample starvation before consuming: the wait branch and
+                    # the pre-consume depth are the only views that can show a
+                    # starved learner; ring.size() after take_chunk is almost
+                    # always zero because the collector runs at most one
+                    # chunk ahead of queue_chunks capacity.
                     if not ring.has_next():
                         if time.monotonic() - last_received > cfg.worker_timeout:
                             raise TimeoutError(f"No APPO collector chunk for {cfg.worker_timeout}s")
                         metrics_logger.flush()
                         stop.wait(0.001)
                         continue
+                    wait_s = time.monotonic() - wait_started
+                    pending_chunks = ring.size()
                     ingest_started = time.monotonic()
                     batch = take_chunk(ring, device, history)
                     # Host wall time for owned copies/enqueues; no extra CUDA sync.
@@ -305,8 +313,8 @@ class AppoTrainer(TrainerBase):
                         metric_values(
                             metrics,
                             record,
-                            StageTimings(ingest_s, optimize_s, weight_publish_s, update_s),
-                            queue_depth=ring.size(),
+                            StageTimings(ingest_s, optimize_s, weight_publish_s, update_s, wait_s),
+                            queue_depth=pending_chunks,
                         )
                     )
                     metrics_logger.advance(
@@ -319,6 +327,8 @@ class AppoTrainer(TrainerBase):
                         path = context.checkpoint_dir / f"checkpoint_{iteration}.pt"
                         self._save(learner, seed, path)
                         metrics_logger.checkpoint(str(path))
+                    # Start the next idle interval after all learner-side work.
+                    wait_started = time.monotonic()
                 final_path = checkpoints.final_checkpoint_path(context.checkpoint_format, context.run_dir)
                 self._save(learner, seed, final_path)
                 metrics_logger.checkpoint(str(final_path))

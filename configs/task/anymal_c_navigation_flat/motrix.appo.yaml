@@ -1,0 +1,41 @@
+# @package _global_
+# Task anymal_c_navigation_flat: motrix.appo shared training recipe.
+defaults:
+  - /algo_base@algo: motrix.appo
+  - _self_
+task:
+  env: anymal_c_navigation_flat
+  rllib: motrix
+  algo: appo
+  train_backend: null
+num_envs: 2048
+play_num_envs: 16
+seed: 42
+checkpoint:
+  interval: 100
+algo:
+  # Match the rslrl.ppo recipe's network capacity and exploration knobs
+  # for fair comparisons against the Direct baseline.
+  actor:
+    hidden_dims: [256, 128, 64]
+    init_noise_std: 1.0
+  critic:
+    hidden_dims: [256, 128, 64]
+    init_noise_std: 1.0
+  # Keep a deeper collector->learner chunk queue so the GPU learner
+  # stays fed while the CPU collector gathers the next chunk.
+  queue_chunks: 4
+  # Host chunk transport: per-step chunk writes stay in CPU memory and the
+  # learner ingests one bulk H2D per chunk; the cuda-ipc path's per-step D2D
+  # writes contend with CPU physics and roughly halve collector throughput.
+  transition_transport: host
+  # 24-step rollouts double the update frequency; measured equal learning
+  # quality at 49M samples with +21% throughput vs 48-step rollouts.
+  rollout_steps: 24
+  max_iterations: 1000
+  algorithm:
+    execution: cuda_graph
+    fused_optimizer: true
+    learning_rate: 0.0003
+    desired_kl: 0.008
+    entropy_coef: 0.01

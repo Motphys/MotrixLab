@@ -1,0 +1,241 @@
+# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+"""Configuration for the generic manager-based quadruped navigation task.
+
+Robot presets (see ``navigation/__init__.py``) provide the scene; all task
+parameters live on the manager term cfgs declared here. The navigation
+command term owns the target sampling, derived navigation state, and the
+desired-velocity goal vector; reward, observation, termination, and reset
+terms consume that state through ``ctx.commands`` or self-declared queries.
+No environment subclass is needed — presets register ``ManagerEnv`` directly.
+"""
+
+from dataclasses import replace
+from pathlib import Path
+
+from motrix_robots.quadruped import QuadrupedRobotCfg
+
+from motrix_env_core.base import SimCfg
+from motrix_env_core.config import configclass
+from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
+from motrix_env_core.manager import (
+    ManagerActionsCfg,
+    ManagerBasedEnvCfg,
+    ManagerCommandsCfg,
+    ManagerObservationGroupCfg,
+    ManagerObservationsCfg,
+    ManagerResetCfg,
+    ManagerRewardsCfg,
+    ManagerTerminationsCfg,
+    SimQueriesCfg,
+)
+from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.mdp.observations import (
+    ActionsObsCfg,
+    BodyAngularVelocityObsCfg,
+    BodyJointPosRelObsCfg,
+    BodyJointVelObsCfg,
+    BodyLinearVelocityObsCfg,
+    BodyProjectedGravityObsCfg,
+    CommandObsCfg,
+    UniformNoiseCfg,
+)
+from motrix_env_core.mdp.rewards import ActionRateRewardCfg, TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg
+from motrix_env_core.mdp.terminations import CollidingTerminationCfg
+from motrix_env_core.sim import (
+    ActuatorKpQuery,
+    BodyJointPositionLimitsQuery,
+    LinkLinearVelocityQuery,
+    LinkPositionQuery,
+    LinkQuaternionQuery,
+)
+
+from .command import NavigationCommandCfg
+from .observations import NavigationStateObsCfg
+from .reset import NavigationStateResetCfg
+from .rewards import (
+    NavigationApproachRewardCfg,
+    NavigationArrivalRewardCfg,
+    NavigationDistanceRewardCfg,
+    NavigationStopRewardCfg,
+    PenaltyAngVelXyRewardCfg,
+    PenaltyCtrlRewardCfg,
+    PenaltyLinVelZRewardCfg,
+    PenaltyOrientationRewardCfg,
+    PenaltyTerminationRewardCfg,
+)
+from .terminations import TiltedTerminationCfg
+from .visualization import NavigationHeadingArrowsCfg
+
+NAVIGATION_SCENE_XML = Path(__file__).parent / "xmls" / "scene.xml"
+
+
+@configclass
+class NavigationSceneCfg(SceneCfg):
+    """Flat-ground navigation scene with a mocap target-marker arrow.
+
+    The scene template owns the ground plane, light, and a ``target_marker``
+    mocap body that the reset program places on each lane's sampled target
+    pose (visualization only, no collision).
+    """
+
+    file: Path = NAVIGATION_SCENE_XML
+    system_camera: SystemCameraCfg = SystemCameraCfg(distance=22.0, elevation=-45.0, azimuth=45.0)
+
+
+@configclass
+class NavigationActionsCfg(ManagerActionsCfg):
+    """Position-control action term over all actuated joints."""
+
+    joint_position: JointPositionActionCfg = JointPositionActionCfg(action_scale=0.25)
+
+
+@configclass
+class NavigationCommandsCfg(ManagerCommandsCfg):
+    """Pose-navigation command term.
+
+    The offset-range curriculum starts at 30% of ``command_range`` and ramps
+    to full range over 500 s of simulation time (~520 iterations at the
+    default rollout budget), so the 300-iteration window trains mostly on
+    nearby targets the policy can reach within one episode while the range
+    keeps widening toward the full task distribution.
+    """
+
+    navigation: NavigationCommandCfg = NavigationCommandCfg()
+
+
+@configclass
+class NavigationRewardsCfg(ManagerRewardsCfg):
+    """Reward terms of the quadruped navigation task.
+
+    ``approach`` carries the dense early-training gradient toward the target:
+    its full-scale rate matches the converged ``tracking_lin_vel`` rate, so
+    the policy keeps receiving progress signal before velocity tracking
+    can succeed. ``tracking_lin_vel`` widens sigma to 0.5 so the exponential
+    reward still gradients while locomotion is inaccurate.
+    """
+
+    tracking_lin_vel: TrackingLinVelXyRewardCfg = TrackingLinVelXyRewardCfg(
+        command_name="navigation", weight=1.5, sigma=0.5
+    )
+    tracking_ang_vel: TrackingAngVelZRewardCfg = TrackingAngVelZRewardCfg(command_name="navigation", weight=0.3)
+    approach: NavigationApproachRewardCfg = NavigationApproachRewardCfg(weight=16.0)
+    # Small potential-style distance term (hover gradient) plus a failure
+    # termination penalty: without the penalty, falling early escapes any
+    # persistent negative reward and 'terminate early' becomes optimal.
+    distance: NavigationDistanceRewardCfg = NavigationDistanceRewardCfg(weight=-0.2)
+    termination: PenaltyTerminationRewardCfg = PenaltyTerminationRewardCfg(weight=-20.0)
+    arrival: NavigationArrivalRewardCfg = NavigationArrivalRewardCfg(weight=10.0)
+    stop: NavigationStopRewardCfg = NavigationStopRewardCfg(weight=2.5)
+    penalty_lin_vel_z: PenaltyLinVelZRewardCfg = PenaltyLinVelZRewardCfg(weight=-2.0)
+    penalty_ang_vel_xy: PenaltyAngVelXyRewardCfg = PenaltyAngVelXyRewardCfg(weight=-0.05)
+    penalty_orientation: PenaltyOrientationRewardCfg = PenaltyOrientationRewardCfg(weight=-0.2)
+    penalty_ctrl: PenaltyCtrlRewardCfg = PenaltyCtrlRewardCfg(weight=-0.00001)
+    penalty_action_rate: ActionRateRewardCfg = ActionRateRewardCfg(weight=-0.001)
+
+
+@configclass
+class NavigationTerminationsCfg(ManagerTerminationsCfg):
+    """Termination terms of the quadruped navigation task."""
+
+    colliding: CollidingTerminationCfg = CollidingTerminationCfg()
+    tilted: TiltedTerminationCfg = TiltedTerminationCfg()
+
+
+@configclass
+class NavigationObservationsCfg(ManagerObservationsCfg):
+    """Policy observation layout of the quadruped navigation task."""
+
+    @configclass
+    class PolicyCfg(ManagerObservationGroupCfg):
+        base_lin_vel: BodyLinearVelocityObsCfg = BodyLinearVelocityObsCfg(scale=2.0)
+        base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg(scale=0.25)
+        projected_gravity: BodyProjectedGravityObsCfg = BodyProjectedGravityObsCfg()
+        command: CommandObsCfg = CommandObsCfg(command_name="navigation")
+        navigation_state: NavigationStateObsCfg = NavigationStateObsCfg(command_name="navigation")
+        joint_pos: BodyJointPosRelObsCfg = BodyJointPosRelObsCfg(scale=1.0, noise=UniformNoiseCfg(amplitude=0.01))
+        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=0.1))
+        actions: ActionsObsCfg = ActionsObsCfg()
+
+    policy: PolicyCfg = PolicyCfg()
+
+
+@configclass
+class NavigationResetCfg(ManagerResetCfg):
+    """Reset terms of the quadruped navigation task."""
+
+    robot_state: NavigationStateResetCfg = NavigationStateResetCfg()
+
+
+@configclass
+class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
+    """Robot-agnostic manager-based quadruped navigation configuration.
+
+    Term cfgs own their parameters directly: target sampling ranges on
+    ``commands.navigation``, reward weights on the reward terms, collision
+    geoms on ``terminations.colliding``. ``__post_init__`` validates the
+    robot, propagates the scene-level base link and floor geom into the
+    terms, and declares the root-pose snapshot the command hook consumes.
+    """
+
+    scene: NavigationSceneCfg = NavigationSceneCfg()
+    max_episode_seconds: float = 20.0
+    sim: SimCfg = SimCfg(dt=0.01, solver_iterations=5)
+    ctrl_dt: float = 0.02
+    ground_geom: str = "ground"
+
+    queries: SimQueriesCfg = SimQueriesCfg()
+    sim_reset: NavigationResetCfg = NavigationResetCfg()
+    actions: NavigationActionsCfg = NavigationActionsCfg()
+    commands: NavigationCommandsCfg = NavigationCommandsCfg()
+    observations: NavigationObservationsCfg = NavigationObservationsCfg()
+    rewards: NavigationRewardsCfg = NavigationRewardsCfg()
+    terminations: NavigationTerminationsCfg = NavigationTerminationsCfg()
+
+    def __post_init__(self) -> None:
+        robot = self.scene.objs.robot
+        if not isinstance(robot, QuadrupedRobotCfg):
+            raise TypeError(f"quadruped navigation scene robot must be QuadrupedRobotCfg, got {type(robot).__name__}")
+        base_link = robot.resolved_base_link_name
+        if not self.ground_geom:
+            raise ValueError("QuadrupedNavigationEnvCfg requires a non-empty ground_geom")
+
+        # The navigation command derives its state from the root-pose snapshot;
+        # the play-only heading-arrow event also reads the live base velocity.
+        # Every other term self-declares its queries.
+        self.queries.data = {
+            "root_pos": LinkPositionQuery(link=base_link),
+            "root_quat": LinkQuaternionQuery(link=base_link),
+        }
+        if "heading_arrows" in self.events:
+            self.queries.data["base_linvel"] = LinkLinearVelocityQuery(link=base_link)
+        self.queries.model = {
+            "actuator_kp": ActuatorKpQuery(),
+            "robot_joint_position_limits": BodyJointPositionLimitsQuery(body=base_link),
+        }
+
+        colliding = self.terminations.colliding
+        if not colliding.termination_geoms:
+            colliding.termination_geoms = (base_link,)
+        colliding.ground_geom = self.ground_geom
+
+    def for_play(self) -> "QuadrupedNavigationEnvCfg":
+        """Enable the visualization-only heading arrows for play/evaluation.
+
+        Training keeps ``events`` empty: the mocap writes would run every
+        control step without affecting the learned behavior.
+        """
+        return replace(self, events={"heading_arrows": NavigationHeadingArrowsCfg()})
+
+
+__all__ = [
+    "NavigationActionsCfg",
+    "NavigationCommandsCfg",
+    "NavigationObservationsCfg",
+    "NavigationResetCfg",
+    "NavigationRewardsCfg",
+    "NavigationSceneCfg",
+    "NavigationTerminationsCfg",
+    "QuadrupedNavigationEnvCfg",
+]
