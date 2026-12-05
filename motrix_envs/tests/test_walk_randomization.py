@@ -55,17 +55,18 @@ def _tiny_delay_manager(num_envs: int = 2, num_actuators: int = 3, lo: int = 0, 
     env = ManagerEnv.__new__(ManagerEnv)
     env._num_envs = num_envs
     env._event_manager = None
+    env._manager_kernels = None
+    env._prephysics_writes = None
     controls = torch.empty((num_envs, num_actuators), dtype=torch.float32)
+    env._action_buffers = {"joint_position": controls}
     env._action_manager = SimpleNamespace(
         cfgs={},
         terms={"joint_position": term},
         space=term.action_space,
         slices={"joint_position": slice(0, num_actuators)},
         actuators={"joint_position": ()},
-        writes=SimpleNamespace(buffer=lambda name: controls, execute=lambda: None),
-        apply=lambda actions: (controls.copy_(term.process(actions)),),
+        process=lambda actions, buffers: buffers["joint_position"].copy_(term.process(actions)),
         reset=lambda env_ids: term.reset(env_ids),
-        clear_targets=lambda env_ids: controls.__setitem__(env_ids, 0),
     )
     env._command_terms = {}
     env._reward_manager = SimpleNamespace(output=torch.zeros(num_envs), reward_terms={})

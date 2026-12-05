@@ -416,13 +416,13 @@ def test_history_final_preview_owned_frames_and_sim_only_reset() -> None:
     prefix = _policy_window(state.obs.policy, 3).clone()
     # Request a simulator-only reset during the real control step. It changes
     # the endpoint command but must retain this episode's historical prefix.
-    evaluate = env._task_program.evaluate_kernel
+    evaluate = env._manager_kernels.evaluate_kernel
 
     def request_sim_reset(weights, buffers, outputs):
         evaluate(weights, buffers, outputs)
         env._sim_reset_requested[1] = True
 
-    env._task_program = replace(env._task_program, evaluate_kernel=request_sim_reset)
+    env._manager_kernels = replace(env._manager_kernels, evaluate_kernel=request_sim_reset)
     state.episode_steps[0] = 2
     state = env.step(torch.full((2, 1), 0.2))
     final = state.final_obs
@@ -840,7 +840,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
     action.state.source[:, 0] = torch.tensor([0.25, 0.75])
     env.compute_transition(state)
     # Exercise dispatch independently of the cached normal-publication lifecycle.
-    env._task_program.observe_kernel(env.observation_manager.frame_output)
+    env._manager_kernels.observe_kernel(env.observation_manager.frame_output)
 
     assert env.action_terms["test"] is action
     assert env.command_terms["counter"] is command
@@ -900,13 +900,13 @@ def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
     derived.fill_(-1.0)
 
     env._refresh_sim_reads()
-    env._task_program.observe_kernel(env.observation_manager.frame_output)
+    env._manager_kernels.observe_kernel(env.observation_manager.frame_output)
     np.testing.assert_array_equal(derived[:, 0], [-1.0, -1.0])
     np.testing.assert_array_equal(state.obs.policy[:, 2], [-1.0, -1.0])
 
     env._execute_evaluate_kernel()
     np.testing.assert_allclose(derived[:, 0], [2.0, 4.0])
-    env._task_program.observe_kernel(env.observation_manager.frame_output)
+    env._manager_kernels.observe_kernel(env.observation_manager.frame_output)
     np.testing.assert_allclose(state.obs.policy[:, 2], [2.0, 4.0])
 
 
@@ -1101,7 +1101,7 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     np.testing.assert_array_equal(state.obs.policy[:, 2], 0.0)
     env._refresh_sim_reads()
     env._execute_evaluate_kernel()
-    env._task_program.observe_kernel(env.observation_manager.frame_output)
+    env._manager_kernels.observe_kernel(env.observation_manager.frame_output)
 
     np.testing.assert_allclose(state.obs.policy[:, 2], [0.5, 1.0, 1.5])
 

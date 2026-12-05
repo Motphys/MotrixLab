@@ -9,7 +9,10 @@ typed call records) and executes the manager term schedule — command
 ``update`` hooks, terminations, rewards, command ``advance`` hooks for
 evaluate; per-group observation terms for observe; command ``reset``
 hooks plus simulator reset terms for reset — with one batched tensor call
-per term. Terms receive the real host objects: Dynamo traces dataclass
+per term. The pre-physics stage fuses action-term processing and step-event
+dispatch into one compiled graph; the environment submits the merged writes
+at the physics-step boundary.
+Terms receive the real host objects: Dynamo traces dataclass
 attribute access, fixed-key ``dict`` lookups, and term-state methods directly,
 guarding on object identity.
 
@@ -90,13 +93,14 @@ def _apply_default_thread_cap(num_envs: int) -> None:
 
 
 @dataclass(frozen=True)
-class TorchTaskProgram:
-    """Drop-in replacement task program backed by Torch kernels."""
+class ManagerKernels:
+    """Manager lifecycle kernel entry points and runtime reward weights."""
 
     evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, ...], EvaluationOutputs], None]
     observe_kernel: Callable[[EnvObs], None]
     reset_kernel: Callable[[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]], None]
     reward_weights: torch.Tensor
+    prephysics_kernel: Callable[[torch.Tensor], None]
 
 
 _K = TypeVar("_K")
@@ -172,13 +176,42 @@ class TorchManagerRuntime:
 
     # -- kernel API ---------------------------------------------------------
 
-    def task_program(self) -> TorchTaskProgram:
-        return TorchTaskProgram(
+    def kernels(self) -> ManagerKernels:
+        return ManagerKernels(
             evaluate_kernel=self.evaluate,
             observe_kernel=self.observe,
             reset_kernel=self.reset,
             reward_weights=self.reward_weights,
+            prephysics_kernel=self.prephysics,
         )
+
+    def prephysics(self, actions: torch.Tensor) -> None:
+        """Fill action and step-event buffers in one fused computation.
+
+        The graph traces the action-term ring push, control map, and every
+        step-event dispatch over the full batch (static shapes, no dynamic
+        lane count). The environment submits the buffers in physics_step.
+        """
+        kernel = self._compiled_kernels.get_or_build("prephysics", self._build_compiled_prephysics)
+        kernel(actions)
+
+    def _build_compiled_prephysics(self) -> Callable[[torch.Tensor], None]:
+        env = self.env
+        ctx = self.ctx
+        action_manager = env._action_manager
+        action_buffers = env._action_buffers
+        event_manager = env._event_manager
+        step_buffers = env._step_buffers
+
+        def compute(actions: torch.Tensor) -> None:
+            action_manager.process(actions, action_buffers)
+            if event_manager is not None:
+                event_manager.apply_step(ctx, step_buffers)
+
+        if self.compile_enabled:
+            compute = torch.compile(compute, dynamic=False, options=_compile_options())
+
+        return compute
 
     def evaluate(
         self,
@@ -368,4 +401,4 @@ class TorchManagerRuntime:
         return wrapper
 
 
-__all__ = ["TorchManagerRuntime", "TorchTaskProgram"]
+__all__ = ["TorchManagerRuntime", "ManagerKernels"]

@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 
 import pytest
 import torch
+from omegaconf import OmegaConf
 
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
@@ -29,13 +30,13 @@ class _WriteProgram(WriteProgram):
         return self.buffers[name]
 
     def execute(self, env_ids: torch.Tensor | None = None) -> None:
-        assert env_ids is not None, "Events must write only due rows"
-        self.backend.writes.append(env_ids.clone())
+        ids = torch.arange(self.backend.velocity.shape[0]) if env_ids is None else env_ids
+        self.backend.writes.append(ids.clone())
         for key, value in self.buffers.items():
             if isinstance(self.declarations[key], AddBodyLinearVelocityWrite):
-                self.backend.velocity[env_ids] += value[env_ids, 0]
+                self.backend.velocity[ids] += value[ids, 0]
             else:
-                self.backend.velocity[env_ids] = value[env_ids, 0]
+                self.backend.velocity[ids] = value[ids, 0]
 
 
 class _Backend(SimBackend):
@@ -112,6 +113,20 @@ class _AddVelocityCfg(EventCfg):
                 )(bodies=("base",))
             },
         )
+
+
+@pytest.mark.parametrize("mode", ["interval", "step"])
+def test_event_config_structured_round_trip_preserves_validation(mode: str) -> None:
+    original = RootVelocityKickCfg(mode=mode, interval_range_s=(1.0, 2.0))
+    structured = OmegaConf.structured(original)
+    restored = OmegaConf.to_object(structured)
+    assert isinstance(restored, RootVelocityKickCfg)
+    assert restored.mode == mode
+    assert tuple(restored.interval_range_s) == original.interval_range_s
+
+    structured.mode = "invalid"
+    with pytest.raises(ValueError, match="Event mode"):
+        OmegaConf.to_object(structured)
 
 
 def _build_context(num_envs: int) -> BuildContext:
@@ -363,3 +378,82 @@ def _untyped(ctx, env_ids, sim_writes, increment) -> None:
 def test_invalid_event_dispatch_signatures_are_rejected(dispatch: Callable) -> None:
     with pytest.raises(TypeError, match="dispatch|annotate"):
         _manager({"invalid": _AddVelocityCfg(interval_range_s=(1.0, 1.0), dispatch=dispatch)})
+
+
+def _compile_step_writes(
+    manager: EventManager, backend: _Backend
+) -> tuple[WriteProgram, dict[str, dict[str, torch.Tensor]]]:
+    """Compile one merged program and collect its step-event buffers, as the env does."""
+    declarations: dict[str, SimWrite] = {}
+    for writes in manager.step_write_declarations().values():
+        declarations.update(writes)
+    program = backend.compile_writes(declarations, reset=False)
+    buffers = {
+        event_name: {key: program.buffer(key) for key in writes}
+        for event_name, writes in manager.step_write_declarations().items()
+    }
+    return program, buffers
+
+
+def test_step_event_fires_full_batch_every_call_without_random_draws() -> None:
+    manager, backend, ctx = _manager({"add": _AddVelocityCfg(mode="step")})
+    program, buffers = _compile_step_writes(manager, backend)
+    initial = backend.velocity.clone()
+    before = torch.get_rng_state().clone()
+    for step in range(3):
+        manager.apply_step(ctx, buffers)
+        program.execute()
+        assert len(backend.writes) == step + 1
+        for ids in backend.writes:
+            torch.testing.assert_close(ids, torch.arange(4))
+    expected = initial + 3.0
+    torch.testing.assert_close(backend.velocity, expected)
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_step_event_reset_does_not_fire_or_consume_randomness() -> None:
+    manager, backend, ctx = _manager({"add": _AddVelocityCfg(mode="step")})
+    _compile_step_writes(manager, backend)
+    initial = backend.velocity.clone()
+    before = torch.get_rng_state().clone()
+    manager.reset(torch.tensor([1, 3]))
+    assert backend.writes == []
+    torch.testing.assert_close(backend.velocity, initial)
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_step_events_fire_before_interval_events() -> None:
+    # Step events run in the apply_action stage; interval events run later, at
+    # the pre-physics boundary, regardless of interleaved declaration order.
+    manager, backend, ctx = _manager(
+        {
+            "step": _AddVelocityCfg(mode="step", increment=2.0, dispatch=_scale_velocity),
+            "interval": _AddVelocityCfg(interval_range_s=(1.0, 1.0)),
+        }
+    )
+    program, buffers = _compile_step_writes(manager, backend)
+    manager.reset(torch.arange(4))
+    manager.apply_step(ctx, buffers)
+    program.execute()
+    manager.apply_interval(ctx, 1.0)
+    # The step event replaces every row with 2.0, then the due interval event adds 1.0.
+    torch.testing.assert_close(backend.velocity, torch.full((4, 3), 3.0))
+    assert [ids.tolist() for ids in backend.writes] == [[0, 1, 2, 3], [0, 1, 2, 3]]
+
+
+def test_interval_mode_requires_interval_range_s() -> None:
+    with pytest.raises(ValueError, match="interval_range_s"):
+        _manager({"invalid": _AddVelocityCfg()})
+
+
+@pytest.mark.parametrize("mode", ["periodic", ""])
+def test_invalid_event_mode_is_rejected(mode: str) -> None:
+    with pytest.raises(ValueError, match="mode"):
+        _manager({"invalid": _AddVelocityCfg(mode=mode)})
+
+
+def test_mutated_invalid_mode_is_rejected_at_manager_boundary() -> None:
+    cfg = _AddVelocityCfg(mode="step")
+    cfg.mode = "periodic"
+    with pytest.raises(ValueError, match="mode"):
+        _manager({"invalid": cfg})
