@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import abc
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
 
@@ -15,10 +16,9 @@ import motrix_env_core.manager.context as context
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.kernel_data import validate_kernel_data
-from motrix_env_core.sim.write import CtrlTargetsWrite
+from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite
 
 if TYPE_CHECKING:
-    from motrix_env_core.sim.backend import SimBackend
     from motrix_env_core.sim.model import ActuatorSpec
 
 
@@ -74,11 +74,18 @@ class ActionTerm(abc.ABC):
         self.state = validate_kernel_data(state, context="ActionTerm state")
 
     def process(self, actions: torch.Tensor) -> torch.Tensor | None:
-        """Record raw tensor actions and process one batched action slice."""
+        """Record raw tensor actions and process one batched action slice.
+
+        Cursor arithmetic and the history write stay on tensors so compiled
+        pre-physics kernels trace the ring push without a host sync.
+        """
         state = self.state
-        ptr = (int(state.action_ptr[0]) + 1) % state.action_queue.shape[1]
-        state.action_ptr[0] = ptr
-        state.action_queue[:, ptr] = actions
+        queue = state.action_queue
+        width = queue.shape[1]
+        ptr = (state.action_ptr + 1) % width
+        state.action_ptr.copy_(ptr)
+        index = ptr.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
+        state.action_queue.scatter_(1, index, actions.unsqueeze(1))
         return self._process(actions)
 
     @abc.abstractmethod
@@ -125,20 +132,24 @@ class ManagerActionsCfg:
 
 
 class ActionManager:
-    """Build and execute the configured manager action terms."""
+    """Build and execute the configured manager action terms.
+
+    The environment compiles one merged pre-physics write program from
+    :attr:`write_declarations` together with the step-event writes, then passes
+    the program-owned action buffers explicitly to :meth:`process`.
+    """
 
     def __init__(
         self,
         cfgs: dict[str, ActionCfg],
         build_context: BuildContext,
-        sim: SimBackend,
         actuators: tuple[ActuatorSpec, ...],
     ) -> None:
         self.cfgs = cfgs
         self.actuators = self._resolve_actuators(cfgs, actuators)
-        self.writes = sim.compile_writes(
-            {name: CtrlTargetsWrite(cfg.actuator_names) for name, cfg in cfgs.items() if cfg.actuator_names != ()}
-        )
+        self.write_declarations: dict[str, SimWrite] = {
+            name: CtrlTargetsWrite(cfg.actuator_names) for name, cfg in cfgs.items() if cfg.actuator_names != ()
+        }
         self.terms: dict[str, ActionTerm] = {}
         for name, cfg in cfgs.items():
             term = cfg(build_context, self.actuators[name])
@@ -201,10 +212,12 @@ class ActionManager:
             offset += size
         return gym.spaces.Box(np.concatenate(lows), np.concatenate(highs), dtype=np.float32), slices
 
-    def apply(self, actions: torch.Tensor) -> None:
-        expected_shape = (actions.shape[0], self.space.shape[0])
-        if actions.shape != expected_shape:
-            raise ValueError(f"Expected action shape {expected_shape}, got {tuple(actions.shape)}.")
+    def process(self, actions: torch.Tensor, buffers: Mapping[str, torch.Tensor]) -> None:
+        """Process each action slice and fill the supplied ctrl write buffers.
+
+        Does not execute the write program; the environment submits the merged
+        action and step-event buffers at the start of physics_step.
+        """
         for name, term in self.terms.items():
             controls = term.process(actions[:, self.slices[name]])
             actuators = self.actuators[name]
@@ -212,17 +225,11 @@ class ActionManager:
                 assert controls is None
                 continue
             assert controls is not None
-            self.writes.buffer(name).copy_(controls)
-        self.writes.execute()
+            buffers[name].copy_(controls)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         for term in self.terms.values():
             term.reset(env_ids)
-
-    def clear_targets(self, env_ids: torch.Tensor) -> None:
-        for name, actuators in self.actuators.items():
-            if actuators is not None:
-                self.writes.buffer(name)[env_ids] = 0.0
 
 
 __all__ = ["ActionManager"]

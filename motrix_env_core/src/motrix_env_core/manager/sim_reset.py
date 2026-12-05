@@ -19,7 +19,7 @@ from motrix_env_core.sim.write import SimWrite, WriteProgram
 
 if TYPE_CHECKING:
     from motrix_env_core.sim.backend import SimBackend
-    from motrix_env_core.torch_manager.runtime import TorchTaskProgram
+    from motrix_env_core.torch_manager.runtime import ManagerKernels
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -94,13 +94,13 @@ class SimResetRuntime:
 
     def apply(
         self,
-        task_program: TorchTaskProgram,
+        kernels: ManagerKernels,
         env_ids: torch.Tensor,
         episode_reset: torch.Tensor,
     ) -> None:
         """Materialize compact term outputs, scatter them, and execute reset."""
         with active_perf_scope("reset_kernel"):
-            task_program.reset_kernel(env_ids, episode_reset, self.buffers)
+            kernels.reset_kernel(env_ids, episode_reset, self.buffers)
         for buffer in self.buffers:
             compact = buffer[: env_ids.numel()].clone()
             buffer[env_ids] = compact

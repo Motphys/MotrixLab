@@ -44,11 +44,11 @@ from motrix_env_core.sim import (
     SimQueriesCfg,
 )
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimRenderer
-from motrix_env_core.sim.write import SimWrite
+from motrix_env_core.sim.write import SimWrite, WriteProgram
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import ManagerLayout, ResolvedManagerProgram
-    from motrix_env_core.torch_manager.runtime import TorchTaskProgram
+    from motrix_env_core.torch_manager.runtime import ManagerKernels
 
 _CfgT = TypeVar("_CfgT")
 _Q = TypeVar("_Q")
@@ -187,7 +187,7 @@ class ManagerBasedEnvCfg(EnvCfg):
 
 
 class ManagerEnv(ArrayEnv[EnvCfgType]):
-    """Torch-frontend environment whose task program is generated from manager config."""
+    """Torch-frontend environment whose kernels are built from manager config."""
 
     def __init__(
         self,
@@ -201,7 +201,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     ) -> None:
         """Construct a manager environment using the selected simulator backend.
 
-        The numerical task program runs on the generic Torch executor
+        The numerical manager kernels run on the generic Torch executor
         (:class:`motrix_env_core.torch_manager.runtime.TorchManagerRuntime`).
         """
         if not isinstance(cfg, ManagerBasedEnvCfg):
@@ -239,7 +239,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _initialize_manager_state(self) -> None:
         self.metrics: dict[str, torch.Tensor] = {}
         self._event_manager: EventManager | None = None
-        self._task_program: TorchTaskProgram | None = None
+        self._prephysics_writes: WriteProgram | None = None
+        self._action_buffers: dict[str, torch.Tensor] = {}
+        self._step_buffers: dict[str, dict[str, torch.Tensor]] = {}
+        self._manager_kernels: ManagerKernels | None = None
         self._kernel_buffers: tuple[Any, ...] | None = None
         self._sim_reset_requested = torch.zeros((self.num_envs, 1), dtype=torch.bool)
         self._compiled_manager_program: ResolvedManagerProgram | None = None
@@ -268,15 +271,44 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._action_manager = ActionManager(
             cfg.action_cfgs(),
             build_context=self.build_context(actions={}, commands=self._command_manager.terms),
-            sim=self.sim,
             actuators=tuple(self.model.actuators),
         )
         manager_context = self.build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
         self._event_manager = EventManager(cfg.events, manager_context, self.sim) if cfg.events else None
+        self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self.termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)
         self._register_metrics(self.termination_manager.metrics)
         self.observation_manager = ObservationManager(create_observation_groups(cfg, manager_context), self.num_envs)
+
+    def _compile_prephysics_writes(self) -> None:
+        """Compile action ctrl writes and all step-event writes into one program.
+
+        One full-batch execution per control step crosses the simulator
+        boundary once, instead of one crossing per action batch plus one per
+        step event. Duplicate ctrl routes (an event writing actuator targets)
+        fail at compile time.
+        """
+        merged: dict[str, SimWrite] = dict(self._action_manager.write_declarations)
+        if self._event_manager is not None:
+            for event_name, writes in self._event_manager.step_write_declarations().items():
+                for key, write in writes.items():
+                    if key in merged:
+                        raise ValueError(
+                            f"Duplicate pre-physics write key {key!r} declared by step event {event_name!r}."
+                        )
+                    merged[key] = write
+        self._prephysics_writes = self.sim.compile_writes(merged, reset=False) if merged else None
+        if self._prephysics_writes is None:
+            return
+        self._action_buffers = {
+            name: self._prephysics_writes.buffer(name) for name in self._action_manager.write_declarations
+        }
+        if self._event_manager is not None:
+            self._step_buffers = {
+                event_name: {key: self._prephysics_writes.buffer(key) for key in writes}
+                for event_name, writes in self._event_manager.step_write_declarations().items()
+            }
 
     def _compile_simulator_reads(self, cfg: ManagerBasedEnvCfg) -> None:
         self._term_query_keys: dict[Any, str] = {}
@@ -335,6 +367,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         return self.sim.num_actuators
 
     def physics_step(self) -> None:
+        if self._prephysics_writes is not None:
+            self._prephysics_writes.execute()
         if self._event_manager is not None:
             with self.perf.scope("interval_events"):
                 assert self._compiled_manager_program is not None
@@ -358,10 +392,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _init_owned_state(self) -> None:
         startup_started = perf_counter()
         env_name = type(self).__name__
-        if self._task_program is None:
+        if self._manager_kernels is None:
             logger.info("Manager env %r startup begin: num_envs=%d", env_name, self.num_envs)
-            self._task_program = self._build_task_program()
-            self.observation_manager.bind_observe_kernel(self._task_program.observe_kernel)
+            self._manager_kernels = self._build_manager_kernels()
+            self.observation_manager.bind_observe_kernel(self._manager_kernels.observe_kernel)
             # Initialize the simulator arena before the base lifecycle resets
             # rows through the reset kernel.
             self._refresh_sim_reads()
@@ -377,10 +411,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
     def _execute_evaluate_kernel(self) -> None:
         """Evaluate rewards and terminations against the current command."""
-        assert self._task_program is not None
+        assert self._manager_kernels is not None
         assert self._kernel_buffers is not None
-        self._task_program.evaluate_kernel(
-            self._task_program.reward_weights,
+        self._manager_kernels.evaluate_kernel(
+            self._manager_kernels.reward_weights,
             self._kernel_buffers,
             EvaluationOutputs(reward=self._reward_manager.total_reward, terminated=self.termination_manager.terminated),
         )
@@ -431,12 +465,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         """
 
     def _post_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
-        """Transition phase hook: the action has been applied.
+        """Transition phase hook: action and step-event outputs are ready.
 
-        Action terms have processed the action and actuator writes have been
-        executed; ``current()``/``previous()`` expose this step's raw action
-        and its predecessor. Physics has not stepped yet; ``state.obs`` still
-        contains the published starting observation.
+        Action terms have processed the action and step events have filled
+        their buffers. The merged write program has not executed yet; it runs
+        at the start of physics_step. ``current()``/``previous()`` expose this
+        step's raw action and its predecessor. Physics has not stepped yet;
+        ``state.obs`` still contains the published starting observation.
         """
 
     def _post_physics(self, state: ArrayEnvState) -> None:
@@ -453,7 +488,12 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         expected_shape = (self.num_envs, self.action_space.shape[0])
         if actions.shape != expected_shape:
             raise ValueError(f"Expected action shape {expected_shape}, got {tuple(actions.shape)}.")
-        self._action_manager.apply(actions)
+        if self._manager_kernels is None:
+            # Pre-initialize callers exercise action-term processing only;
+            # step events need the resolved context and fire from the kernel.
+            self._action_manager.process(actions, self._action_buffers)
+        else:
+            self._manager_kernels.prephysics_kernel(actions)
         self._post_action(actions, state)
 
     def _reset_sim_rows(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
@@ -466,10 +506,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # The backend clears its own ctrl channels on reset; mirror that for the
         # frontend buffer so unrouted actuators do not see stale targets.
         with self.perf.scope("clear_ctrl_targets"):
-            self._action_manager.clear_targets(env_ids)
+            for buffer in self._action_buffers.values():
+                buffer[env_ids] = 0.0
         with self.perf.scope("apply_sim_reset"):
-            assert self._task_program is not None
-            self._sim_reset_runtime.apply(self._task_program, env_ids, episode_reset)
+            assert self._manager_kernels is not None
+            self._sim_reset_runtime.apply(self._manager_kernels, env_ids, episode_reset)
         assert self._compiled_manager_program is not None
         with self.perf.scope("reset_read_inputs"):
             self.sim_data.execute(env_ids)
@@ -608,16 +649,16 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     @property
     def manager_layout(self) -> ManagerLayout:
         if self._compiled_manager_program is None:
-            raise RuntimeError("Manager layout is available after initialize() builds the task program.")
+            raise RuntimeError("Manager layout is available after initialize() builds the manager kernels.")
         return self._compiled_manager_program.layout
 
-    def _build_task_program(self) -> TorchTaskProgram:
+    def _build_manager_kernels(self) -> ManagerKernels:
         from motrix_env_core.manager.resolver import ManagerProgramResolver
         from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
 
         self._compiled_manager_program = ManagerProgramResolver(self).build()
         self._torch_runtime = TorchManagerRuntime(self, self._compiled_manager_program)
-        return self._torch_runtime.task_program()
+        return self._torch_runtime.kernels()
 
     @property
     def observation_groups(self) -> dict[str, ObservationGroupEntry]:

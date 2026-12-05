@@ -16,7 +16,7 @@ observation 使用 NumPy，状态使用 `ArrayEnvState`，仿真通过 backend-n
 ArrayEnv lifecycle
   ├── action terms（host）
   ├── SimBackend.step / read program（backend）
-  ├── task program（Torch executor，整批张量调度）
+  ├── ManagerKernels（Torch executor，整批张量调度）
   ├── observation / reward / termination outputs
   └── partial reset（host + backend + reset kernel）
 ```
@@ -28,6 +28,10 @@ ArrayEnv lifecycle
 - `motrix_env_core` 的 Manager 代码不得 import 具体 simulator 类型；
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
 - term dispatch 只接收固定的 `ManagerContext` 视图和 flat ndarray/scalar leaves（整批张量）。
+
+`ManagerKernels` 汇集 prephysics、evaluate、observe 和 reset 执行入口及运行期 reward weights；
+`TorchManagerRuntime.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
+它不同于 resolver 输出的 `ResolvedManagerProgram`，后者描述已解析的 context、布局与 term 调度。
 
 Manager 不是完整的 `step()` 替代品，也不编译物理推进。物理时间只由 control/training loop 推进一次，reset 不推进物理。
 
@@ -67,8 +71,10 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### Step
 
-1. Manager 按 action layout 切片并分发给 action terms；
-2. Manager 按 actuator route 合并 controls，再由 write program 写入 backend；
+1. Manager 按 action layout 切片并分发给 action terms（fused pre-physics kernel，
+   含 step events 的 dispatch），按 actuator route 填入合并 write program 的 buffer；
+2. `physics_step()` 开始时，合并 write program 单次 `execute()` 写入 backend（一次 simulator 跨界），
+   随后处理到期的 interval events；
 3. backend 推进 `sim_substeps`；
 4. command term 在 host 侧更新 persistent state；
 5. read program 刷新 simulator snapshot；
@@ -79,18 +85,24 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 ### Interval events（pre-physics）
 
 `ManagerBasedEnvCfg.events` 是按声明顺序执行的 `dict[str, EventCfg]`。
-每个配置指定严格为正且有限的 `interval_range_s=(low, high)`，并构造
-`EventTerm(dispatch, *static, sim_writes=...)`。事件调度独立于 evaluate/observe/reset
+每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
+`interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
+在每个控制步对全部环境触发，不使用 `interval_range_s`。配置构造
+`EventTerm(dispatch, *static, sim_writes=...)`；调度模式以 `EventCfg.mode` 为准，由 manager
+绑定到运行期 descriptor。事件调度独立于 evaluate/observe/reset
 数值调度，不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
-持有 dispatch、静态参数和独立复制的写声明映射，不以 frozen 机制绕过初始化。
+持有 dispatch、静态参数、触发模式和独立复制的写声明映射，不以 frozen 机制绕过初始化。
 `ManagerContext` 由环境的 resolved program 持有，每次通过
 `EventManager.apply_interval(ctx, dt)` 显式传入；事件管理器不保存构造或执行 context。
+step 模式事件由 pre-physics fused kernel 驱动（见下节），context 同样来自 resolved program。
 
 ```text
-apply_action → interval events → physics → read → evaluate → done reset → observe
+apply_action（action 处理 + step events，fused kernel，只填 buffers）
+  → physics_step（合并写执行 → interval events → physics）
+  → read → evaluate → done reset → observe
 ```
 
-`EventManager` 为每个 term 独立编译 `WriteProgram(reset=False)`，不提供事件专用读取。
+`EventManager` 为每个 interval term 独立编译 `WriteProgram(reset=False)`，不提供事件专用读取。
 到期时调用以下普通 Torch 函数：
 
 ```python
@@ -98,11 +110,11 @@ def event(ctx: ManagerContext, env_ids: torch.Tensor,
           sim_writes: Mapping[str, torch.Tensor], *static) -> None: ...
 ```
 
-`ctx` 保持 N 行布局；`ctx.sim` 是普通任务快照，不会因事件写入刷新。`sim_writes` 为独立的紧凑 K 行 scratch，
-第 j 行对应 `env_ids[j]`，term 必须填满所有声明的输出。runtime 按原始行号 scatter 到
-backend-owned write buffers，再执行选中行。事件按声明顺序写入；两个同时到期的
-原生增量 velocity kick 会累加，不需要读取中间状态。下一次普通 physics 后读取自然刷新
-reward/termination/observation，无需额外刷新整个任务 read arena。
+`ctx` 保持 N 行布局；`ctx.sim` 是普通任务快照，不会因事件写入刷新。interval 事件的
+`sim_writes` 为独立的紧凑 K 行 scratch，第 j 行对应 `env_ids[j]`，term 必须填满所有声明的输出。
+runtime 按原始行号 scatter 到 backend-owned write buffers，再执行选中行。事件按声明顺序写入；
+两个同时到期的原生增量 velocity kick 会累加，不需要读取中间状态。下一次普通 physics 后读取
+自然刷新 reward/termination/observation，无需额外刷新整个任务 read arena。
 
 每个环境独立保存 float64 绝对 deadline；控制时钟按 `ctrl_dt` 推进。在首个达到 deadline
 的 pre-physics 边界触发，每个 term 每控制步至多执行一次，随后从当前边界重新采样间隔，
@@ -110,11 +122,43 @@ reward/termination/observation，无需额外刷新整个任务 read arena。
 sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由训练入口播种，
 环境构造不重设进程 seed。关闭 events 不消耗事件随机数。
 
-性能边界：未配置事件时不构造 event programs；启用但尚无到期行时，仅比较缓存的最早
+### Pre-physics fused kernel（action + step events）
+
+`mode="step"` 事件没有 deadline 与 per-lane 时钟：每控制步对全部环境触发一次。环境把
+action ctrl 写（`ActionManager` 不再自行编译 WriteProgram，只声明 `CtrlTargetsWrite`）
+与全部 step 事件的写声明合并为**一个** `WriteProgram(reset=False)`，直接使用声明的 write key，
+不添加命名空间前缀。action 写键（action term 名）与所有 step 事件的 write key 必须全局唯一，
+重复时在编译前报错。interval 事件使用独立 program，不受此全局唯一约束。
+环境持有 action 的 program-owned 全批 buffer 映射，调用
+`ActionManager.process(actions, buffers)` 时显式传入；action manager 不保存 buffer，也不需要事后绑定。
+环境同样持有 step 事件的 buffer 映射，通过 `EventManager.apply_step(ctx, buffers)` 显式传入。
+step 事件的 dispatch 使用 `ctx.env_id` 作为全批环境索引，直接写传入的 buffer
+（K=N 恒定，无紧凑 scratch、无 scatter）；
+reset 对 step 事件不做任何事，调度本身不消耗事件随机数，dispatch 内部仍可使用 `ctx.rand`。
+
+执行点在 `apply_action` 生命周期阶段（`_post_action` hook 之前）：Torch executor 的
+prephysics kernel 将 `ActionManager.process(actions, buffers)`（环推指针张量化，无 host 标量同步）
+与 `EventManager.apply_step`（按声明顺序逐事件 dispatch）合入**一个**
+`torch.compile(dynamic=False)` 图，只填输出 buffer，不提交 simulator 写入。
+`_post_action` hook 可读更新后的 action state，此时 backend 尚未接收本步写入；
+合并 program 在 `physics_step()` 开始时单次 `execute()` 全批写回，随后执行 interval events。
+初始化前单独调用 `apply_action()` 只处理 action，不派发 step events，也不执行 simulator 写入。
+由此每控制步的
+action + step-events 阶段的 simulator 跨界与 sim 侧线程 dispatch 都只有一次，而不是 action
+一次加每 step 事件一次；随后到期的 interval 事件仍各自执行独立的 write program。
+step 事件先于 interval 事件执行（分属 apply_action 与 physics_step 两个阶段），
+与二者在 `events` 字典中的声明顺序无关。step 事件的 actuator ctrl 写不得与 action term
+拥有的路由重叠：合并 program 在编译期拒绝重复 ctrl 路由；未被 action term 占用的路由可以由
+step 事件写入。合并 program 同样遵循 backend 的 DOF 写路由互斥规则：多个 step 事件不能
+在同一 program 中重叠写入相同位置或速度 DOF（含 additive velocity 写）；需要顺序累加的
+interval 事件仍使用各自独立的 program。
+
+性能边界：未配置事件时不构造 event programs；interval 事件启用但尚无到期行时，仅比较缓存的最早
 到期时间与 host 时钟，不扫描 N 行、不创建临时张量、不采样、不执行 simulator I/O。
 仅触发或 episode reset 时进行批量 deadline 筛选/最小值归约；该路径的设备到 host 同步
-不发生在未到期热路径。数值 dispatch 默认 eager：稀疏小批事件避免首次编译及动态 K
-specialization 成本，是否编译应由具体负载测量决定，不与每步 evaluate/observe 图融合。
+不发生在未到期热路径。interval 事件的数值 dispatch 保持 eager：稀疏小批事件避免首次编译
+及动态 K specialization 成本，是否编译应由具体负载测量决定，不与每步 evaluate/observe 图
+融合；step 事件形状静态（全批、每步一次），已并入 fused kernel。
 
 `motrix_env_core.mdp.events.RootVelocityKickCfg` 提供世界坐标 XYZ 速度增量，
 不是力或冲量；幅度为零的轴保持不变。G1 walk preset 启用 5–10 秒间隔、XY 各 1 m/s

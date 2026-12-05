@@ -412,7 +412,7 @@ def test_partial_reset_hands_canonical_rows_to_runtime_and_clears_ctrl() -> None
     np.testing.assert_allclose(rows, np.asarray([[0.5, -0.5]], dtype=np.float32))
     np.testing.assert_allclose(runtime.dof_pos[1], [0.5, -0.5])
     # The frontend ctrl buffer mirrors the backend's reset-time clearing.
-    np.testing.assert_allclose(env._action_manager.writes.buffer("ctrl")[1], np.zeros(1, dtype=np.float32))
+    np.testing.assert_allclose(env._action_buffers["ctrl"][1], np.zeros(1, dtype=np.float32))
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -622,6 +622,94 @@ def test_interval_event_affects_current_transition_termination(monkeypatch: pyte
     assert state.terminated.tolist() == [True, True]
     assert len(backend.reset_calls) == 2  # Initialization plus current-transition auto-reset.
     assert state.episode_steps.tolist() == [0, 0]
+
+
+def _ctrl_noise(
+    ctx: ManagerContext,
+    env_ids: torch.Tensor,
+    sim_writes: Mapping[str, torch.Tensor],
+) -> None:
+    sim_writes["noise"].fill_(3.0)
+
+
+@configclass(kw_only=True)
+class _NoiseEventCfg(EventCfg):
+    mode: str = "step"
+    write_key: str = "noise"
+
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        # The unrouted actuator is not owned by any action term, so the
+        # merged program accepts this ctrl route.
+        return EventTerm(_ctrl_noise, sim_writes={self.write_key: CtrlTargetsWrite(actuators=("unrouted",))})
+
+
+@pytest.mark.parametrize(
+    "events, duplicate_key",
+    [
+        ({"event": _NoiseEventCfg(write_key="ctrl")}, "ctrl"),
+        ({"first": _NoiseEventCfg(), "second": _NoiseEventCfg()}, "noise"),
+    ],
+)
+def test_prephysics_write_keys_reject_action_and_event_collisions(
+    events: dict[str, EventCfg], duplicate_key: str
+) -> None:
+    with pytest.raises(ValueError, match=f"Duplicate pre-physics write key {duplicate_key!r}"):
+        ManagerEnv(_FakeManagerCfg(events=events), num_envs=3, backend="fake-manager")
+
+
+def test_preinitialize_action_only_fills_buffers_without_simulator_writes() -> None:
+    env = ManagerEnv(_FakeManagerCfg(events={"noise": _NoiseEventCfg()}), num_envs=3, backend="fake-manager")
+    backend = env.sim
+    initial_ctrl = backend.ctrl_targets.clone()
+
+    env.apply_action(torch.full((3, 1), 0.5), None)
+
+    assert backend.ctrl_write_count == 0
+    np.testing.assert_array_equal(backend.ctrl_targets, initial_ctrl)
+    torch.testing.assert_close(env._action_buffers["ctrl"], torch.ones(3, 1))
+    torch.testing.assert_close(env.action_terms["ctrl"].state.current(), torch.full((3, 1), 0.5))
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_step_event_shares_one_write_crossing_with_action_ctrl(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    # Action ctrl writes and all step-event writes execute through one merged
+    # program: a single ctrl crossing per control step even with events. The
+    # compiled variant traces the fused pre-physics graph without breaks.
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")) if compiled else fn
+        ),
+    )
+    cfg = _FakeManagerCfg(events={"noise": _NoiseEventCfg()})
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.initialize()
+    backend = env.sim
+    assert backend.ctrl_write_count == 0
+
+    def check_pending_outputs(actions: torch.Tensor, state) -> None:
+        assert backend.ctrl_write_count == 0
+        np.testing.assert_allclose(backend.ctrl_targets, 0.0)
+        torch.testing.assert_close(env._action_buffers["ctrl"], torch.ones(3, 1))
+        torch.testing.assert_close(env._step_buffers["noise"]["noise"], torch.full((3, 1), 3.0))
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(env, "_post_action", check_pending_outputs)
+        env.step(torch.full((3, 1), 0.5, dtype=torch.float32))
+    # One merged execution pushed both the action route and the event route.
+    assert backend.ctrl_write_count == 1
+    np.testing.assert_allclose(backend.ctrl_targets[:, 0], 3.0)
+    np.testing.assert_allclose(backend.ctrl_targets[:, 1], 1.0)
+    env.step(torch.zeros(3, 1, dtype=torch.float32))
+    assert backend.ctrl_write_count == 2
+    np.testing.assert_allclose(backend.ctrl_targets[:, 1], 0.0)
+    np.testing.assert_allclose(backend.ctrl_targets[:, 0], 3.0)
 
 
 def test_manager_frontend_does_not_import_motrixsim() -> None:
