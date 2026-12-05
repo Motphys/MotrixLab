@@ -333,6 +333,32 @@ def test_retained_final_obs_survives_later_steps_and_initialize(with_value: bool
         assert final.obs.value is None
 
 
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("with_value", [False, True])
+def test_capture_configuration_preserves_truncation_and_reset(capture: bool, with_value: bool) -> None:
+    env = _FinalCounterEnv(with_value=with_value)
+    # Default-on protects existing consumers that bootstrap from final_obs.
+    assert env.cfg.capture_final_observation is True
+    env.cfg.capture_final_observation = capture
+    env.initialize()
+    env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
+    env.next_terminated[1] = True
+    state = _step(env)
+    assert state.truncated.tolist() == [True, False, True, False]
+    assert state.terminated.tolist() == [False, True, False, False]
+    assert state.episode_steps.tolist() == [0, 0, 0, 1]
+    assert env.reset_rows[-1].tolist() == [0, 1, 2]
+    torch.testing.assert_close(state.obs.policy, torch.tensor([[0.0], [0.0], [0.0], [1.0]]))
+    assert state.obs.policy.shape == (4, 1)
+    if with_value:
+        assert state.obs.value.shape == (4, 2)
+    assert (state.final_obs is not None) is capture
+    assert len(env.capture_rows) == int(capture)
+    env.next_terminated[:] = False
+    assert _step(env).final_obs is None
+    assert len(env.capture_rows) == int(capture)
+
+
 def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
     env = _CounterEnv()
     env.initialize()

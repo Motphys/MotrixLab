@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from copy import copy
+
 import torch
 
 from motrix_env_core.array.env import ArrayEnvState
@@ -12,6 +14,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionState
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg
 from motrix_env_core.manager.terminations import TerminationTermCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg
 from motrix_rl_supermimic.recorder import TransitionRecorder
@@ -44,6 +47,39 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     def reference_action(self) -> torch.nn.Module | None:
         """Build the optional reference policy without loading task runtime data."""
         return None
+
+    def for_collection(self) -> SuperMimicEnvCfg:
+        """Derive the real collector's policy/goal observation projection.
+
+        The environment publishes policy frames and goals; the collector owns
+        online policy history. Value observations belong to the learner's full
+        imagined task. Truncation final observations are disabled: collection
+        records its world-state endpoint after physics, independently of the
+        observation preview and before reset. Normal reset observations retain
+        this projection. Skipping previews may change the seeded RNG trajectory.
+        The build spec subsequently copies this config before runtime assembly.
+        """
+        cfg = copy(self)
+        cfg.capture_final_observation = False
+        groups = self.observation_group_cfgs()
+        source = groups["policy"]
+        policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]
+        if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
+            policy = copy(source)
+            policy.history_length = 1
+            if source.history_length == 0:
+                policy.flatten_history_dim = True
+        else:
+            policy = {}
+            for name, term in self.observation_cfgs()["policy"].items():
+                frame = copy(term)
+                frame.history_length = 1
+                # History-free terms publish flat features even when their
+                # otherwise-unused flatten_history_dim setting is False.
+                frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
+                policy[name] = frame
+        cfg.observations = {"policy": policy, "goal": groups["goal"]}
+        return cfg
 
     def for_imagined(self) -> SuperMimicEnvCfg:
         """Return the config variant used to assemble the imagined program."""

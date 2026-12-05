@@ -18,7 +18,7 @@ def test_ema_averages_and_checkpoints(tmp_path):
     env = make_toy(num_envs=8, cfg=ToyEnvCfg(goal_frames=2))
     env.initialize()
     cfg = SuperMimicCfg(
-        agent=AgentCfg(hidden=32, pi_ema=0.995),
+        agent=AgentCfg(hidden=32, pi_ema=0.995, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             iterations=6,
             buffer_steps=64,
@@ -35,6 +35,14 @@ def test_ema_averages_and_checkpoints(tmp_path):
             lr=3e-3,
             log_every=2,
             ckpt_every=6,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
         ),
     )
     learner = Learner(cfg, ImaginedTask(env.cfg.for_imagined(), "cpu"), env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
@@ -84,12 +92,12 @@ def test_ema_averages_and_checkpoints(tmp_path):
         torch.testing.assert_close(a, b)
 
 
-def test_ema_off_by_default(tmp_path):
+def test_ema_can_be_disabled(tmp_path):
     register_toy()
     env = make_toy(num_envs=4, cfg=ToyEnvCfg(goal_frames=2))
     env.initialize()
     cfg = SuperMimicCfg(
-        agent=AgentCfg(hidden=16),
+        agent=AgentCfg(hidden=16, pi_ema=0.0, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             iterations=2,
             buffer_steps=32,
@@ -105,6 +113,14 @@ def test_ema_off_by_default(tmp_path):
             critic_minibatches=1,
             log_every=1,
             ckpt_every=2,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
         ),
     )
     learner = Learner(cfg, ImaginedTask(env.cfg.for_imagined(), "cpu"), env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
