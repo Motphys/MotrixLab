@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import multiprocessing as mp
 import time
+from dataclasses import replace
 from multiprocessing.connection import Connection
 
 import torch
@@ -30,7 +31,7 @@ from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSect
 from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import GpuIpcWeightSender, HostWeightSender, WeightChannelShared
 from motrix_rl.worker import WorkerHandle, WorkerPlacement
-from motrix_rl_supermimic.collector import CollectorWorker
+from motrix_rl_supermimic.collector import CollectorStartup, CollectorWorker, same_observation_group
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
@@ -134,6 +135,7 @@ class SuperMimicTrainer(TrainerBase):
             action_limit=20.0,
             block_steps=col.block_steps,
             agent=cfg.agent,
+            policy_input_spec=task.heads.observation_spec.policy,
             policy_device=str(collector_dev),
             weight_shared=shared,
             weight_params=sender.params,
@@ -159,20 +161,20 @@ class SuperMimicTrainer(TrainerBase):
                     raise RuntimeError("Collector exited before startup metadata")
                 if time.monotonic() - started > col.worker_timeout:
                     raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
-            schema, observation_spec, action_space = startup_rx.recv()
-            if (
-                observation_spec.policy.history_length != task.heads.observation_spec.policy.history_length
-                or observation_spec.value_or_policy.history_length
-                != task.heads.observation_spec.value_or_policy.history_length
+            metadata: CollectorStartup = startup_rx.recv()
+            schema = metadata.schema
+            observation_spec = metadata.env_observation_spec
+            action_space = metadata.action_space
+            # The real producer publishes H1; only the collector's model input
+            # must match the learner's full policy history contract.
+            if not same_observation_group(metadata.policy_input_spec, task.heads.observation_spec.policy):
+                raise ValueError("Collector and learner policy input specifications must match")
+            if not same_observation_group(
+                observation_spec.policy, replace(metadata.policy_input_spec, history_length=1)
             ):
-                raise ValueError("Real and imagined observation history lengths must match")
-            if (
-                observation_spec.policy.frame_space.shape != task.heads.observation_spec.policy.frame_space.shape
-                or observation_spec.value_or_policy.frame_space.shape
-                != task.heads.observation_spec.value_or_policy.frame_space.shape
-                or action_space.shape != task.heads.action_space.shape
-            ):
-                raise ValueError("Real and imagined policy/value observation and action dimensions must match")
+                raise ValueError("Collector environment must publish single frames matching the policy input schema")
+            if action_space.shape != task.heads.action_space.shape:
+                raise ValueError("Real and imagined action dimensions must match")
             if (
                 observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
                 or observation_spec["goal"].history_length != task.heads.observation_spec["goal"].history_length

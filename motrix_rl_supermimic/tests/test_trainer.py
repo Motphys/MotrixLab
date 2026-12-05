@@ -43,7 +43,7 @@ def _run_trainer(tmp_path, monkeypatch, pi_ema, *, cuda_overlap=False, cuda_ipc=
 
     cfg = SuperMimicCfg(
         device=learner_device if cuda_overlap or cuda_ipc else "cpu",
-        agent=AgentCfg(hidden=32, z_dim=8, pi_ema=pi_ema),
+        agent=AgentCfg(hidden=32, z_dim=8, pi_ema=pi_ema, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             iterations=20,
             buffer_steps=64,
@@ -60,6 +60,14 @@ def _run_trainer(tmp_path, monkeypatch, pi_ema, *, cuda_overlap=False, cuda_ipc=
             lr=3e-3,
             log_every=5,
             ckpt_every=20,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
         ),
         collector=CollectorCfg(
             block_steps=2,
@@ -216,7 +224,20 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
     from motrix_rl.contracts import TrainerContext
     from motrix_rl.log.live import MotrixLiveLogger
 
-    cfg = SuperMimicCfg(device="cpu", agent=AgentCfg(hidden=16, pi_ref_skip=True))
+    cfg = SuperMimicCfg(
+        device="cpu",
+        agent=AgentCfg(hidden=16, pi_ref_skip=True, wm_hidden=0, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     monkeypatch.setattr(ToyEnvCfg, "reference_action", lambda self: _RandomReference())
     play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2))
     play_env.initialize()
@@ -280,7 +301,20 @@ def test_resume_uses_checkpoint_root_before_nonpersistent_reference_factory(tmp_
     from motrix_rl.log.live import MotrixLiveLogger
 
     register_toy()
-    cfg = SuperMimicCfg(device="cpu", agent=AgentCfg(hidden=8, pi_ref_skip=True))
+    cfg = SuperMimicCfg(
+        device="cpu",
+        agent=AgentCfg(hidden=8, pi_ref_skip=True, wm_hidden=0, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     monkeypatch.setattr(ToyEnvCfg, "reference_action", lambda self: _RandomReference())
     task = ImaginedTask(ToyEnvCfg().for_imagined(), "cpu")
     original = Learner(cfg, task, 1, 0.02, "cpu", tmp_path, seed=17)
