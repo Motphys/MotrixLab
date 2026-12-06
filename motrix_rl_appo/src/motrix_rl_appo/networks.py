@@ -7,7 +7,6 @@ import math
 
 import torch
 from torch import nn
-from torch.distributions import Normal
 
 from motrix_rl_appo.config import NetworkCfg
 
@@ -64,14 +63,16 @@ class Actor(nn.Module):
     def mean(self, obs: torch.Tensor) -> torch.Tensor:
         return self.mlp(self.obs_normalizer(obs))
 
-    def distribution(self, obs: torch.Tensor) -> Normal:
-        # Bounds prevent exp under/overflow without permitting negative scales.
-        return Normal(self.mean(obs), self.log_std.clamp(-20, 2).exp())
-
     def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        distribution = self.distribution(obs)
-        actions = distribution.sample()
-        return actions, distribution.log_prob(actions).sum(dim=-1)
+        mean = self.mean(obs)
+        std = self.log_std.clamp(-20, 2).exp()
+        # Explicit tensor sampling can fuse with the policy forward. Like
+        # Normal.sample(), actions are detached from the policy parameters.
+        actions = (mean + std * torch.randn_like(mean)).detach()
+        logp = (-(actions - mean).square() / (2 * std.square()) - std.log() - math.log(math.sqrt(2 * math.pi))).sum(
+            dim=-1
+        )
+        return actions, logp
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
         return self.mean(obs)

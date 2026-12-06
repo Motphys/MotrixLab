@@ -67,7 +67,7 @@ def test_tensor_objective_matches_distribution_values_and_gradients() -> None:
         prepared.old_std * 1.2,
     )
     loss, metrics = model.execution.objective(*args)
-    dist = model.actor.distribution(prepared.obs)
+    dist = Normal(model.actor.mean(prepared.obs), model.actor.log_std.clamp(-20, 2).exp())
     ratio = (dist.log_prob(prepared.actions).sum(-1) - prepared.behaviour_logp).exp()
     cfg = model.cfg.algorithm
     policy = -torch.minimum(ratio * prepared.advantages, ratio.clamp(0.8, 1.2) * prepared.advantages).mean()
@@ -91,9 +91,12 @@ def test_cuda_graph_rejects_cpu_and_requires_explicit_fused() -> None:
         learner("cuda_graph", True)
 
 
-def test_cpu_fused_tensor_lr_and_checkpoint() -> None:
+@pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.integration)])
+def test_fused_tensor_lr_and_checkpoint(device: str) -> None:
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS unavailable")
     torch.manual_seed(3)
-    plain, fused = learner(), learner(fused=True)
+    plain, fused = learner(device=device), learner(fused=True, device=device)
     fused.load_state_dict(deepcopy(plain.state_dict()))
     data = batch(plain)
     for _ in range(2):
@@ -145,6 +148,13 @@ def test_cuda_execution_parity_and_checkpoint(mode: str) -> None:
     _parity(mode, "cuda")
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")
+@pytest.mark.parametrize("mode", ["eager", "compile"])
+def test_mps_execution_parity_and_checkpoint(mode: str) -> None:
+    _parity(mode, "mps")
+
+
 def _parity(mode: str, device: str) -> None:
     torch.manual_seed(8)
     eager = learner(fused=True, device=device)
@@ -157,15 +167,16 @@ def _parity(mode: str, device: str) -> None:
         accelerated.cfg.algorithm.schedule = "fixed"
     accelerated.load_state_dict(deepcopy(eager.state_dict()))
     data = batch(eager)
-    rng = torch.get_rng_state() if device == "cpu" else torch.cuda.get_rng_state()
+    random = torch if device == "cpu" else (torch.mps if device == "mps" else torch.cuda)
+    rng = random.get_rng_state()
     # Three updates also check normalizer publication and frozen target cadence.
     for index in range(3):
         torch.manual_seed(20 + index)
         expected = eager.update(data)
-        expected_rng = torch.get_rng_state() if device == "cpu" else torch.cuda.get_rng_state()
+        expected_rng = random.get_rng_state()
         torch.manual_seed(20 + index)
         actual = accelerated.update(data)
-        actual_rng = torch.get_rng_state() if device == "cpu" else torch.cuda.get_rng_state()
+        actual_rng = random.get_rng_state()
         assert torch.equal(expected_rng, actual_rng)
         assert actual == pytest.approx(expected, abs=3e-5, rel=3e-4)
         for name in ("actor", "critic", "target_actor"):
@@ -184,7 +195,4 @@ def _parity(mode: str, device: str) -> None:
     torch.manual_seed(40)
     actual = restored.update(data)
     assert actual == pytest.approx(expected, abs=3e-5, rel=3e-4)
-    if device == "cpu":
-        torch.set_rng_state(rng)
-    else:
-        torch.cuda.set_rng_state(rng)
+    random.set_rng_state(rng)

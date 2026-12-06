@@ -104,11 +104,27 @@ def test_env_perf_timings_preserve_totals_and_calls_for_repeated_and_conditional
     )
 
 
-def test_chunk_alignment_timeout_and_endpoint() -> None:
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.integration), pytest.param("mps", marks=pytest.mark.integration)],
+)
+@pytest.mark.parametrize(
+    "execution",
+    [
+        "eager",
+        pytest.param("compile", marks=pytest.mark.integration),
+    ],
+)
+def test_chunk_alignment_timeout_and_endpoint(device: str, execution: str) -> None:
+    if device != "cpu":
+        available = torch.cuda.is_available() if device == "cuda" else torch.backends.mps.is_available()
+        if not available:
+            pytest.skip(f"{device} unavailable")
     cfg = AppoCfg(rollout_steps=2)
     cfg.algorithm.gamma = 0.5
+    cfg.algorithm.execution = execution
     env = FakeEnv()
-    collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
+    collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device(device))
     chunk, returns, lengths, _, _ = collector.collect()
     torch.testing.assert_close(chunk["obs"][:, :, 0], torch.tensor([[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]]))
     torch.testing.assert_close(chunk["critic_obs"], chunk["obs"] + 10)

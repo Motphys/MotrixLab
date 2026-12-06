@@ -10,11 +10,41 @@ import pytest
 import torch
 from motrix_rl_appo.config import AppoCfg, NetworkCfg
 from motrix_rl_appo.learner import APPOLearner
-from motrix_rl_appo.trainer import AppoTrainer, check_worker, restore_rng, rng_state, stop_worker, wait_ready
+from motrix_rl_appo.trainer import (
+    AppoTrainer,
+    check_worker,
+    resolve_execution_config,
+    restore_rng,
+    rng_state,
+    stop_worker,
+    wait_ready,
+)
 
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerContext
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_unsupported_cuda_graph_resolves_without_mutating_request(device: str, caplog) -> None:
+    cfg = AppoCfg()
+    cfg.algorithm = replace(cfg.algorithm, execution="cuda_graph", fused_optimizer=True)
+    resolved = resolve_execution_config(cfg, torch.device(device))
+    assert resolved.algorithm.execution == "compile"
+    assert resolved.algorithm.fused_optimizer
+    assert cfg.algorithm.execution == "cuda_graph"
+    assert "cuda_graph -> compile" in caplog.text
+    assert device in caplog.text
+
+
+@pytest.mark.parametrize(
+    "device,mode", [("cuda", "cuda_graph"), ("cuda", "compile"), ("mps", "eager"), ("cpu", "compile")]
+)
+def test_supported_execution_request_is_preserved(device: str, mode: str, caplog) -> None:
+    cfg = AppoCfg()
+    cfg.algorithm = replace(cfg.algorithm, execution=mode, fused_optimizer=True)
+    assert resolve_execution_config(cfg, torch.device(device)) is cfg
+    assert not caplog.records
 
 
 class FakeProcess:

@@ -50,6 +50,20 @@ mxlab train task=go2-walk-flat/motrix.appo algo.device=cpu algo.collector_device
 mxlab train task=go2-walk-flat/motrix.appo algo.algorithm.execution=compile
 ```
 
+Training keeps supported execution requests unchanged. A `cuda_graph` request on a CPU or MPS learner automatically
+falls back to `compile`, logging the requested mode, resolved mode and device before starting either worker. This
+is a device preference, not per-run autotuning; compilation errors still propagate rather than silently falling back.
+The saved task recipe retains the requested mode, while startup logs record the resolved mode.
+
+`execution=compile` compiles both the learner loss and collector sampling on CPU, CUDA and MPS.
+`cuda_graph` captures learner minibatch updates and uses compiled collector sampling; it does not capture the
+collector or environment step. `eager` retains eager execution on both sides.
+MPS supports the compiled path with native fused Adam. Tensor sampling preserves the Gaussian policy but may
+consume a different random sequence than distribution-based sampling. Host rollout storage reuses CPU observations,
+actions and rewards to avoid redundant device round trips; inference and timeout bootstrap still use the collector
+device. MPS training quality and throughput require task-specific validation; these settings do not establish full
+ARM transport support.
+
 The generic provider and CartPole defaults remain `eager` for CPU support.
 CUDA Graph requires a CUDA learner, fused Adam, and
 fixed, equally sized minibatches. Compile/capture startup cost is separate from

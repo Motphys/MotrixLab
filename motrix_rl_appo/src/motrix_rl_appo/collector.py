@@ -111,7 +111,11 @@ class ChunkCollector:
         storage_device: torch.device | None = None,
     ) -> None:
         self.env = env
-        self.actor = actor
+        self._sample = (
+            torch.compile(actor.sample, fullgraph=True)
+            if cfg.algorithm.execution in ("compile", "cuda_graph")
+            else actor.sample
+        )
         self.critic = critic
         self.cfg = cfg
         self.device = device
@@ -159,17 +163,25 @@ class ChunkCollector:
         """
         chunk = self._storage
         for step in range(self.cfg.rollout_steps):
+            # Snapshot borrowed observations directly into rollout storage.
+            # Host transport must not upload to the learner device only to
+            # immediately download the same observations back to CPU storage.
             obs = self.state.obs.policy.to(self.device)
-            self._copy_observation("obs", obs, self.dims.obs_history, step)
+            stored_obs = self.state.obs.policy if chunk["obs"].device == self.env_device else obs
+            self._copy_observation("obs", stored_obs, self.dims.obs_history, step)
             if not self.dims.critic_uses_policy:
                 self._copy_observation("critic_obs", self.state.obs.value_or_policy, self.dims.critic_history, step)
             if self._pre_action_critic is not None:
                 self._pre_action_critic.copy_(self.state.obs.value_or_policy)
-            actions, logp = self.actor.sample(obs)
-            chunk["actions"][:, step].copy_(actions)
+            actions, logp = self._sample(obs)
+            env_actions = actions.to(self.env_device)
+            stored_actions = env_actions if chunk["actions"].device == self.env_device else actions
+            chunk["actions"][:, step].copy_(stored_actions)
             chunk["behaviour_logp"][:, step].copy_(logp)
-            state = self.env.step(actions.to(self.env_device))
-            reward = state.reward.to(self.device, copy=True)
+            state = self.env.step(env_actions)
+            # Rewards belong to the rollout carrier; host transport does not
+            # need a round trip through the policy device on ordinary steps.
+            reward = state.reward.to(chunk["rewards"].device, copy=True)
             timeout = state.truncated & ~state.terminated
             if timeout.any():
                 final = state.final_obs
@@ -180,7 +192,7 @@ class ChunkCollector:
                             "approximation instead of the true final-state value"
                         )
                         self._warned_timeout_approximation = True
-                    ids = timeout.nonzero(as_tuple=False).flatten().to(self.device)
+                    ids = timeout.nonzero(as_tuple=False).flatten()
                     # Step may overwrite borrowed environment observations. The
                     # carrier already owns the actual pre-action critic input.
                     if self._pre_action_critic is not None:
@@ -188,15 +200,18 @@ class ChunkCollector:
                     else:
                         name = "obs" if self.dims.critic_uses_policy else "critic_obs"
                         critic_obs = chunk[name][:, step].to(self.device)
-                    values = self.critic(critic_obs[ids])
+                    timeout_obs = critic_obs[ids.to(critic_obs.device)]
                 else:
                     # Final observations are compact, not indexed by original env id.
                     selected = timeout[final.env_ids]
-                    ids = final.env_ids[selected].to(self.device)
+                    ids = final.env_ids[selected]
                     if ids.numel() != int(timeout.sum()):
                         raise RuntimeError("APPO final observations do not cover all timeout rows")
-                    values = self.critic(final.obs.value_or_policy[selected].to(self.device))
-                reward[ids] += self.cfg.algorithm.gamma * values
+                    timeout_obs = final.obs.value_or_policy[selected]
+                reward_ids = ids.to(reward.device)
+                values = self.critic(timeout_obs.to(self.device))
+                corrected = reward[reward_ids].to(self.device) + self.cfg.algorithm.gamma * values
+                reward[reward_ids] = corrected.to(reward.device)
             done = state.done
             self.stats.record_step(state.reward, done, reward_terms={}, metrics={})
             for name, value in state.reward_terms.items():
