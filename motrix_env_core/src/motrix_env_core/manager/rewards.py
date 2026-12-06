@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any
 
 import torch
 
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
 
@@ -38,15 +39,7 @@ class ManagerRewardsCfg:
 
     def to_dict(self) -> dict[str, RewardTermCfg]:
         """Return reward configs keyed by their declaration names."""
-        term_cfgs: dict[str, RewardTermCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, RewardTermCfg):
-                raise TypeError(
-                    f"Manager reward {term_field.name!r} must be a RewardTermCfg, got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerRewardsCfg, RewardTermCfg, label="reward")
 
 
 def create_reward_terms(cfg: dict[str, RewardTermCfg], ctx: BuildContext) -> dict[str, RewardTerm]:

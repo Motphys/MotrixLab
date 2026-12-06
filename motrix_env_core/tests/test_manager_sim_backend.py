@@ -325,6 +325,46 @@ def test_config_backend_selection_and_explicit_override() -> None:
     assert isinstance(env.sim, _FakeBackend)
 
 
+@pytest.mark.parametrize("compiled", [False, True])
+def test_disabled_declarations_match_omitted_terms_on_fake_backend(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Disabled declarations never contribute reads, writes, slots, or execution."""
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")) if compiled else fn
+        ),
+    )
+    cfg = _FakeManagerCfg()
+    cfg.actions = {"disabled": None, "ctrl": _CtrlActionCfg()}
+    cfg.commands = {"disabled": None}
+    cfg.rewards = {"disabled": None, "unit": _UnitRewardCfg()}
+    cfg.terminations = {"disabled": None, "never": _NeverTerminationCfg()}
+    cfg.events = {"disabled": None}
+    cfg.sim_reset = {"disabled": None}
+    cfg.observations = {"policy": {"disabled": None, **cfg.observations.policy.to_dict()}}
+
+    disabled = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    omitted = _make_env()
+    actions = torch.full((3, 1), 0.5)
+    actual = disabled.step(actions)
+    expected = omitted.step(actions)
+
+    assert disabled.manager_layout == omitted.manager_layout
+    assert disabled.sim_data.keys == omitted.sim_data.keys
+    assert disabled.action_slices == omitted.action_slices
+    assert disabled.sim_reset_writes == omitted.sim_reset_writes
+    torch.testing.assert_close(actual.obs.policy, expected.obs.policy)
+    torch.testing.assert_close(actual.reward, expected.reward)
+    torch.testing.assert_close(actual.terminated, expected.terminated)
+    assert tuple(actual.reward_terms) == tuple(expected.reward_terms)
+
+
 def test_manager_env_steps_on_fake_backend() -> None:
     env = _make_env()
     runtime = _FakeBackend.last

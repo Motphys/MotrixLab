@@ -1,0 +1,392 @@
+# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# SPDX-License-Identifier: Apache-2.0
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from unittest.mock import Mock
+
+import pytest
+import torch
+from omegaconf import OmegaConf
+
+from motrix_env_core.config import configclass
+from motrix_env_core.config.scene import SceneCfg
+from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm, ManagerActionsCfg
+from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.env import ManagerBasedEnvCfg
+from motrix_env_core.manager.events import EventCfg, EventTerm
+from motrix_env_core.manager.observations import (
+    ManagerObservationGroupCfg,
+    ManagerObservationsCfg,
+    ObservationTermCfg,
+    ObsTerm,
+    create_observation_groups,
+)
+from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.sim_reset import ResetTerm, SimResetRuntime
+from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
+from motrix_env_core.sim.backend import SimBackend
+from motrix_env_core.sim.model import ActuatorSpec
+from motrix_env_core.sim.write import WriteProgram
+
+
+@configclass
+class _CommandCfg(CommandCfg):
+    def __call__(self, ctx: BuildContext) -> CommandTerm:
+        raise AssertionError("Normalization must not execute command factories")
+
+
+@configclass
+class _ActionCfg(ActionCfg):
+    def __call__(self, ctx: BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> ActionTerm:
+        raise AssertionError("Normalization must not execute action factories")
+
+
+def _reward(ctx: ManagerContext) -> torch.Tensor:
+    return torch.ones_like(ctx.reward)
+
+
+@configclass
+class _RewardCfg(RewardTermCfg):
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        return RewardTerm(_reward)
+
+
+@configclass
+class _TerminationCfg(TerminationTermCfg):
+    def __call__(self, ctx: BuildContext) -> TerminationTerm:
+        raise AssertionError("Normalization must not execute termination factories")
+
+
+def _observe(ctx: ManagerContext, out: torch.Tensor) -> None:
+    out.fill_(1.0)
+
+
+@configclass
+class _ObservationCfg(ObservationTermCfg):
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(2, _observe)
+
+
+@configclass
+class _ResetCfg(ResetTermCfg):
+    def __call__(self, ctx: BuildContext) -> ResetTerm:
+        raise AssertionError("Normalization must not execute reset factories")
+
+
+@configclass
+class _EventCfg(EventCfg):
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        raise AssertionError("Normalization must not execute event factories")
+
+
+@configclass
+class _Commands(ManagerCommandsCfg):
+    first: CommandCfg = _CommandCfg()
+    disabled: CommandCfg | None = None
+    last: CommandCfg = _CommandCfg()
+
+
+@configclass
+class _Actions(ManagerActionsCfg):
+    first: ActionCfg = _ActionCfg()
+    disabled: ActionCfg | None = None
+    last: ActionCfg = _ActionCfg()
+
+
+@configclass
+class _Rewards(ManagerRewardsCfg):
+    first: RewardTermCfg = _RewardCfg(weight=0.0)
+    disabled: RewardTermCfg | None = None
+    last: RewardTermCfg | None = _RewardCfg(weight=1.0)
+
+
+@configclass
+class _Terminations(ManagerTerminationsCfg):
+    first: TerminationTermCfg = _TerminationCfg()
+    disabled: TerminationTermCfg | None = None
+    last: TerminationTermCfg = _TerminationCfg()
+
+
+@configclass
+class _Policy(ManagerObservationGroupCfg):
+    first: ObservationTermCfg = _ObservationCfg(history_length=2, flatten_history_dim=False)
+    disabled: ObservationTermCfg | None = None
+    last: ObservationTermCfg | None = _ObservationCfg(history_length=2, flatten_history_dim=False)
+
+
+@configclass
+class _Resets(ManagerResetCfg):
+    first: ResetTermCfg = _ResetCfg()
+    disabled: ResetTermCfg | None = None
+    last: ResetTermCfg = _ResetCfg()
+
+
+_GROUP_CASES = [
+    pytest.param(_Commands, "commands", lambda cfg: cfg.command_cfgs(), CommandCfg, id="commands"),
+    pytest.param(_Actions, "actions", lambda cfg: cfg.action_cfgs(), ActionCfg, id="actions"),
+    pytest.param(_Rewards, "rewards", lambda cfg: cfg.reward_cfgs(), RewardTermCfg, id="rewards"),
+    pytest.param(
+        _Terminations, "terminations", lambda cfg: cfg.termination_cfgs(), TerminationTermCfg, id="terminations"
+    ),
+    pytest.param(_Resets, "sim_reset", lambda cfg: cfg.sim_reset_cfgs(), ResetTermCfg, id="sim-reset"),
+    pytest.param(
+        _Policy, "observations", lambda cfg: cfg.observation_cfgs()["policy"], ObservationTermCfg, id="observations"
+    ),
+]
+
+
+def _env_with_group(field: str, group: object) -> ManagerBasedEnvCfg:
+    value = {"policy": group} if field == "observations" else group
+    return ManagerBasedEnvCfg(scene=SceneCfg(), **{field: value})
+
+
+@pytest.mark.parametrize("group_type,field,accessor,item_type", _GROUP_CASES)
+@pytest.mark.parametrize("as_dict", [False, True], ids=["native", "dict"])
+@pytest.mark.parametrize("group_first", [False, True], ids=["env-first", "group-first"])
+def test_group_and_env_normalization_preserve_enabled_order(
+    group_type: type,
+    field: str,
+    accessor: Callable,
+    item_type: type,
+    as_dict: bool,
+    group_first: bool,
+) -> None:
+    group = group_type()
+    source = {"first": group.first, "disabled": None, "last": group.last} if as_dict else group
+    cfg = _env_with_group(field, source)
+    if group_first:
+        assert list(group.to_dict()) == ["first", "last"]
+    normalized = accessor(cfg)
+    assert list(normalized) == ["first", "last"]
+    assert all(isinstance(term, item_type) for term in normalized.values())
+    assert list(group.to_dict()) == ["first", "last"]
+    assert accessor(cfg) == normalized
+    # Each result is a mapping snapshot, not a mutable view of the declaration.
+    normalized.clear()
+    assert list(accessor(cfg)) == ["first", "last"]
+    assert group.disabled is None
+    if as_dict:
+        assert source["disabled"] is None
+
+
+@pytest.mark.parametrize("group_type,field,accessor,item_type", _GROUP_CASES)
+@pytest.mark.parametrize("bad", [False, 0, "typo", object()], ids=["bool", "number", "string", "object"])
+def test_invalid_non_none_values_are_diagnosed_by_both_public_entries(
+    group_type: type, field: str, accessor: Callable, item_type: type, bad: object
+) -> None:
+    group = group_type()
+    group.disabled = bad
+    with pytest.raises(TypeError) as group_error:
+        group.to_dict()
+    cfg = _env_with_group(field, group)
+    with pytest.raises(TypeError) as native_error:
+        accessor(cfg)
+    cfg = _env_with_group(field, {"disabled": bad})
+    with pytest.raises(TypeError) as dict_error:
+        accessor(cfg)
+    for error in (group_error, native_error, dict_error):
+        message = str(error.value)
+        assert "disabled" in message
+        assert item_type.__name__ in message
+        assert type(bad).__name__ in message
+
+
+@pytest.mark.parametrize("group_type,field,accessor,item_type", _GROUP_CASES)
+def test_plain_dataclass_is_not_a_native_manager_group(
+    group_type: type, field: str, accessor: Callable, item_type: type
+) -> None:
+    @dataclass
+    class PlainGroup:
+        disabled: None = None
+
+    with pytest.raises(TypeError, match=group_type.__bases__[0].__name__):
+        accessor(_env_with_group(field, PlainGroup()))
+
+
+@configclass
+class _Observations(ManagerObservationsCfg):
+    policy: ManagerObservationGroupCfg = _Policy()
+
+
+@pytest.mark.parametrize("as_dict", [False, True], ids=["native", "dict"])
+@pytest.mark.parametrize("disable_policy", [False, True], ids=["policy-enabled", "policy-disabled"])
+def test_outer_observation_none_preserves_order_and_required_policy(as_dict: bool, disable_policy: bool) -> None:
+    @configclass
+    class Observations(ManagerObservationsCfg):
+        policy: ManagerObservationGroupCfg | None = _Policy()
+        disabled: ManagerObservationGroupCfg | None = None
+        critic: ManagerObservationGroupCfg = _Policy()
+
+    observations = Observations(policy=None if disable_policy else _Policy())
+    source = (
+        {"policy": observations.policy, "disabled": None, "critic": observations.critic} if as_dict else observations
+    )
+    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), observations=source)
+    expected = ["critic"] if disable_policy else ["policy", "critic"]
+    assert list(observations.to_dict()) == expected
+    assert list(cfg.observation_group_cfgs()) == expected
+    assert list(cfg.observation_cfgs()) == expected
+    ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
+    if disable_policy:
+        with pytest.raises(ValueError, match="requires a 'policy' observation group"):
+            create_observation_groups(cfg, ctx)
+    else:
+        assert list(create_observation_groups(cfg, ctx)) == expected
+
+
+def test_native_observation_container_retains_group_metadata_and_term_history() -> None:
+    for history_length in (None, 3):
+        policy = _Policy(history_length=history_length, flatten_history_dim=False)
+        observations = _Observations(policy=policy)
+        cfg = ManagerBasedEnvCfg(scene=SceneCfg(), observations=observations)
+        assert list(observations.to_dict()) == ["policy"]
+        assert list(policy.to_dict()) == ["first", "last"]
+        assert list(cfg.observation_cfgs()["policy"]) == ["first", "last"]
+        group_cfg = cfg.observation_group_cfgs()["policy"]
+        assert group_cfg.history_length == history_length
+        assert group_cfg.flatten_history_dim is False
+        ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
+        group = create_observation_groups(cfg, ctx)["policy"]
+        assert [term.name for term in group.terms] == ["first", "last"]
+        assert group.output_shape == (2 if history_length is None else 3, 4)
+        assert all(term.history_length == (2 if history_length is None else 3) for term in group.terms)
+        assert all(term.flatten_history_dim is False for term in group.terms)
+
+
+@configclass
+class _DependencyRewardCfg(RewardTermCfg):
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        ctx.commands["required_command"]
+        raise AssertionError("Disabled factory must never execute")
+
+
+@configclass
+class _ParentRewards(ManagerRewardsCfg):
+    needs_command: RewardTermCfg | None = _DependencyRewardCfg(weight=1.0)
+    zero: RewardTermCfg = _RewardCfg(weight=0.0)
+
+
+@configclass
+class _ChildRewards(_ParentRewards):
+    needs_command: RewardTermCfg | None = None
+
+
+@configclass
+class _ChildEnvCfg(ManagerBasedEnvCfg):
+    rewards: _ChildRewards = _ChildRewards()
+
+
+def test_inherited_none_is_instance_local_and_zero_weight_still_builds() -> None:
+    first, second = _ChildEnvCfg(scene=SceneCfg()), _ChildEnvCfg(scene=SceneCfg())
+    parent = _ParentRewards()
+    assert list(parent.to_dict()) == ["needs_command", "zero"]
+    assert list(first.reward_cfgs()) == ["zero"]
+    assert list(first.rewards.to_dict()) == ["zero"]
+    ctx = BuildContext(first, actions={}, commands={}, num_envs=2, seed=1)
+    manager = RewardManager(first.reward_cfgs(), ctx, num_envs=2)
+    assert list(manager.terms) == ["zero"]
+    first.rewards.zero.weight = 2.0
+    first.rewards.needs_command = _RewardCfg(weight=1.0)
+    assert list(first.reward_cfgs()) == ["needs_command", "zero"]
+    assert list(second.reward_cfgs()) == ["zero"]
+    assert second.rewards.zero.weight == 0.0
+    assert parent.needs_command is not None
+    assert _ChildRewards().needs_command is None
+
+
+def test_event_dict_filters_none_without_executing_factories() -> None:
+    cfg = ManagerBasedEnvCfg(
+        scene=SceneCfg(), events={"first": _EventCfg(mode="step"), "disabled": None, "last": _EventCfg(mode="step")}
+    )
+    assert list(cfg.event_cfgs()) == ["first", "last"]
+    assert isinstance(cfg.events, dict)
+    assert cfg.events["disabled"] is None
+    cfg.events["invalid"] = False
+    with pytest.raises(TypeError) as error:
+        cfg.event_cfgs()
+    assert "invalid" in str(error.value)
+    assert "EventCfg" in str(error.value)
+    assert "bool" in str(error.value)
+
+
+@pytest.mark.parametrize("as_dict", [False, True], ids=["native", "dict"])
+def test_sim_reset_runtime_accepts_disabled_only_group_without_write_dependencies(as_dict: bool) -> None:
+    @configclass
+    class DisabledReset(ManagerResetCfg):
+        missing_dependency: ResetTermCfg | None = None
+
+    source = {"missing_dependency": None} if as_dict else DisabledReset()
+    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), sim_reset=source)
+    assert cfg.sim_reset_cfgs() == {}
+    ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
+    sim = Mock(spec=SimBackend)
+    sim.compile_writes.return_value = Mock(spec=WriteProgram)
+    runtime = SimResetRuntime.create(ctx, source, sim)
+    assert runtime.terms == {}
+    assert runtime.writes == {}
+    assert runtime.buffers == ()
+    sim.compile_writes.assert_called_once_with({}, reset=True)
+
+
+@configclass
+class _StructuredTaskCfg(ManagerBasedEnvCfg):
+    max_episode_seconds: float = 10.0
+    observations: _Observations = _Observations()
+
+
+@configclass
+class _StructuredDictResetTaskCfg(_StructuredTaskCfg):
+    sim_reset: dict[str, ResetTermCfg | None] = {}
+
+
+def test_structured_task_inherits_default_manager_schemas_and_filters_overrides() -> None:
+    """Default groups must remain representable by the Hydra/OmegaConf boundary."""
+    structured = OmegaConf.structured(_StructuredTaskCfg(scene=SceneCfg()))
+    merged = OmegaConf.merge(
+        structured,
+        {
+            "commands": {"disabled": None},
+            "actions": {"disabled": None},
+            "events": {"disabled": None},
+            "rewards": {"disabled": None},
+            "terminations": {"disabled": None},
+            "observations": {"policy": {"last": None}},
+        },
+    )
+    restored = OmegaConf.to_object(merged)
+    assert isinstance(restored, _StructuredTaskCfg)
+    assert restored.command_cfgs() == {}
+    assert restored.action_cfgs() == {}
+    assert restored.event_cfgs() == {}
+    assert restored.reward_cfgs() == {}
+    assert restored.termination_cfgs() == {}
+    assert restored.sim_reset_cfgs() == {}
+    assert list(restored.observation_cfgs()["policy"]) == ["first"]
+    assert restored.observations.policy.last is None
+    assert list(_StructuredTaskCfg().observation_cfgs()["policy"]) == ["first", "last"]
+
+
+def test_structured_native_groups_and_dict_resets_preserve_concrete_configs() -> None:
+    @configclass
+    class NativeTaskCfg(_StructuredTaskCfg):
+        rewards: _Rewards = _Rewards()
+
+    native = OmegaConf.to_object(
+        OmegaConf.merge(OmegaConf.structured(NativeTaskCfg(scene=SceneCfg())), {"rewards": {"last": None}})
+    )
+    assert isinstance(native.rewards, _Rewards)
+    assert list(native.reward_cfgs()) == ["first"]
+    assert native.rewards.first.weight == 0.0
+
+    source = _StructuredDictResetTaskCfg(scene=SceneCfg(), sim_reset={"enabled": _ResetCfg(), "disabled": None})
+    structured = OmegaConf.structured(source)
+    restored = OmegaConf.to_object(structured)
+    assert isinstance(restored, _StructuredDictResetTaskCfg)
+    assert isinstance(restored.sim_reset["enabled"], _ResetCfg)
+    assert restored.sim_reset["disabled"] is None
+    assert list(restored.sim_reset_cfgs()) == ["enabled"]
+    disabled = OmegaConf.to_object(OmegaConf.merge(structured, {"sim_reset": {"enabled": None}}))
+    assert disabled.sim_reset_cfgs() == {}

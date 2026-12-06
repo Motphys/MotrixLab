@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import gymnasium as gym
@@ -14,6 +14,7 @@ import torch
 
 import motrix_env_core.manager.context as context
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite
@@ -120,15 +121,7 @@ class ManagerActionsCfg:
 
     def to_dict(self) -> dict[str, ActionCfg]:
         """Return action configs keyed by their declaration names."""
-        term_cfgs: dict[str, ActionCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, ActionCfg):
-                raise TypeError(
-                    f"Manager action {term_field.name!r} must be an ActionCfg, got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerActionsCfg, ActionCfg, label="action")
 
 
 class ActionManager:
