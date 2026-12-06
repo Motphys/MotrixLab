@@ -40,10 +40,7 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
     )
     source_groups = cfg.observations.copy()
     projected = cfg.for_collection()
-    assert not projected.capture_final_observation
-    # Isolate projection correctness from the collector's independent preview
-    # opt-out: both sides must draw the same noisy preview for strict RNG parity.
-    projected.capture_final_observation = True
+    # Both environments use the default capture request for strict RNG parity.
     assert projected is not cfg
     assert cfg.observations == source_groups
     assert set(projected.observations) == {"policy", "goal"}
@@ -84,7 +81,8 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
             history.append(frame, projected_result.done)
         torch.testing.assert_close(history.window, full_result.obs.policy)
         torch.testing.assert_close(projected_result.obs["goal"], full_result.obs["goal"])
-        if full_result.final_obs is not None:
+        if bool(full_result.truncated.any()):
+            assert full_result.final_obs is not None
             assert projected_result.final_obs is not None
             assert set(projected_result.final_obs.obs.groups) == {"policy", "goal"}
             torch.testing.assert_close(projected_result.final_obs.env_ids, full_result.final_obs.env_ids)
@@ -138,9 +136,6 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     # preview opt-out need not reproduce the full environment's RNG trajectory.
     cfg.observations["policy"] = replace(cfg.observations["policy"], task=_ToyObservationCfg(noise=False))
     projected = cfg.for_collection()
-    assert cfg.capture_final_observation is True
-    assert cfg.for_play().capture_final_observation is True
-    assert projected.capture_final_observation is False
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
 
@@ -150,7 +145,7 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     monkeypatch.setattr(collector, "_capture_final_obs", forbidden_preview)
     action = torch.full((2, 1), 0.1)
     full_result = full.step(action)
-    result = collector.step(action)
+    result = collector.step(action, capture_final_obs=False)
     assert full_result.final_obs is not None
     assert result.final_obs is None
     assert bool(result.truncated.all())
@@ -165,7 +160,7 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     torch.testing.assert_close(actual["s1"][:, 1], action[:, 0])
     assert bool((actual["s1"][:, 0] != actual["s"][:, 0]).all())
     saved_endpoint = actual["s1"].clone()
-    collector.step(action * 2)
+    collector.step(action * 2, capture_final_obs=False)
     torch.testing.assert_close(actual["s1"], saved_endpoint)
 
 

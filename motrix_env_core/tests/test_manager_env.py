@@ -453,9 +453,7 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
         policy: _LanePolicyObsCfg = _LanePolicyObsCfg()
         goal: _ManagerPolicyObsCfg = _ManagerPolicyObsCfg(history_length=history_length)
 
-    cfg = _ManagerEnvCfg(
-        max_episode_seconds=0.03, observations=_NamedObservationsCfg(), capture_final_observation=capture
-    )
+    cfg = _ManagerEnvCfg(max_episode_seconds=0.03, observations=_NamedObservationsCfg())
     env = ManagerEnv(cfg, num_envs=2)
     env.physics_step = lambda: None
     env.initialize()
@@ -470,7 +468,7 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     state = env.step(torch.full((2, 1), 0.1))
     prefix = _policy_window(state.obs["goal"], history_length).clone()
     state.episode_steps[0] = 2
-    state = env.step(torch.full((2, 1), 0.2))
+    state = env.step(torch.full((2, 1), 0.2), capture_final_obs=capture)
     final = state.final_obs
     assert state.truncated.tolist() == [True, False]
     assert (final is not None) is capture
@@ -1092,7 +1090,7 @@ def test_final_observation_preview_consumes_shared_default_stream(monkeypatch: p
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_capture_configuration_preserves_seeded_noise_distribution_and_history(
+def test_capture_request_preserves_seeded_noise_distribution_and_history(
     monkeypatch: pytest.MonkeyPatch, capture: bool
 ) -> None:
     compile_torch = torch.compile
@@ -1109,7 +1107,6 @@ def test_capture_configuration_preserves_seeded_noise_distribution_and_history(
 
     cfg = _ManagerEnvCfg(
         max_episode_seconds=0.02,
-        capture_final_observation=capture,
         observations={"policy": {"noise": NoisyCfg(history_length=3, flatten_history_dim=False)}},
     )
 
@@ -1121,7 +1118,7 @@ def test_capture_configuration_preserves_seeded_noise_distribution_and_history(
         frames = [env.state.obs.policy[:, -1].clone()]
         for step in range(4):
             previous = env.state.obs.policy.clone()
-            result = env.step(torch.zeros(128, 1))
+            result = env.step(torch.zeros(128, 1), capture_final_obs=capture)
             window = result.obs.policy
             assert window.shape == (128, 3, 1)
             assert bool(result.truncated.all()) is (step % 2 == 1)

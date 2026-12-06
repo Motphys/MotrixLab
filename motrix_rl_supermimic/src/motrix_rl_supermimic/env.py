@@ -53,14 +53,11 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
 
         The environment publishes policy frames and goals; the collector owns
         online policy history. Value observations belong to the learner's full
-        imagined task. Truncation final observations are disabled: collection
-        records its world-state endpoint after physics, independently of the
-        observation preview and before reset. Normal reset observations retain
-        this projection. Skipping previews may change the seeded RNG trajectory.
+        imagined task. Reset and final observations use this same projection;
+        callers independently choose whether to request final observations.
         The build spec subsequently copies this config before runtime assembly.
         """
         cfg = copy(self)
-        cfg.capture_final_observation = False
         groups = self.observation_group_cfgs()
         source = groups["policy"]
         policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]

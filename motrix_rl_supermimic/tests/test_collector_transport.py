@@ -16,6 +16,7 @@ from motrix_rl_supermimic.networks import NormStatsView, build_policy
 from motrix_rl_supermimic.randomness import derive_seed
 from motrix_rl_supermimic.replay import transition_schema
 
+from motrix_env_core.array.env import ArrayEnvState
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import (
@@ -146,9 +147,10 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
 
     monkeypatch.setattr(collector, "weight_receiver_for", capture_receiver)
 
-    def step(action):
+    def step(action: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+        assert capture_final_obs is False
         actions.append(action.clone())
-        return original_step(action)
+        return original_step(action, capture_final_obs=capture_final_obs)
 
     parent_ring = HostTransitionRing(schema, 4, 2)
     connection = parent_ring
@@ -231,7 +233,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     torch.testing.assert_close(transported[0]["s"], expected_states[0])
     torch.testing.assert_close(transported[0]["a"], actions[0])
     snapshot = transported[0]["s1"].clone()
-    env.step(torch.zeros(2, action_dim))
+    env.step(torch.zeros(2, action_dim), capture_final_obs=False)
     torch.testing.assert_close(transported[0]["s1"], snapshot)
     policy = loaded[-1]["policy"]
     expected = live

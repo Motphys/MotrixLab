@@ -23,9 +23,6 @@ class EnvCfg:
     max_episode_seconds: float = None
     ctrl_dt: float = 0.01
     render_spacing: float = 1.0
-    # Opt out only when consumers do not need truncation bootstrap observations.
-    # Disabled capture returns final_obs=None and skips preview RNG draws.
-    capture_final_observation: bool = True
 
     @property
     def max_episode_steps(self) -> int | None:

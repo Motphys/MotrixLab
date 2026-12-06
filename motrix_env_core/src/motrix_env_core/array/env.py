@@ -339,7 +339,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return None
 
     @perf_root("step")
-    def step(self, actions: torch.Tensor) -> ArrayEnvState:
+    def step(self, actions: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
         """Advance one control step.
 
         Timing: ``apply_action`` -> ``physics_step`` -> ``compute_transition``
@@ -368,10 +368,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             mutating environment call; retaining the state object does not
             retain their values. Same-device ``Tensor.to()`` need not copy.
 
-            With ``cfg.capture_final_observation=False``, ``final_obs`` is None
+            Callers that do not consume timeout bootstrap observations may pass
+            ``capture_final_obs=False``. For this call, ``final_obs`` is None
             even on truncation and the capture hook is not called. This skips
-            preview RNG draws; seeded runs remain reproducible within a capture
-            configuration, not necessarily across different configurations.
+            preview RNG draws; identical seeds and capture-request sequences are
+            reproducible, not necessarily different request sequences.
             Truncation flags, auto-reset and normal observation publication
             (including shapes and history) retain their usual semantics.
 
@@ -401,7 +402,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         state.terminated.logical_or_(self.engine_error_mask)
         self._episode_steps += 1
         self._update_truncate()
-        if self._cfg.capture_final_observation:
+        if capture_final_obs:
             trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
             if trunc_ids.numel():
                 with self.perf.scope("final_obs"):

@@ -161,7 +161,9 @@ class CollectorWorker(Worker):
                         action = pi(history.window, goal).to(env_device)
                         noise = torch.randn(action.shape, dtype=action.dtype, device=env_device, generator=exploration)
                         action = (action + self.action_noise * noise).clamp(-self.action_limit, self.action_limit)
-                        result = env.step(action)
+                        # Transition recording owns pre-reset s1; this consumer
+                        # does not bootstrap from timeout observations.
+                        result = env.step(action, capture_final_obs=False)
                         # The endpoint is already post-auto-reset. Sim-only resets
                         # preserve history; terminated and truncated lanes repeat-fill.
                         if inputs is not None:

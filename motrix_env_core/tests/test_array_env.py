@@ -335,15 +335,12 @@ def test_retained_final_obs_survives_later_steps_and_initialize(with_value: bool
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("with_value", [False, True])
-def test_capture_configuration_preserves_truncation_and_reset(capture: bool, with_value: bool) -> None:
+def test_capture_request_preserves_truncation_and_reset(capture: bool, with_value: bool) -> None:
     env = _FinalCounterEnv(with_value=with_value)
-    # Default-on protects existing consumers that bootstrap from final_obs.
-    assert env.cfg.capture_final_observation is True
-    env.cfg.capture_final_observation = capture
     env.initialize()
     env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
     env.next_terminated[1] = True
-    state = _step(env)
+    state = env.step(torch.zeros((env.num_envs, 1)), capture_final_obs=capture)
     assert state.truncated.tolist() == [True, False, True, False]
     assert state.terminated.tolist() == [False, True, False, False]
     assert state.episode_steps.tolist() == [0, 0, 0, 1]
@@ -357,6 +354,43 @@ def test_capture_configuration_preserves_truncation_and_reset(capture: bool, wit
     env.next_terminated[:] = False
     assert _step(env).final_obs is None
     assert len(env.capture_rows) == int(capture)
+
+
+def test_capture_request_can_toggle_without_stale_final_obs_or_mutating_owned_snapshot() -> None:
+    env = _FinalCounterEnv(with_value=True)
+    env.initialize()
+    action = torch.zeros((env.num_envs, 1))
+    env.state.episode_steps[0] = 2
+    env.counters[0] = 10
+    retained = env.step(action, capture_final_obs=True)
+    final = retained.final_obs
+    assert final is not None
+    saved_policy = final.obs.policy.clone()
+    saved_value = final.obs.value.clone()
+
+    env.state.episode_steps[0] = 2
+    skipped = env.step(action, capture_final_obs=False)
+    assert skipped.final_obs is None
+    assert len(env.capture_rows) == 1
+    assert skipped.truncated.tolist() == [True, False, False, False]
+    assert skipped.episode_steps.tolist() == [0, 2, 2, 2]
+    assert env.reset_rows[-1].tolist() == [0]
+    torch.testing.assert_close(skipped.obs.policy[:, 0], torch.tensor([0.0, 2.0, 2.0, 2.0]))
+
+    env.state.episode_steps[0] = 2
+    resumed = env.step(action, capture_final_obs=True)
+    assert resumed.final_obs is not None
+    assert resumed.final_obs is not final
+    assert len(env.capture_rows) == 2
+    assert bool(resumed.truncated.all())
+    assert not bool(resumed.episode_steps.any())
+    torch.testing.assert_close(resumed.obs.policy, torch.zeros(4, 1))
+    torch.testing.assert_close(resumed.final_obs.obs.policy, torch.tensor([[1.0], [3.0], [3.0], [3.0]]))
+    assert retained.final_obs is final
+    torch.testing.assert_close(final.env_ids, torch.tensor([0]))
+    torch.testing.assert_close(final.obs.policy, saved_policy)
+    torch.testing.assert_close(final.obs.value, saved_value)
+    assert skipped.final_obs is None
 
 
 def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
