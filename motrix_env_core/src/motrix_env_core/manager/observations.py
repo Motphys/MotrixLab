@@ -6,7 +6,7 @@ from __future__ import annotations
 import abc
 import numbers
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
@@ -15,6 +15,7 @@ import torch
 
 from motrix_env_core.array.env import EnvObs, FinalObs
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation, repeat_observation
@@ -67,12 +68,13 @@ class ManagerObservationGroupCfg:
 
     def to_dict(self) -> dict[str, ObservationTermCfg]:
         """Return observation term configs keyed by their declaration names."""
-        term_cfgs: dict[str, ObservationTermCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if isinstance(term_cfg, ObservationTermCfg):
-                term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(
+            self,
+            ManagerObservationGroupCfg,
+            ObservationTermCfg,
+            label="observation term",
+            option_fields=("history_length", "flatten_history_dim"),
+        )
 
 
 @configclass
@@ -81,17 +83,9 @@ class ManagerObservationsCfg:
 
     def to_dict(self) -> dict[str, ManagerObservationGroupCfg]:
         """Return observation groups keyed by their declaration names."""
-        group_cfgs: dict[str, ManagerObservationGroupCfg] = {}
-        for group_field in fields(self):
-            group_name = group_field.name
-            group_cfg = getattr(self, group_name)
-            if not isinstance(group_cfg, ManagerObservationGroupCfg):
-                raise TypeError(
-                    f"Observation group {group_name!r} must be a ManagerObservationGroupCfg, "
-                    f"got {type(group_cfg).__name__}."
-                )
-            group_cfgs[group_name] = group_cfg
-        return group_cfgs
+        return manager_group_to_dict(
+            self, ManagerObservationsCfg, ManagerObservationGroupCfg, label="observation group"
+        )
 
 
 @dataclass(frozen=True)

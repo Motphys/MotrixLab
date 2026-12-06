@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import field, fields
+from dataclasses import field
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -15,7 +15,8 @@ import torch
 from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvCfgType, FinalObs
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
-from motrix_env_core.config.sim_reset import ManagerResetCfg
+from motrix_env_core.config.manager import manager_group_to_dict
+from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionManager, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandManager, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import ManagerLayout, ResolvedManagerProgram
     from motrix_env_core.torch_manager.runtime import ManagerKernels
 
-_CfgT = TypeVar("_CfgT")
 _Q = TypeVar("_Q")
 
 logger = logging.getLogger(__name__)
@@ -102,58 +102,44 @@ def _merge_query_declarations(
     return merged
 
 
-def _manager_group_to_dict(
-    value: object,
-    group_type: type[object],
-    item_type: type[_CfgT],
-    *,
-    label: str,
-) -> dict[str, _CfgT]:
-    if isinstance(value, dict):
-        items = value.items()
-    elif isinstance(value, group_type):
-        items = ((item_field.name, getattr(value, item_field.name)) for item_field in fields(value))
-    else:
-        raise TypeError(f"Manager {label} config must be a dict or {group_type.__name__}, got {type(value).__name__}.")
-
-    configs = {}
-    for name, config in items:
-        if not isinstance(config, item_type):
-            raise TypeError(f"Manager {label} {name!r} must be a {item_type.__name__}, got {type(config).__name__}.")
-        configs[name] = config
-    return configs
-
-
 @configclass
 class ManagerBasedEnvCfg(EnvCfg):
     """Complete environment config with manager groups at the top level."""
 
     backend: str | None = None
+    # OmegaConf cannot represent unions of native groups and dictionaries.
+    # Tasks using a different supported group form override its concrete annotation.
     sim_reset: ManagerResetCfg = ManagerResetCfg()
-    commands: dict[str, CommandCfg] = field(default_factory=dict)
-    events: dict[str, EventCfg] = field(default_factory=dict)
-    actions: dict[str, ActionCfg] = field(default_factory=dict)
+    commands: dict[str, CommandCfg | None] = field(default_factory=dict)
+    events: dict[str, EventCfg | None] = field(default_factory=dict)
+    actions: dict[str, ActionCfg | None] = field(default_factory=dict)
     queries: SimQueriesCfg = SimQueriesCfg()
-    observations: ManagerObservationsCfg | dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg]] = (
-        field(default_factory=dict)
-    )
-    rewards: dict[str, RewardTermCfg] = field(default_factory=dict)
-    terminations: dict[str, TerminationTermCfg] = field(default_factory=dict)
+    observations: (
+        ManagerObservationsCfg | dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None] | None]
+    ) = field(default_factory=dict)
+    rewards: dict[str, RewardTermCfg | None] = field(default_factory=dict)
+    terminations: dict[str, TerminationTermCfg | None] = field(default_factory=dict)
 
     def command_cfgs(self) -> dict[str, CommandCfg]:
-        return _manager_group_to_dict(self.commands, ManagerCommandsCfg, CommandCfg, label="command")
+        return manager_group_to_dict(self.commands, ManagerCommandsCfg, CommandCfg, label="command")
 
     def action_cfgs(self) -> dict[str, ActionCfg]:
-        return _manager_group_to_dict(self.actions, ManagerActionsCfg, ActionCfg, label="action")
+        return manager_group_to_dict(self.actions, ManagerActionsCfg, ActionCfg, label="action")
+
+    def event_cfgs(self) -> dict[str, EventCfg]:
+        return manager_group_to_dict(self.events, None, EventCfg, label="event")
+
+    def sim_reset_cfgs(self) -> dict[str, ResetTermCfg]:
+        return manager_group_to_dict(self.sim_reset, ManagerResetCfg, ResetTermCfg, label="reset term")
 
     def model_query_cfgs(self) -> dict[str, ModelQuery]:
         """Return the task-declared model queries."""
         self.queries.validate()
         return dict(self.queries.model)
 
-    def observation_group_cfgs(self) -> dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg]]:
+    def observation_group_cfgs(self) -> dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None]]:
         if isinstance(self.observations, dict):
-            groups = self.observations
+            groups = {name: group for name, group in self.observations.items() if group is not None}
         elif isinstance(self.observations, ManagerObservationsCfg):
             groups = self.observations.to_dict()
         else:
@@ -166,19 +152,21 @@ class ManagerBasedEnvCfg(EnvCfg):
 
     def observation_cfgs(self) -> dict[str, dict[str, ObservationTermCfg]]:
         return {
-            name: group.to_dict()
-            if isinstance(group, ManagerObservationGroupCfg)
-            else _manager_group_to_dict(
-                group, ManagerObservationGroupCfg, ObservationTermCfg, label=f"observation group {name}"
+            name: manager_group_to_dict(
+                group,
+                ManagerObservationGroupCfg,
+                ObservationTermCfg,
+                label=f"observation group {name}",
+                option_fields=("history_length", "flatten_history_dim"),
             )
             for name, group in self.observation_group_cfgs().items()
         }
 
     def reward_cfgs(self) -> dict[str, RewardTermCfg]:
-        return _manager_group_to_dict(self.rewards, ManagerRewardsCfg, RewardTermCfg, label="reward")
+        return manager_group_to_dict(self.rewards, ManagerRewardsCfg, RewardTermCfg, label="reward")
 
     def termination_cfgs(self) -> dict[str, TerminationTermCfg]:
-        return _manager_group_to_dict(
+        return manager_group_to_dict(
             self.terminations,
             ManagerTerminationsCfg,
             TerminationTermCfg,
@@ -266,7 +254,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         self._register_metrics(self._command_manager.metrics)
         self._sim_reset_runtime = SimResetRuntime.create(
-            self.build_context(actions={}, commands=self._command_manager.terms), cfg.sim_reset, self.sim
+            self.build_context(actions={}, commands=self._command_manager.terms), cfg.sim_reset_cfgs(), self.sim
         )
         self._action_manager = ActionManager(
             cfg.action_cfgs(),
@@ -274,7 +262,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             actuators=tuple(self.model.actuators),
         )
         manager_context = self.build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
-        self._event_manager = EventManager(cfg.events, manager_context, self.sim) if cfg.events else None
+        event_cfgs = cfg.event_cfgs()
+        self._event_manager = EventManager(event_cfgs, manager_context, self.sim) if event_cfgs else None
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self.termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)

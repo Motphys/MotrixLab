@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 import torch
 
 import motrix_env_core.manager.context as context
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.metrics import collect_metrics, materialize_metrics
 
@@ -86,15 +87,7 @@ class ManagerCommandsCfg:
 
     def to_dict(self) -> dict[str, CommandCfg]:
         """Return command configs keyed by their declaration names."""
-        term_cfgs: dict[str, CommandCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, CommandCfg):
-                raise TypeError(
-                    f"Manager command {term_field.name!r} must be a CommandCfg, got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerCommandsCfg, CommandCfg, label="command")
 
 
 class CommandManager:

@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from motrix_env_core.config.sim_reset import ManagerResetCfg
+from motrix_env_core.config.manager import manager_group_to_dict
+from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
 from motrix_env_core.perf import active_perf_scope
@@ -51,12 +52,13 @@ class SimResetRuntime:
     def create(
         cls,
         ctx: BuildContext,
-        cfg: ManagerResetCfg,
+        cfg: ManagerResetCfg | dict[str, ResetTermCfg | None],
         sim: SimBackend,
     ) -> SimResetRuntime:
         """Create terms, compile their declared writes, and bind output buffers."""
         terms = {}
-        for name, term_cfg in cfg.to_dict().items():
+        configs = manager_group_to_dict(cfg, ManagerResetCfg, ResetTermCfg, label="reset term")
+        for name, term_cfg in configs.items():
             created = term_cfg(ctx)
             if not isinstance(created, ResetTerm):
                 raise TypeError(

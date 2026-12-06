@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import abc
-from dataclasses import fields
 from typing import TYPE_CHECKING
 
 from motrix_env_core.config.decorate import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.sim_reset import ResetTerm
@@ -28,15 +28,7 @@ class ManagerResetCfg:
 
     def to_dict(self) -> dict[str, ResetTermCfg]:
         """Return reset term configs keyed by their declaration names."""
-        term_cfgs: dict[str, ResetTermCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, ResetTermCfg):
-                raise TypeError(
-                    f"Manager reset term {term_field.name!r} must be a ResetTermCfg, got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerResetCfg, ResetTermCfg, label="reset term")
 
 
 __all__ = ["ManagerResetCfg", "ResetTermCfg"]

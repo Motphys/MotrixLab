@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any
 
 import torch
 
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
 
@@ -53,16 +54,7 @@ class ManagerTerminationsCfg:
 
     def to_dict(self) -> dict[str, TerminationTermCfg]:
         """Return termination configs keyed by their declaration names."""
-        term_cfgs: dict[str, TerminationTermCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, TerminationTermCfg):
-                raise TypeError(
-                    f"Manager termination {term_field.name!r} must be a TerminationTermCfg, "
-                    f"got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerTerminationsCfg, TerminationTermCfg, label="termination")
 
 
 class TerminationManager:
