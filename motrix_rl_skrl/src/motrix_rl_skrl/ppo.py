@@ -80,17 +80,6 @@ def add_runtime_config(
         cfg.pop("rewards_shaper_scale", None)
         cfg["rewards_shaper"] = None
 
-    if getattr(env.device, "type", "") == "mps":
-        # skrl's RunningStandardScaler keeps float64 running-stat buffers, and
-        # MPS does not support float64; disable the preprocessors on MPS (the
-        # agent falls back to identity preprocessing) rather than crash.
-        logger.warning(
-            "MPS backend: skrl RunningStandardScaler is unavailable (float64 "
-            "buffers unsupported on MPS); running without observation/state "
-            "running normalization"
-        )
-        scaler_cls = None  # type: ignore[assignment]
-
     cfg["observation_preprocessor"] = scaler_cls
     cfg["observation_preprocessor_kwargs"] = {
         "size": env.observation_space,
