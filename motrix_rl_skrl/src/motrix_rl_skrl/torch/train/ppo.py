@@ -8,10 +8,10 @@ import torch.nn as nn
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
 from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, ppo_memory_size
 from motrix_rl_skrl.torch import wrap_env
+from motrix_rl_skrl.torch.preprocessing import DeviceRunningStandardScaler
 from skrl.agents.torch.ppo import PPO as BasePPO
 from skrl.envs.wrappers.torch import Wrapper
 from skrl.models.torch import DeterministicMixin, GaussianMixin, Model
-from skrl.resources.preprocessors.torch import RunningStandardScaler
 from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.trainers.torch import SequentialTrainer
 from skrl.utils import set_seed
@@ -82,7 +82,7 @@ class PPO(BasePPO):
         )
         if "Reward" in infos:
             for key, value in infos["Reward"].items():
-                value = torch.tensor(value, device=self.device)
+                value = torch.as_tensor(value, device=self.device).detach()
                 self.tracking_data[f"Reward Instant / {key} (max)"].append(torch.max(value).item())
                 self.tracking_data[f"Reward Instant / {key} (min)"].append(torch.min(value).item())
                 self.tracking_data[f"Reward Instant / {key} (mean)"].append(torch.mean(value).item())
@@ -107,7 +107,7 @@ class PPO(BasePPO):
 
         if "metrics" in infos:
             for key, value in infos["metrics"].items():
-                tracked_value = torch.tensor(value, device=self.device)
+                tracked_value = torch.as_tensor(value, device=self.device).detach()
                 self.tracking_data[f"metrics / {key} (max)"].append(torch.max(tracked_value).item())
                 self.tracking_data[f"metrics / {key} (min)"].append(torch.min(tracked_value).item())
                 self.tracking_data[f"metrics / {key} (mean)"].append(torch.mean(tracked_value).item())
@@ -117,7 +117,7 @@ class Trainer(SkrlPpoTrainerBase):
     train_backend = "torch"
     checkpoint_format = "pt"
     scheduler_cls = KLAdaptiveLR
-    scaler_cls = RunningStandardScaler
+    scaler_cls = DeviceRunningStandardScaler
     trainer_cls = SequentialTrainer
 
     _trainer: SequentialTrainer

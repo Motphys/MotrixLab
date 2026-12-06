@@ -25,7 +25,8 @@ class DummyEnv:
     device: str = "cpu"
 
 
-def test_add_runtime_config_for_training():
+@pytest.mark.parametrize("device", ["cpu", SimpleNamespace(type="mps")])
+def test_add_runtime_config_for_training(device):
     cfg = {
         "learning_rate_scheduler": "KLAdaptiveLR",
         "rewards_shaper_scale": 2.0,
@@ -34,7 +35,7 @@ def test_add_runtime_config_for_training():
 
     result = add_runtime_config(
         cfg,
-        DummyEnv(),
+        DummyEnv(device=device),
         scheduler_cls=Scheduler,
         scaler_cls=Scaler,
         run_dir="runs/cartpole/skrl/torch/ppo/26-07-24_12-00-00-000000",
@@ -48,11 +49,11 @@ def test_add_runtime_config_for_training():
     assert "mixed_precision" not in result
     assert result["rewards_shaper"](3.0, 0, 0) == 6.0
     assert result["observation_preprocessor"] is Scaler
-    assert result["observation_preprocessor_kwargs"] == {"size": "obs-space", "device": "cpu"}
+    assert result["observation_preprocessor_kwargs"] == {"size": "obs-space", "device": device}
     assert result["state_preprocessor"] is Scaler
-    assert result["state_preprocessor_kwargs"] == {"size": "state-space", "device": "cpu"}
+    assert result["state_preprocessor_kwargs"] == {"size": "state-space", "device": device}
     assert result["value_preprocessor"] is Scaler
-    assert result["value_preprocessor_kwargs"] == {"size": 1, "device": "cpu"}
+    assert result["value_preprocessor_kwargs"] == {"size": 1, "device": device}
     assert result["experiment"]["write_interval"] == 17
     assert result["experiment"]["checkpoint_interval"] == 23
     assert result["experiment"]["directory"] == "runs/cartpole/skrl/torch/ppo"
