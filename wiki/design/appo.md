@@ -38,11 +38,13 @@ CUDA-IPC ring由父learner拥有fused float32 device slots和host cursors，coll
 
 checkpoint 周期保存与最终保存均登记 manifest。保存 actor/critic/target、optimizer、normalizer、update/env-step counter、随机状态。恢复为 warm resume：learner 状态恢复，collector/environment 重新启动；不宣称轨迹级精确续接。
 
-## Learner 执行优化
+## Learner 与 collector 执行优化
 
-`algorithm.execution` 选择 `eager`、`compile` 或 `cuda_graph`；通用 provider 与 CartPole 默认 eager/unfused，保持 CPU 可用。Go2 flat、Go2 rough、ANYmal-C flat 三个已完成效果验证的任务配方默认 `cuda_graph` + `fused_optimizer=true`，无需额外CLI覆写即可使用实测配置。CPU运行这些四足配方需显式覆写为eager；不做隐式设备回退。显式选择不可用模式在边界报错，不静默回退。算法目标、adaptive KL 调整频率、每 epoch 随机 minibatch、梯度裁剪、normalizer/target 发布边界与 checkpoint 不因模式改变。
+`algorithm.execution` 选择 `eager`、`compile` 或 `cuda_graph`；通用 provider 与 CartPole 默认 eager/unfused，保持 CPU 可用。Go2 flat、Go2 rough、ANYmal-C flat 三个已完成效果验证的任务配方默认 `cuda_graph` + `fused_optimizer=true`，无需额外CLI覆写即可使用实测配置。启动时保留当前设备支持的 execution；CPU/MPS learner 收到 `cuda_graph` 请求时，统一解析为优选的 `compile`，在创建两侧执行器前输出 warning，并在 learner 持久日志记录 requested/resolved 模式与设备。collector 和 learner 使用同一份解析后配置；任务快照保留原始请求。该策略不是现场性能自动调优，也不承诺每个任务上最快；编译或运行错误继续传播，不捕获任意异常再降级。算法目标、adaptive KL 调整频率、每 epoch 随机 minibatch、梯度裁剪、normalizer/target 发布边界与 checkpoint 不因模式改变。
 
-loss 使用解析 Gaussian log-probability、entropy、KL 的 tensor-only 核心，避免 distribution 分派与 Python 数值分支造成 graph break。compile 使用 fullgraph tensor loss；fused Adam 合并 optimizer kernel。metrics 在 device 累加，完整 update 结束后统一回传；adaptive LR 是 device tensor，通过 torch.where 实现同样逐 minibatch 调度，避免每次 minibatch 的 CPU 同步。
+loss 使用解析 Gaussian log-probability、entropy、KL 的 tensor-only 核心，避免 distribution 分派与 Python 数值分支造成 graph break。`compile` 在 CPU/CUDA/MPS 上编译 fullgraph tensor loss 与 collector 张量采样；`cuda_graph` 捕获 learner minibatch 更新，同时使用编译的 collector 采样，不捕获环境步进；`eager` 两侧均使用 eager。采样以 `mean + std * randn_like(mean)` 构造 detached action，再计算同一 action 的可导 Gaussian log-prob；分布与目标公式不变，但随机数消耗可与 distribution-based 采样不同。编译采样读取原位更新的参数及 normalizer，权重仍仅在 rollout 边界加载。
+
+fused Adam 合并 optimizer kernel；MPS 支持 native fused Adam，checkpoint 恢复时 fused optimizer 的 step counter 保留在参数设备。metrics 在 device 累加，完整 update 结束后统一回传；adaptive LR 是 device tensor，通过 torch.where 实现同样逐 minibatch 调度。非 fused optimizer 的后端实现仍可能读取 host 标量，不能仅凭调度公式在 device 上就宣称没有 minibatch 同步。
 
 CUDA Graph 捕获固定形状单 minibatch 的 forward/backward、梯度裁剪与 fused Adam，输入来自私有静态 buffer；每次 replay 前更新其内容，保持同一存储地址。graph 路径只支持 CUDA 与均分 minibatch，并要求 fused optimizer。warmup/capture 不能额外训练或污染随机流：备份并恢复参数、optimizer 状态与 RNG，捕获后 in-place 恢复所引用的存储。checkpoint load 会替换 optimizer 张量地址，因此销毁旧捕获，恢复后再建立图，并重新绑定当前模式的 LR/capturable 设置。
 
