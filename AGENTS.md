@@ -78,6 +78,14 @@ README 从宏观上说明 package：它提供什么能力、如何安装与使�
 框架级契约（Runtime/ControlSession/Controller 语义、rollout result 口径等）只在一处维护——对应框架 package 的
 README 或教程；插件与任务 package 的 README 不重复这些内容，只描述本 package 特有的部分。
 
+### 用户文档修改与审查
+
+修改 `docs/source/{zh_CN,en}/user_guide/` 用户文档（包括代码变更附带的教程补充、PR review 修复）前，
+必须加载 `write-motrixlab-task-docs` skill 并读取对应 writing/tutorial standard。
+提交或推送前，必须由未参与本次文档编写的子 agent 对最终改动做只读规范审查；
+检查项、结果分类与复查要求以该 skill 的“Independent review before submission”为准。
+若无法使用子 agent，明确报告审查未执行，不得以作者自查冒充独立审查。
+
 ### Manager term 入口方法
 
 Manager 数值 term 是普通 Python 函数，契约由签名注解表达并由 resolver 校验（首参数注解

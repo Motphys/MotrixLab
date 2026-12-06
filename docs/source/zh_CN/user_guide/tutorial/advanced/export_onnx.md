@@ -13,6 +13,7 @@ MotrixLab 可以把一次训练的最佳策略导出为独立的 ONNX 模型。�
 | SKRL    | Torch    | PPO     | 策略必须包含至少一个隐藏层和 observation preprocessor                                              |
 | RSL-RL  | Torch    | PPO     | 支持单 `policy` observation group 的 `MLPModel` actor；暂不支持 state-dependent standard deviation |
 | Motrix  | Torch    | FastSAC | 导出 actor 的确定性推理路径                                                                        |
+| Motrix  | Torch    | APPO    | 导出 actor mean，包含训练观测归一化；禁用归一化时使用 identity preprocessing |
 
 SKRL/JAX checkpoint 暂不支持导出。导出命令接收完整的 run 目录，不接收脱离 `metadata.json` 和 `checkpoints/manifest.json` 的单个 checkpoint 文件。有关 run 目录和最佳策略的说明，参见[训练产物：runs 目录与 checkpoint 结构](../training/runs_and_checkpoints.md)。
 
@@ -43,6 +44,8 @@ mxlab export-onnx \
   run_dir=runs/cartpole/skrl/torch/ppo/<timestamp> \
   output=artifacts/cartpole.onnx
 ```
+
+所有受支持的训练组合使用相同命令，只需替换 run 目录。只加载可信的训练产物。
 
 路径中含有空格时，需要为整个 Hydra 参数加引号，例如 `"run_dir=/path/to/my run"`。输出路径必须以 `.onnx` 结尾；父目录不存在时会自动创建。
 
@@ -95,6 +98,9 @@ print(actions)
 ```
 
 第一维可以替换为任意 batch size。传入数据必须是 `float32`，feature dimension 必须与模型输入规格一致。
+输入应是按声明的特征/history 顺序排列的完整 policy observation；模型不组装观测历史。
+调用方应在模型外复现任务或环境侧仍需的动作后处理，不要重复导出 actor 已包含的动作变换。
+单个 ONNX 策略文件不等于完整的部署配置。
 
 ## 可选参数
 

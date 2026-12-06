@@ -36,8 +36,25 @@ uses explicit chunk endpoints. Checkpoints support warm resume, not exact
 restoration of the collector's environment trajectory. Timeout bootstrap prefers
 pre-reset final observations; if absent, it uses the pre-action value approximation
 and logs a warning once. Partially missing final-observation rows remain an error.
-Playback uses the policy mean. ONNX export and multi-collector training
-are not provided; asynchronous training rendering is explicitly unsupported.
+Playback and ONNX export use the policy mean. Multi-collector training
+is not provided; asynchronous training rendering is explicitly unsupported.
+
+Export a trained run through the unified command; the default `sh install.sh`
+installation includes the ONNX dependencies:
+
+```sh
+mxlab export-onnx run_dir=<run-dir> output=/tmp/policy.onnx
+```
+
+The exporter restores the actor from the saved task configuration and selected
+APPO checkpoint, including trained observation normalization (or identity when
+disabled). Load only trusted checkpoints: training artifacts include pickled RNG
+state. Export runs on CPU without the training device; missing actor/normalizer
+state or incompatible architecture settings produce errors. The float32 policy
+accepts dynamic batches in the declared observation/history order and returns raw
+deterministic actor means without task-specific action transforms. The existing
+ONNX Runtime validator checks numerical parity. Full deployment artifact/task
+integration is separate from policy ONNX export.
 
 The Go2 flat/rough and ANYmal-C flat task recipes default to CUDA Graph with
 fused Adam, matching their validated training configuration:
