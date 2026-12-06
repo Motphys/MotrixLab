@@ -54,7 +54,6 @@ class CollectorStartup:
 
     schema: TransitionSchema
     env_observation_spec: ObservationSpec
-    policy_input_spec: ObservationGroupSpec
     action_space: gym.spaces.Box
 
 
@@ -108,7 +107,7 @@ class CollectorWorker(Worker):
             schema = transition_schema(
                 state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=action_dim
             )
-            self.startup.send(CollectorStartup(schema, observation_spec, self.policy_input_spec, env.action_space))
+            self.startup.send(CollectorStartup(schema, observation_spec, env.action_space))
             ring = connect_producer(self.startup.recv())
             self.startup.close()
 

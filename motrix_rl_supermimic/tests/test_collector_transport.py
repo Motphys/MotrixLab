@@ -229,7 +229,6 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         torch.testing.assert_close(action, expected)
     assert metadata[0].schema.fields == schema.fields
     assert metadata[0].env_observation_spec.policy.history_length == 1
-    assert metadata[0].policy_input_spec.history_length == policy_input_spec.history_length
     torch.testing.assert_close(transported[0]["s"], expected_states[0])
     torch.testing.assert_close(transported[0]["a"], actions[0])
     snapshot = transported[0]["s1"].clone()

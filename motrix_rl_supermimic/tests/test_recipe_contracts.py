@@ -149,14 +149,6 @@ def test_schedule_trigger_ramp_anneal_and_sticky_state():
         lr_decay_len=300,
         pi_anneal_len=3000,
         pi_anneal_min=0.1,
-        amp="none",
-        compile_wm_norms=False,
-        compile_actor_kernel=False,
-        compile_wm_kernel=False,
-        cuda_graph_wm_loss=False,
-        cuda_graph_actor_loss=False,
-        cuda_graph_critic_step=False,
-        overlap_wm=False,
     )
     assert trigger_decay(cfg, 1000, 0.74, None) is None
     assert trigger_decay(cfg, 1100, 0.75, None) == 1100
