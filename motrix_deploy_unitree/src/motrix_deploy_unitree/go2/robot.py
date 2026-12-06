@@ -4,10 +4,10 @@
 """Unitree SDK2 DDS adapter for a physical Go2."""
 
 import logging
+import socket
 import threading
 import time
 from copy import deepcopy
-from pathlib import Path
 
 import numpy as np
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
@@ -196,13 +196,16 @@ class UnitreeGo2Robot(RobotInterface):
         try:
             ChannelFactoryInitialize(self.transport.domain_id, self.transport.network_interface)
         except Exception as error:
-            available_interfaces = sorted(path.name for path in Path("/sys/class/net").iterdir())
-            available = ", ".join(available_interfaces) or "none detected"
+            try:
+                available = ", ".join(sorted(name for _, name in socket.if_nameindex())) or "none detected"
+                interface_hint = f"Available interfaces: {available}. "
+            except OSError:
+                interface_hint = ""
             raise RuntimeError(
                 f"Failed to initialize Unitree DDS on network interface "
                 f"{self.transport.network_interface!r} (domain_id={self.transport.domain_id}). "
                 f"The interface is unavailable or not visible to CycloneDDS. "
-                f"Available interfaces: {available}. "
+                f"{interface_hint}"
                 f"Set runtime.transport.network_interface to the Ethernet interface connected to the robot."
             ) from error
         require_official_control_released(self.transport.connect_timeout_s)
