@@ -91,29 +91,6 @@ class EpisodeWindow:
         )
 
 
-class TimingWindow:
-    """Accumulate phase durations and return mean milliseconds per sample."""
-
-    def __init__(self) -> None:
-        self._seconds: dict[str, float] = {}
-        self._counts: dict[str, int] = {}
-
-    def add(self, phase: str, seconds: float) -> None:
-        self._seconds[phase] = self._seconds.get(phase, 0.0) + seconds
-        self._counts[phase] = self._counts.get(phase, 0) + 1
-
-    def mean_ms(self, phase: str, *, default: float = 0.0) -> float:
-        count = self._counts.get(phase, 0)
-        return 1000.0 * self._seconds.get(phase, 0.0) / count if count else default
-
-    def total_seconds(self, phase: str) -> float:
-        return self._seconds.get(phase, 0.0)
-
-    def reset(self) -> None:
-        self._seconds.clear()
-        self._counts.clear()
-
-
 class ScalarWindow:
     """Aggregate Python scalar observations over a drain/reset window."""
 

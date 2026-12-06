@@ -7,13 +7,15 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import torch
-from motrix_rl_appo.collector import ChunkCollector, publish_chunk
+from motrix_rl_appo.collector import ChunkCollector, env_perf_timings, publish_chunk
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.perf import Perf
+from motrix_rl.log.timing import TimingScope
 from motrix_rl.transport.ring import HostTransitionRing
 
 
@@ -69,6 +71,37 @@ class FakeEnv:
             EnvObs({"policy": torch.tensor([[99.0], [98.0]]), "value": torch.tensor([[7.0], [9.0]])}),
         )
         return self.state(terminated, truncated, None if self.missing_final else final)
+
+
+def test_env_perf_timings_preserve_totals_and_calls_for_repeated_and_conditional_scopes() -> None:
+    now = [0]
+    env = FakeEnv()
+    env.perf = Perf(enabled=True, clock=lambda: now[0])
+    assert env_perf_timings(env) == ()
+    for step in range(2):
+        with env.perf.scope("step"):
+            for _ in range(2):
+                with env.perf.scope("physics"):
+                    with env.perf.scope("solve"):
+                        now[0] += 500_000_000
+                    now[0] += 500_000_000
+            if step == 0:
+                with env.perf.scope("reset"):
+                    now[0] += 2_000_000_000
+    with env.perf.scope("initialize"):
+        now[0] += 3_000_000_000
+
+    # Keep totals and actual invocation counts: consumers choose one common
+    # root denominator instead of independently averaging each child.
+    assert env_perf_timings(env) == (
+        TimingScope(
+            "step",
+            6.0,
+            2,
+            (TimingScope("physics", 4.0, 4, (TimingScope("solve", 2.0, 4),)), TimingScope("reset", 2.0, 1)),
+        ),
+        TimingScope("initialize", 3.0, 1),
+    )
 
 
 def test_chunk_alignment_timeout_and_endpoint() -> None:

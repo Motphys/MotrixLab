@@ -37,10 +37,10 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.console import TrainingPanelSession
-from motrix_rl.console.timing import timing_nodes_from_paths
 from motrix_rl.contracts import TrainerContext
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.live import JsonlSink, MotrixLiveLogger
+from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.worker import Worker, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
@@ -54,8 +54,8 @@ SYNC_TB_TAGS = {
     "learner/buffer_size",
     "learner/buffer_capacity",
     "collector/reward_mean",
-    "timing/collector/total_s",
-    "timing/learner/total_s",
+    "timing/collector",
+    "timing/learner",
     "learner/learn_percent",
     "env/height",
     "reward/alive",
@@ -81,11 +81,8 @@ ASYNC_TB_TAGS = {
     "collector/1/policy_lag",
     "collector/0/ring_fill",
     "collector/1/ring_fill",
-    "timing/collector/total_s",
-    "timing/collector/env_step_s",
-    "timing/collector/sync_s",
-    "timing/collector/sync/wait_writer_s",
-    "timing/learner/total_s",
+    *(f"timing/collector[{rank}]{suffix}" for rank in (0, 1) for suffix in ("", "/env_step", "/sync")),
+    "timing/learner",
     "learner/learn_percent",
     "env/height",
     "reward/alive",
@@ -447,7 +444,19 @@ def _snapshot(collector_id: int, stage: _Stage) -> CollectorStats:
         reward_terms={"alive": 0.5},
         env_metrics={"height": 0.9},
         diagnostics={"policy_lag": collector_id + 1},
-        timings=timing_nodes_from_paths({"collect": 2.0, "env_step": 1.0, "sync": 0.5, "sync.wait_writer": 0.2}),
+        timings=TimingReport(
+            (
+                TimingScope(
+                    "collector",
+                    0.002,
+                    1,
+                    (
+                        TimingScope("env_step", 0.001, 1),
+                        TimingScope("sync", 0.0005, 1, (TimingScope("wait_writer", 0.0002, 1),)),
+                    ),
+                ),
+            )
+        ),
     )
 
 
@@ -460,7 +469,7 @@ def _payload(step: int) -> dict:
         "metrics": None if warming else {"qf_loss": 0.25, "actor_loss": -1.5},
         "learn_ms": 1.0,
         "learn_pct": 40.0,
-        "learner_timing": (),
+        "learner_timing": TimingReport((TimingScope("learner", 0.001, 1),)),
         "buffer_size": 6,
         "buffer_capacity": 12,
         "ring_fill": [1, 2],

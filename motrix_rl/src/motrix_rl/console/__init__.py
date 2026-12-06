@@ -10,7 +10,6 @@ from .data import (
     PanelClock,
     RateTracker,
     ScalarWindow,
-    TimingWindow,
 )
 from .panel import (
     TimingNode,
@@ -30,7 +29,6 @@ __all__ = [
     "PanelClock",
     "RateTracker",
     "ScalarWindow",
-    "TimingWindow",
     "TimingNode",
     "TrainingPanelSession",
     "TrainingPanelStats",

@@ -6,6 +6,8 @@
 from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
+from motrix_rl.log.timing import TimingReport
+
 
 class MetricsSink(Protocol):
     """A borrowed output with its own aggregation/cadence and no implicit ownership transfer.
@@ -16,6 +18,8 @@ class MetricsSink(Protocol):
     """
 
     def record(self, metrics: Mapping[str, float | Iterable[float]]) -> None: ...
+
+    def record_timings(self, report: TimingReport) -> None: ...
 
     def advance(self, *, iterations: int = 1, env_steps: int) -> None: ...
 

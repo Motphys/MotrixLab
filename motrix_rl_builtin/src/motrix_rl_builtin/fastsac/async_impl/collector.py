@@ -19,8 +19,9 @@ import time
 import torch
 from torch import nn
 
-from motrix_rl.console.timing import PerfTimingWindow
 from motrix_rl.log.collector_stats import CollectorStats, CollectorStatsTracker
+from motrix_rl.log.perf_timing import PerfTimingWindow
+from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
     FinalObsPayload,
@@ -143,7 +144,7 @@ class Collector:
         self.stats = CollectorStatsTracker(
             collector_id, num_envs=self.num_envs, device=self.env_device, perf_window=self._perf_window
         )
-        self._sync_stage_seconds = {"sync.wait_writer": 0.0, "sync.host_snapshot": 0.0, "sync.actor_load": 0.0}
+        self._sync_stage_seconds = {"wait_writer": 0.0, "host_snapshot": 0.0, "actor_load": 0.0}
         self._wait_started: float | None = None
 
     def reset(self) -> None:
@@ -194,9 +195,9 @@ class Collector:
             flat_params=None if self._flat_params is None else {"actor": self._flat_params},
         )
         if record_timing:
-            self._sync_stage_seconds["sync.wait_writer"] = wait_writer_s
-            self._sync_stage_seconds["sync.host_snapshot"] = host_snapshot_s
-            self._sync_stage_seconds["sync.actor_load"] = actor_load_s
+            self._sync_stage_seconds["wait_writer"] = wait_writer_s
+            self._sync_stage_seconds["host_snapshot"] = host_snapshot_s
+            self._sync_stage_seconds["actor_load"] = actor_load_s
 
     @property
     def policy_lag(self) -> int:
@@ -216,7 +217,8 @@ class Collector:
                 self._wait_started = now
             return False
 
-        wait_s = now - self._wait_started if self._wait_started is not None else 0.0
+        waited = self._wait_started is not None
+        wait_s = now - self._wait_started if waited else 0.0
         self._wait_started = None
 
         steps = self.control.collector_steps_at(self.collector_id)
@@ -268,21 +270,41 @@ class Collector:
 
         for key in self._sync_stage_seconds:
             self._sync_stage_seconds[key] = 0.0
-        if self.control.collector_steps_at(self.collector_id) % max(self.async_options.weight_poll_interval, 1) == 0:
+        polled = (
+            self.control.collector_steps_at(self.collector_id) % max(self.async_options.weight_poll_interval, 1) == 0
+        )
+        if polled:
             self.sync_weights(record_timing=True)
         t_done = time.perf_counter()
 
         self.stats.record_timings(
-            {
-                "collect": t_done - t_sample,
-                "wait": wait_s,
-                "sample_actions": t_env - t_sample,
-                "env_step": t_payload - t_env,
-                "push": t_bookkeep - t_push,
-                "bookkeep": t_sync - t_bookkeep,
-                "sync": t_done - t_sync,
-                **self._sync_stage_seconds,
-            }
+            TimingReport(
+                (
+                    TimingScope(
+                        "collector",
+                        t_done - t_sample + wait_s,
+                        1,
+                        (
+                            TimingScope("wait", wait_s, int(waited)),
+                            TimingScope("sample_actions", t_env - t_sample, 1),
+                            TimingScope("env_step", t_payload - t_env, 1),
+                            TimingScope("payload", t_push - t_payload, 1),
+                            TimingScope("push", t_bookkeep - t_push, 1),
+                            TimingScope("bookkeep", t_sync - t_bookkeep, 1),
+                            TimingScope(
+                                "sync",
+                                t_done - t_sync if polled else 0.0,
+                                int(polled),
+                                tuple(
+                                    TimingScope(key, seconds, 1)
+                                    for key, seconds in self._sync_stage_seconds.items()
+                                    if seconds > 0.0
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            )
         )
         return True
 

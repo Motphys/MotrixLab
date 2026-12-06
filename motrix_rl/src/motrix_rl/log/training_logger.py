@@ -20,6 +20,7 @@ from typing import Any
 from motrix_rl.log.accumulator import MetricAccumulator, Reduction
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.schedule import IterationLogSchedule
+from motrix_rl.log.timing import TimingReport, TimingWindow, timing_scalars
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class TrainingLogger:
         self._tensorboard_opened = False
         self._schedule = IterationLogSchedule(interval, initial_iteration=initial_iteration)
         self._metrics = MetricAccumulator(reductions, default_reduction)
+        self._timings = TimingWindow()
 
     @property
     def reductions(self) -> Mapping[str, Reduction]:
@@ -93,6 +95,10 @@ class TrainingLogger:
         """
         self._metrics.record(metrics)
 
+    def record_timings(self, report: TimingReport) -> None:
+        """Accumulate structured totals independently of scalar reduction policy."""
+        self._timings.record(report)
+
     def due(self) -> bool:
         """Query cadence without consuming it or requiring recorded metrics.
 
@@ -107,11 +113,12 @@ class TrainingLogger:
         Only a successful dispatch clears samples and advances cadence. Partial
         backend output is not transactional: retry can duplicate earlier writes.
         """
-        if not self._metrics or (not force and not self.due()):
+        if (not self._metrics and not self._timings) or (not force and not self.due()):
             return
-        values = self._metrics.snapshot()
+        values = self._metrics.snapshot() | timing_scalars(self._timings.snapshot())
         self._emit(values)
         self._metrics.clear()
+        self._timings.clear()
         self._schedule.mark_logged(self._iteration)
 
     def _emit(self, values: Mapping[str, float]) -> None:

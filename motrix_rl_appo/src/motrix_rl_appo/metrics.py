@@ -6,42 +6,56 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl_appo.collector import CollectorMetrics
 
 
 @dataclass(frozen=True)
 class StageTimings:
-    """Measured host durations, in seconds; update includes optimize and publish."""
+    """Host wall durations in seconds; update includes optimize and weight publication.
+
+    The measured learner root includes wait and ingest (including collector
+    sideband receipt), without introducing extra CUDA synchronization.
+    """
 
     ingest_s: float
     optimize_s: float
     weight_publish_s: float
     update_s: float
-
-    @property
-    def processing_s(self) -> float:
-        return self.ingest_s + self.update_s
+    wait_s: float
+    total_s: float
 
 
-TIMING_KEYS = (
-    "timing/collector/total_s",
-    "timing/collector/rollout_s",
-    "timing/learner/ingest_s",
-    "timing/learner/update/optimize_s",
-    "timing/learner/update/weight_publish_s",
-    "timing/learner/update_s",
-    "timing/learner/total_s",
-)
+def timing_report(collector: CollectorMetrics, timings: StageTimings) -> TimingReport:
+    """Combine independently measured collector and learner roots, preserving counts."""
+    learner = TimingScope(
+        "learner",
+        timings.total_s,
+        1,
+        (
+            TimingScope("wait", timings.wait_s, 1),
+            TimingScope("ingest", timings.ingest_s, 1),
+            TimingScope(
+                "update",
+                timings.update_s,
+                1,
+                (
+                    TimingScope("optimize", timings.optimize_s, 1),
+                    TimingScope("weight_publish", timings.weight_publish_s, 1),
+                ),
+            ),
+        ),
+    )
+    return TimingReport(roots=(*collector.timings.roots, learner))
 
 
 def metric_values(
     learner_metrics: Mapping[str, float],
     collector: CollectorMetrics,
-    timings: StageTimings,
     *,
     queue_depth: int,
 ) -> dict[str, float]:
-    """Map APPO sources to canonical keys without owning progress or episode state."""
+    """Map scalar observations without owning progress, episodes, or timing trees."""
     return (
         {f"train/{key}": value for key, value in learner_metrics.items()}
         | {f"env/{key}": value for key, value in collector.env_metrics.items()}
@@ -49,12 +63,5 @@ def metric_values(
         | {
             "collector/weight_lag": float(collector.published_version - collector.weight_version),
             "collector/queue_depth": float(queue_depth),
-            "timing/collector/total_s": collector.latency_s,
-            "timing/collector/rollout_s": collector.latency_s,
-            "timing/learner/ingest_s": timings.ingest_s,
-            "timing/learner/update/optimize_s": timings.optimize_s,
-            "timing/learner/update/weight_publish_s": timings.weight_publish_s,
-            "timing/learner/update_s": timings.update_s,
-            "timing/learner/total_s": timings.processing_s,
         }
     )

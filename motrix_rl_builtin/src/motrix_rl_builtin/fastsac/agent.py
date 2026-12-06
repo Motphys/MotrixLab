@@ -22,6 +22,7 @@ from torch import nn, optim
 
 from motrix_env_core.observations import ObservationSpec
 from motrix_rl.log.tensor_window import TensorMetricWindow
+from motrix_rl.log.timing import TimingScope
 from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization, SimpleReplayBuffer
 from motrix_rl_builtin.fastsac.config import FastSacAgentCfg
 from motrix_rl_builtin.fastsac.networks import Actor, Critic
@@ -70,7 +71,7 @@ class FastSacAgent:
         # across calls, not just within one) and exposed to trainers for UTD /
         # publish-cadence bookkeeping.
         self.update_idx = 0
-        self._last_update_timing_ms: dict[str, float] = {}
+        self._last_update_timing = TimingScope("update", 0.0, 0)
         # Device-resident window diagnostics: means and
         # per-key extremes accumulated across update() calls until the trainer
         # drains them at a logging boundary.
@@ -390,6 +391,7 @@ class FastSacAgent:
         # trainer's single global-batch step.
         batch_per_env = max(cfg.batch_size // self.world_size // self.num_envs, 1)
         timing_s = {key: 0.0 for key in ("sample_normalize", "critic_alpha", "actor")}
+        actor_calls = 0
         update_started = time.perf_counter()
         # Batched data preparation (Holosoma-style): sample once and normalize
         # once per update() call, then slice views into per-gradient-step
@@ -431,11 +433,21 @@ class FastSacAgent:
             if (self.update_idx + i) % cfg.policy_frequency == 0:
                 stage_started = time.perf_counter()
                 self._update_pol(b)
+                actor_calls += 1
                 timing_s["actor"] += time.perf_counter() - stage_started
 
         self.update_idx += num_updates
         timing_s["total"] = time.perf_counter() - update_started
-        self._last_update_timing_ms = {key: value * 1000.0 for key, value in timing_s.items()}
+        self._last_update_timing = TimingScope(
+            "compute",
+            timing_s["total"],
+            1,
+            (
+                TimingScope("sample_normalize", timing_s["sample_normalize"], 1),
+                TimingScope("critic_alpha", timing_s["critic_alpha"], num_updates),
+                TimingScope("actor", timing_s["actor"], actor_calls),
+            ),
+        )
 
     # --------------------------------------------------------------- rollout
     @torch.no_grad()

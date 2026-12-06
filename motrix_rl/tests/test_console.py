@@ -65,6 +65,23 @@ def test_throughput_distinguishes_missing_measurement_from_replay_warmup(rich, r
         assert "warming up" not in text
 
 
+def test_timing_summary_displays_arbitrary_roots_without_role_aggregation() -> None:
+    stats = _panel_stats(
+        timings=(
+            TimingNode("simulation", 12.5),
+            TimingNode("optimizer[0]", 3.0),
+            TimingNode("optimizer[1]", 7.0),
+            TimingNode("[red]literal[/]", None),
+        )
+    )
+    text = _render_panel(stats, width=240)
+    assert "simulation 12.500 ms" in text
+    assert "optimizer[0] 3.000 ms" in text
+    assert "optimizer[1] 7.000 ms" in text
+    assert "[red]literal[/] —" in text
+    assert "Collect" not in text and "Learn" not in text
+
+
 def test_format_training_panel_groups_timing_metrics() -> None:
     stats = TrainingPanelStats(
         iteration=1,
@@ -75,8 +92,6 @@ def test_format_training_panel_groups_timing_metrics() -> None:
         mean_episode_length=0.0,
         buffer_size=0,
         buffer_capacity=1,
-        collect_ms=2.0,
-        learn_ms=3.0,
         learn_percent=0.0,
         timings=(TimingNode("collector", None, (TimingNode("wait_ms", 4.0), TimingNode("env_step_ms", 1.5))),),
     )
@@ -100,8 +115,6 @@ def test_format_training_panel_renders_nested_timing_nodes_as_tree() -> None:
         mean_episode_length=0.0,
         buffer_size=0,
         buffer_capacity=1,
-        collect_ms=2.0,
-        learn_ms=3.0,
         learn_percent=0.0,
         timings=(
             TimingNode(
@@ -119,8 +132,8 @@ def test_format_training_panel_renders_nested_timing_nodes_as_tree() -> None:
 
     assert "drain 0.500" in panel
     assert "└─ update 3.000 ms" in panel
-    assert "      ├─ critic_alpha 2.000 ms   67%" in panel
-    assert "      └─ actor 1.000 ms   33%" in panel
+    assert "      ├─ critic_alpha 2.000 ms   —" in panel
+    assert "      └─ actor 1.000 ms   —" in panel
 
 
 @pytest.mark.parametrize("rich", [False, True])
@@ -146,8 +159,6 @@ def test_format_training_panel_shows_cpu_load_with_explicit_topology() -> None:
         mean_episode_length=0.0,
         buffer_size=0,
         buffer_capacity=1,
-        collect_ms=2.0,
-        learn_ms=3.0,
         learn_percent=0.0,
         cpu_load=CpuLoad(
             utilization_percent=50.0,
@@ -176,8 +187,6 @@ def _panel_stats(**overrides: Any) -> TrainingPanelStats:
         mean_episode_length=8.0,
         buffer_size=512,
         buffer_capacity=100_000,
-        collect_ms=2.0,
-        learn_ms=3.0,
         learn_percent=50.0,
     )
     values.update(overrides)
@@ -247,8 +256,8 @@ def test_render_training_panel_detail_view_shows_timing_tree_with_shares() -> No
     overview = _render_panel(stats)
     detail = _render_panel(stats, view="timing")
 
-    assert "STAGE" not in overview
-    assert "STAGE" in detail
+    assert "Scope" not in overview
+    assert "Scope" in detail
     assert "collector" in detail
     assert "learner" in detail
     assert "env_step" in detail
@@ -550,14 +559,14 @@ def test_due_gates_refresh_until_first_submitted_frame(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("duration", [None, 0.0])
-def test_timing_share_requires_positive_parent_duration(duration: float | None) -> None:
+def test_timing_share_requires_positive_root_duration(duration: float | None) -> None:
     stats = _panel_stats(timings=(TimingNode("collector", duration, (TimingNode("collect", 5.0),)),))
-    assert "SHARE" not in _render_panel(stats, view="timing")
+    assert "Share" in _render_panel(stats, view="timing")
     assert all("%" not in line for line in format_training_panel(stats).splitlines() if "collect 5.000" in line)
 
 
 @pytest.mark.parametrize("rich", [False, True])
-def test_timing_shares_use_direct_parent_not_sibling_sum_or_other_roots(rich: bool) -> None:
+def test_timing_shares_use_root_not_parent_sibling_sum_or_other_roots(rich: bool) -> None:
     stats = _panel_stats(
         timings=(
             TimingNode(
@@ -572,10 +581,9 @@ def test_timing_shares_use_direct_parent_not_sibling_sum_or_other_roots(rich: bo
         )
     )
     rendered = _render_panel(stats, view="timing") if rich else format_training_panel(stats)
-    for name, share in (("env_step", "50%"), ("physics", "80%"), ("optimize", "25%")):
+    for name, share in (("env_step", "50%"), ("physics", "40%"), ("unscoped", "35%"), ("optimize", "25%")):
         assert any(name in line and share in line for line in rendered.splitlines())
-    for name in ("organization", "unscoped"):
-        assert all("%" not in line for line in rendered.splitlines() if name in line)
+    assert all("%" not in line for line in rendered.splitlines() if "organization" in line)
 
 
 def test_boot_plain_output_reports_changes_without_log_frames(monkeypatch, capsys) -> None:

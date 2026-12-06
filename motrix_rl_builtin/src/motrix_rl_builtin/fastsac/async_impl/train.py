@@ -587,6 +587,7 @@ class Trainer(TrainerBase):
                     break
                 if (sample := stats_aggregator.collect(stats_source)) is not None:
                     metrics.record(sample.scalars)
+                    metrics.record_timings(sample.timings)
                     metrics.advance(
                         iterations=sample.step - metrics.iteration,
                         env_steps=sample.env_steps - metrics.env_steps,
@@ -611,6 +612,7 @@ class Trainer(TrainerBase):
             try:
                 if (sample := stats_aggregator.collect(stats_source)) is not None:
                     metrics.record(sample.scalars)
+                    metrics.record_timings(sample.timings)
                     metrics.advance(
                         iterations=sample.step - metrics.iteration,
                         env_steps=sample.env_steps - metrics.env_steps,

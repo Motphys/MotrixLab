@@ -3,6 +3,7 @@
 
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.log.live import MotrixLiveLogger
+from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 
@@ -113,6 +114,10 @@ class ExternalSink:
         self.outputs = []
         self.events = []
         self.started = []
+        self.timings = TimingWindow()
+
+    def record_timings(self, report):
+        self.timings.record(report)
 
     def record(self, metrics):
         self.values.update(metrics)
@@ -219,3 +224,15 @@ def test_panel_health_is_not_duplicated_but_user_sys_metrics_stay_visible(monkey
     assert reports[0]["sys/cpu_percent"] == 12.0
     assert "sys/cpu_percent" not in frames[0].metrics
     assert frames[0].metrics["sys/custom"] == 7.0
+
+
+def test_timing_fanout_keeps_independent_structured_windows() -> None:
+    slow, fast = ExternalSink(), ExternalSink()
+    output = TrainingMetrics([slow, fast], initial_iteration=40, initial_env_steps=400)
+    report = TimingReport((TimingScope("collector", 0.2, 1),))
+    output.record_timings(report)
+    assert slow.timings.snapshot() == fast.timings.snapshot() == report
+    fast.timings.clear()
+    output.record_timings(report)
+    assert slow.timings.snapshot().roots[0] == TimingScope("collector", 0.4, 2)
+    assert fast.timings.snapshot() == report

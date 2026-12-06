@@ -13,8 +13,8 @@ from motrix_rl_builtin.fastsac.async_impl.learner import Learner
 from motrix_rl_builtin.fastsac.async_impl.stats import aggregate_collector_stats
 from motrix_rl_builtin.fastsac.async_impl.transport import Control, HostTransitionRing, fastsac_transition_schema
 
-from motrix_rl.console.panel import TimingNode
 from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.timing import TimingReport, TimingScope
 
 
 def test_control_aggregates_per_collector_steps() -> None:
@@ -139,7 +139,7 @@ def _snapshot(collector_id: int, ret: float, episodes: int, lag: int, collect_ms
         reward_terms={"alive": 0.5},
         env_metrics={},
         diagnostics={"policy_lag": lag},
-        timings=(TimingNode("collect", collect_ms),),
+        timings=TimingReport((TimingScope("collector", collect_ms / 1000.0, 1),)),
     )
 
 
@@ -149,7 +149,40 @@ def test_aggregate_collector_stats_merges_snapshots() -> None:
 
     assert stats.mean_return == pytest.approx(15.0)
     assert stats.policy_lag == 3
-    assert stats.timings["timing/collector/collect_s"] == pytest.approx(0.010)
+
+
+def test_worker_timing_reports_are_accumulated_once_without_reusing_cached_snapshots() -> None:
+    from queue import Queue
+
+    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+
+    queues = [Queue(), Queue()]
+    for duration in (8.0, 12.0):
+        queues[0].put(_snapshot(0, 10.0, 4, 1, duration))
+    queues[1].put(_snapshot(1, 20.0, 6, 3, 20.0))
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=queues,
+        learner_data_queue=Queue(),
+        control=SimpleNamespace(collector_steps=4),
+        num_envs=4,
+        num_collectors=2,
+        num_learners=0,
+        num_iterations=10,
+        resume_step=0,
+        per_collector_stats={0: None, 1: None},
+        learner_payloads={},
+    )
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+    first = aggregator.collect(source)
+    assert first.timings == TimingReport(
+        (
+            TimingScope("collector[0]", 0.020, 2),
+            TimingScope("collector[1]", 0.020, 1),
+        )
+    )
+    assert aggregator.collect(source).timings == TimingReport()
+    queues[1].put(_snapshot(1, 20.0, 6, 3, 30.0))
+    assert aggregator.collect(source).timings == TimingReport((TimingScope("collector[1]", 0.030, 1),))
 
 
 def test_aggregate_collector_stats_skips_missing_collectors() -> None:
@@ -214,12 +247,19 @@ def _lockstep_learner(num_updates: int, utd_mode: str, last_gstep: int = 5) -> t
     learner._learning_starts = 10
     learner._staging = None
     learner._last_train_gstep = last_gstep
-    learner._last_publish_ms = 0.0
+    learner._last_train_timing = TimingReport()
     learner.weights = []
     learner.agent.rb.num_stored = 10
     calls: list = []
-    learner.agent.update = lambda n: calls.append(n) or {}
-    learner.publish_if_due = lambda: None
+
+    def update(n):
+        calls.append(n)
+        learner.agent._last_update_timing = TimingScope(
+            "compute", n * 0.001, 1, (TimingScope("critic", n * 0.0005, n),)
+        )
+
+    learner.agent.update = update
+    learner.publish_if_due = lambda: True
     return learner, calls
 
 
@@ -321,3 +361,110 @@ def test_normalizer_stat_sync_zero_count_is_noop(monkeypatch) -> None:
     torch.testing.assert_close(fresh._mean.squeeze(0), other._mean.squeeze(0))
     torch.testing.assert_close(fresh._var.squeeze(0), other._var.squeeze(0))
     assert fresh.count == 300
+
+
+def test_strict_catchup_preserves_every_update_and_publication_timing(monkeypatch) -> None:
+    import torch.distributed as dist
+    from motrix_rl_builtin.fastsac.async_impl import learner as learner_module
+
+    monkeypatch.setattr(dist, "broadcast", lambda tensor, src=0: tensor)
+    ticks = iter(i * 0.001 for i in range(32))
+    monkeypatch.setattr(learner_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    learner, calls = _lockstep_learner(num_updates=4, utd_mode="strict", last_gstep=5)
+    assert learner.maybe_train(8)
+    assert calls == [4, 4, 4]
+    schedule, update, publication = learner._last_train_timing.roots
+    assert schedule.calls == 1
+    assert update.total_s == pytest.approx(0.003)
+    assert update.calls == 3
+    assert update.children[0].calls == 12
+    assert publication.total_s == pytest.approx(0.003)
+    assert publication.calls == 3
+
+
+def test_warmup_decision_reports_schedule_without_training(monkeypatch) -> None:
+    from motrix_rl_builtin.fastsac.async_impl import learner as learner_module
+
+    ticks = iter((1.0, 1.25))
+    monkeypatch.setattr(learner_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    learner, calls = _lockstep_learner(num_updates=4, utd_mode="strict")
+    learner.ddp_rank = None
+    learner.control.collector_steps = 0
+    learner._last_train_timing = TimingReport((TimingScope("update", 9.0, 1),))
+    assert not learner.maybe_train(8)
+    assert calls == []
+    assert learner._last_train_timing == TimingReport((TimingScope("schedule", 0.25, 1),))
+
+
+def test_ddp_readiness_wait_keeps_nested_ingest_and_schedule_even_without_update(monkeypatch) -> None:
+    import torch.distributed as dist
+    from motrix_rl_builtin.fastsac.async_impl import learner as learner_module
+
+    now = [0.0]
+
+    def broadcast(tensor, src=0):
+        now[0] += 0.2
+
+    monkeypatch.setattr(dist, "broadcast", broadcast)
+    monkeypatch.setattr(
+        learner_module,
+        "time",
+        SimpleNamespace(
+            perf_counter=lambda: now[0],
+            sleep=lambda _: now.__setitem__(0, now[0] + 0.3),
+        ),
+    )
+    learner, calls = _lockstep_learner(num_updates=4, utd_mode="strict")
+    learner.control.collector_steps = 0
+    learner.agent.rb.num_stored = 0
+
+    def drain():
+        now[0] += 0.1
+        learner.agent.rb.num_stored = 1
+        return 1
+
+    learner.drain = drain
+    assert not learner.maybe_train(8)
+    assert calls == []
+    schedule, wait = learner._last_train_timing.roots
+    assert schedule == TimingScope("schedule", 0.2, 1)
+    assert wait.total_s == pytest.approx(0.4) and wait.calls == 1
+    assert wait.children[0].name == "drain" and wait.children[0].calls == 1
+    assert wait.children[0].total_s == pytest.approx(0.1)
+
+
+def test_weight_publication_counts_only_actual_publish(monkeypatch) -> None:
+    import torch.distributed as dist
+
+    monkeypatch.setattr(dist, "broadcast", lambda tensor, src=0: tensor)
+    learner, _ = _lockstep_learner(num_updates=4, utd_mode="strict")
+    learner.publish_if_due = lambda: False
+    assert learner.maybe_train(8)
+    assert [scope.name for scope in learner._last_train_timing.roots] == ["schedule", "update"]
+
+
+def test_staging_dependency_is_measured_outside_update(monkeypatch) -> None:
+    from motrix_rl_builtin.fastsac.async_impl import learner as learner_module
+
+    now = [0.0]
+    monkeypatch.setattr(learner_module, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    learner, _ = _lockstep_learner(num_updates=4, utd_mode="learner_bound")
+    learner.ddp_rank = None
+    learner._staging = SimpleNamespace(wait=lambda: now.__setitem__(0, now[0] + 0.25))
+    learner.publish_if_due = lambda: False
+    assert learner.maybe_train(6)
+    scopes = {scope.name: scope for scope in learner._last_train_timing.roots}
+    assert scopes["data_wait"] == TimingScope("data_wait", 0.25, 1)
+    assert scopes["update"].total_s == 0.0
+
+
+def test_publish_if_due_reports_only_actual_publication() -> None:
+    learner = Learner.__new__(Learner)
+    learner.agent = SimpleNamespace(update_idx=3)
+    learner.async_options = SimpleNamespace(weight_publish_interval=2)
+    publications = []
+    learner.publish_weights = lambda: publications.append(learner.agent.update_idx)
+    assert learner.publish_if_due() is False
+    learner.agent.update_idx = 4
+    assert learner.publish_if_due() is True
+    assert publications == [4]

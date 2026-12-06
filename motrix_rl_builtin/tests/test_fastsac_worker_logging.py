@@ -10,6 +10,8 @@ import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl import worker
 
+from motrix_rl.log.timing import TimingReport, TimingScope
+
 
 @pytest.mark.parametrize("resume_step", [0, 10])
 @pytest.mark.parametrize("update_total", [2.0, None])
@@ -24,7 +26,7 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
         num_envs=1,
         window_metrics=SimpleNamespace(stats_and_reset=lambda: {"loss": 1.0}),
         state_dict=lambda: {},
-        _last_update_timing_ms={},
+        _last_update_timing=TimingScope("compute", 0.0, 0),
     )
     observed_steps = []
 
@@ -32,7 +34,7 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
         def __init__(self, agent, cfg, endpoints, control, ddp_rank):
             self.agent = agent
             self.update_idx = 0
-            self._last_publish_ms = 3.0
+            self._last_train_timing = TimingReport()
 
         def publish_weights(self):
             pass
@@ -43,11 +45,17 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
 
         def maybe_train(self, step):
             if step < resume_step + 2:
+                self._last_train_timing = TimingReport((TimingScope("schedule", 0.001, 1),))
                 return False
             self.update_idx += 1
-            self.agent._last_update_timing_ms = {} if update_total is None else {"total": update_total}
-            if step % 2 == 0:
-                self.agent._last_update_timing_ms["actor"] = 8.0
+            children = (TimingScope("actor", 0.008, 1),) if step % 2 == 0 else ()
+            self._last_train_timing = TimingReport(
+                (
+                    TimingScope("schedule", 0.001, 1),
+                    TimingScope("update", (update_total or 0) / 1000, 1, children),
+                    TimingScope("weight_publish", 0.003, 1),
+                )
+            )
             return True
 
         def wait_ingest(self):
@@ -107,17 +115,24 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
     # Sampling shared cursors is restricted to emitted windows, never every loop.
     assert ring.size.call_count == len(observed_steps)
     first, first_update, aligned = [payloads.get_nowait() for _ in range(3)]
-    assert not first["training_started"] and first["learn_ms"] == 0.0
+    assert not first["training_started"] and first["learn_ms"] is None
     assert first_update["training_started"] and first_update["metrics"] == {"loss": 1.0}
     # Sparse actor timings count only actual actor samples, not every train/drain call.
     timings = aligned["learner_timing"]
-    assert isinstance(timings, tuple)
-    assert [node.name for node in timings] == ["drain", "update"]
-    update = timings[-1]
-    assert update.duration_ms == (None if update_total is None else update_total + 3.0)
-    assert [node.name for node in update.children] == ["actor", "publish"]
-    assert [node.duration_ms for node in update.children] == pytest.approx([8.0, 3.0])
-    assert aligned["learn_ms"] == pytest.approx(1.0)
+    assert isinstance(timings, TimingReport)
+    root = timings.roots[0]
+    assert [node.name for node in root.children] == ["drain", "schedule", "update", "weight_publish"]
+    update, publication = root.children[-2:]
+    assert update.calls > 0
+    assert update.children[0].name == "actor"
+    assert update.children[0].total_s / update.children[0].calls == pytest.approx(0.008)
+    assert publication.total_s / publication.calls == pytest.approx(0.003)
+    assert aligned["learn_ms"] == pytest.approx(update_total or 0.0)
+    # Empty polls and unsuccessful decisions still have scopes in the first window.
+    first_scopes = {scope.name: scope for scope in first["learner_timing"].roots[0].children}
+    assert first_scopes["drain"].calls == 1
+    assert first_scopes["schedule"].calls == 1
+    assert first_scopes["idle"].calls == 1
     final = payloads.get_nowait()
     assert final["training_started"]
     assert final["updates"] > aligned["updates"]

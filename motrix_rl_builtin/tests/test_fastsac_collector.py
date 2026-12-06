@@ -233,11 +233,12 @@ def test_collector_explicit_cpu_placement_and_timing() -> None:
 
     assert collector.step_once()
     stats = collector.snapshot_stats()
-    timings = {node.name: node for node in stats.timings}
-    assert timings["collect"].duration_ms >= 0.0
-    assert timings["sample_actions"].duration_ms >= 0.0
-    assert timings["sync"].duration_ms >= 0.0
-    assert {node.name for node in timings["sync"].children} == {"wait_writer", "host_snapshot", "actor_load"}
+    timings = {node.name: node for node in stats.timings.roots[0].children}
+    assert stats.timings.roots[0].total_s >= 0.0
+    assert timings["sample_actions"].total_s >= 0.0
+    assert timings["sync"].total_s >= 0.0
+    assert {node.name for node in timings["sync"].children} <= {"wait_writer", "host_snapshot", "actor_load"}
+    assert all(node.total_s > 0.0 and node.calls == 1 for node in timings["sync"].children)
     assert stats.collector_id == collector.collector_id
     assert stats.episodes == 0
     assert stats.mean_return is None
@@ -304,20 +305,18 @@ def test_collector_reports_env_step_substage_timing() -> None:
     assert collector.step_once()
     stats = collector.snapshot_stats()
 
-    timings = {node.name: node for node in stats.timings}
+    timings = {node.name: node for node in stats.timings.roots[0].children}
     env_step = timings["env_step"]
     substages = {node.name: node for node in env_step.children}
     assert set(substages) == {"apply_action", "physics"}
-    assert substages["apply_action"].duration_ms >= 0.0
+    assert substages["apply_action"].total_s >= 0.0
     # Preserve nested scopes without adding their cost to the inclusive parent.
     assert substages["physics"].children[0].name == "read"
-    assert substages["physics"].children[0].duration_ms >= 0.0
+    assert substages["physics"].children[0].total_s >= 0.0
     # Sub-stage aggregation is windowed like the other timings.
     assert env.perf.snapshot() == ()
     next_stats = collector.snapshot_stats()
-    assert all(node.duration_ms == 0.0 for node in next_stats.timings)
-    next_env_step = next(node for node in next_stats.timings if node.name == "env_step")
-    assert next_env_step.children == ()
+    assert next_stats.timings.roots == ()
     collector.close()
     assert not env.perf.enabled
 
@@ -544,7 +543,7 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     blocked_stats = collector.stats.snapshot()
     assert blocked_stats.episodes == published
     assert blocked_stats.reward_terms == {}
-    assert all(node.duration_ms == 0.0 for node in blocked_stats.timings)
+    assert blocked_stats.timings.roots == ()
     torch.testing.assert_close(collector.obs, obs_before)
 
     count, fields = ring.read_span()
