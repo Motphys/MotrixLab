@@ -38,6 +38,26 @@ def make_model(structured: bool = False) -> WorldModel:
     return WorldModel(world, context_dim=2, hidden=(8,), structured=structured, action_dim=2)
 
 
+@torch.no_grad()
+def reference_update(norm: RunningNorm, samples: torch.Tensor) -> None:
+    """Independent parallel-variance merge; freeze based on the incoming count."""
+    rows = samples.reshape(-1, samples.shape[-1]).double()
+    count = float(norm.count)
+    if rows.shape[0] == 0 or count >= norm.max_count:
+        return
+    n = rows.shape[0]
+    mean = norm.mean.double()
+    variance = norm.var.double()
+    batch_mean = rows.mean(0)
+    delta = batch_mean - mean
+    total = count + n
+    merged_mean = mean + delta * n / total
+    merged_variance = (variance * count + rows.var(0, unbiased=False) * n + delta.square() * count * n / total) / total
+    norm.mean.copy_(merged_mean)
+    norm.var.copy_(merged_variance)
+    norm.count.fill_(total)
+
+
 @pytest.mark.parametrize("structured", [False, True])
 @pytest.mark.parametrize("initial_count", [0.0, 3.0, 4.0, 8.0])
 def test_compiled_norms_match_sequential_eager_and_preserve_views(structured: bool, initial_count: float) -> None:
@@ -60,7 +80,7 @@ def test_compiled_norms_match_sequential_eager_and_preserve_views(structured: bo
     snapshot_norms = (snapshot_model.in_norm, snapshot_model.out_norm, snapshot_model.inc_norm)
     snapshot_pointers = tuple(tuple(buffer.data_ptr() for buffer in norm.buffers()) for norm in snapshot_norms)
     # CPU validates the very helper installed by the CUDA-only public entrypoint.
-    update = torch.compile(candidate._update_norms_tensor, backend="aot_eager", fullgraph=True, dynamic=False)
+    update = torch.compile(candidate.update_norms, backend="aot_eager", fullgraph=True, dynamic=False)
     generator = torch.Generator().manual_seed(171)
     for n in (0, 2, 3, 0, 1):
         state = torch.randn(2, n, 5, generator=generator)
@@ -70,7 +90,10 @@ def test_compiled_norms_match_sequential_eager_and_preserve_views(structured: bo
         inputs = tuple(value.clone() for value in (state, following, action, context))
         snapshot_before = tuple(tuple(buffer.clone() for buffer in norm.buffers()) for norm in snapshot_norms)
         rng = torch.get_rng_state().clone()
-        baseline.update_norms(state, following, action, context)
+        statistics = baseline.world_state.statistics(state, following, structured=structured, dt=baseline.dt)
+        reference_update(baseline.in_norm, torch.cat((statistics.features, action, context), -1))
+        reference_update(baseline.out_norm, statistics.targets)
+        reference_update(baseline.inc_norm, statistics.delta)
         update(state, following, action, context)
         assert torch.equal(torch.get_rng_state(), rng)
         for value, original in zip((state, following, action, context), inputs, strict=True):
@@ -102,13 +125,13 @@ def test_compiled_norms_match_sequential_eager_and_preserve_views(structured: bo
 
 def test_tensor_norm_accepts_whole_crossing_batch_then_freezes() -> None:
     norm = RunningNorm(1, max_count=3)
-    norm.update_tensor(torch.tensor([[1.0], [3.0]]))
-    norm.update_tensor(torch.tensor([[5.0], [7.0]]))
+    norm.update(torch.tensor([[1.0], [3.0]]))
+    norm.update(torch.tensor([[5.0], [7.0]]))
     torch.testing.assert_close(norm.count, torch.tensor(4.0))
     torch.testing.assert_close(norm.mean, torch.tensor([4.0]))
     torch.testing.assert_close(norm.var, torch.tensor([5.0]))
     before = {name: buffer.clone() for name, buffer in norm.named_buffers()}
-    norm.update_tensor(torch.tensor([[float("nan")]]))
+    norm.update(torch.tensor([[float("nan")]]))
     for name, buffer in norm.named_buffers():
         torch.testing.assert_close(buffer, before[name], rtol=0, atol=0)
 

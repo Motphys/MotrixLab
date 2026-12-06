@@ -78,8 +78,8 @@ def test_cuda_endpoint_reuse_matches_history_and_policy(history_length: int, amp
             assert torch.equal(merged.window, baseline.window)
             if step % 8 == 0:
                 policy.dec[-1].bias.add_(0.001)
-                policy.obs_norm.update_tensor(expected_frame)
-                policy.goal_norm.update_tensor(expected_goal)
+                policy.obs_norm.update(expected_frame)
+                policy.goal_norm.update(expected_goal)
             torch.testing.assert_close(
                 policy(merged.window, actual.goal), policy(baseline.window, expected_goal), rtol=0, atol=0
             )

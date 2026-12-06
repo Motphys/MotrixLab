@@ -225,8 +225,8 @@ class Learner:
                 previous=row.previous_action,
                 xi=row.context,
             )
-            self.pi.obs_norm.update_tensor(self.task.heads.observation(ctx))
-            self.pi.goal_norm.update_tensor(self.task.heads.goal(ctx))
+            self.pi.obs_norm.update(self.task.heads.observation(ctx))
+            self.pi.goal_norm.update(self.task.heads.goal(ctx))
             self.wm.update_norms(row.state, row.next_state, row.action, self.task.heads.normalize_context(row.context))
             self.sim_steps += row.state.shape[0]
         return batch.reward.mean() / self.return_normalizer
@@ -455,7 +455,7 @@ class Learner:
             gs = torch.cat((initial_goal[None], torch.stack(goals)), 0).flatten(0, 1)
             cs = context[None].expand(cfg.horizon + 1, -1, -1).flatten(0, 1)
             features = self.critic_input(stacked, fs, cs, gs).view(cfg.horizon + 1, cfg.pi_batch, -1)
-            self.critic.norm.update_tensor(features)
+            self.critic.norm.update(features)
             values = self.critic(features)
             target = values[-1]
             targets = []

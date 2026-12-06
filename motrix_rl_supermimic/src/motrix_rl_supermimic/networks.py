@@ -58,24 +58,11 @@ class RunningNorm(nn.Module):
 
     @torch.no_grad()
     def update(self, x: torch.Tensor) -> None:
-        x = x.reshape(-1, x.shape[-1]).float()
-        if x.shape[0] == 0 or self.count >= self.max_count:
-            return
-        n = x.shape[0]
-        m, v = x.mean(0), x.var(0, unbiased=False)
-        tot = self.count + n
-        delta = m - self.mean
-        self.mean += delta * n / tot
-        self.var = (self.var * self.count + v * n + delta**2 * self.count * n / tot) / tot
-        self.count = tot
-
-    @torch.no_grad()
-    def update_tensor(self, x: torch.Tensor) -> None:
         """Compile-friendly update preserving live buffer views and the pre-update cap.
 
-        Unlike the default eager update, the cap is a tensor gate, avoiding a
-        device-to-host branch. Every candidate uses the old statistics before
-        any buffer is mutated; a batch crossing the cap is still accepted whole.
+        The cap is a tensor gate, avoiding a device-to-host branch. New values
+        use the old statistics before any buffer is mutated; a batch crossing
+        the cap is still accepted whole.
         """
         x = x.reshape(-1, x.shape[-1]).float()
         n = x.shape[0]
@@ -171,26 +158,17 @@ class WorldModel(nn.Module):
         self.out_norm.update(statistics.targets)
         self.inc_norm.update(statistics.delta)
 
-    @torch.no_grad()
-    def _update_norms_tensor(
-        self, state: torch.Tensor, next_state: torch.Tensor, action: torch.Tensor, context: torch.Tensor
-    ) -> None:
-        statistics = self.world_state.statistics(state, next_state, structured=self.structured, dt=self.dt)
-        self.in_norm.update_tensor(torch.cat((statistics.features, action, context), -1))
-        self.out_norm.update_tensor(statistics.targets)
-        self.inc_norm.update_tensor(statistics.delta)
-
     def compile_norm_updates(self) -> None:
         """Opt this CUDA model into per-transition, full-graph norm updates.
 
         Install before capture or measurement. Compilation is lazy and executing
         warmup updates changes live statistics; the caller owns their restoration.
-        Only the tensor helper is compiled, not this model or its eager entrypoint.
-        Context retains the same already-normalized semantics as ``update_norms``.
+        Only the normalizer-update method is compiled, not the model.
+        Context retains the same already-normalized semantics as eager updates.
         """
         if self.in_norm.mean.device.type != "cuda":
             raise ValueError("Compiled world-model normalizer updates require CUDA")
-        self.update_norms = torch.compile(self._update_norms_tensor, fullgraph=True, dynamic=False)
+        self.update_norms = torch.compile(self.update_norms, fullgraph=True, dynamic=False)
 
     def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         inputs = torch.cat((self.world_state.features(state), action, context), -1)
