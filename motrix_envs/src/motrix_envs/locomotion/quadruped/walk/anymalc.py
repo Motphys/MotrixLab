@@ -22,7 +22,7 @@ from motrix_env_core.config.scene import (
     HFieldTerrainCfg,
 )
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.cfg import (
+from motrix_envs.locomotion.quadruped.walk.cfg import (
     QuadrupedSceneCfg,
     QuadrupedTaskSensorsCfg,
     QuadrupedWalkEnvCfg,
@@ -31,7 +31,7 @@ from motrix_envs.locomotion.quadruped.cfg import (
     RewardScales,
     Sensor,
 )
-from motrix_envs.locomotion.quadruped.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
 
 
 @configclass

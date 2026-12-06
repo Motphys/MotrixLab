@@ -18,7 +18,7 @@ def test_default_view_target_is_cartpole(monkeypatch):
     make_calls = []
     run_calls = []
 
-    def make(name, *, num_envs):
+    def make(name, *, num_envs, mode="train"):
         make_calls.append((name, num_envs))
         return env
 

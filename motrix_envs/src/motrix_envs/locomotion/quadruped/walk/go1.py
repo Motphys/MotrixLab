@@ -9,7 +9,7 @@ from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import FlatTerrainCfg, HFieldTerrainCfg
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.cfg import (
+from motrix_envs.locomotion.quadruped.walk.cfg import (
     ControlConfig,
     QuadrupedSceneCfg,
     QuadrupedWalkEnvCfg,
@@ -17,7 +17,7 @@ from motrix_envs.locomotion.quadruped.cfg import (
     RewardConfig,
     RewardScales,
 )
-from motrix_envs.locomotion.quadruped.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
 
 
 @registry.envcfg("go1-walk-flat")

@@ -283,7 +283,7 @@ Go2 速度使用 held-state `is_pressing()`；需要单次触发的操作可以�
 
 ### 5.3 Task-specific random training binding
 
-`RandomPlanarVelocityBinding` 定义在 `motrix_envs.locomotion.quadruped.velocity_command`，不属于
+`RandomPlanarVelocityBinding` 定义在 `motrix_envs.locomotion.quadruped.walk.velocity_command`，不属于
 `motrix_env_core.input`。它复用公共 `CommandBinding` 与 `PlanarVelocityCommand`，同时持有四足训练配置中的
 velocity ranges、`standing_probability` 和 RNG：
 

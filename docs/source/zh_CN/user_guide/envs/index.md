@@ -25,11 +25,11 @@ mxlab view env=<env-id>
 | 预览图 | Env ID | 描述 | 训练算法 |
 | --- | --- | --- | --- |
 | <img src="../../_static/images/poster/acrobot.jpg" alt="acrobot" width="240"> | `acrobot` | 摆起并平衡欠驱动双连杆机器人。 | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/anymal_c_navigation_flat.jpg" alt="anymal_c_navigation_flat" width="240"> | `anymal_c_navigation_flat` | 控制 ANYmal-C 在平地上朝目标位置导航。 | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/anymalc-walk-flat.jpg" alt="anymalc-walk-flat" width="240"> | `anymalc-walk-flat` | 控制 ANYmal-C 在平地上跟踪移动速度指令。 | `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/anymalc-navigation-flat.jpg" alt="anymalc-navigation-flat" width="240"> | `anymalc-navigation-flat` | 控制 ANYmal-C 在平地上朝目标位置导航。 | `motrix.appo` |
+| <img src="../../_static/images/poster/anymalc-walk-flat.jpg" alt="anymalc-walk-flat" width="240"> | `anymalc-walk-flat` | 控制 ANYmal-C 在平地上跟踪移动速度指令。 | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/anymalc-walk-rough.jpg" alt="anymalc-walk-rough" width="240"> | `anymalc-walk-rough` | 控制 ANYmal-C 在程序化粗糙高度场上跟踪行走指令。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/bounce_ball.jpg" alt="bounce_ball" width="240"> | `bounce_ball` | 控制球拍连续颠起乒乓球。 | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | 移动小车以保持倒立摆直立。 | `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | 移动小车以保持倒立摆直立。 | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/dex-evt-walk-flat.jpg" alt="dex-evt-walk-flat" width="240"> | `dex-evt-walk-flat` | 控制 Dex-EVT 人形机器人在平地上行走。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-walk-rough.jpg" alt="dex-evt-walk-rough" width="240"> | `dex-evt-walk-rough` | 控制 Dex-EVT 人形机器人在起伏地形上行走。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-wbt-dance.jpg" alt="dex-evt-wbt-dance" width="240"> | `dex-evt-wbt-dance` | 让 Dex-EVT 跟踪内置舞蹈参考动作。 | `motrix.fastsac` |
@@ -63,14 +63,17 @@ mxlab view env=<env-id>
 | <img src="../../_static/images/poster/go1-stairs-terrain-walk.jpg" alt="go1-stairs-terrain-walk" width="240"> | `go1-stairs-terrain-walk` | 控制 Unitree Go1 在台阶地形上行走。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/go1-walk-flat.jpg" alt="go1-walk-flat" width="240"> | `go1-walk-flat` | 控制 Unitree Go1 在平地上跟踪行走指令。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/go1-walk-rough.jpg" alt="go1-walk-rough" width="240"> | `go1-walk-rough` | 控制 Unitree Go1 在程序化粗糙高度场上跟踪行走指令。 | `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/go2-walk-flat.jpg" alt="go2-walk-flat" width="240"> | `go2-walk-flat` | 控制 Unitree Go2 在平地上跟踪行走指令。 | `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
-| <img src="../../_static/images/poster/go2-walk-rough.jpg" alt="go2-walk-rough" width="240"> | `go2-walk-rough` | 控制 Unitree Go2 在程序化粗糙高度场上跟踪行走指令。 | `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/go2-navigation-flat.jpg" alt="go2-navigation-flat" width="240"> | `go2-navigation-flat` | 控制 Unitree Go2 在平地上朝目标位置导航。 | `motrix.appo` |
+| <img src="../../_static/images/poster/go2-walk-flat.jpg" alt="go2-walk-flat" width="240"> | `go2-walk-flat` | 控制 Unitree Go2 在平地上跟踪行走指令。 | `motrix.appo`, `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/go2-walk-rough.jpg" alt="go2-walk-rough" width="240"> | `go2-walk-rough` | 控制 Unitree Go2 在程序化粗糙高度场上跟踪行走指令。 | `motrix.appo`, `motrix.fastsac`, `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/k1-walk-flat.jpg" alt="k1-walk-flat" width="240"> | `k1-walk-flat` | 控制 Booster K1 在平地上跟踪行走指令。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/k1-walk-rough.jpg" alt="k1-walk-rough" width="240"> | `k1-walk-rough` | 控制 Booster K1 在起伏地形上跟踪行走指令。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/k1-wbt-freekick.jpg" alt="k1-wbt-freekick" width="240"> | `k1-wbt-freekick` | 让 Booster K1 跟踪任意球射门参考动作。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-ball-balance.jpg" alt="microduck-ball-balance" width="240"> | `microduck-ball-balance` | 让 Microduck 双脚站在篮球上并保持平衡。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-walk-flat.jpg" alt="microduck-walk-flat" width="240"> | `microduck-walk-flat` | 控制 Microduck 小型双足机器人在平地上跟踪行走指令。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/microduck-walk-rough.jpg" alt="microduck-walk-rough" width="240"> | `microduck-walk-rough` | 控制 Microduck 小型双足机器人在起伏地形上跟踪行走指令。 | `motrix.fastsac` |
+| <img src="../../_static/images/poster/panda-blind-insertion.jpg" alt="panda-blind-insertion" width="240"> | `panda-blind-insertion` | Panda 本体感知盲插销插入（开放资产基线）。 | `rslrl.ppo` |
+| <img src="../../_static/images/poster/panda-blind-insertion.jpg" alt="panda-blind-insertion-2mm" width="240"> | `panda-blind-insertion-2mm` | Panda 盲插销插入，插孔偏移最大 2 mm。 | `rslrl.ppo` |
 | <img src="../../_static/images/poster/peg-insert.jpg" alt="peg-insert" width="240"> | `peg-insert` | 控制 RM65 抓取插销、对准插座并完成插入。 | `motrix.fastsac`, `skrl.ppo` |
 | <img src="../../_static/images/poster/pendulum.jpg" alt="pendulum" width="240"> | `pendulum` | 施加关节力矩使单摆摆起并保持直立。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/point_mass.jpg" alt="point_mass" width="240"> | `point_mass` | 控制二维质点移动到随机目标位置。 | `skrl.ppo` |

@@ -33,7 +33,7 @@ class RoughWorldObjsCfg(SceneObjsCfg):
 
 def build_scene() -> SceneCfg:
     """Build fresh seeded rough ground with an empty robot slot."""
-    # Front view matching the quadruped training scenes (e.g. quadruped/cfg.py).
+    # Front view matching the quadruped training scenes (e.g. quadruped/walk/cfg.py).
     return SceneCfg(
         assets=RoughWorldAssetsCfg(),
         objs=RoughWorldObjsCfg(),

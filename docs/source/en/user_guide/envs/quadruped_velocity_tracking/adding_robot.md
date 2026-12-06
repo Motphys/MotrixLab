@@ -102,14 +102,14 @@ that z represents foot height relative to the body.
 
 ## 3. Define the flat-ground environment config
 
-Register one complete flat-ground config in `locomotion/quadruped/<robot>.py`:
+Register one complete flat-ground config in `locomotion/quadruped/walk/<robot>.py`:
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import FlatTerrainCfg
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.cfg import (
+from motrix_envs.locomotion.quadruped.walk.cfg import (
     ControlConfig,
     QuadrupedSceneCfg,
     QuadrupedWalkEnvCfg,

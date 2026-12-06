@@ -43,8 +43,8 @@ from motrix_env_core.sim.write import (
     LinkComWrite,
     LinkMassWrite,
 )
-from motrix_envs.locomotion.quadruped.cfg import QuadrupedWalkEnvCfg
-from motrix_envs.locomotion.quadruped.velocity_command import RandomPlanarVelocityBinding
+from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedWalkEnvCfg
+from motrix_envs.locomotion.quadruped.walk.velocity_command import RandomPlanarVelocityBinding
 
 
 def _torch_uniform(rng: torch.Generator, low, high, size) -> torch.Tensor:

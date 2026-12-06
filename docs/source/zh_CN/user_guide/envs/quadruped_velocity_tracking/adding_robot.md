@@ -99,14 +99,14 @@ sensor = Sensor(
 
 ## 3. 定义平地环境配置
 
-在 `locomotion/quadruped/<robot>.py` 中注册一份完整的平地配置：
+在 `locomotion/quadruped/walk/<robot>.py` 中注册一份完整的平地配置：
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import FlatTerrainCfg
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.cfg import (
+from motrix_envs.locomotion.quadruped.walk.cfg import (
     ControlConfig,
     QuadrupedSceneCfg,
     QuadrupedWalkEnvCfg,
