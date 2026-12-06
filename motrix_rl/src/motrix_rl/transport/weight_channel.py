@@ -208,7 +208,9 @@ class HostWeightSender(WeightSender):
         # Keep the source device (not just cuda-ness) so the completion sync
         # below targets the stream the D2H copy was actually enqueued on.
         self._pending = (slot, staging, device_flat.device if device_flat.is_cuda else None)
-        staging.copy_(device_flat, non_blocking=True)
+        # Only CUDA has a completion barrier in _complete_slot_write. MPS
+        # non-blocking D2H returns before staging is safe for the CPU to read.
+        staging.copy_(device_flat, non_blocking=device_flat.is_cuda)
 
     def _complete_slot_write(self) -> None:
         # The shared-memory copy reads the staging buffer on the CPU, so a CUDA

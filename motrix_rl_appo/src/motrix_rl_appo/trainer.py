@@ -11,6 +11,7 @@ import random
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from multiprocessing.connection import Connection
 from pathlib import Path
 from queue import Empty
@@ -52,6 +53,19 @@ from motrix_rl_appo.transport import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_execution_config(cfg: AppoCfg, device: torch.device) -> AppoCfg:
+    """Keep supported requests; substitute the device's preferred execution mode."""
+    if device.type in ("cpu", "mps") and cfg.algorithm.execution == "cuda_graph":
+        logger.warning(
+            "APPO execution fallback: cuda_graph -> compile on %s; "
+            "CUDA Graph requires CUDA. Keeping fused_optimizer=%s.",
+            device.type,
+            cfg.algorithm.fused_optimizer,
+        )
+        return replace(cfg, algorithm=replace(cfg.algorithm, execution="compile"))
+    return cfg
 
 
 def check_worker(worker: WorkerHandle) -> None:
@@ -140,6 +154,7 @@ class AppoTrainer(TrainerBase):
         if context.logging.backend != "tensorboard":
             raise ValueError("APPO supports logging.backend=tensorboard only")
         device = self._device()
+        cfg = resolve_execution_config(cfg, device)
         collector_device = torch.device(cfg.collector_device or str(device))
         if collector_device.type == "cuda" and collector_device.index is None:
             collector_device = torch.device("cuda:0")
@@ -163,6 +178,13 @@ class AppoTrainer(TrainerBase):
             resources.callback(session.close)
             log_dir = context.run_dir / "logs"
             resources.enter_context(scoped_file_logging("motrix_rl_appo", log_dir / "learner.log"))
+            logger.info(
+                "APPO execution requested=%s resolved=%s learner=%s collector=%s",
+                context.rl_cfg.algorithm.execution,
+                cfg.algorithm.execution,
+                device,
+                collector_device,
+            )
             training_log = TrainingLogger(
                 context.run_dir,
                 context.metrics,

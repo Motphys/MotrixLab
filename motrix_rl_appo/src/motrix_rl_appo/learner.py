@@ -187,7 +187,10 @@ class APPOLearner:
             group["fused"] = self.cfg.algorithm.fused_optimizer
             group["capturable"] = self.device.type == "cuda"
             group["foreach"] = not self.cfg.algorithm.fused_optimizer and self.device.type == "cuda"
+        # Fused Adam keeps its step counters on the parameter device, including
+        # MPS. Only the non-capturable, non-fused path uses CPU counters.
+        step_device = self.device if self.device.type == "cuda" or self.cfg.algorithm.fused_optimizer else "cpu"
         for optimizer_state in self.optimizer.state.values():
-            optimizer_state["step"] = optimizer_state["step"].to(self.device if self.device.type == "cuda" else "cpu")
+            optimizer_state["step"] = optimizer_state["step"].to(step_device)
         self.update_count = state["update_count"]
         self.global_step = state["global_step"]
