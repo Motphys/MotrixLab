@@ -19,6 +19,7 @@ MotrixLab 通过统一入口将 metadata-backed training run 的最佳策略导�
 | SKRL | Torch | PPO | `.pt` | 支持 |
 | SKRL | JAX | PPO | `.pickle` | 后续 adapter |
 | Motrix | Torch | FastSAC | `.pt` | 支持 |
+| Motrix | Torch | APPO | `.pt` | 支持；[actor/checkpoint 契约](./appo.md#onnx-policy-导出) |
 
 FastSAC 的规范身份是 `(motrix, torch, fastsac)`。同步/异步是 algorithm config，不构成新的 exporter key。
 

@@ -34,9 +34,15 @@ CUDA-IPC ring由父learner拥有fused float32 device slots和host cursors，coll
 
 `motrix_rl_appo` 拥有带默认值的 dataclass 配置、provider 实现和训练实现；`motrix_rl_builtin` 拥有公开 provider 注册以及 ConfigStore `algo_base/motrix.appo` 节点。实现包不依赖 builtin，builtin 直接依赖实现包并统一通过自身的 `motrix_rl.frameworks` entry point 注册，依赖方向与 SuperMimic 一致。网络自包含：Gaussian actor（learnable log std，确保 std 正值）、value MLP、正确的 pooled running mean/variance。Go2 使用与 RSLRL 相同 512/256/128 ELU 网络、初始 std 0.5、1024 环境、24 步、2000 次更新作为起点，保持环境与 reward 配置不变。
 
-默认 builtin 安装闭包包含 APPO，不使用单独的 APPO extra。cartpole/Go2 配方分别使用 `task=cartpole/motrix.appo` 和 `task=go2-walk-flat/motrix.appo`；公开算法的 framework 为 `motrix`、method 为 `appo`，训练 backend 为 Torch。play 使用 deterministic mean。ONNX、多 collector、多 GPU 不在当前范围。learner 可选编译/图执行的契约见下节。训练 render 能力不做静默忽略：若未实现则显式拒绝。
+默认 builtin 安装闭包包含 APPO，不使用单独的 APPO extra。cartpole/Go2 配方分别使用 `task=cartpole/motrix.appo` 和 `task=go2-walk-flat/motrix.appo`；公开算法的 framework 为 `motrix`、method 为 `appo`，训练 backend 为 Torch。play 和 ONNX 导出使用 deterministic mean。多 collector、多 GPU 不在当前范围。learner 可选编译/图执行的契约见下节。训练 render 能力不做静默忽略：若未实现则显式拒绝。
 
 checkpoint 周期保存与最终保存均登记 manifest。保存 actor/critic/target、optimizer、normalizer、update/env-step counter、随机状态。恢复为 warm resume：learner 状态恢复，collector/environment 重新启动；不宣称轨迹级精确续接。
+
+## ONNX policy 导出
+
+`AppoProvider.create_policy_exporter()` 提供 APPO adapter，复用[统一 ONNX 导出契约](./onnx-export.md)与 run/checkpoint 选择流程。导出从保存的 `AppoCfg.actor` 构造网络，严格加载 `checkpoint["learner"]["actor"]`；输入维度来自首层权重，动作维度来自 `log_std`。缺失参数、normalizer 或配置与权重不匹配均在 artifact 边界报错。完整训练 checkpoint 包含 Python/NumPy RNG pickle，因此只接受可信训练产物，使用与 playback 相同的加载方式并固定 `map_location="cpu"`，不依赖原训练设备。
+
+导出只执行 `Actor.mean`：包含训练得到的 observation mean/std 与 epsilon，禁用归一化时为 identity；不包含随机采样、critic、target、optimizer 或训练计数。输入 `obs` 与输出 `actions` 均为 float32，batch 轴动态，特征维度固定。调用方按环境声明的完整 policy observation/history 顺序提供输入，exporter 不重排、不维护 history，也不添加任务动作缩放或裁剪。metadata 和 ONNX Runtime parity validation 复用框架机制；完整 deploy artifact/task 接入不属于 policy 导出的能力声明。
 
 ## Learner 与 collector 执行优化
 

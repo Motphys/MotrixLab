@@ -4,6 +4,7 @@
 """APPO provider assembled into the Motrix framework by the builtin plugin."""
 
 from motrix_rl.contracts import AgentProvider, TrainerBase, TrainerContext
+from motrix_rl.deploy.api import OnnxPolicyExporter
 from motrix_rl_appo.config import AppoCfg
 
 
@@ -29,3 +30,8 @@ class AppoProvider(AgentProvider[AppoCfg]):
         from motrix_rl_appo.trainer import AppoTrainer
 
         return AppoTrainer(context=context)
+
+    def create_policy_exporter(self) -> OnnxPolicyExporter:
+        from motrix_rl_appo.export import AppoOnnxExporter
+
+        return AppoOnnxExporter()
