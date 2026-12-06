@@ -271,6 +271,20 @@ RL 测试按所有权组织：`motrix_rl/tests` 覆盖公共契约与控制面�
 python -m pytest motrix_rl/tests motrix_rl_builtin/tests motrix_rl_skrl/tests motrix_rl_rslrl/tests tests
 ```
 
+### Issue 与 PR 提交规范
+
+Agent 与人工贡献者均须遵循 [贡献指南](CONTRIBUTING.md) 中的分支、commit、测试和评审规范。
+提交可复现 Bug 使用 [Bug 模板](.github/ISSUE_TEMPLATE/bug_report.md)，具体功能请求使用
+[Feature 模板](.github/ISSUE_TEMPLATE/feature_request.md)；使用问题和设计讨论按
+[支持指引](SUPPORT.md) 进入 Discussions。
+
+创建或更新 PR 时按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写，关联 Issue，记录实际执行的
+验证命令、结果和未执行项及原因，不要将跳过、dry-run 或静态检查表述为运行验证通过。
+
+提交、push 或发布 Issue/PR 内容前，Agent 必须检查待提交 diff、待推送 commits，以及正文、日志、截图和附件，
+不得泄露本地敏感或隐私信息。具体检查范围与脱敏要求见
+[贡献指南的隐私与敏感信息规范](CONTRIBUTING.md#privacy-and-sensitive-information)。
+
 ### 提交前检查
 
 push / 提交 PR 前，先在本地跑一次 pre-commit 钩子（ruff check、ruff format 等），确保 CI 不因 lint 失败空转：

@@ -21,13 +21,40 @@
 
 ## Validation
 
-- [ ] `python -m pytest -q`
+<!-- Record exact commands and results below, including skips and checks not run
+     with reasons. Select tests by affected behavior; do not mark an unexecuted
+     check as passed. Documentation-only changes may use documentation checks
+     instead of Python tests. See CONTRIBUTING.md#tests-and-checks. -->
+
+- [ ] Fast tests: `python -m pytest -q -m "not slow and not integration"`
+- [ ] Relevant slow regressions: `python -m pytest -q -m "not integration and slow"`
+- [ ] Relevant integration tests: `python -m pytest -q -m integration`
 - [ ] `prek run --all-files`
-- [ ] CI checks pass on the target branch
+- [ ] CI checks pass for this PR
 - [ ] Documentation updated (if applicable)
 - [ ] Third-party attribution updated (if applicable)
-- [ ] No credentials, secrets, private URLs, or sensitive robot data are
-      included in the commits, logs, or screenshots.
+
+Commands, results, and reasons for skipped or unexecuted checks:
+
+<!-- Include affected test paths and required runtimes/hardware. Distinguish
+     dependency resolution, dry-run/install plans, actual installation, and
+     runtime/hardware execution. Skips or static checks do not prove runtime
+     compatibility. -->
+
+## Privacy and sensitive information
+
+<!-- Applies to human contributors and AI agents. Review before committing,
+     pushing, or publishing PR content; do not paste unreviewed local output.
+     See CONTRIBUTING.md#privacy-and-sensitive-information. -->
+
+- [ ] I reviewed the diff and all commits to be pushed, plus the PR text, logs,
+      screenshots, and attachments, for sensitive and private local information.
+- [ ] No credentials, tokens, keys, `.env` contents, private URLs, internal or
+      customer data, or sensitive robot data are included.
+- [ ] Unnecessary local usernames, home paths, hostnames, email addresses,
+      private IPs, and device identifiers are removed or replaced with neutral
+      placeholders; no unintended local configuration or generated artifacts
+      are included.
 
 ## Compatibility and migration
 
