@@ -16,21 +16,30 @@ from __future__ import annotations
 import logging
 import multiprocessing as mp
 import time
-from multiprocessing.connection import Connection
+from contextlib import ExitStack
+from queue import Empty
 
 import torch
 
 from motrix_env_core import registry as env_registry
+from motrix_env_core.perf import Perf
+from motrix_rl.console.boot import BootWorker
+from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
+from motrix_rl.log.perf_timing import timing_scope_from_perf
+from motrix_rl.log.python_logging import scoped_file_logging
+from motrix_rl.log.timing import TimingReport
+from motrix_rl.log.training_logger import TrainingLogger
+from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.numa import gpu_numa_node
 from motrix_rl.topology import same_cuda_device
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import GpuIpcWeightSender, HostWeightSender, WeightChannelShared
-from motrix_rl.worker import WorkerHandle, WorkerPlacement
-from motrix_rl_supermimic.collector import CollectorStartup, CollectorWorker
+from motrix_rl.worker import WorkerHandle, WorkerPlacement, WorkerRuntime
+from motrix_rl_supermimic.collector import CollectorReport, CollectorStartup, CollectorWorker
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
@@ -59,196 +68,338 @@ class SuperMimicTrainer(TrainerBase):
         cfg = self._rlcfg
         t, col = cfg.trainer, cfg.collector
         device = str(self._device())
-        checkpoint = (
-            torch.load(context.resume_from, map_location=device, weights_only=False) if context.resume_from else None
-        )
-        # Older persisted checkpoints predate root-seed metadata and retain
-        # their CLI-seed fallback. Resolve before any reference/model factory.
-        root_seed = (
-            checkpoint["root_seed"]
-            if checkpoint is not None and "root_seed" in checkpoint
-            else resolve_seed(context.seed)
-        )
-        # Replay, augmentation and learner noise intentionally share this
-        # process default stream; model construction does not consume it.
-        torch.manual_seed(derive_seed(root_seed, "learner"))
-
-        env_cfg = self._env_spec.env_cfg
-        if not isinstance(env_cfg, SuperMimicEnvCfg):
-            raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-        task = ImaginedTask(env_cfg.for_imagined(), device)
-        learner = Learner(
-            cfg, task, context.num_envs, float(env_cfg.ctrl_dt), device, context.checkpoint_dir, seed=root_seed
-        )
-        if checkpoint is not None:
-            learner.load_checkpoint(checkpoint)
-        logging.getLogger(__name__).info(
-            "SuperMimic root seed: %d; collector/environment/exploration start fresh (warm resume)", learner.root_seed
-        )
-        # Transition and weight transport: CUDA-IPC device slots when the learner and the
-        # collector's policy share one GPU (collector env physics stays on
-        # CPU; only the slot memory moves to the device), else host memory.
-        device_t = torch.device(device)
-        collector_dev = torch.device(col.policy_device)
-        if collector_dev.type == "cuda" and not torch.cuda.is_available():
-            raise ValueError("collector.policy_device requires CUDA, but CUDA is unavailable")
-        if collector_dev.type == "cuda" and collector_dev.index is None:
-            collector_dev = torch.device("cuda", 0)
-        same_gpu = same_cuda_device(device_t, collector_dev)
-        # Place the collector's spawn-time and runtime allocations on its
-        # inference GPU's local NUMA node; None keeps the OS default.
-        collector_node = (
-            gpu_numa_node(collector_dev.index, runtime="hip" if torch.version.hip else "cuda")
-            if collector_dev.type == "cuda"
-            else None
-        )
-        modules = {"policy": learner.pi}
-        normalizers = {}
-        normalizer_sections = []
-        for name, norm, dim in (
-            ("obs_norm", learner.pi.obs_norm, task.heads.observation_dim),
-            ("goal_norm", learner.pi.goal_norm, task.heads.goal_dim),
-        ):
-            normalizers[name] = NormStatsView(norm)
-            normalizer_sections.append(NormalizerSection(name, dim))
-        bundle_spec = InferenceBundleSpec(
-            modules=tuple(
-                ModuleSection(name, sum(p.numel() for p in policy.parameters())) for name, policy in modules.items()
-            ),
-            normalizers=tuple(normalizer_sections),
-        )
-        shared = WeightChannelShared(bundle_spec)
-        sender = GpuIpcWeightSender(shared, device_t) if same_gpu else HostWeightSender(shared)
-        sender.publish(modules, normalizers)
-
-        ctx = mp.get_context("spawn")
-        stop = ctx.Event()
-        error_rx, error_tx = ctx.Pipe(duplex=False)
-        startup_rx, startup_tx = ctx.Pipe()
-        collector = CollectorWorker(
-            env_name=context.env_name,
-            sim=context.sim,
-            num_envs=context.num_envs,
-            seed=learner.root_seed,
-            action_noise=t.action_noise,
-            action_limit=20.0,
-            block_steps=col.block_steps,
-            agent=cfg.agent,
-            policy_input_spec=task.heads.observation_spec.policy,
-            policy_device=str(collector_dev),
-            weight_shared=shared,
-            weight_params=sender.params,
-            stop=stop,
-            errors=error_tx,
-            startup=startup_tx,
-            preregister=col.preregister,
-            amp_dtype=resolve_amp_dtype(t.amp),
-        )
-        credit = UpdateCredit(t.utd, max(t.warmup_steps, t.wm_window))
-        started = time.monotonic()
-        last_received = started
-        return_blocks: list[torch.Tensor] = []
-        try:
-            worker = collector.start(
-                ctx, name="supermimic-collector", placement=WorkerPlacement(numa_node=collector_node)
-            )
-            error_tx.close()
-            startup_tx.close()
-            while not startup_rx.poll(0.05):
-                self._check_worker(worker, error_rx)
-                if not worker.is_alive:
-                    raise RuntimeError("Collector exited before startup metadata")
-                if time.monotonic() - started > col.worker_timeout:
-                    raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
-            metadata: CollectorStartup = startup_rx.recv()
-            schema = metadata.schema
-            observation_spec = metadata.env_observation_spec
-            action_space = metadata.action_space
-            if action_space.shape != task.heads.action_space.shape:
-                raise ValueError("Real and imagined action dimensions must match")
-            if (
-                observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
-                or observation_spec["goal"].history_length != task.heads.observation_spec["goal"].history_length
-            ):
-                raise ValueError("Real and imagined goal observation specifications must match")
-            expected_schema = transition_schema(
-                state_dim=task.world_state.size, context_dim=task.world_context.size, action_dim=task.heads.action_dim
-            )
-            if schema.fields != expected_schema.fields:
-                raise ValueError("Real and imagined transition schemas must match")
-            if same_gpu:
-                cursors = RingCursors()
-                slots = torch.zeros(
-                    (col.queue_blocks, context.num_envs, schema.feature_width), dtype=torch.float32, device=device_t
+        with ExitStack() as resources:
+            session = TrainingPanelSession.open(title=f"{context.env_name}/motrix.supermimic", screen=True)
+            resources.callback(session.close)
+            log_dir = context.run_dir / "logs"
+            collector_log = log_dir / "collector.log"
+            resources.enter_context(scoped_file_logging("motrix_rl_supermimic", log_dir / "learner.log"))
+            boot = session.boot_panel(
+                (
+                    BootWorker("collector", collector_log),
+                    BootWorker("learner", log_dir / "learner.log"),
                 )
-                ring = GpuIpcTransitionRing(cursors, slots, schema, col.queue_blocks, context.num_envs)
-                startup_rx.send(GpuRingConnection(schema, slots, cursors))
-            else:
-                ring = HostTransitionRing(schema, col.queue_blocks, context.num_envs)
-                startup_rx.send(ring)
-            last_received = time.monotonic()
-            while learner.iteration < t.iterations:
-                self._check_worker(worker, error_rx)
-                if not ring.has_next():
-                    if time.monotonic() - last_received > col.worker_timeout:
-                        raise TimeoutError(f"No collector block for {col.worker_timeout}s")
-                    time.sleep(0.001)
-                    continue
-                last_received = time.monotonic()
-                count, views = ring.read_span()
-                take = min(count, col.block_steps)
-                # CUDA-IPC slots fuse integer fields into float32. Restore the
-                # schema dtypes at the transport boundary, before consumption.
-                transitions = Transitions.from_dict(
-                    {field.name: views[field.name][:take].to(dtype=field.dtype) for field in schema.fields}
+            )
+            boot.message("building learner")
+            try:
+                checkpoint = (
+                    torch.load(context.resume_from, map_location=device, weights_only=False)
+                    if context.resume_from
+                    else None
                 )
-                span_reward = learner.ingest(transitions)
-                return_blocks.append(span_reward)
-                ring.commit_reads(take)
-                credit.receive(take)
-                while credit.available and learner.iteration < t.iterations:
-                    self._check_worker(worker, error_rx)
-                    wm_loss, policy_row = learner.train_iteration()
-                    credit.consume()
-                    if learner.iteration % col.snapshot_every == 0:
-                        sender.publish(modules, normalizers)
-                    if learner.iteration % t.log_every == 0:
-                        # One-shot policy-lr decay trigger at log cadence on
-                        # the mean normalized training return of the interval.
-                        aggregated = float(torch.stack(return_blocks).mean()) if return_blocks else 0.0
-                        return_blocks.clear()
-                        from motrix_rl_supermimic.optim import trigger_decay
+                # Older persisted checkpoints predate root-seed metadata and retain
+                # their CLI-seed fallback. Resolve before any reference/model factory.
+                root_seed = (
+                    checkpoint["root_seed"]
+                    if checkpoint is not None and "root_seed" in checkpoint
+                    else resolve_seed(context.seed)
+                )
+                # Replay, augmentation and learner noise intentionally share this
+                # process default stream; model construction does not consume it.
+                torch.manual_seed(derive_seed(root_seed, "learner"))
 
-                        learner.decay_at = trigger_decay(t, learner.iteration, aggregated, learner.decay_at)
-                    if context.metrics.enabled and learner.iteration % t.log_every == 0:
-                        context.metrics.scalars(
-                            {
-                                "wm_loss": float(wm_loss),
-                                "sim_steps": float(learner.sim_steps),
-                                "sim_reward": float(span_reward),
-                                "policy_loss": float(policy_row[0]),
-                                "value_loss": float(policy_row[1]),
-                                "imag_reward": float(policy_row[2]),
-                                "imag_survival": float(learner._last_imag_survival),
-                                "nonfinite_actor": float(learner._nonfinite_actor),
-                                "grad_norm": float(policy_row[3]),
-                                "policy_lr": learner.opt_pi.param_groups[0]["lr"],
-                                "snapshots_published": float(sender.version),
-                                "ring_backlog": float(ring.size()),
-                                "wall_s": time.monotonic() - started,
-                            },
-                            step=learner.iteration,
+                env_cfg = self._env_spec.env_cfg
+                if not isinstance(env_cfg, SuperMimicEnvCfg):
+                    raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
+                task = ImaginedTask(env_cfg.for_imagined(), device)
+                learner = Learner(
+                    cfg, task, context.num_envs, float(env_cfg.ctrl_dt), device, context.checkpoint_dir, seed=root_seed
+                )
+                if checkpoint is not None:
+                    learner.load_checkpoint(checkpoint)
+                logging.getLogger(__name__).info(
+                    "SuperMimic root seed: %d; collector/environment/exploration start fresh (warm resume)",
+                    learner.root_seed,
+                )
+                # Transition and weight transport: CUDA-IPC device slots when the learner and the
+                # collector's policy share one GPU (collector env physics stays on
+                # CPU; only the slot memory moves to the device), else host memory.
+                device_t = torch.device(device)
+                collector_dev = torch.device(col.policy_device)
+                if collector_dev.type == "cuda" and not torch.cuda.is_available():
+                    raise ValueError("collector.policy_device requires CUDA, but CUDA is unavailable")
+                if collector_dev.type == "cuda" and collector_dev.index is None:
+                    collector_dev = torch.device("cuda", 0)
+                same_gpu = same_cuda_device(device_t, collector_dev)
+                # Place the collector's spawn-time and runtime allocations on its
+                # inference GPU's local NUMA node; None keeps the OS default.
+                collector_node = (
+                    gpu_numa_node(collector_dev.index, runtime="hip" if torch.version.hip else "cuda")
+                    if collector_dev.type == "cuda"
+                    else None
+                )
+                modules = {"policy": learner.pi}
+                normalizers = {}
+                normalizer_sections = []
+                for name, norm, dim in (
+                    ("obs_norm", learner.pi.obs_norm, task.heads.observation_dim),
+                    ("goal_norm", learner.pi.goal_norm, task.heads.goal_dim),
+                ):
+                    normalizers[name] = NormStatsView(norm)
+                    normalizer_sections.append(NormalizerSection(name, dim))
+                bundle_spec = InferenceBundleSpec(
+                    modules=tuple(
+                        ModuleSection(name, sum(p.numel() for p in policy.parameters()))
+                        for name, policy in modules.items()
+                    ),
+                    normalizers=tuple(normalizer_sections),
+                )
+                shared = WeightChannelShared(bundle_spec)
+                sender = GpuIpcWeightSender(shared, device_t) if same_gpu else HostWeightSender(shared)
+                sender.publish(modules, normalizers)
+                boot.mark_ready("learner")
+
+                ctx = mp.get_context("spawn")
+                stop = ctx.Event()
+                startup_rx, startup_tx = ctx.Pipe()
+                resources.callback(startup_rx.close)
+                resources.callback(startup_tx.close)
+                timings_queue = ctx.Queue(maxsize=col.queue_blocks)
+                resources.callback(timings_queue.join_thread)
+                resources.callback(timings_queue.close)
+                collector = CollectorWorker(
+                    env_name=context.env_name,
+                    sim=context.sim,
+                    num_envs=context.num_envs,
+                    seed=learner.root_seed,
+                    action_noise=t.action_noise,
+                    action_limit=20.0,
+                    block_steps=col.block_steps,
+                    agent=cfg.agent,
+                    policy_input_spec=task.heads.observation_spec.policy,
+                    policy_device=str(collector_dev),
+                    weight_shared=shared,
+                    weight_params=sender.params,
+                    stop=stop,
+                    startup=startup_tx,
+                    timings=timings_queue,
+                    amp_dtype=resolve_amp_dtype(t.amp),
+                )
+                credit = UpdateCredit(t.utd, max(t.warmup_steps, t.wm_window))
+                started = time.monotonic()
+                return_blocks: list[torch.Tensor] = []
+                training_log = TrainingLogger(
+                    context.run_dir,
+                    context.metrics,
+                    interval=context.logging.interval,
+                    initial_iteration=learner.iteration,
+                    initial_env_steps=learner.sim_steps,
+                )
+                resources.callback(training_log.close)
+                worker: WorkerHandle | None = None
+                metrics: TrainingMetrics | None = None
+                try:
+                    boot.message("initializing collector")
+                    worker = collector.start(
+                        ctx,
+                        name="supermimic-collector",
+                        placement=WorkerPlacement(numa_node=collector_node),
+                        runtime=WorkerRuntime(log_path=collector_log),
+                    )
+                    startup_tx.close()
+                    while not startup_rx.poll(0.05):
+                        boot.refresh()
+                        worker.check()
+                        if not worker.is_alive:
+                            raise RuntimeError("Collector exited before startup metadata")
+                        if time.monotonic() - started > col.worker_timeout:
+                            raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
+                    try:
+                        metadata: CollectorStartup = startup_rx.recv()
+                    except EOFError:
+                        # Collector cleanup closes startup before Worker publishes its failure.
+                        worker.join(timeout=col.worker_timeout)
+                        worker.check()
+                        raise
+                    boot.mark_ready("collector")
+                    schema = metadata.schema
+                    observation_spec = metadata.env_observation_spec
+                    action_space = metadata.action_space
+                    if action_space.shape != task.heads.action_space.shape:
+                        raise ValueError("Real and imagined action dimensions must match")
+                    if (
+                        observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
+                        or observation_spec["goal"].history_length != task.heads.observation_spec["goal"].history_length
+                    ):
+                        raise ValueError("Real and imagined goal observation specifications must match")
+                    expected_schema = transition_schema(
+                        state_dim=task.world_state.size,
+                        context_dim=task.world_context.size,
+                        action_dim=task.heads.action_dim,
+                    )
+                    if schema.fields != expected_schema.fields:
+                        raise ValueError("Real and imagined transition schemas must match")
+                    if same_gpu:
+                        cursors = RingCursors()
+                        slots = torch.zeros(
+                            (col.queue_blocks, context.num_envs, schema.feature_width),
+                            dtype=torch.float32,
+                            device=device_t,
                         )
-                    if learner.iteration % t.ckpt_every == 0 or learner.iteration == t.iterations:
-                        learner.save(time.monotonic() - started)
-        finally:
-            stop.set()
-            worker.join(timeout=10.0)
-            if worker.is_alive:
-                worker.terminate()
-                worker.join(timeout=5.0)
-            error_rx.close()
-            startup_rx.close()
+                        ring = GpuIpcTransitionRing(cursors, slots, schema, col.queue_blocks, context.num_envs)
+                        startup_rx.send(GpuRingConnection(schema, slots, cursors))
+                    else:
+                        ring = HostTransitionRing(schema, col.queue_blocks, context.num_envs)
+                        startup_rx.send(ring)
+                    boot.start()
+                    panel = session.metrics_panel(
+                        total_iterations=t.iterations,
+                        initial_iteration=learner.iteration,
+                        initial_env_steps=learner.sim_steps,
+                    )
+                    metrics = TrainingMetrics(
+                        [training_log, panel],
+                        initial_iteration=learner.iteration,
+                        initial_env_steps=learner.sim_steps,
+                        system_sink=training_log,
+                    )
+                    metrics.start()
+                    last_observation: float | None = None
+                    last_received = time.monotonic()
+                    last_valid_received = last_received
+                    perf = Perf(enabled=True)
+                    while learner.iteration < t.iterations:
+                        # One host-wall root per consumed span, including idle polls.
+                        # Context managers close every active scope on failure too.
+                        with perf.scope("learner"):
+                            with perf.scope("wait"):
+                                while True:
+                                    worker.check()
+                                    if ring.has_next():
+                                        break
+                                    if time.monotonic() - last_received > col.worker_timeout:
+                                        raise TimeoutError(f"No collector block for {col.worker_timeout}s")
+                                    metrics.flush()
+                                    time.sleep(0.001)
+                            last_received = time.monotonic()
+                            with perf.scope("ingest"):
+                                count, views = ring.read_span()
+                                take = min(count, col.block_steps)
+                                # Every successfully published slot has one FIFO report.
+                                # A full queue implies reports are available to consume;
+                                # receive exactly this span, then ingest and release it.
+                                reports: list[CollectorReport] = []
+                                for _ in range(take):
+                                    try:
+                                        reports.append(timings_queue.get(timeout=col.worker_timeout))
+                                    except Empty as exc:
+                                        worker.check()
+                                        raise TimeoutError(
+                                            "Missing SuperMimic collector report for published transition"
+                                        ) from exc
+                                rewards = []
+                                for step, report in enumerate(reports):
+                                    count = (
+                                        context.num_envs if report.valid_env_ids is None else len(report.valid_env_ids)
+                                    )
+                                    # Decode only valid packed rows; transport padding is
+                                    # never exposed as a transition or normalization input.
+                                    transitions = Transitions.from_dict(
+                                        {
+                                            field.name: views[field.name][step, :count].to(dtype=field.dtype)
+                                            for field in schema.fields
+                                        }
+                                    )
+                                    rewards.append(learner.ingest_step(transitions, env_ids=report.valid_env_ids))
+                                span_reward = torch.stack(rewards).mean()
+                                if any(report.valid_env_ids is None or report.valid_env_ids for report in reports):
+                                    last_valid_received = time.monotonic()
+                                    return_blocks.append(span_reward)
+                                elif time.monotonic() - last_valid_received > col.worker_timeout:
+                                    raise TimeoutError(f"No valid collector transitions for {col.worker_timeout}s")
+                                ring.commit_reads(take)
+                                credit.receive(take)
+                                metrics.advance(iterations=0, env_steps=learner.sim_steps - metrics.env_steps)
+                                for report in reports:
+                                    metrics.record_episodes(
+                                        report.completed_episodes.returns, report.completed_episodes.lengths
+                                    )
+                                    metrics.record_timings(report.timings)
+                                    metrics.record(
+                                        {f"env/{name}": value for name, value in report.env_metrics.items()}
+                                        | {f"reward/{name}": value for name, value in report.reward_terms.items()}
+                                    )
+                            while (
+                                credit.available
+                                and learner.iteration < t.iterations
+                                and learner.buffer.window_start_count(t.wm_window) > 0
+                            ):
+                                with perf.scope("update"):
+                                    worker.check()
+                                    with perf.scope("optimize"):
+                                        wm_loss, policy_row = learner.train_iteration()
+                                    credit.consume()
+                                    metrics.advance(env_steps=0)
+                                    if learner.iteration % col.snapshot_every == 0:
+                                        with perf.scope("weight_publish"):
+                                            sender.publish(modules, normalizers)
+                                    if learner.iteration % t.log_every == 0:
+                                        # One-shot policy-lr decay trigger at log cadence on
+                                        # the mean normalized training return of the interval.
+                                        aggregated = float(torch.stack(return_blocks).mean()) if return_blocks else 0.0
+                                        return_blocks.clear()
+                                        from motrix_rl_supermimic.optim import trigger_decay
+
+                                        learner.decay_at = trigger_decay(
+                                            t, learner.iteration, aggregated, learner.decay_at
+                                        )
+                                    # Observation cadence is independent of redraws while waiting
+                                    # for collector data; an idle refresh must not postpone losses.
+                                    observe_now = time.monotonic()
+                                    if (
+                                        last_observation is None
+                                        or observe_now - last_observation >= session.interval_seconds
+                                        or training_log.due()
+                                        or learner.iteration % t.log_every == 0
+                                        or learner.iteration == t.iterations
+                                    ):
+                                        metrics.record(
+                                            {
+                                                "train/wm_loss": float(wm_loss),
+                                                "collector/env_steps": float(learner.sim_steps),
+                                                "reward/sim_reward": float(span_reward),
+                                                "train/policy_loss": float(policy_row[0]),
+                                                "train/value_loss": float(policy_row[1]),
+                                                "imagination/reward": float(policy_row[2]),
+                                                "imagination/survival": float(learner._last_imag_survival),
+                                                "train/nonfinite_actor": float(learner._nonfinite_actor),
+                                                "train/grad_norm": float(policy_row[3]),
+                                                "train/policy_lr": learner.opt_pi.param_groups[0]["lr"],
+                                                "collector/snapshots_published": float(sender.version),
+                                                "collector/ring_backlog": float(ring.size()),
+                                                "run/wall_s": time.monotonic() - started,
+                                            }
+                                        )
+                                        last_observation = time.monotonic()
+                                    if learner.iteration % t.ckpt_every == 0 or learner.iteration == t.iterations:
+                                        learner.save(time.monotonic() - started)
+                                        metrics.checkpoint(str(context.checkpoint_dir / "last.pt"))
+                                    metrics.flush()
+                        # Snapshot/reset only after the complete tree has closed.
+                        metrics.record_timings(
+                            TimingReport(tuple(timing_scope_from_perf(node) for node in perf.snapshot()))
+                        )
+                        perf.reset()
+                        # Leave this flush outside both the closed and next cycle.
+                        metrics.flush()
+                finally:
+                    stop.set()
+                    try:
+                        if worker is not None:
+                            worker.join(timeout=10.0)
+                            if worker.is_alive:
+                                worker.terminate()
+                                worker.join(timeout=5.0)
+                            if worker.is_alive:
+                                worker.kill()
+                                worker.join()
+                            worker.close()
+                    finally:
+                        if metrics is not None:
+                            metrics.flush(force=True)
+            except BaseException:
+                logging.getLogger(__name__).exception("SuperMimic learner failed")
+                raise
 
     def play(self, policy: str) -> None:
         cfg = self._rlcfg
@@ -297,10 +448,3 @@ class SuperMimicTrainer(TrainerBase):
                 goal = result.obs["goal"].to(device)
                 result = env.step(pi(obs, goal).to(env.device))
                 time.sleep(0.02)
-
-    @staticmethod
-    def _check_worker(worker: WorkerHandle, error_rx: Connection) -> None:
-        if not worker.is_alive and worker.exitcode not in (0, None):
-            raise RuntimeError(f"Collector process died (exitcode {worker.exitcode})")
-        if error_rx.poll():
-            raise RuntimeError(f"Collector failed:\n{error_rx.recv()}")

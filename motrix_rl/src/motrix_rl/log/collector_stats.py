@@ -6,12 +6,10 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from motrix_rl.console.data import EpisodeWindow
-from motrix_rl.log.perf_timing import PerfTimingWindow
-from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
+from motrix_rl.log.timing import TimingReport
 
 
 @dataclass(frozen=True)
@@ -48,63 +46,60 @@ class CompletedEpisodes:
     lengths: tuple[int, ...]
 
 
-class CollectorStatsTracker:
-    """Own collector observation windows without depending on an environment.
+@dataclass(frozen=True)
+class EpisodeStats:
+    """Recent completed-episode means and invocation-local completed count."""
 
-    Completed episodes remain in a bounded recent window with a cumulative
-    count. Reward/timing report windows reset at snapshot; latest observations
-    persist. Per-environment raw returns/lengths are retained across snapshots;
-    reset only discards unfinished trajectories, never resets the environment.
-    Inputs to record_step are original rewards, before algorithm bootstrap,
-    and explicit episode boundaries; input tensors are never modified.
-    Each timing record is one successful batch, including explicit
-    zeros for stages skipped in that batch (e.g. infrequent weight polling).
+    episodes: int
+    mean_return: float | None
+    mean_episode_length: float | None
+
+
+class EpisodeStatsTracker:
+    """Own only per-environment episode returns, lengths and completed samples.
+
+    Reset discards unfinished trajectories, not completed samples. Non-CPU
+    delta collectors retain owned device batches until snapshot/take_episodes;
+    drain regularly. Snapshot-only collectors use a bounded recent window.
     """
 
     def __init__(
         self,
-        collector_id: int,
         *,
         num_envs: int,
         device: torch.device,
         recent_episodes: int = 100,
         collect_episode_deltas: bool = False,
-        perf_window: PerfTimingWindow | None = None,
     ) -> None:
-        self._perf_window = perf_window
         self._returns = torch.zeros(num_envs, device=device)
         self._lengths = torch.zeros(num_envs, device=device, dtype=torch.long)
         self._collect_episode_deltas = collect_episode_deltas
         self._completed_returns: list[float] = []
         self._completed_lengths: list[int] = []
-        self._collector_id = collector_id
         self._episodes = EpisodeWindow(max_episodes=recent_episodes)
-        self._reward_sums: dict[str, float] = {}
-        self._reward_count = 0
-        self._timing = TimingWindow()
-        self._env_metrics: dict[str, float] = {}
-        self._diagnostics: dict[str, float] = {}
+        self._pending_episodes: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        self._defer_episodes = device.type != "cpu" and collect_episode_deltas
 
     @torch.no_grad()
     def record_step(
         self,
         rewards: torch.Tensor,
         episode_done: torch.Tensor,
-        *,
-        reward_terms: Mapping[str, torch.Tensor | np.ndarray],
-        metrics: Mapping[str, float],
     ) -> None:
-        """Consume raw rewards and batch reward terms; metrics are already reduced scalars."""
+        """Accumulate original rewards and settle completed episode returns/lengths."""
         self._returns.add_(rewards)
         self._lengths.add_(1)
-        ids = torch.nonzero(episode_done, as_tuple=False).flatten()
-        if ids.numel():
-            self.add_episodes(self._returns[ids].tolist(), self._lengths[ids].tolist())
-            self.reset(ids)
-        self.record_reward_terms(
-            {key: float(torch.as_tensor(value).float().mean()) for key, value in reward_terms.items()}
-        )
-        self.set_env_metrics(metrics)
+        if self._defer_episodes:
+            # Dense copies avoid nonzero/boolean indexing, whose dynamic output
+            # size synchronizes CUDA. Own the borrowed mask before the next step.
+            self._pending_episodes.append((self._returns.clone(), self._lengths.clone(), episode_done.clone()))
+            self._returns.masked_fill_(episode_done, 0.0)
+            self._lengths.masked_fill_(episode_done, 0)
+        else:
+            ids = torch.nonzero(episode_done, as_tuple=False).flatten()
+            if ids.numel():
+                self.add_episodes(self._returns[ids].tolist(), self._lengths[ids].tolist())
+                self.reset(ids)
 
     @torch.no_grad()
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
@@ -116,7 +111,21 @@ class CollectorStatsTracker:
             self._returns[env_ids] = 0.0
             self._lengths[env_ids] = 0
 
+    def _drain_episodes(self) -> None:
+        pending, self._pending_episodes = self._pending_episodes, []
+        if not pending:
+            return
+        # Transfer dense batches once, then compact on CPU in step/env order.
+        returns = torch.stack([batch[0] for batch in pending]).cpu()
+        lengths = torch.stack([batch[1] for batch in pending]).cpu()
+        done = torch.stack([batch[2] for batch in pending]).cpu()
+        self._add_episodes(returns[done].tolist(), lengths[done].tolist())
+
     def add_episodes(self, returns: Iterable[float], lengths: Iterable[float]) -> None:
+        self._drain_episodes()
+        self._add_episodes(returns, lengths)
+
+    def _add_episodes(self, returns: Iterable[float], lengths: Iterable[float]) -> None:
         return_values, length_values = list(returns), list(lengths)
         self._episodes.add(return_values, length_values)
         if self._collect_episode_deltas:
@@ -125,60 +134,14 @@ class CollectorStatsTracker:
 
     def take_episodes(self) -> CompletedEpisodes:
         """Consume delta samples; snapshot/reset never consume completed episodes."""
+        self._drain_episodes()
         result = CompletedEpisodes(tuple(self._completed_returns), tuple(self._completed_lengths))
         self._completed_returns.clear()
         self._completed_lengths.clear()
         return result
 
-    def record_reward_terms(self, values: Mapping[str, float]) -> None:
-        """Record one reward-term observation; absent terms contribute zero."""
-        if not values:
-            return
-        for key, value in values.items():
-            self._reward_sums[key] = self._reward_sums.get(key, 0.0) + value
-        self._reward_count += 1
-
-    def set_env_metrics(self, values: Mapping[str, float]) -> None:
-        self._env_metrics = dict(values)
-
-    def set_diagnostics(self, values: Mapping[str, float]) -> None:
-        self._diagnostics = dict(values)
-
-    def record_timings(self, report: TimingReport) -> None:
-        """Accumulate new scope totals and calls, never per-call averages."""
-        self._timing.record(report)
-
-    def snapshot(self) -> CollectorStats:
-        """Copy observations and reset report windows, retaining recent episodes.
-
-        Profiler sub-scopes are consumed as a tree, not averaged again. Their
-        parent duration remains the collector's own inclusive wall measurement.
-        """
+    def snapshot(self) -> EpisodeStats:
+        """Read recent episode observations without consuming delta samples."""
+        self._drain_episodes()
         episodes = self._episodes.snapshot()
-        timings = self._timing.snapshot()
-        if self._perf_window is not None:
-            children = self._perf_window.snapshot()
-            parent = self._perf_window.parent
-
-            def attach(scope: TimingScope) -> TimingScope:
-                if scope.name == parent:
-                    return TimingScope(scope.name, scope.total_s, scope.calls, children)
-                return TimingScope(
-                    scope.name, scope.total_s, scope.calls, tuple(attach(child) for child in scope.children)
-                )
-
-            timings = TimingReport(tuple(attach(root) for root in timings.roots))
-        result = CollectorStats(
-            collector_id=self._collector_id,
-            episodes=episodes.episodes,
-            mean_return=episodes.mean_return,
-            mean_episode_length=episodes.mean_length,
-            reward_terms={key: value / self._reward_count for key, value in self._reward_sums.items()},
-            env_metrics=dict(self._env_metrics),
-            diagnostics=dict(self._diagnostics),
-            timings=timings,
-        )
-        self._reward_sums.clear()
-        self._reward_count = 0
-        self._timing.clear()
-        return result
+        return EpisodeStats(episodes.episodes, episodes.mean_return, episodes.mean_length)

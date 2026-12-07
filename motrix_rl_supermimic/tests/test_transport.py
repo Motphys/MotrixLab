@@ -17,7 +17,8 @@ from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 
 def _row() -> dict[str, torch.Tensor]:
     schema = transition_schema(state_dim=2, context_dim=0, action_dim=1)
-    return {field.name: torch.full(schema.slot_shape(field, 3), 1, dtype=field.dtype) for field in schema.fields}
+    row = {field.name: torch.full(schema.slot_shape(field, 3), 1, dtype=field.dtype) for field in schema.fields}
+    return row
 
 
 def test_host_connection_uses_algorithm_transition_ring() -> None:
@@ -86,10 +87,12 @@ def test_spawned_host_ring_shares_fields_cursors_and_backpressure() -> None:
     assert child.exitcode == 0
 
 
-def _gpu_descriptor_producer(channel: Connection) -> None:
+def _gpu_descriptor_producer(channel: Connection, device_sources: bool) -> None:
     connection = channel.recv()
     producer = connect_producer(connection)
-    assert producer.push(_row())
+    source = {name: value.to("cuda") for name, value in _row().items()} if device_sources else _row()
+    assert producer.push(source)
+    del source
     torch.cuda.synchronize()
     assert producer.write_completed_count == 1
     channel.send("published")
@@ -99,14 +102,15 @@ def _gpu_descriptor_producer(channel: Connection) -> None:
 
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA IPC")
-def test_spawned_gpu_connection_serializes_shared_storage_without_endpoint_state() -> None:
+@pytest.mark.parametrize("device_sources", [False, True])
+def test_spawned_gpu_connection_serializes_shared_storage_without_endpoint_state(device_sources: bool) -> None:
     schema = transition_schema(state_dim=2, context_dim=0, action_dim=1)
     cursors = RingCursors()
     slots = torch.zeros(2, 3, schema.feature_width, device="cuda")
     consumer = GpuIpcTransitionRing(cursors, slots, schema, 2, 3)
     connection = GpuRingConnection(schema, slots, cursors)
     parent, child_channel = mp.get_context("spawn").Pipe()
-    child = mp.get_context("spawn").Process(target=_gpu_descriptor_producer, args=(child_channel,))
+    child = mp.get_context("spawn").Process(target=_gpu_descriptor_producer, args=(child_channel, device_sources))
     child.start()
     child_channel.close()
     try:

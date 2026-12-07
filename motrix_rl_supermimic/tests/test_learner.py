@@ -67,7 +67,12 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
         "obs": torch.randn(steps, n, 4),
         "goal": torch.randn(steps, n, 2),
     }
-    span_reward = learner.ingest(Transitions.from_dict({name: values[:3] for name, values in views.items()}))
+    span_reward = torch.stack(
+        [
+            learner.ingest_step(Transitions.from_dict({name: values[step] for name, values in views.items()}))
+            for step in range(3)
+        ]
+    ).mean()
 
     assert learner.sim_steps == 3 * n
     for norm in (
@@ -141,7 +146,7 @@ def test_toy_training_smoke(tmp_path):
         "cpu",
         tmp_path / "fresh",
     )
-    fresh.load(str(tmp_path / "last.pt"))
+    fresh.load_checkpoint(torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=False))
     assert fresh.iteration == learner.iteration
     for key in ("wm", "pi", "critic"):
         for a, b in zip(getattr(learner, key).parameters(), getattr(fresh, key).parameters()):

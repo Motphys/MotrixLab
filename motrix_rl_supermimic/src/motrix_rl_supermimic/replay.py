@@ -38,6 +38,10 @@ def transition_schema(*, state_dim: int, context_dim: int, action_dim: int) -> T
     )
 
 
+class ReplayNotReady(RuntimeError):
+    """Sparse replay temporarily has no complete imagination history."""
+
+
 class ReplayBuffer:
     def __init__(
         self,
@@ -57,11 +61,44 @@ class ReplayBuffer:
         for field in schema.fields:
             self.data[field.name] = torch.zeros((T,) + schema.slot_shape(field, N), dtype=field.dtype, device=device)
         self.ptr, self.size = 0, 0
+        self.occupied = torch.zeros((T, N), dtype=torch.bool, device=device)
+        # Counts come from compact batch shapes, never device reductions. Even
+        # empty collector steps consume one time row and evict its old samples.
+        self._row_counts = [0] * T
+        self.num_samples = 0
+
+    def window_start_count(self, k: int) -> int:
+        """Number of occupied starts with room for a k-step time window."""
+        if k <= 0:
+            raise ValueError("Window length must be positive")
+        if k > self.size:
+            return 0
+        return self.num_samples - sum(self._row_counts[(self.ptr - offset) % self.T] for offset in range(1, k))
 
     @torch.no_grad()
-    def add(self, transitions: Transitions) -> None:
-        for name, value in transitions.to_dict().items():
-            self.data[name][self.ptr] = value
+    def add(self, transitions: Transitions, *, env_ids: torch.Tensor | None = None) -> None:
+        """Store one real time step, containing only collector-approved rows.
+
+        ``env_ids`` maps compact K-row tensors to original environment slots;
+        ``None`` means all N environments. An empty batch still advances time.
+        """
+        count = self.N if env_ids is None else env_ids.numel()
+        self.num_samples += count - self._row_counts[self.ptr]
+        self._row_counts[self.ptr] = count
+        self.occupied[self.ptr].zero_()
+        if count != self.N:
+            for storage in self.data.values():
+                storage[self.ptr].zero_()
+        if count:
+            for name, value in transitions.to_dict().items():
+                if env_ids is None:
+                    self.data[name][self.ptr].copy_(value)
+                else:
+                    self.data[name][self.ptr, env_ids] = value
+            if env_ids is None:
+                self.occupied[self.ptr].fill_(True)
+            else:
+                self.occupied[self.ptr, env_ids] = True
         self.ptr = (self.ptr + 1) % self.T
         self.size = min(self.size + 1, self.T)
 
@@ -73,17 +110,53 @@ class ReplayBuffer:
         """k-step windows; returns dict of (B, k, ...) tensors and a validity mask (B, k)."""
         if B <= 0 or k <= 0 or k > self.size:
             raise ValueError("Need B > 0 and 1 <= k <= the stored replay size")
-        t0 = torch.randint(0, self.size - k + 1, (B,), device=self.device)
-        env = torch.randint(0, self.N, (B,), device=self.device)
+        count = self.window_start_count(k)
+        if count == 0:
+            raise RuntimeError("Replay has no occupied starts with room for the requested window")
+        if count == (self.size - k + 1) * self.N:
+            t0 = torch.randint(0, self.size - k + 1, (B,), device=self.device)
+            env = torch.randint(0, self.N, (B,), device=self.device)
+        else:
+            # Sparse collector failures are exceptional; nonzero may synchronize
+            # here, while the ordinary dense path retains its two randint calls.
+            ages = torch.arange(self.size - k + 1, device=self.device)
+            eligible = self.occupied[self._row(ages)].nonzero()
+            selected = eligible[torch.randint(0, count, (B,), device=self.device)]
+            t0, env = selected.unbind(-1)
         ages = t0.unsqueeze(-1) + torch.arange(k, device=self.device)
         rows = self._row(ages)
         e = env.unsqueeze(-1).expand_as(rows)
         out = {key: self.data[key][rows, e] for key in ("s", "s1", "a", "xi", "done")}
-        # transition j is valid if no episode ended at transitions 0..j-1
+        # Ordinary episode endings retain their own target. A missing transition
+        # cuts the entire remaining suffix, even if later slots are occupied.
         d = out["done"].float()
-        mask = torch.cumprod(torch.cat((torch.ones(B, 1, device=self.device), 1 - d[:, :-1]), -1), -1)
+        past_done = torch.cumprod(torch.cat((torch.ones(B, 1, device=self.device), 1 - d[:, :-1]), -1), -1)
+        mask = past_done * self.occupied[rows, e].float().cumprod(-1)
+        valid = mask.bool().unsqueeze(-1)
+        initial = out["s"][:, :1]
+        # Safe suffix values must be installed before task mirroring or other
+        # numerical consumers, not merely multiplied by a zero loss mask.
+        out["s1"] = torch.where(valid, out["s1"], initial)
+        out["s"] = torch.where(valid, out["s"], initial)
+        out["a"] = torch.where(valid, out["a"], 0.0)
+        out["xi"] = torch.where(valid, out["xi"], 0.0)
         out["mask"] = mask
         return out
+
+    def _complete_history(self, age: torch.Tensor, env: torch.Tensor, hist: int) -> torch.Tensor:
+        rows = self._row(age)
+        steps = self.data["ep_step"][rows, env].long()
+        required = steps.clamp(max=hist - 1)
+        valid = (age >= required) & self.occupied[rows, env]
+        for offset in range(1, hist):
+            previous = self._row((age - offset).clamp(min=0))
+            continuous = (
+                self.occupied[previous, env]
+                & (self.data["ep_step"][previous, env] == steps - offset)
+                & ~self.data["done"][previous, env]
+            )
+            valid &= (required < offset) | continuous
+        return valid
 
     def sample_starts(
         self,
@@ -100,26 +173,32 @@ class ReplayBuffer:
         """
         if B <= 0 or hist <= 0 or self.size == 0:
             raise ValueError("Need a nonempty replay and positive batch/history sizes")
+        if self.num_samples == 0:
+            raise ReplayNotReady("Replay has no occupied imagination starts")
         selected_ages, selected_envs = [], []
         count = 0
         # Keep retry kernels full-sized rather than producing small GPU tail
         # batches. This is the only rejection loop, so a predicate uses 2B, not 4B.
         candidates = B if valid_frames is None else 2 * B
+        occupied = None
+        if self.num_samples != self.size * self.N:
+            ages = torch.arange(self.size, device=self.device)
+            occupied = self.occupied[self._row(ages)].nonzero()
+            # Sparse occupancy is already materialized here. Check its history
+            # candidates once, not 100 futile random draws when all are broken.
+            complete = self._complete_history(occupied[:, 0], occupied[:, 1], hist)
+            if not bool(complete.any()):
+                raise ReplayNotReady("Sparse replay has no complete observation history prefix")
         for _ in range(100):
-            age = torch.randint(0, self.size, (candidates,), device=self.device)
-            env = torch.randint(0, self.N, (candidates,), device=self.device)
-            rows = self._row(age)
-            steps = self.data["ep_step"][rows, env].long()
-            required = steps.clamp(max=hist - 1)
-            valid = age >= required
-            # Only inspect sampled candidates; adjacent physical rows alone do
-            # not establish logical continuity after a collector discontinuity.
-            for offset in range(1, hist):
-                previous = self._row((age - offset).clamp(min=0))
-                continuous = (self.data["ep_step"][previous, env] == steps - offset) & ~self.data["done"][previous, env]
-                valid &= (required < offset) | continuous
+            if occupied is None:
+                age = torch.randint(0, self.size, (candidates,), device=self.device)
+                env = torch.randint(0, self.N, (candidates,), device=self.device)
+            else:
+                selected = occupied[torch.randint(0, self.num_samples, (candidates,), device=self.device)]
+                age, env = selected.unbind(-1)
+            valid = self._complete_history(age, env, hist)
             if valid_frames is not None:
-                valid &= valid_frames(self.data["f"][rows, env])
+                valid &= valid_frames(self.data["f"][self._row(age), env])
             ids = valid.nonzero().flatten()[: B - count]
             selected_ages.append(age[ids])
             selected_envs.append(env[ids])

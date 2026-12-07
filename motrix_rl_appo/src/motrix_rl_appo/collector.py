@@ -17,7 +17,7 @@ import torch
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
-from motrix_rl.log.collector_stats import CollectorStatsTracker
+from motrix_rl.log.collector_stats import EpisodeStatsTracker
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.log.timing import TimingReport, TimingScope
@@ -123,8 +123,8 @@ class ChunkCollector:
         self.state = env.initialize()
         self.env_device = self.state.obs.policy.device
         self._warned_timeout_approximation = False
-        self.stats = CollectorStatsTracker(
-            0, num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True
+        self.episode_stats = EpisodeStatsTracker(
+            num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True
         )
         self._reward_terms = TensorMetricWindow({}, default_reduction="mean")
         spec = env.observation_spec
@@ -213,7 +213,7 @@ class ChunkCollector:
                 corrected = reward[reward_ids].to(self.device) + self.cfg.algorithm.gamma * values
                 reward[reward_ids] = corrected.to(reward.device)
             done = state.done
-            self.stats.record_step(state.reward, done, reward_terms={}, metrics={})
+            self.episode_stats.record_step(state.reward, done)
             for name, value in state.reward_terms.items():
                 self._reward_terms.record(name, value.detach().float().mean())
             chunk["rewards"][:, step].copy_(reward)
@@ -221,8 +221,7 @@ class ChunkCollector:
             self.state = state
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
         env_metrics = self.state.process_metrics()
-        self.stats.set_env_metrics(env_metrics)
-        episodes = self.stats.take_episodes()
+        episodes = self.episode_stats.take_episodes()
         return chunk, list(episodes.returns), list(episodes.lengths), env_metrics, self._reward_terms.stats_and_reset()
 
 

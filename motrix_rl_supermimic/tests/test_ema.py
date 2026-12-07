@@ -85,7 +85,7 @@ def test_ema_averages_and_checkpoints(tmp_path):
         "cpu",
         tmp_path / "fresh",
     )
-    fresh.load(str(tmp_path / "last.pt"))
+    fresh.load_checkpoint(torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=False))
     assert fresh.pi_avg is not None
     assert int(fresh.pi_avg.n_averaged) > 0
     for a, b in zip(learner.pi.parameters(), fresh.pi.parameters()):

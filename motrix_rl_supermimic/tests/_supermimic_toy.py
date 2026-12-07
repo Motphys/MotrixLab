@@ -362,6 +362,11 @@ class ToyEnvCfg(SuperMimicEnvCfg):
         self.terminations = {"limit": _ToyTerminationCfg()}
 
 
+def _training_env_cfg() -> ToyEnvCfg:
+    # Bound smoke-test episodes independently of policy-dependent termination.
+    return ToyEnvCfg(max_episode_seconds=0.08)
+
+
 _registered = False
 
 
@@ -374,4 +379,6 @@ def register() -> None:
         register_sim_backend(_ToyBackend.name, lambda: _ToyBackend)
         registry.envcfg("supermimic-toy")(ToyEnvCfg)
         registry.env("supermimic-toy")(SuperMimicEnv)
+        registry.envcfg("supermimic-toy-training")(_training_env_cfg)
+        registry.env("supermimic-toy-training")(SuperMimicEnv)
         _registered = True

@@ -13,8 +13,8 @@ import torch
 class Transitions:
     """Tensor views of transitions, without taking ownership of their storage.
 
-    Batches have leading (steps, environments) dimensions; ``at_step`` removes
-    the time dimension. Ring-backed views are only valid until reads are committed.
+    A collector step has a leading environment dimension; transport spans may
+    also have a leading time dimension. Ring views expire when reads are committed.
     Dtypes follow the transition schema and are decoded at the transport boundary.
     """
 
@@ -69,18 +69,4 @@ class Transitions:
             frame=self.frame.to(device),
             episode_step=self.episode_step.to(device),
             done=self.done.to(device),
-        )
-
-    def at_step(self, index: int) -> "Transitions":
-        """Select one time step of a batch, retaining the environment dimension."""
-        return Transitions(
-            state=self.state[index],
-            next_state=self.next_state[index],
-            action=self.action[index],
-            previous_action=self.previous_action[index],
-            context=self.context[index],
-            reward=self.reward[index],
-            frame=self.frame[index],
-            episode_step=self.episode_step[index],
-            done=self.done[index],
         )
