@@ -174,7 +174,7 @@ def test_checkpoint_restores_root_and_learner_default_rng(tmp_path: Path) -> Non
     expected_state = torch.get_rng_state()
     torch.rand(50)
     restored = Learner(cfg, task, 1, 0.02, "cpu", tmp_path, seed=99)
-    restored.load(str(tmp_path / "last.pt"))
+    restored.load_checkpoint(torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=False))
     assert restored.root_seed == 17
     torch.testing.assert_close(torch.get_rng_state(), expected_state)
 

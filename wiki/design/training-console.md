@@ -29,7 +29,8 @@ TrainingMetrics
 | `TrainingLogger` | host 指标窗口、iteration 输出节拍、后端分发 | 设备热路径统计、终端布局 |
 | `MetricsPanel` | 显示窗口、前缀分组、摘要投影、终端刷新 | 重新定义算法指标或另算吞吐量 |
 | `TrainingPanelSession` | Console/Live、阶段切换、键盘与终端恢复 | 训练指标聚合和算法流程 |
-| `CollectorStatsTracker` | 环境统计、最近回合、报告窗口和快照 | 环境 reset、timeout bootstrap、算法决策 |
+| `EpisodeStatsTracker` | 原始 reward/done 的回合累计、最近回合摘要及完成回合增量 | reward 分项窗口、环境指标、阶段计时、环境 reset、timeout bootstrap |
+| collector 报告组装 | 组合 episode 摘要、已归约 reward 分项、环境指标和计时 | 在 episode tracker 中缓存外部指标或重复归约 |
 | provider | 生产数值、定义 iteration、计时边界、指标命名及多 worker 聚合策略 | 重复实现上述通用机制 |
 
 日志模块位于 `motrix_rl.log`，终端渲染位于 `motrix_rl.console`。provider 不直接构造用于渲染的 `TrainingPanelStats`。

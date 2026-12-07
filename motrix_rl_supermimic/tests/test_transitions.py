@@ -26,7 +26,7 @@ def test_transition_views_and_replay_ownership() -> None:
     for name, tensor in values.items():
         assert restored[name] is tensor
 
-    step = batch.at_step(1)
+    step = Transitions.from_dict({name: tensor[1] for name, tensor in values.items()})
     replay = ReplayBuffer(4, 2, state_dim=2, context_dim=1, action_dim=1)
     replay.add(step)
     expected = {name: tensor[1].clone() for name, tensor in values.items()}

@@ -534,6 +534,35 @@ def test_soft_termination_is_not_the_hard_environment_boundary(env: SuperMimicEn
     assert not bool(result.terminated.any())
 
 
+def test_engine_errors_distinguish_physics_failure_from_ordinary_done(
+    env: SuperMimicEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both failures and ordinary terminations end an episode; engine status lets
+    # the collector distinguish failed simulation rows before publication.
+    env.sim.position[2].fill_(2.5)
+    env.sim_data.execute()
+    physics_step = env.physics_step
+
+    def fail_one_row() -> None:
+        physics_step()
+        env.engine_error_codes[1] = 7
+
+    monkeypatch.setattr(env, "physics_step", fail_one_row)
+    result = env.step(torch.zeros(3, 1))
+    snapshot = env.snapshot_transition(result)
+    assert snapshot["done"].tolist() == [False, True, True]
+    assert env.engine_error_codes.tolist() == [0, 7, 0]
+    assert env.engine_error_mask.tolist() == [False, True, False]
+    assert result.terminated.tolist() == [False, True, True]
+    assert result.episode_steps.tolist() == [1, 0, 0]
+    monkeypatch.setattr(env, "physics_step", physics_step)
+    next_snapshot = env.snapshot_transition(env.step(torch.zeros(3, 1)))
+    assert env.engine_error_codes.tolist() == [0, 0, 0]
+    assert not env.engine_error_mask.any()
+    assert next_snapshot["done"].tolist() == [False, False, False]
+    assert snapshot["done"].tolist() == [False, True, True]
+
+
 def test_status_buffer_and_control_duration(env: SuperMimicEnv) -> None:
     status = env.engine_error_codes
     status.fill_(7)

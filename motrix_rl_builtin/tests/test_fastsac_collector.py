@@ -5,7 +5,6 @@ import sys
 import time
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
@@ -251,11 +250,11 @@ def test_collector_explicit_cpu_placement_and_timing() -> None:
 def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -> None:
     collector, _, _, weight_tx = _collector("cpu")
     # Earlier episodes leave the recent window but remain in the cumulative count.
-    collector.stats.add_episodes([100.0, 100.0], [100.0, 100.0])
-    collector.stats.add_episodes([2.0, 6.0] * 50, [3.0, 7.0] * 50)
-    collector.stats.record_reward_terms({"alive": 2.0})
-    collector.stats.record_reward_terms({"alive": 4.0})
-    collector.stats.set_env_metrics({"error": 0.25})
+    collector.episode_stats.add_episodes([100.0, 100.0], [100.0, 100.0])
+    collector.episode_stats.add_episodes([2.0, 6.0] * 50, [3.0, 7.0] * 50)
+    collector._reward_terms.record("alive", torch.tensor(2.0))
+    collector._reward_terms.record("alive", torch.tensor(4.0))
+    collector._env_metrics = {"error": 0.25}
     weight_tx.publish({"actor": collector.actor}, {"obs": collector.obs_normalizer})
 
     stats = collector.snapshot_stats()
@@ -266,7 +265,7 @@ def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -
     assert stats.env_metrics == {"error": 0.25}
     assert stats.diagnostics == {"policy_lag": 1.0}
 
-    collector.stats.set_env_metrics({"error": 0.5})
+    collector._env_metrics["error"] = 0.5
     next_stats = collector.snapshot_stats()
     assert next_stats.episodes == stats.episodes
     assert next_stats.mean_return == stats.mean_return
@@ -454,7 +453,7 @@ class _BackpressureEnv(_CpuEnv):
             terminated=torch.zeros(2, dtype=torch.bool),
             truncated=torch.tensor([False, True]),
             final_obs=FinalObs(torch.tensor([1]), EnvObs({"policy": torch.full((1, 3), 7.0)})),
-            info={"Reward": {"alive": np.ones(2)}, "metrics": {"error": 1.0}},
+            info={"Reward": {"alive": torch.ones(2)}, "metrics": {"error": 1.0}},
         )
         return self.outputs
 
@@ -491,7 +490,7 @@ def _backpressure_collector(*, capacity=16):
         torch.ones(1),
         torch.zeros(1),
         ring,
-        None,
+        SimpleNamespace(lag=0),
         control,
         collector_device=torch.device("cpu"),
     )
@@ -530,7 +529,7 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert ring.size() < ring.capacity
     assert ring.is_full()
     obs_before = collector.obs.clone()
-    stats = collector.stats.snapshot()
+    stats = collector.snapshot_stats()
     assert stats.episodes == published
     assert stats.mean_return == 2.0
     assert stats.mean_episode_length == 1.0
@@ -540,7 +539,7 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert env.steps == len(calls) == len(pushes) == published
     assert all(pushes)
     assert control.collector_steps == published
-    blocked_stats = collector.stats.snapshot()
+    blocked_stats = collector.snapshot_stats()
     assert blocked_stats.episodes == published
     assert blocked_stats.reward_terms == {}
     assert blocked_stats.timings.roots == ()
@@ -556,7 +555,7 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert env.steps == len(calls) == len(pushes) == published + 1
     assert all(pushes)
     assert control.collector_steps == published + 1
-    resumed_stats = collector.stats.snapshot()
+    resumed_stats = collector.snapshot_stats()
     assert resumed_stats.episodes == published + 1
     assert resumed_stats.mean_return == 2.0
     assert resumed_stats.mean_episode_length == 1.0
@@ -576,7 +575,7 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     initial_obs, initial_critic = collector.obs, collector.critic_obs
     assert collector.step_once()
     torch.testing.assert_close(collector.obs, torch.full((2, 3), 2.0))
-    stats = collector.stats.snapshot()
+    stats = collector.snapshot_stats()
     assert stats.mean_return == 2.0
     assert stats.mean_episode_length == 1.0
     assert stats.episodes == 1

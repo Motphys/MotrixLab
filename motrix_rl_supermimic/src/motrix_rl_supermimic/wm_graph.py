@@ -67,6 +67,7 @@ class FlattenFullLoss(nn.Module):
         predictions = []
         out_std = torch.sqrt(self.out_var + self.out_eps**2)
         for j in range(self.window):
+            state = torch.where(mask[:, j, None].bool(), state, initial_flat)
             xi_n = self.normalize_context(xis[:, j])
             inp = torch.cat((self.wm.world_state.features(state), actions[:, j], xi_n), -1)
             inp = (inp - self.in_mean) / torch.sqrt(self.in_var + self.in_eps**2)

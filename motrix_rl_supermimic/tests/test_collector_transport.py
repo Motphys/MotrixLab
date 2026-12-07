@@ -3,6 +3,9 @@
 
 """Collector snapshots preserve policy bundles and reset boundaries."""
 
+import math
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from threading import Event
 from types import SimpleNamespace
 
@@ -27,6 +30,42 @@ from motrix_rl.transport.weight_channel import (
     WeightChannelShared,
 )
 from motrix_rl_supermimic import collector
+
+
+@dataclass
+class _TimingQueue:
+    reports: list[collector.CollectorReport] = dataclass_field(default_factory=list)
+    join_cancelled: bool = False
+    closed: bool = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def put(self, report: collector.CollectorReport) -> None:
+        self.reports.append(report)
+
+    def cancel_join_thread(self) -> None:
+        self.join_cancelled = True
+
+
+def _assert_collector_timings(timings: _TimingQueue, successful_pushes: int) -> None:
+    assert timings.join_cancelled and timings.closed
+    assert len(timings.reports) == successful_pushes
+    for report in timings.reports:
+        assert len(report.timings.roots) == 1
+        root = report.timings.roots[0]
+        assert root.name == "collector"
+        assert root.calls == 1
+        stages = {child.name: child for child in root.children}
+        assert {"policy_inference", "env_step", "input_history", "publish"} <= stages.keys()
+        assert stages.keys() <= {"weight_load", "policy_inference", "env_step", "input_history", "publish"}
+        assert root.total_s > 0.0
+        assert all(0.0 <= stage.total_s <= root.total_s for stage in stages.values())
+        assert sum(stage.total_s for stage in stages.values()) <= root.total_s * (1.0 + 1e-6)
+        assert all(stage.calls >= 0 for stage in stages.values())
+        assert all(stages[name].calls == 1 for name in ("policy_inference", "env_step", "publish"))
+        for child in stages["env_step"].children:
+            assert 0.0 <= child.total_s <= stages["env_step"].total_s
 
 
 @pytest.mark.parametrize(
@@ -97,7 +136,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     sender = GpuIpcWeightSender(shared, torch.device(policy_device)) if weight_ipc else HostWeightSender(shared)
     sender.publish(modules, normalizers)
     stop = Event()
-    actions, errors = [], []
+    actions = []
     snapshots = []
     original_snapshot = env.snapshot_transition
 
@@ -114,11 +153,18 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         # Extra environment/default-stream draws cannot perturb exploration.
         torch.rand(37)
         result = original_init()
+        manager.metrics["norm_return"] = torch.tensor(0.75)
+        manager.metrics["not_ready"] = torch.tensor(float("nan"))
+        manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
+        manager.metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
+        manager.metrics["triggered"] = torch.tensor([True, False])
+        manager.metrics["train/diagnostic"] = torch.tensor(2.5)
         expected_states.append(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")))
         return result
 
     monkeypatch.setattr(manager, "initialize", initialize)
     transported = []
+    push_attempts = []
     original_step = manager.step
     expected_states = []
 
@@ -147,10 +193,24 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
 
     monkeypatch.setattr(collector, "weight_receiver_for", capture_receiver)
 
+    clock = 0.0
+    original_monotonic = collector.time.monotonic
+
+    def monotonic() -> float:
+        return original_monotonic() + clock
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _: None))
+
     def step(action: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+        nonlocal clock
         assert capture_final_obs is False
         actions.append(action.clone())
-        return original_step(action, capture_final_obs=capture_final_obs)
+        result = original_step(action, capture_final_obs=capture_final_obs)
+        result.metrics.update(manager.metrics)
+        if len(actions) == 4:
+            clock += 1.0
+        result.reward_terms["diagnostic"] = torch.tensor([2 * len(actions) - 1, 2 * len(actions) + 1])
+        return result
 
     parent_ring = HostTransitionRing(schema, 4, 2)
     connection = parent_ring
@@ -180,9 +240,12 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         push = producer.push
 
         def capture(row):
+            push_attempts.append(True)
+            if len(push_attempts) == 1:
+                return False  # A retry must not produce another transition timing report.
             transported.append({name: value.clone() for name, value in row.items()})
             result = push(row)
-            if len(transported) == 2:
+            if len(transported) == 4:
                 stop.set()
             return result
 
@@ -200,6 +263,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         return manager
 
     monkeypatch.setattr(collector.env_registry.EnvBuildSpec, "make", lambda self, **kwargs: make(**kwargs))
+    timings = _TimingQueue()
     collector.CollectorWorker(
         env_name="supermimic-toy",
         sim=None,
@@ -207,22 +271,36 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         seed=0,
         action_noise=0.1,
         action_limit=20.0,
-        block_steps=1,
+        block_steps=3,  # Stop partway through the second block; reports still own one step.
         agent=agent,
         policy_input_spec=policy_input_spec,
         policy_device=policy_device,
         weight_shared=shared,
         weight_params=sender.params,
         stop=stop,
-        errors=SimpleNamespace(send=errors.append),
         startup=Startup(),
+        timings=timings,
     ).run()
     assert handshake == ["metadata", "connection", "closed"]
-    assert parent_ring.write_completed_count == 2
+    assert parent_ring.write_completed_count == 4
+    _assert_collector_timings(timings, parent_ring.write_completed_count)
+    for report in (timings.reports[0], timings.reports[3]):
+        assert report.env_metrics["norm_return"] == 0.75
+        assert report.env_metrics["per_lane"] == 2.0
+        assert report.env_metrics["per_component"] == 4.0
+        assert report.env_metrics["triggered"] == 0.5
+        assert report.env_metrics["train/diagnostic"] == 2.5
+        assert math.isnan(report.env_metrics["not_ready"])
+    assert [report.reward_terms["diagnostic"] for report in timings.reports] == [2.0, 4.0, 6.0, 8.0]
+    for report in timings.reports[1:3]:
+        assert report.env_metrics == {}
+    assert all(report.valid_env_ids is None for report in timings.reports)
+    assert all(report.completed_episodes.returns == () for report in timings.reports)
+    assert all(report.completed_episodes.lengths == () for report in timings.reports)
     assert initializations == [True]
-    assert errors == []
-    assert len(actions) == 2
-    assert len(snapshots) == 2
+    assert len(actions) == 4
+    assert len(push_attempts) == 5
+    assert len(snapshots) == 4
     exploration = torch.Generator(device="cpu").manual_seed(derive_seed(0, "exploration", worker_id=0))
     for action in actions:
         expected = 0.25 + 0.1 * torch.randn(action.shape, generator=exploration)
@@ -251,8 +329,40 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     torch.testing.assert_close(output.cpu(), torch.full((2, action_dim), 0.25))
 
 
-def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monkeypatch):
-    """Engine termination resets only the failed lane through the normal lifecycle."""
+def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
+    register_toy()
+    policy_input_spec = make_toy(num_envs=1).observation_spec.policy
+    shared = WeightChannelShared(InferenceBundleSpec(modules=(ModuleSection("policy", 0),)))
+    timings = _TimingQueue()
+    closed = []
+    worker = collector.CollectorWorker(
+        env_name="supermimic-missing-collector-task",
+        sim=None,
+        num_envs=1,
+        seed=0,
+        action_noise=0.0,
+        action_limit=20.0,
+        block_steps=1,
+        agent=AgentCfg(),
+        policy_input_spec=policy_input_spec,
+        policy_device="cpu",
+        weight_shared=shared,
+        weight_params=[],
+        stop=Event(),
+        startup=SimpleNamespace(close=lambda: closed.append(True)),
+        timings=timings,
+    )
+
+    with pytest.raises(ValueError, match="supermimic-missing-collector-task.*not registered"):
+        worker.run()
+
+    assert closed == [True]
+    _assert_collector_timings(timings, successful_pushes=0)
+
+
+@pytest.mark.parametrize("failed_env_ids", [(1,), (0, 1)])
+def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monkeypatch, failed_env_ids):
+    """Failed endpoints stay finite in transit without becoming valid learning samples."""
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
     model_env = make_toy(num_envs=2, cfg=cfg)
@@ -290,7 +400,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         {"obs_norm": NormStatsView(policy.obs_norm), "goal_norm": NormStatsView(policy.goal_norm)},
     )
     stop = Event()
-    pushes, errors, reinits = [], [], []
+    pushes, reinits = [], []
     original_init = manager.initialize
     original_sim_step = manager.sim.step
     failed = []
@@ -300,10 +410,23 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         if result is not None:
             if not failed:
                 failed.append(True)
-                result[1] = 7  # first block: one row fails numerically
+                result[list(failed_env_ids)] = 7  # only the first step fails numerically
             else:
                 result.zero_()  # backend storage is overwritten every step
 
+    original_snapshot = env.snapshot_transition
+    snapshots = []
+    engine_codes = []
+
+    def snapshot_transition(result):
+        row = original_snapshot(result)
+        if not snapshots:
+            row["s1"][list(failed_env_ids)] = float("nan")
+        snapshots.append({name: value.clone() for name, value in row.items()})
+        engine_codes.append(manager.engine_error_codes.clone())
+        return row
+
+    monkeypatch.setattr(env, "snapshot_transition", snapshot_transition)
     parent_ring = HostTransitionRing(schema, 4, 2)
     connection = parent_ring
     handshake = []
@@ -330,7 +453,8 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         push = producer.push
 
         def capture(row):
-            assert manager.state.episode_steps[0] == len(pushes) + 1
+            if 0 not in failed_env_ids:
+                assert manager.state.episode_steps[0] == len(pushes) + 1
             pushes.append(row)
             result = push(row)
             if len(pushes) == 2:
@@ -344,6 +468,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     monkeypatch.setattr(manager, "initialize", lambda: (reinits.append(True), original_init())[1])
     monkeypatch.setattr(manager.sim, "step", sim_step)
     monkeypatch.setattr(collector.env_registry.EnvBuildSpec, "make", lambda self, **kw: manager)
+    timings = _TimingQueue()
     collector.CollectorWorker(
         env_name="supermimic-toy",
         sim=None,
@@ -358,17 +483,35 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         weight_shared=shared,
         weight_params=sender.params,
         stop=stop,
-        errors=SimpleNamespace(send=errors.append),
         startup=Startup(),
+        timings=timings,
     ).run()
-    assert errors == []
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 2
+    _assert_collector_timings(timings, parent_ring.write_completed_count)
     assert len(pushes) == 2
-    assert pushes[0]["done"].tolist() == [False, True]
+    valid = torch.tensor([env_id not in failed_env_ids for env_id in range(2)])
+    assert timings.reports[0].valid_env_ids == tuple(valid.nonzero(as_tuple=True)[0].tolist())
+    assert timings.reports[1].valid_env_ids is None
+    assert timings.reports[0].completed_episodes.returns == (0.0,) * len(failed_env_ids)
+    assert timings.reports[0].completed_episodes.lengths == (1,) * len(failed_env_ids)
+    assert timings.reports[1].completed_episodes.returns == ()
+    assert timings.reports[1].completed_episodes.lengths == ()
+    count = int(valid.sum())
+    for name in snapshots[0]:
+        torch.testing.assert_close(pushes[0][name][:count], snapshots[0][name][valid])
+        assert not pushes[0][name][count:].any()
+        torch.testing.assert_close(pushes[1][name], snapshots[1][name])
+    # Raw failed targets remain diagnosable, but never enter the fixed-size slot.
+    assert torch.isnan(snapshots[0]["s1"][~valid]).all()
+    assert torch.isfinite(pushes[0]["s1"]).all()
+    assert engine_codes[0].tolist() == [7 if env_id in failed_env_ids else 0 for env_id in range(2)]
+    assert engine_codes[1].tolist() == [0, 0]
+    assert snapshots[0]["done"].tolist() == (~valid).tolist()
+    assert not pushes[0]["done"].any()  # Padding is not a synthetic terminal transition.
     assert pushes[1]["done"].tolist() == [False, False]
     assert pushes[0]["ep_step"].tolist() == [0, 0]
-    assert pushes[1]["ep_step"].tolist() == [1, 0]
-    assert env.state.episode_steps.tolist() == [2, 1]
+    assert pushes[1]["ep_step"].tolist() == valid.to(torch.int32).tolist()
+    assert env.state.episode_steps.tolist() == (valid.to(torch.int32) + 1).tolist()
     # Startup initializes once; the failed lane's ordinary auto-reset is enough.
     assert len(reinits) == 1
