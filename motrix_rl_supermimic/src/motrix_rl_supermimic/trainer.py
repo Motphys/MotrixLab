@@ -30,7 +30,7 @@ from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSect
 from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import GpuIpcWeightSender, HostWeightSender, WeightChannelShared
 from motrix_rl.worker import WorkerHandle, WorkerPlacement
-from motrix_rl_supermimic.collector import CollectorWorker
+from motrix_rl_supermimic.collector import CollectorStartup, CollectorWorker
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
@@ -134,6 +134,7 @@ class SuperMimicTrainer(TrainerBase):
             action_limit=20.0,
             block_steps=col.block_steps,
             agent=cfg.agent,
+            policy_input_spec=task.heads.observation_spec.policy,
             policy_device=str(collector_dev),
             weight_shared=shared,
             weight_params=sender.params,
@@ -159,20 +160,12 @@ class SuperMimicTrainer(TrainerBase):
                     raise RuntimeError("Collector exited before startup metadata")
                 if time.monotonic() - started > col.worker_timeout:
                     raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
-            schema, observation_spec, action_space = startup_rx.recv()
-            if (
-                observation_spec.policy.history_length != task.heads.observation_spec.policy.history_length
-                or observation_spec.value_or_policy.history_length
-                != task.heads.observation_spec.value_or_policy.history_length
-            ):
-                raise ValueError("Real and imagined observation history lengths must match")
-            if (
-                observation_spec.policy.frame_space.shape != task.heads.observation_spec.policy.frame_space.shape
-                or observation_spec.value_or_policy.frame_space.shape
-                != task.heads.observation_spec.value_or_policy.frame_space.shape
-                or action_space.shape != task.heads.action_space.shape
-            ):
-                raise ValueError("Real and imagined policy/value observation and action dimensions must match")
+            metadata: CollectorStartup = startup_rx.recv()
+            schema = metadata.schema
+            observation_spec = metadata.env_observation_spec
+            action_space = metadata.action_space
+            if action_space.shape != task.heads.action_space.shape:
+                raise ValueError("Real and imagined action dimensions must match")
             if (
                 observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
                 or observation_spec["goal"].history_length != task.heads.observation_spec["goal"].history_length

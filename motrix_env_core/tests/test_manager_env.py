@@ -445,8 +445,9 @@ def test_history_final_preview_owned_frames_and_sim_only_reset() -> None:
     assert env.state.final_obs is None
 
 
+@pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("history_length", [1, 3])
-def test_named_goal_group_history_reset_and_final_observations(history_length: int) -> None:
+def test_named_goal_group_history_reset_and_final_observations(history_length: int, capture: bool) -> None:
     @configclass
     class _NamedObservationsCfg(ManagerObservationsCfg):
         policy: _LanePolicyObsCfg = _LanePolicyObsCfg()
@@ -467,23 +468,26 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     state = env.step(torch.full((2, 1), 0.1))
     prefix = _policy_window(state.obs["goal"], history_length).clone()
     state.episode_steps[0] = 2
-    state = env.step(torch.full((2, 1), 0.2))
+    state = env.step(torch.full((2, 1), 0.2), capture_final_obs=capture)
     final = state.final_obs
-    assert final is not None
-    torch.testing.assert_close(final.env_ids, torch.tensor([0]))
-    expected_endpoint = torch.tensor([[1.6, -1.0 + 2 * cfg.ctrl_dt, 0.4, 0.0]])
-    expected_final = torch.cat((prefix[[0], 1:], expected_endpoint[:, None]), dim=1)
-    torch.testing.assert_close(_policy_window(final.obs["goal"], history_length), expected_final)
+    assert state.truncated.tolist() == [True, False]
+    assert (final is not None) is capture
+    if final is not None:
+        torch.testing.assert_close(final.env_ids, torch.tensor([0]))
+        expected_endpoint = torch.tensor([[1.6, -1.0 + 2 * cfg.ctrl_dt, 0.4, 0.0]])
+        expected_final = torch.cat((prefix[[0], 1:], expected_endpoint[:, None]), dim=1)
+        torch.testing.assert_close(_policy_window(final.obs["goal"], history_length), expected_final)
     goal = _policy_window(state.obs["goal"], history_length)
     torch.testing.assert_close(goal[0], goal[0, -1:].expand(history_length, -1))
     torch.testing.assert_close(goal[1, :-1], prefix[1, 1:])
-    saved_final = final.obs["goal"].clone()
+    saved_final = final.obs["goal"].clone() if final is not None else None
     untouched = state.obs["goal"][1].clone()
     env.reset(torch.tensor([0]))
     env.reset_observation(env.state, torch.tensor([0]))
     torch.testing.assert_close(env.state.obs["goal"][1], untouched)
     env.step(torch.full((2, 1), 0.1))
-    torch.testing.assert_close(final.obs["goal"], saved_final)
+    if final is not None:
+        torch.testing.assert_close(final.obs["goal"], saved_final)
 
 
 def test_action_and_command_terms_are_environment_owned() -> None:
@@ -1083,6 +1087,58 @@ def test_final_observation_preview_consumes_shared_default_stream(monkeypatch: p
     torch.testing.assert_close(final.obs.policy, saved_final)
     torch.testing.assert_close(first._random.uniform((8,)), expected_task)
     assert torch.equal(expected_after, torch.get_rng_state())
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_capture_request_preserves_seeded_noise_distribution_and_history(
+    monkeypatch: pytest.MonkeyPatch, capture: bool
+) -> None:
+    compile_torch = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True))
+
+    def noisy(ctx: ManagerContext, out: torch.Tensor) -> None:
+        out.zero_()
+        add_uniform_noise(ctx, out, 0.25)
+
+    @configclass
+    class NoisyCfg(ObservationTermCfg):
+        def __call__(self, ctx: BuildContext) -> ObsTerm:
+            return ObsTerm(1, noisy)
+
+    cfg = _ManagerEnvCfg(
+        max_episode_seconds=0.02,
+        observations={"policy": {"noise": NoisyCfg(history_length=3, flatten_history_dim=False)}},
+    )
+
+    def rollout() -> tuple[torch.Tensor, torch.Tensor]:
+        env = ManagerEnv(cfg, num_envs=128, seed=31)
+        env.physics_step = lambda: None
+        torch.manual_seed(31)
+        env.initialize()
+        frames = [env.state.obs.policy[:, -1].clone()]
+        for step in range(4):
+            previous = env.state.obs.policy.clone()
+            result = env.step(torch.zeros(128, 1), capture_final_obs=capture)
+            window = result.obs.policy
+            assert window.shape == (128, 3, 1)
+            assert bool(result.truncated.all()) is (step % 2 == 1)
+            if step % 2 == 1:
+                assert (result.final_obs is not None) is capture
+                torch.testing.assert_close(window, window[:, -1:].expand_as(window))
+            else:
+                assert result.final_obs is None
+                torch.testing.assert_close(window[:, :-1], previous[:, 1:])
+            frames.append(window[:, -1].clone())
+        return torch.stack(frames), torch.get_rng_state().clone()
+
+    first, first_rng = rollout()
+    second, second_rng = rollout()
+    torch.testing.assert_close(first, second, rtol=0, atol=0)
+    assert torch.equal(first_rng, second_rng)
+    # Removing unused previews changes draw positions, not the noise law.
+    assert bool((first >= -0.25).all() and (first <= 0.25).all())
+    assert abs(float(first.mean())) < 0.025
+    assert 0.015 < float(first.var()) < 0.027
 
 
 def test_post_reset_observation_does_not_run_command_evaluation() -> None:

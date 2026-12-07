@@ -88,7 +88,19 @@ def test_reference_action_policy_contract(tmp_path, enabled: bool) -> None:
     from motrix_rl_supermimic.learner import Learner
     from motrix_rl_supermimic.networks import build_policy
 
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=16, pi_ref_skip=enabled))
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=16, pi_ref_skip=enabled, wm_hidden=0, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     env_cfg = _ReferenceEnvCfg(goal_frames=1)
     task = ImaginedTask(env_cfg.for_imagined(), "cpu")
     learner = Learner(cfg, task, 1, task.heads.dt, "cpu", tmp_path)
@@ -131,7 +143,12 @@ def test_policy_checkpoint_requires_matching_reference_module(source_reference: 
 
 def test_schedule_trigger_ramp_anneal_and_sticky_state():
     cfg = TrainerCfg(
-        pi_lr_mult=4.0, lr_decay_ret=0.75, lr_decay_by=1400, lr_decay_len=300, pi_anneal_len=3000, pi_anneal_min=0.1
+        pi_lr_mult=4.0,
+        lr_decay_ret=0.75,
+        lr_decay_by=1400,
+        lr_decay_len=300,
+        pi_anneal_len=3000,
+        pi_anneal_min=0.1,
     )
     assert trigger_decay(cfg, 1000, 0.74, None) is None
     assert trigger_decay(cfg, 1100, 0.75, None) == 1100

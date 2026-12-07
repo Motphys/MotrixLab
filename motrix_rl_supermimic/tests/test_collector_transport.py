@@ -16,6 +16,7 @@ from motrix_rl_supermimic.networks import NormStatsView, build_policy
 from motrix_rl_supermimic.randomness import derive_seed
 from motrix_rl_supermimic.replay import transition_schema
 
+from motrix_env_core.array.env import ArrayEnvState
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import (
@@ -49,9 +50,11 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
     cfg.observations["policy"].flatten_history_dim = flatten_history
-    manager = make_toy(num_envs=2, cfg=cfg)
+    model_env = make_toy(num_envs=2, cfg=cfg)
+    policy_input_spec = model_env.observation_spec.policy
+    manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager
-    agent = AgentCfg(hidden=16, z_dim=8)
+    agent = AgentCfg(hidden=16, z_dim=8, pi_ref_skip=False)
     schema = transition_schema(
         state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
     )
@@ -64,7 +67,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         goal_dim=goal_dim,
         action_dim=action_dim,
         device="cpu",
-        observation_spec=env.observation_spec.policy,
+        observation_spec=policy_input_spec,
     )
     with torch.no_grad():
         for parameter in live.parameters():
@@ -144,9 +147,10 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
 
     monkeypatch.setattr(collector, "weight_receiver_for", capture_receiver)
 
-    def step(action):
+    def step(action: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+        assert capture_final_obs is False
         actions.append(action.clone())
-        return original_step(action)
+        return original_step(action, capture_final_obs=capture_final_obs)
 
     parent_ring = HostTransitionRing(schema, 4, 2)
     connection = parent_ring
@@ -155,7 +159,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
 
     class Startup:
         def send(self, message):
-            assert message[0].fields == schema.fields
+            assert message.schema.fields == schema.fields
             metadata.append(message)
             handshake.append("metadata")
 
@@ -205,6 +209,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         action_limit=20.0,
         block_steps=1,
         agent=agent,
+        policy_input_spec=policy_input_spec,
         policy_device=policy_device,
         weight_shared=shared,
         weight_params=sender.params,
@@ -222,11 +227,12 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     for action in actions:
         expected = 0.25 + 0.1 * torch.randn(action.shape, generator=exploration)
         torch.testing.assert_close(action, expected)
-    assert metadata[0][0].fields == schema.fields
+    assert metadata[0].schema.fields == schema.fields
+    assert metadata[0].env_observation_spec.policy.history_length == 1
     torch.testing.assert_close(transported[0]["s"], expected_states[0])
     torch.testing.assert_close(transported[0]["a"], actions[0])
     snapshot = transported[0]["s1"].clone()
-    env.step(torch.zeros(2, action_dim))
+    env.step(torch.zeros(2, action_dim), capture_final_obs=False)
     torch.testing.assert_close(transported[0]["s1"], snapshot)
     policy = loaded[-1]["policy"]
     expected = live
@@ -239,7 +245,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         torch.testing.assert_close(actual.count, wanted.count)
     with torch.inference_mode():
         output = policy(
-            torch.zeros(2, env.observation_spec.policy.history_length, obs_dim, device=policy_device),
+            torch.zeros(2, policy_input_spec.history_length, obs_dim, device=policy_device),
             torch.zeros(2, goal_dim, device=policy_device),
         )
     torch.testing.assert_close(output.cpu(), torch.full((2, action_dim), 0.25))
@@ -249,10 +255,12 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     """Engine termination resets only the failed lane through the normal lifecycle."""
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
-    manager = make_toy(num_envs=2, cfg=cfg)
+    model_env = make_toy(num_envs=2, cfg=cfg)
+    policy_input_spec = model_env.observation_spec.policy
+    manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager
     manager.initialize()
-    agent = AgentCfg(hidden=16, z_dim=8)
+    agent = AgentCfg(hidden=16, z_dim=8, pi_ref_skip=False)
     schema = transition_schema(
         state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
     )
@@ -265,7 +273,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         goal_dim=goal_dim,
         action_dim=action_dim,
         device="cpu",
-        observation_spec=env.observation_spec.policy,
+        observation_spec=policy_input_spec,
     )
     shared = WeightChannelShared(
         InferenceBundleSpec(
@@ -302,7 +310,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
 
     class Startup:
         def send(self, message):
-            assert message[0].fields == schema.fields
+            assert message.schema.fields == schema.fields
             handshake.append("metadata")
 
         def recv(self):
@@ -345,6 +353,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         action_limit=20.0,
         block_steps=2,  # both transitions are retained even when one lane terminates
         agent=agent,
+        policy_input_spec=policy_input_spec,
         policy_device="cpu",
         weight_shared=shared,
         weight_params=sender.params,

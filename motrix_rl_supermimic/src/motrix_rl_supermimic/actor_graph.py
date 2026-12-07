@@ -12,7 +12,7 @@ snapshots refreshed before every call.
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -22,6 +22,7 @@ from torch import nn
 from motrix_env_core.observations import append_observation
 from motrix_rl_supermimic.config import TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
+from motrix_rl_supermimic.loss_graph import capture_loss_graph
 from motrix_rl_supermimic.networks import Critic, Policy, RunningNorm, WorldModel
 from motrix_rl_supermimic.survival import SurvivalCumprod
 
@@ -237,7 +238,7 @@ class ActorLossGraph:
         if key != capture.signature:
             raise RuntimeError("Actor input signature changed; recapture disabled")
         capture.module.sync_norms()
-        loss, states, frames, goals, r, d, before = capture.module(*args)
+        loss, states, frames, goals, r, d, before = capture.replay(*args)
         shaped = states.reshape(self.cfg.horizon, self.cfg.pi_batch, self.models.wm.world_state.size)
         return ActorUpdate(loss, list(shaped.unbind(0)), list(frames.unbind(0)), list(goals.unbind(0)), r, d, before)
 
@@ -252,15 +253,14 @@ class ActorLossGraph:
         try:
             if override is not None:
                 override(True)
-            torch.cuda.make_graphed_callables(module, sample_args=args, num_warmup_iters=1, allow_unused_input=True)
+            replay = capture_loss_graph(module, args, warmup_iters=1)
             torch.cuda.synchronize()
         finally:
             if override is not None:
                 override(False)
             torch.set_rng_state(rng_cpu)
             torch.cuda.set_rng_state_all(rng_cuda)
-        # make_graphed_callables replaces this module's forward in place.
-        return CapturedActorLoss(module, signature)
+        return CapturedActorLoss(module, replay, signature)
 
 
 @dataclass
@@ -268,4 +268,5 @@ class CapturedActorLoss:
     """Publish the captured module and its fixed signature together."""
 
     module: ActorLoss
+    replay: Callable[..., GraphOutputs]
     signature: InputSignature

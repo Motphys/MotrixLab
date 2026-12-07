@@ -3,9 +3,9 @@
 
 """CUDA-graph world-model full-window loss.
 
-The graph owns only the tensor-only loss forward. Sampling, running-normalizer
-updates, backward/gradient clipping and the optimizer step remain in the
-learner loop. The network's prediction de-normalization uses the ``out_norm``
+The graphed callable owns the tensor-only loss forward and its autograd
+backward replay. Sampling, running-normalizer updates, gradient clipping and
+the optimizer step remain in the learner loop. The network's prediction de-normalization uses the ``out_norm``
 statistics while the loss scale uses the ``inc_norm`` statistics; both are
 snapshotted separately and refreshed on every call.
 """
@@ -17,6 +17,7 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from motrix_rl_supermimic.loss_graph import TensorTuple, capture_loss_graph
 from motrix_rl_supermimic.networks import WorldModel, run_mlp
 
 __all__ = ["FlattenFullLoss", "WMLossGraph"]
@@ -102,7 +103,7 @@ class WMLossGraph:
         self.window, self.batch = window, batch
         self.compile_kernel = compile_kernel
         self.module: FlattenFullLoss | None = None
-        self.callable: Callable[..., torch.Tensor] | None = None
+        self.callable: Callable[..., TensorTuple] | None = None
         self.key: tuple[tuple[tuple[int, ...], torch.dtype, torch.device, bool], ...] | None = None
 
     def __call__(
@@ -123,9 +124,7 @@ class WMLossGraph:
             rng_cpu = torch.get_rng_state().clone()
             rng_cuda = torch.cuda.get_rng_state_all()
             try:
-                graph = torch.cuda.make_graphed_callables(
-                    self.module, sample_args=args, num_warmup_iters=3, allow_unused_input=True
-                )
+                graph = capture_loss_graph(self.module, args, warmup_iters=3)
                 torch.cuda.synchronize()
             finally:
                 torch.set_rng_state(rng_cpu)
@@ -134,4 +133,5 @@ class WMLossGraph:
         if key != self.key:
             raise RuntimeError("WM loss input signature changed; recapture disabled")
         self.module.sync_norms(self.err_floor)
-        return self.callable(*args)
+        (loss,) = self.callable(*args)
+        return loss

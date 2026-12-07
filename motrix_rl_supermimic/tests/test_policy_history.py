@@ -51,8 +51,22 @@ def test_multiterm_frame_history_matches_replay_and_rolls_during_imagination(tmp
     assert spec.space.shape == (history_length, 4)
     assert spec.history_length == history_length
     cfg = SuperMimicCfg(
-        agent=AgentCfg(hidden=8),
-        trainer=TrainerCfg(buffer_steps=8, pi_batch=4, horizon=3, critic_epochs=1, critic_minibatches=1),
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            buffer_steps=8,
+            pi_batch=4,
+            horizon=3,
+            critic_epochs=1,
+            critic_minibatches=1,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
     )
     learner = Learner(cfg, task, env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
     initial = env.state.obs["policy"].clone()
