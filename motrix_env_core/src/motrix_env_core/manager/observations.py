@@ -36,7 +36,7 @@ class ObservationTermCfg(abc.ABC):
         """Assemble the runtime term (dispatch plus static arguments)."""
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(slots=True, init=False)
 class ObsTerm(BaseTerm):
     """Pure observation dispatch with a fixed output width.
 
@@ -48,7 +48,7 @@ class ObsTerm(BaseTerm):
     size: int
 
     def __init__(self, size: int, dispatch: Callable[..., Any], *args: Any) -> None:
-        object.__setattr__(self, "size", size)
+        self.size = size
         BaseTerm.__init__(self, dispatch, *args)
 
     def __post_init__(self) -> None:

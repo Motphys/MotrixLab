@@ -10,7 +10,6 @@ from motrix_env_core.manager import RewardTerm, RewardTermCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse_components
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
     LinkAngularVelocityQuery,
     LinkLinearVelocityQuery,
     LinkQuaternionQuery,
@@ -22,29 +21,9 @@ def navigation_approach_reward(ctx: ManagerContext, command_name: str) -> torch.
     return ctx.commands[command_name].approach
 
 
-@configclass(kw_only=True)
-class NavigationApproachRewardCfg(RewardTermCfg):
-    """Reward getting closer to the navigation target, based on command-owned progress."""
-
-    command_name: str = "navigation"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(navigation_approach_reward, self.command_name)
-
-
 def navigation_arrival_reward(ctx: ManagerContext, command_name: str) -> torch.Tensor:
     """One-shot marker for the first frame in which the target is reached."""
     return ctx.commands[command_name].arrival
-
-
-@configclass(kw_only=True)
-class NavigationArrivalRewardCfg(RewardTermCfg):
-    """One-time bonus for first reaching the navigation target."""
-
-    command_name: str = "navigation"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(navigation_arrival_reward, self.command_name)
 
 
 def navigation_stop_reward(
@@ -79,20 +58,8 @@ class NavigationStopRewardCfg(RewardTermCfg):
 
 
 def penalty_termination_reward(ctx: ManagerContext) -> torch.Tensor:
-    """Penalty on the frames where a failure termination fires this transition."""
+    """Penalize failure-terminated frames so falling cannot escape persistent penalties."""
     return ctx.terminated.to(torch.float32)
-
-
-@configclass(kw_only=True)
-class PenaltyTerminationRewardCfg(RewardTermCfg):
-    """Penalty applied on failure-terminated frames.
-
-    Pairs with persistent negative terms: without it, falling early escapes
-    the penalty and 'terminate early' becomes optimal.
-    """
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(penalty_termination_reward)
 
 
 def navigation_distance_reward(ctx: ManagerContext, command_name: str) -> torch.Tensor:
@@ -104,16 +71,6 @@ def navigation_distance_reward(ctx: ManagerContext, command_name: str) -> torch.
     zero.
     """
     return ctx.commands[command_name].distance
-
-
-@configclass(kw_only=True)
-class NavigationDistanceRewardCfg(RewardTermCfg):
-    """Potential-style distance term; pair with a negative weight."""
-
-    command_name: str = "navigation"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(navigation_distance_reward, self.command_name)
 
 
 def penalty_lin_vel_z_reward(ctx: ManagerContext, base_lin_vel: torch.Tensor) -> torch.Tensor:
@@ -168,26 +125,19 @@ class PenaltyOrientationRewardCfg(RewardTermCfg):
 
 
 def penalty_ctrl_reward(ctx: ManagerContext, ctrl_targets: torch.Tensor) -> torch.Tensor:
+    """Penalty on the magnitude of the position-control targets."""
     del ctx
     return (ctrl_targets * ctrl_targets).sum(dim=1)
 
 
-@configclass(kw_only=True)
-class PenaltyCtrlRewardCfg(RewardTermCfg):
-    """Penalty on the magnitude of the position-control targets."""
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(penalty_ctrl_reward, ActuatorCtrlQuery())
-
-
 __all__ = [
-    "NavigationApproachRewardCfg",
-    "NavigationArrivalRewardCfg",
-    "NavigationDistanceRewardCfg",
-    "PenaltyTerminationRewardCfg",
     "NavigationStopRewardCfg",
     "PenaltyAngVelXyRewardCfg",
-    "PenaltyCtrlRewardCfg",
     "PenaltyLinVelZRewardCfg",
     "PenaltyOrientationRewardCfg",
+    "navigation_approach_reward",
+    "navigation_arrival_reward",
+    "navigation_distance_reward",
+    "penalty_ctrl_reward",
+    "penalty_termination_reward",
 ]

@@ -41,16 +41,32 @@ def canonicalize_term_args(args: tuple[Any, ...], *, context: str) -> tuple[Any,
     return tuple(values)
 
 
-@dataclass(frozen=True, slots=True, init=False)
+def canonicalize_term_kwargs(kwargs: dict[str, Any], *, context: str) -> dict[str, Any]:
+    """Validate keyword values using the same contract as positional arguments."""
+    if any(not isinstance(name, str) for name in kwargs):
+        raise TypeError(f"{context} keyword argument names must be strings.")
+    return {
+        name: canonicalize_term_args((value,), context=f"{context} kwargs[{name!r}]")[0]
+        for name, value in kwargs.items()
+    }
+
+
+@dataclass(slots=True, init=False)
 class BaseTerm:
-    """A dispatch function and its static positional arguments."""
+    """Host-side dispatch arguments, fixed by convention after construction.
+
+    Descriptors remain mutable for normal initialization; managers and resolvers
+    treat their fields and keyword mappings as read-only once built.
+    """
 
     dispatch: Callable[..., Any]
     args: tuple[Any, ...]
+    kwargs: dict[str, Any]
 
-    def __init__(self, dispatch: Callable[..., Any], *args: Any) -> None:
-        object.__setattr__(self, "dispatch", dispatch)
-        object.__setattr__(self, "args", args)
+    def __init__(self, dispatch: Callable[..., Any], *args: Any, kwargs: dict[str, Any] | None = None) -> None:
+        self.dispatch = dispatch
+        self.args = args
+        self.kwargs = {} if kwargs is None else dict(kwargs)
         self.__post_init__()
 
     def __post_init__(self) -> None:
@@ -63,4 +79,5 @@ class BaseTerm:
 __all__ = [
     "BaseTerm",
     "canonicalize_term_args",
+    "canonicalize_term_kwargs",
 ]

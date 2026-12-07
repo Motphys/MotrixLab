@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -13,18 +13,25 @@ import torch
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(slots=True, init=False)
 class TerminationTerm(BaseTerm):
     """Termination dispatch invocation with manager-allocated metric names."""
 
     metric_names: tuple[str, ...]
 
-    def __init__(self, dispatch: Callable[..., bool], *args: Any, metric_names: tuple[str, ...] = ()) -> None:
-        object.__setattr__(self, "metric_names", tuple(metric_names))
-        BaseTerm.__init__(self, dispatch, *args)
+    def __init__(
+        self,
+        dispatch: Callable[..., torch.Tensor],
+        *args: Any,
+        metric_names: tuple[str, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        self.metric_names = tuple(metric_names)
+        BaseTerm.__init__(self, dispatch, *args, kwargs=kwargs)
 
     def __post_init__(self) -> None:
         BaseTerm.__post_init__(self)
@@ -36,7 +43,7 @@ class TerminationTerm(BaseTerm):
 
 @configclass(kw_only=True)
 class TerminationTermCfg(abc.ABC):
-    """Configuration that creates one immutable termination term.
+    """Configuration that creates one environment-local termination term.
 
     Terms that read simulator state may declare their queries by overriding
     :meth:`required_sim_queries`; declarations are merged into the compiled
@@ -46,6 +53,17 @@ class TerminationTermCfg(abc.ABC):
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
         """Assemble the runtime term dispatched by the torch executor."""
+
+
+@configclass(kw_only=True)
+class FuncTerminationCfg(TerminationTermCfg):
+    """Declare a batched termination function called as ``func(ctx, **params)``."""
+
+    func: Callable[..., torch.Tensor]
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def __call__(self, ctx: BuildContext) -> TerminationTerm:
+        return TerminationTerm(self.func, kwargs=bind_functional_params(self.func, self.params))
 
 
 @configclass
@@ -71,16 +89,11 @@ class TerminationManager:
         self._term_masks = torch.empty((context.num_envs, len(self._terms)), dtype=torch.bool)
 
     def _initialize(self, cfg: dict[str, TerminationTermCfg], context: BuildContext) -> None:
-        termination_types: dict[type[TerminationTermCfg], str] = {}
         for name, term_cfg in cfg.items():
-            existing_name = termination_types.get(type(term_cfg))
-            if existing_name is not None:
-                raise ValueError(
-                    f"Termination config type {type(term_cfg).__name__} is used by both "
-                    f"{existing_name!r} and {name!r}; each configured termination type must be unique."
-                )
-            termination_types[type(term_cfg)] = name
-            created = term_cfg(context)
+            try:
+                created = term_cfg(context)
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"Manager term termination.{name}: {error}") from error
             if not isinstance(created, TerminationTerm):
                 raise TypeError(
                     f"Manager termination {name} __call__() must return TerminationTerm, got {type(created).__name__}."
@@ -94,6 +107,7 @@ class TerminationManager:
                 created.dispatch,
                 *canonical_args,
                 metric_names=created.metric_names,
+                kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager term termination.{name}"),
             )
 
     @property
