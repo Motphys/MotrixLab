@@ -198,7 +198,7 @@ class _AuxiliaryActionCfg(ActionCfg):
 
 
 def test_term_widths_drive_real_and_learner_assembly(dynamo_eager: None, tmp_path) -> None:
-    from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg
+    from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
     from motrix_rl_supermimic.learner import Learner
 
     from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
@@ -230,7 +230,26 @@ def test_term_widths_drive_real_and_learner_assembly(dynamo_eager: None, tmp_pat
     assert task.heads.observation_dim == result.obs.policy.shape[-1] == 6
     assert task.heads.critic_observation_dim == result.obs.value.shape[-1] == 5
     assert task.heads.goal_dim == result.obs["goal"].shape[-1] == 7
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), task, 2, cfg.ctrl_dt, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        task,
+        2,
+        cfg.ctrl_dt,
+        "cpu",
+        tmp_path,
+    )
     action = learner.pi(result.obs.policy[:, None], result.obs["goal"])
     assert action.shape == (env.num_envs, task.heads.action_dim)
     assert learner.pi.obs_norm.mean.shape[-1] == task.heads.observation_dim

@@ -133,7 +133,21 @@ def test_learner_samples_starts_with_bound_imagination_horizon(tmp_path) -> None
             return ClipImagination()
 
     task = make_toy_task(cfg=ToyEnvCfg(imagination=ClipImaginationCfg()))
-    cfg = SuperMimicCfg(agent=AgentCfg(hidden=8), trainer=TrainerCfg(pi_batch=16, horizon=3))
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            pi_batch=16,
+            horizon=3,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
     learner = Learner(cfg, task, 1, 0.02, "cpu", tmp_path)
     for step in range(5):
         learner.buffer.add(_row(step))
@@ -145,12 +159,31 @@ def test_learner_samples_starts_with_bound_imagination_horizon(tmp_path) -> None
 
 def test_episode_padding_reuses_same_noise_realization_and_preserves_gradients(tmp_path) -> None:
     from _helpers import make_toy_task
-    from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg
+    from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
     from motrix_rl_supermimic.learner import Learner
 
     from motrix_env_core.observations import append_observation
 
-    learner = Learner(SuperMimicCfg(agent=AgentCfg(hidden=8)), make_toy_task(), 1, 0.02, "cpu", tmp_path)
+    learner = Learner(
+        SuperMimicCfg(
+            agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
+            trainer=TrainerCfg(
+                amp="none",
+                compile_wm_norms=False,
+                compile_actor_kernel=False,
+                compile_wm_kernel=False,
+                cuda_graph_wm_loss=False,
+                cuda_graph_actor_loss=False,
+                cuda_graph_critic_step=False,
+                overlap_wm=False,
+            ),
+        ),
+        make_toy_task(),
+        1,
+        0.02,
+        "cpu",
+        tmp_path,
+    )
     replay = ReplayBuffer(4, 1, state_dim=2, context_dim=0, action_dim=1)
     replay.add(_row(0))
     _, history = replay.sample_starts(2, hist=4)

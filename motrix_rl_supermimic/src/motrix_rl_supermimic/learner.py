@@ -22,6 +22,7 @@ from torch import nn
 from motrix_env_core.observations import append_observation
 from motrix_rl_supermimic.actor_graph import ActorLossGraph, ActorModels
 from motrix_rl_supermimic.config import SuperMimicCfg
+from motrix_rl_supermimic.critic_graph import CriticStepGraph
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import Critic, WorldModel, build_policy, resolve_amp_dtype, run_mlp
 from motrix_rl_supermimic.optim import MuonAdam, policy_multiplier
@@ -78,6 +79,8 @@ class Learner:
             raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss require a CUDA device")
         if (t.cuda_graph_wm_loss or t.cuda_graph_actor_loss) and (t.compile or t.compile_wm):
             raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss are mutually exclusive with compile/compile_wm")
+        if t.cuda_graph_critic_step and not on_cuda:
+            raise ValueError("cuda_graph_critic_step requires a CUDA device")
         amp_dtype = resolve_amp_dtype(t.amp)
         if t.overlap_wm and not on_cuda:
             raise ValueError("overlap_wm requires a CUDA device")
@@ -121,7 +124,11 @@ class Learner:
         self.critic = self.critic.to(self.dev)
         self.opt_wm = _make_optimizer(t.wm_opt, self.wm, [self.wm.net], lr=t.lr, betas=(0.9, 0.999), device=device)
         self.opt_pi = _make_optimizer(
-            t.pi_opt, self.pi, [self.pi.enc, self.pi.dec], lr=t.lr * t.pi_lr_mult, device=device
+            t.pi_opt,
+            self.pi,
+            [self.pi.enc, self.pi.dec],
+            lr=t.lr * t.pi_lr_mult,
+            device=device,
         )
         self.pi_ema = a.pi_ema
         self.pi_avg = None
@@ -132,7 +139,12 @@ class Learner:
             # Start averaging from the initial weights so the first actor
             # update lerps instead of copying the live policy.
             self.pi_avg.update_parameters(self.pi)
-        self.opt_v = torch.optim.Adam(self.critic.parameters(), lr=t.lr)
+        if t.cuda_graph_critic_step:
+            critic_lr = torch.tensor(t.lr, device=self.dev)
+            self.opt_v = torch.optim.Adam(self.critic.parameters(), lr=critic_lr, fused=True, capturable=True)
+        else:
+            self.opt_v = torch.optim.Adam(self.critic.parameters(), lr=t.lr)
+        self._critic_step_graphs: dict[tuple[int, ...], CriticStepGraph] = {}
         # overlap_wm: frozen iteration-start WM for the actor; live WM updates
         # run on a side stream driven by the async loop.
         self.wm_imag = copy.deepcopy(self.wm).to(self.dev) if t.overlap_wm else self.wm
@@ -183,6 +195,10 @@ class Learner:
             # this covers collection, normalization, and imagination instead
             # of compiling only reward here.
             self.task.heads.compile_heads()
+        # Install after the imagination WM copy; the compiled callable owns
+        # this live model's normalizer storage and must not be deep-copied.
+        if t.compile_wm_norms:
+            self.wm.compile_norm_updates()
 
     @torch.no_grad()
     def ingest(self, transitions: Transitions) -> torch.Tensor:
@@ -304,7 +320,10 @@ class Learner:
         lr = t.lr * (0.03 + 0.97 * 0.5 * (1 + math.cos(math.pi * min(self.iteration / t.lr_decay_iters, 1))))
         for opt in (self.opt_wm, self.opt_v):
             for group in opt.param_groups:
-                group["lr"] = lr
+                if isinstance(group["lr"], torch.Tensor):
+                    group["lr"].fill_(lr)
+                else:
+                    group["lr"] = lr
         pi_lr = lr * policy_multiplier(t, self.iteration, self.decay_at)
         for group in self.opt_pi.param_groups:
             group["lr"] = pi_lr
@@ -448,10 +467,33 @@ class Learner:
             targets = torch.stack(targets[::-1]).flatten()
             features = features[:-1].flatten(0, 1)
             normalized_features = self.critic.norm(features) if self.cfg.trainer.cache_critic_features else None
+        value_loss = self._critic_fit(features, targets, normalized_features)
+        self._last_imag_survival = before[-1].detach().mean()
+        return (
+            loss.detach(),
+            value_loss.detach(),
+            (before * r).detach().mean() / self.return_normalizer,
+            norm.detach(),
+        )
+
+    def _critic_fit(
+        self, features: torch.Tensor, targets: torch.Tensor, normalized_features: torch.Tensor | None
+    ) -> torch.Tensor:
+        cfg = self.cfg.trainer
+        if cfg.cuda_graph_critic_step and normalized_features is None:
+            with torch.no_grad():
+                normalized_features = self.critic.norm(features).detach()
         value_loss = torch.zeros((), device=self.dev)
         for _ in range(cfg.critic_epochs):
             for ids in torch.randperm(len(targets), device=self.dev).tensor_split(cfg.critic_minibatches):
                 if not len(ids):
+                    continue
+                if cfg.cuda_graph_critic_step:
+                    x, y = normalized_features[ids], targets[ids]
+                    shape = tuple(x.shape)
+                    if shape not in self._critic_step_graphs:
+                        self._critic_step_graphs[shape] = CriticStepGraph(self.critic, self.opt_v, x, y)
+                    value_loss = self._critic_step_graphs[shape](x, y)
                     continue
                 if normalized_features is not None:
                     prediction = run_mlp(self.critic.net, normalized_features[ids], self.critic.amp_dtype).squeeze(-1)
@@ -462,13 +504,7 @@ class Learner:
                 value_loss.backward()
                 nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
                 self.opt_v.step()
-        self._last_imag_survival = before[-1].detach().mean()
-        return (
-            loss.detach(),
-            value_loss.detach(),
-            (before * r).detach().mean() / self.return_normalizer,
-            norm.detach(),
-        )
+        return value_loss.detach()
 
     # ------------------------------------------------------------------ checkpoint
     def save(self, wall_time: float) -> None:
@@ -545,7 +581,16 @@ class Learner:
         self.critic.load_state_dict(ck["critic"])
         self.opt_wm.load_state_dict(ck["opt_wm"])
         self.opt_pi.load_state_dict(ck["opt_pi"])
-        self.opt_v.load_state_dict(ck["opt_v"])
+        # Execution flags/LR storage belong to the destination learner, while
+        # moments, counters and mathematical hyperparameters come from the file.
+        critic_state = copy.deepcopy(ck["opt_v"])
+        captured = self.cfg.trainer.cuda_graph_critic_step
+        for group in critic_state["param_groups"]:
+            group.update(fused=True if captured else None, capturable=captured, foreach=None)
+            lr = group["lr"]
+            group["lr"] = torch.as_tensor(lr, device=self.dev).detach().clone().reshape(()) if captured else float(lr)
+        self._critic_step_graphs.clear()
+        self.opt_v.load_state_dict(critic_state)
         self.pi.load_state_dict(ck["pi_live"] if "pi_live" in ck else ck["pi"])
         if self.pi_avg is not None and "pi_avg" in ck:
             self.pi_avg.module.load_state_dict(ck["pi_avg"])
