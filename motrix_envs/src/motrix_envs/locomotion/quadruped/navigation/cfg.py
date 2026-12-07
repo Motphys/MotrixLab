@@ -32,6 +32,7 @@ from motrix_env_core.manager import (
     ManagerTerminationsCfg,
     SimQueriesCfg,
 )
+from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     ActionsObsCfg,
@@ -43,9 +44,10 @@ from motrix_env_core.mdp.observations import (
     CommandObsCfg,
     UniformNoiseCfg,
 )
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg, TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg
+from motrix_env_core.mdp.rewards import TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg, action_rate_reward
 from motrix_env_core.mdp.terminations import CollidingTerminationCfg
 from motrix_env_core.sim import (
+    ActuatorCtrlQuery,
     ActuatorKpQuery,
     BodyJointPositionLimitsQuery,
     LinkLinearVelocityQuery,
@@ -58,15 +60,15 @@ from .command import NavigationCommandCfg
 from .observations import NavigationStateObsCfg
 from .reset import NavigationStateResetCfg
 from .rewards import (
-    NavigationApproachRewardCfg,
-    NavigationArrivalRewardCfg,
-    NavigationDistanceRewardCfg,
     NavigationStopRewardCfg,
     PenaltyAngVelXyRewardCfg,
-    PenaltyCtrlRewardCfg,
     PenaltyLinVelZRewardCfg,
     PenaltyOrientationRewardCfg,
-    PenaltyTerminationRewardCfg,
+    navigation_approach_reward,
+    navigation_arrival_reward,
+    navigation_distance_reward,
+    penalty_ctrl_reward,
+    penalty_termination_reward,
 )
 from .terminations import TiltedTerminationCfg
 from .visualization import NavigationHeadingArrowsCfg
@@ -132,19 +134,29 @@ class NavigationRewardsCfg(ManagerRewardsCfg):
         command_name="navigation", weight=1.5, sigma=0.5
     )
     tracking_ang_vel: TrackingAngVelZRewardCfg = TrackingAngVelZRewardCfg(command_name="navigation", weight=0.3)
-    approach: NavigationApproachRewardCfg = NavigationApproachRewardCfg(weight=16.0)
+    approach: FuncRewardCfg = FuncRewardCfg(
+        func=navigation_approach_reward, params={"command_name": "navigation"}, weight=16.0
+    )
     # Small potential-style distance term (hover gradient) plus a failure
     # termination penalty: without the penalty, falling early escapes any
     # persistent negative reward and 'terminate early' becomes optimal.
-    distance: NavigationDistanceRewardCfg = NavigationDistanceRewardCfg(weight=-0.2)
-    termination: PenaltyTerminationRewardCfg = PenaltyTerminationRewardCfg(weight=-20.0)
-    arrival: NavigationArrivalRewardCfg = NavigationArrivalRewardCfg(weight=10.0)
+    distance: FuncRewardCfg = FuncRewardCfg(
+        func=navigation_distance_reward, params={"command_name": "navigation"}, weight=-0.2
+    )
+    termination: FuncRewardCfg = FuncRewardCfg(func=penalty_termination_reward, weight=-20.0)
+    arrival: FuncRewardCfg = FuncRewardCfg(
+        func=navigation_arrival_reward, params={"command_name": "navigation"}, weight=10.0
+    )
     stop: NavigationStopRewardCfg = NavigationStopRewardCfg(weight=2.5)
     penalty_lin_vel_z: PenaltyLinVelZRewardCfg = PenaltyLinVelZRewardCfg(weight=-2.0)
     penalty_ang_vel_xy: PenaltyAngVelXyRewardCfg = PenaltyAngVelXyRewardCfg(weight=-0.05)
     penalty_orientation: PenaltyOrientationRewardCfg = PenaltyOrientationRewardCfg(weight=-0.2)
-    penalty_ctrl: PenaltyCtrlRewardCfg = PenaltyCtrlRewardCfg(weight=-0.00001)
-    penalty_action_rate: ActionRateRewardCfg = ActionRateRewardCfg(weight=-0.001)
+    penalty_ctrl: FuncRewardCfg = FuncRewardCfg(
+        func=penalty_ctrl_reward, params={"ctrl_targets": ActuatorCtrlQuery()}, weight=-0.00001
+    )
+    penalty_action_rate: FuncRewardCfg = FuncRewardCfg(
+        func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.001
+    )
 
 
 @configclass

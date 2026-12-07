@@ -26,9 +26,10 @@ from motrix_env_core.manager.observations import (
     ObservationTermCfg,
     ObsTerm,
 )
-from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import (
+    FuncTerminationCfg,
     ManagerTerminationsCfg,
     TerminationTerm,
     TerminationTermCfg,
@@ -363,6 +364,60 @@ def test_disabled_declarations_match_omitted_terms_on_fake_backend(
     torch.testing.assert_close(actual.reward, expected.reward)
     torch.testing.assert_close(actual.terminated, expected.terminated)
     assert tuple(actual.reward_terms) == tuple(expected.reward_terms)
+
+
+def _position_score(ctx: ManagerContext, position: torch.Tensor, scale: float, *, bias: float) -> torch.Tensor:
+    return position[:, 0] * scale + bias
+
+
+def _position_limit(ctx: ManagerContext, *, position: torch.Tensor, limit: float = 100.0) -> torch.Tensor:
+    return position[:, 0] > limit
+
+
+@configclass(kw_only=True)
+class _PositionRewardCfg(RewardTermCfg):
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        return RewardTerm(_position_score, BodyJointPositionQuery(body="robot"), 2.0, kwargs={"bias": 1.0})
+
+
+@pytest.mark.parametrize("backend", ["eager", pytest.param("inductor", marks=pytest.mark.slow)])
+def test_functional_terms_share_query_and_fused_evaluate_with_native_terms(
+    backend: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **kwargs: compile_torch(fn, **kwargs, backend=backend, fullgraph=True)
+    )
+    query = BodyJointPositionQuery(body="robot")
+    cfg = _FakeManagerCfg()
+    cfg.queries = SimQueriesCfg()
+    cfg.observations = {"policy": {"position": _SimReadingObservationCfg()}}
+    # The observation uses ctx.sim's task-owned key; scalar terms declare the
+    # same quantity themselves. Deduplication must retain one logical query.
+    cfg.queries.data = {"dof_pos": query}
+    cfg.rewards = {
+        "native": _PositionRewardCfg(weight=0.5),
+        "functional": FuncRewardCfg(
+            func=_position_score, params={"position": query, "scale": 2.0, "bias": 1.0}, weight=0.5
+        ),
+        "disabled": None,
+    }
+    cfg.terminations = {
+        "limit": FuncTerminationCfg(func=_position_limit, params={"position": query}),
+        "higher_limit": FuncTerminationCfg(func=_position_limit, params={"position": query, "limit": 200.0}),
+    }
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    state = env.step(torch.full((3, 1), 0.5))
+    expected = (env.sim.dof_pos[:, 0] * 2.0 + 1.0) * cfg.ctrl_dt
+    torch.testing.assert_close(state.reward, expected)
+    torch.testing.assert_close(state.reward_terms["native"], expected * 0.5)
+    torch.testing.assert_close(state.reward_terms["functional"], expected * 0.5)
+    assert not state.terminated.any()
+    assert tuple(term.name for term in env.manager_layout.terminations) == ("limit", "higher_limit")
+    # Auto-collected declarations for equal term arguments collapse to one.
+    assert len(env.sim_data.keys) == 2
 
 
 def test_manager_env_steps_on_fake_backend() -> None:

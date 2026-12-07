@@ -1106,14 +1106,14 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     np.testing.assert_allclose(state.obs.policy[:, 2], [0.5, 1.0, 1.5])
 
 
-def test_duplicate_termination_config_type_is_rejected() -> None:
+def test_repeated_termination_type_still_rejects_shared_metric_names() -> None:
     @configclass
     class DuplicateTerminationsCfg(ManagerTerminationsCfg):
         first: _InjectedTerminationCfg = _InjectedTerminationCfg(threshold=0.5)
         second: _InjectedTerminationCfg = _InjectedTerminationCfg(threshold=0.75)
 
     cfg = _ManagerEnvCfg(terminations=DuplicateTerminationsCfg())
-    with pytest.raises(ValueError, match="each configured termination type must be unique"):
+    with pytest.raises(ValueError, match="Duplicate per-environment metric name"):
         ManagerEnv(cfg)
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -13,15 +13,13 @@ import torch
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(slots=True, init=False)
 class RewardTerm(BaseTerm):
     """Host-side reward dispatch and its static canonicalized arguments."""
-
-    def __init__(self, dispatch: Callable[..., float], *args: Any) -> None:
-        BaseTerm.__init__(self, dispatch, *args)
 
 
 @configclass(kw_only=True)
@@ -31,6 +29,17 @@ class RewardTermCfg(abc.ABC):
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> RewardTerm:
         """Assemble the runtime term dispatched by the torch executor."""
+
+
+@configclass(kw_only=True)
+class FuncRewardCfg(RewardTermCfg):
+    """Declare ``func(ctx, **params)`` without a custom config factory."""
+
+    func: Callable[..., torch.Tensor]
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        return RewardTerm(self.func, kwargs=bind_functional_params(self.func, self.params))
 
 
 @configclass
@@ -45,12 +54,16 @@ class ManagerRewardsCfg:
 def create_reward_terms(cfg: dict[str, RewardTermCfg], ctx: BuildContext) -> dict[str, RewardTerm]:
     terms = {}
     for name, term_cfg in cfg.items():
-        created = term_cfg(ctx)
+        try:
+            created = term_cfg(ctx)
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"Manager term reward.{name}: {error}") from error
         if not isinstance(created, RewardTerm):
             raise TypeError(f"Manager reward {name} __call__() must return RewardTerm, got {type(created).__name__}.")
         terms[name] = RewardTerm(
             created.dispatch,
             *canonicalize_term_args(created.args, context=f"Manager term reward.{name}"),
+            kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager term reward.{name}"),
         )
     return terms
 
@@ -73,6 +86,7 @@ class RewardManager:
 
 
 __all__ = [
+    "FuncRewardCfg",
     "ManagerRewardsCfg",
     "RewardTerm",
     "RewardTermCfg",

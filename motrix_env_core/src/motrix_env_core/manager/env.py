@@ -310,7 +310,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         for term_group in terms:
             for term in term_group:
-                for arg in term.args:
+                for arg in (*term.args, *term.kwargs.values()):
                     if isinstance(arg, SimDataQuery) and arg not in self._term_query_keys:
                         key = f"terms.args[{collected_index}]"
                         collected_index += 1

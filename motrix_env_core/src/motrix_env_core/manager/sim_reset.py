@@ -23,14 +23,14 @@ if TYPE_CHECKING:
     from motrix_env_core.torch_manager.runtime import ManagerKernels
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(slots=True, init=False)
 class ResetTerm(BaseTerm):
-    """Immutable reset dispatch descriptor and its static positional arguments."""
+    """Reset dispatch descriptor and its static positional arguments."""
 
     writes: dict[str, SimWrite]
 
     def __init__(self, dispatch: Callable[..., None], *args: Any, writes: dict[str, SimWrite]) -> None:
-        object.__setattr__(self, "writes", dict(writes))
+        self.writes = dict(writes)
         BaseTerm.__init__(self, dispatch, *args)
 
     def __post_init__(self) -> None:

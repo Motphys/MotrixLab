@@ -17,7 +17,7 @@ from __future__ import annotations
 import inspect
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from types import MappingProxyType
 from typing import Any, get_args, get_origin, get_type_hints
@@ -174,10 +174,12 @@ class TermCall:
 
     function: Callable
     args: tuple[PreparedArg, ...]
+    kwargs: dict[str, PreparedArg] = field(default_factory=dict, kw_only=True)
 
     def invoke(self, ctx: ManagerContext, *outputs: torch.Tensor | Mapping[str, torch.Tensor]) -> Any:
         args = tuple(ctx.sim[arg.key] if isinstance(arg, SimArg) else arg.value for arg in self.args)
-        return self.function(ctx, *outputs, *args)
+        kwargs = {name: ctx.sim[arg.key] if isinstance(arg, SimArg) else arg.value for name, arg in self.kwargs.items()}
+        return self.function(ctx, *outputs, *args, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -322,26 +324,42 @@ class ManagerTermResolver:
 
     def resolve_reward(self, name: str, index: int, term: RewardTerm) -> RewardTermCall:
         return RewardTermCall(
-            function=term.dispatch, args=self._resolve_dispatch_args("reward", name, term), index=index
+            function=term.dispatch,
+            args=self._resolve_dispatch_args("reward", name, term),
+            index=index,
+            kwargs={name: self._resolve_term_arg(value) for name, value in term.kwargs.items()},
         )
 
     def resolve_termination(self, name: str, index: int, term: TerminationTerm) -> TerminationTermCall:
         return TerminationTermCall(
-            function=term.dispatch, args=self._resolve_dispatch_args("termination", name, term), index=index
+            function=term.dispatch,
+            args=self._resolve_dispatch_args("termination", name, term),
+            index=index,
+            kwargs={name: self._resolve_term_arg(value) for name, value in term.kwargs.items()},
         )
 
-    def _resolve_dispatch_args(self, group: str, name: str, term: Any) -> tuple[PreparedArg, ...]:
+    def _resolve_dispatch_args(
+        self, group: str, name: str, term: RewardTerm | TerminationTerm
+    ) -> tuple[PreparedArg, ...]:
         function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
+        positional_count = len(term.args)
+        if (
+            len(parameters) != 1 + len(term.args) + len(term.kwargs)
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for parameter in parameters[: 1 + positional_count]
+            )
+            or set(parameter.name for parameter in parameters[1 + positional_count :]) != term.kwargs.keys()
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                for parameter in parameters[1 + positional_count :]
+            )
         ):
-            raise TypeError(f"Manager {group} {name} dispatch args must be positional parameters.")
-        if len(parameters) != 1 + len(term.args):
             raise TypeError(
-                f"Manager {group} {name} dispatch must take a ManagerContext parameter followed by "
-                f"{len(term.args)} positional args; got {tuple(parameter.name for parameter in parameters)}."
+                f"Manager {group} {name} dispatch must match its positional args "
+                f"and keyword parameters {tuple(term.kwargs)}; "
+                f"got {tuple(parameter.name for parameter in parameters)}."
             )
         annotations = get_type_hints(function, include_extras=True)
         if annotations.get(parameters[0].name) is not ManagerContext:

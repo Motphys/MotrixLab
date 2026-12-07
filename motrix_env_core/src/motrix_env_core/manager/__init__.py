@@ -20,9 +20,10 @@ from motrix_env_core.manager.observations import (
     ObservationTermCfg,
     ObsTerm,
 )
-from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import (
+    FuncTerminationCfg,
     ManagerTerminationsCfg,
     TerminationManager,
     TerminationTerm,
@@ -53,6 +54,8 @@ __all__ = [
     "BaseTerm",
     "RewardTerm",
     "RewardTermCfg",
+    "FuncRewardCfg",
+    "FuncTerminationCfg",
     "ManagerResetCfg",
     "ResetTerm",
     "ResetTermCfg",
