@@ -30,6 +30,7 @@ mxlab view env=<env-id>
 | <img src="../../_static/images/poster/anymalc-walk-rough.jpg" alt="anymalc-walk-rough" width="240"> | `anymalc-walk-rough` | 控制 ANYmal-C 在程序化粗糙高度场上跟踪行走指令。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/bounce_ball.jpg" alt="bounce_ball" width="240"> | `bounce_ball` | 控制球拍连续颠起乒乓球。 | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | 移动小车以保持倒立摆直立。 | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/cartpole-depth.jpg" alt="cartpole-depth" width="240"> | `cartpole-depth` | 使用连续两张深度图保持倒立摆直立。 | `skrl.ppo` |
 | <img src="../../_static/images/poster/dex-evt-walk-flat.jpg" alt="dex-evt-walk-flat" width="240"> | `dex-evt-walk-flat` | 控制 Dex-EVT 人形机器人在平地上行走。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-walk-rough.jpg" alt="dex-evt-walk-rough" width="240"> | `dex-evt-walk-rough` | 控制 Dex-EVT 人形机器人在起伏地形上行走。 | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-wbt-dance.jpg" alt="dex-evt-wbt-dance" width="240"> | `dex-evt-wbt-dance` | 让 Dex-EVT 跟踪内置舞蹈参考动作。 | `motrix.fastsac` |

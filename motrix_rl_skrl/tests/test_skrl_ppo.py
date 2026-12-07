@@ -116,3 +116,157 @@ def test_trainer_sets_seed_before_creating_environment(entrypoint, args, num_env
         getattr(trainer, entrypoint)(*args)
 
     assert calls == [("seed", 17), ("make_env", num_envs, mode)]
+
+
+def test_add_runtime_config_skips_observation_scalers_when_disabled():
+    cfg = {
+        "learning_rate_scheduler": "KLAdaptiveLR",
+        "rewards_shaper_scale": 1.0,
+    }
+
+    result = add_runtime_config(
+        cfg,
+        DummyEnv(),
+        scheduler_cls=Scheduler,
+        scaler_cls=Scaler,
+        run_dir="runs/cartpole-depth/skrl/torch/ppo/26-07-24_12-00-00-000000",
+        logging=LoggingConfig(backend="tensorboard", interval=10),
+        checkpoint=CheckpointConfig(interval=10),
+        normalize_observations=False,
+    )
+
+    assert result["observation_preprocessor"] is None
+    assert result["state_preprocessor"] is None
+    assert result["value_preprocessor"] is Scaler
+
+
+def test_skrl_torch_wrap_forwards_final_obs():
+    import torch
+    from motrix_rl_skrl.torch.wrap import SkrlTorchEnvWrap
+
+    final_policy = torch.arange(2 * 2 * 2, dtype=torch.float32).reshape(2, 2, 2)
+    final_obs = SimpleNamespace(
+        env_ids=torch.tensor([1, 3], dtype=torch.long),
+        obs=SimpleNamespace(policy=final_policy, value_or_policy=final_policy + 1.0),
+    )
+    step_state = SimpleNamespace(
+        obs=SimpleNamespace(policy=torch.zeros(4, 2, 2)),
+        reward=torch.ones(4),
+        terminated=torch.zeros(4, dtype=torch.bool),
+        truncated=torch.tensor([False, True, False, True]),
+        reward_terms={},
+        process_metrics=lambda: {},
+        final_obs=final_obs,
+    )
+
+    wrap = object.__new__(SkrlTorchEnvWrap)
+    wrap._env = SimpleNamespace(step=lambda actions: step_state)
+    wrap._device = torch.device("cpu")
+
+    _, _, _, _, infos = wrap.step(torch.zeros(4, 1))
+    assert "final_obs" in infos
+    env_ids, obs_flat, states_flat = infos["final_obs"]
+    torch.testing.assert_close(env_ids, torch.tensor([1, 3], dtype=torch.long))
+    torch.testing.assert_close(obs_flat, final_policy.flatten(1))
+    torch.testing.assert_close(states_flat, (final_policy + 1.0).flatten(1))
+
+
+def test_ppo_record_transition_uses_final_obs_for_truncation_bootstrap(monkeypatch):
+    import torch
+    from motrix_rl_skrl.torch.train.ppo import PPO
+    from skrl.agents.torch.ppo import PPO as BasePPO
+
+    captured: dict[str, torch.Tensor] = {}
+
+    def fake_record(self, **kwargs):
+        captured["next_observations"] = kwargs["next_observations"].clone()
+        captured["next_states"] = kwargs["next_states"].clone()
+
+    monkeypatch.setattr(BasePPO, "record_transition", fake_record)
+
+    agent = object.__new__(PPO)
+    agent.training = True
+    agent.cfg = SimpleNamespace(time_limit_bootstrap=True)
+    agent.device = torch.device("cpu")
+
+    next_obs = torch.zeros(3, 4)
+    next_states = torch.zeros(3, 4)
+    final_obs = torch.full((1, 4), 7.0)
+    final_states = torch.full((1, 4), 9.0)
+    agent.record_transition(
+        observations=torch.zeros(3, 4),
+        states=torch.zeros(3, 4),
+        actions=torch.zeros(3, 1),
+        rewards=torch.zeros(3, 1),
+        next_observations=next_obs,
+        next_states=next_states,
+        terminated=torch.zeros(3, 1, dtype=torch.bool),
+        truncated=torch.tensor([[False], [True], [False]]),
+        infos={"final_obs": (torch.tensor([1]), final_obs, final_states)},
+        timestep=0,
+        timesteps=10,
+    )
+
+    torch.testing.assert_close(captured["next_observations"][1], final_obs[0])
+    torch.testing.assert_close(captured["next_observations"][0], torch.zeros(4))
+    torch.testing.assert_close(captured["next_states"][1], final_states[0])
+    torch.testing.assert_close(next_obs, torch.zeros(3, 4))
+
+
+def test_shared_image_model_mirror_symmetry_is_odd_policy_and_even_value():
+    import gymnasium as gym
+    import numpy as np
+    import torch
+    from motrix_rl_skrl.config import SkrlCfg, SkrlModelsCfg, SkrlPolicyCfg, SkrlValueCfg
+    from motrix_rl_skrl.torch.train.ppo import _shared_image_model
+
+    obs_space = gym.spaces.Box(0.0, 20.0, (2, 96, 96), np.float32)
+    act_space = gym.spaces.Box(-3.0, 3.0, (1,), np.float32)
+    env = SimpleNamespace(
+        observation_space=obs_space,
+        state_space=obs_space,
+        action_space=act_space,
+        device=torch.device("cpu"),
+    )
+    rlcfg = SkrlCfg(
+        models=SkrlModelsCfg(
+            separate=False,
+            shared_image_encoder=True,
+            image_mirror_symmetry=True,
+            policy=SkrlPolicyCfg(
+                clip_actions=False,
+                clip_log_std=True,
+                initial_log_std=0.0,
+                min_log_std=-20.0,
+                max_log_std=2.0,
+                reduction="sum",
+                hiddens=[64],
+                hidden_activation=["elu"],
+            ),
+            value=SkrlValueCfg(
+                clip_actions=False,
+                hiddens=[64],
+                hidden_activation=["elu"],
+            ),
+        )
+    )
+    models = _shared_image_model(env, rlcfg)
+    model = models["policy"]
+    assert models["value"] is model
+    model.eval()
+
+    torch.manual_seed(0)
+    img = torch.rand(4, 2, 96, 96)
+    img_flip = torch.flip(img, dims=(-1,))
+    img_sym = 0.5 * (img + img_flip)
+
+    with torch.no_grad():
+        mean_orig, _ = model.compute({"observations": img.flatten(1)}, role="policy")
+        mean_flip, _ = model.compute({"observations": img_flip.flatten(1)}, role="policy")
+        mean_sym, _ = model.compute({"observations": img_sym.flatten(1)}, role="policy")
+        val_orig, _ = model.compute({"observations": img.flatten(1)}, role="value")
+        val_flip, _ = model.compute({"observations": img_flip.flatten(1)}, role="value")
+
+    torch.testing.assert_close(mean_orig, -mean_flip, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(mean_sym, torch.zeros_like(mean_sym), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(val_orig, val_flip, atol=1e-5, rtol=1e-5)

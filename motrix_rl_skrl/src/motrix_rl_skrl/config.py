@@ -260,6 +260,8 @@ class SkrlModelsCfg:
     separate: bool = MISSING
     policy: SkrlPolicyCfg = field(default_factory=SkrlPolicyCfg)
     value: SkrlValueCfg = field(default_factory=SkrlValueCfg)
+    shared_image_encoder: bool = False
+    image_mirror_symmetry: bool = False
 
     def to_dict(self) -> dict:
         """Convert to dict with nested configs."""

@@ -30,6 +30,7 @@ mxlab view env=<env-id>
 | <img src="../../_static/images/poster/anymalc-walk-rough.jpg" alt="anymalc-walk-rough" width="240"> | `anymalc-walk-rough` | Track walking commands with ANYmal-C on a procedural rough height field. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/bounce_ball.jpg" alt="bounce_ball" width="240"> | `bounce_ball` | Control a paddle to keep bouncing a table-tennis ball. | `rslrl.ppo`, `skrl.ppo` |
 | <img src="../../_static/images/poster/cartpole.jpg" alt="cartpole" width="240"> | `cartpole` | Move a cart to keep an inverted pendulum upright. | `motrix.appo`, `rslrl.ppo`, `skrl.ppo` |
+| <img src="../../_static/images/poster/cartpole-depth.jpg" alt="cartpole-depth" width="240"> | `cartpole-depth` | Balance the pole using two consecutive depth images. | `skrl.ppo` |
 | <img src="../../_static/images/poster/dex-evt-walk-flat.jpg" alt="dex-evt-walk-flat" width="240"> | `dex-evt-walk-flat` | Control the Dex-EVT humanoid to walk on flat ground. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-walk-rough.jpg" alt="dex-evt-walk-rough" width="240"> | `dex-evt-walk-rough` | Control the Dex-EVT humanoid to walk over uneven terrain. | `motrix.fastsac` |
 | <img src="../../_static/images/poster/dex-evt-wbt-dance.jpg" alt="dex-evt-wbt-dance" width="240"> | `dex-evt-wbt-dance` | Track a bundled dance reference motion with Dex-EVT. | `motrix.fastsac` |

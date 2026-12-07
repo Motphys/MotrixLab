@@ -60,6 +60,7 @@ def add_runtime_config(
     run_dir: str | Path | None = None,
     log_dir: str | Path | None = None,
     remove_mixed_precision: bool = False,
+    normalize_observations: bool = True,
 ) -> dict:
     """Add runtime-specific SKRL PPO configuration."""
     if run_dir is not None and log_dir is not None:
@@ -80,12 +81,13 @@ def add_runtime_config(
         cfg.pop("rewards_shaper_scale", None)
         cfg["rewards_shaper"] = None
 
-    cfg["observation_preprocessor"] = scaler_cls
+    obs_scaler = scaler_cls if normalize_observations else None
+    cfg["observation_preprocessor"] = obs_scaler
     cfg["observation_preprocessor_kwargs"] = {
         "size": env.observation_space,
         "device": env.device,
     }
-    cfg["state_preprocessor"] = scaler_cls
+    cfg["state_preprocessor"] = obs_scaler
     cfg["state_preprocessor_kwargs"] = {
         "size": env.state_space,
         "device": env.device,
@@ -167,6 +169,7 @@ class SkrlPpoTrainerBase(TrainerBase):
             logging=self._context.logging,
             checkpoint=self._context.checkpoint,
             remove_mixed_precision=self.remove_mixed_precision,
+            normalize_observations=not rlcfg.models.shared_image_encoder,
         )
         agent = self._make_agent(models, skrl_env, ppo_cfg, rlcfg.memory)
         cfg_trainer = {
@@ -208,6 +211,7 @@ class SkrlPpoTrainerBase(TrainerBase):
             logging=self._context.logging,
             checkpoint=self._context.checkpoint,
             remove_mixed_precision=self.remove_mixed_precision,
+            normalize_observations=not rlcfg.models.shared_image_encoder,
         )
         agent = self._make_agent(models, env, ppo_cfg, rlcfg.memory)
         agent.load(policy)

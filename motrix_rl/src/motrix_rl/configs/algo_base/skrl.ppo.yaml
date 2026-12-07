@@ -8,6 +8,10 @@ defaults:
 models:
   # Build separate policy/value networks; false uses one shared trunk based on the policy architecture.
   separate: false
+  # Use a shared CNN + SpatialSoftmax encoder for 3D (C, H, W) image observations.
+  shared_image_encoder: false
+  # Enforce horizontal mirror symmetry (odd policy, even value) when using the shared image encoder.
+  image_mirror_symmetry: false
   policy:
     # Clip sampled actions to the action-space bounds inside the policy model.
     clip_actions: false

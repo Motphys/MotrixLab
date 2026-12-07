@@ -61,3 +61,14 @@ If training performance is poor, you can try:
 2. Increase number of environments (more parallel training)
 3. Adjust reward function weights
 4. Check if physical parameters are reasonable
+
+## Depth-based CartPole
+
+`cartpole-depth` uses the same cart, rail and motor. The SKRL Torch PPO recipe on MotrixSim trains the actor and critic with a shared CNN + `SpatialSoftmax` encoder, separate policy and value MLP heads, no pixel-wise observation scaler, and horizontal mirror symmetry (`image_mirror_symmetry: true`, yielding an odd policy and an even value function). Both receive a `(2, 96, 96)` observation containing a 20 ms lagged depth frame and the current depth frame in meters (`[f_{t-2}, f_t]` at 100 Hz). Background and missed rays are zero. At reset the task samples cart position within ±0.3 m, pole angle within ±0.1 rad, cart velocity within ±0.2 m/s and pole angular velocity within ±0.25 rad/s, filling both frame channels with the initial depth frame.
+
+The per-step reward starts at 1, subtracts squared pole angle, absolute pole angular speed, normalized cart center distance (`min(|x| / 0.8, 1.0)`), and failure costs, then multiplies by the control step duration. An episode terminates if the cart moves beyond ±0.8 m, the pole angle exceeds ±0.2 rad, or the calculated reward is nonfinite. In the last case, the step uses only the base reward and failure penalty. The 20-second limit truncates the episode and bootstraps from the pre-reset `final_obs`.
+
+```bash
+mxlab train task=cartpole-depth/skrl.ppo.torch
+mxlab play env=cartpole-depth
+```

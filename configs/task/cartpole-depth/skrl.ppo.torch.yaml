@@ -1,0 +1,30 @@
+# @package _global_
+defaults:
+  - /algo_base@algo: skrl.ppo
+  - _self_
+task:
+  env: cartpole-depth
+  rllib: skrl
+  algo: ppo
+  train_backend: torch
+sim: motrixsim
+num_envs: 512
+play_num_envs: 16
+seed: 42
+logging:
+  interval: 64
+checkpoint:
+  interval: 1280
+algo:
+  models:
+    shared_image_encoder: true
+    image_mirror_symmetry: true
+    policy:
+      hiddens: [512]
+  agent:
+    rollouts: 64
+    learning_epochs: 4
+    learning_rate_scheduler_kwargs:
+      max_lr: 0.0015
+  trainer:
+    timesteps: 6400
