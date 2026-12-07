@@ -118,10 +118,13 @@ def test_trainer_sets_seed_before_creating_environment(entrypoint, args, num_env
     assert calls == [("seed", 17), ("make_env", num_envs, mode)]
 
 
-def test_add_runtime_config_skips_observation_scalers_when_disabled():
+def test_add_runtime_config_resolves_disabled_preprocessors():
     cfg = {
         "learning_rate_scheduler": "KLAdaptiveLR",
         "rewards_shaper_scale": 1.0,
+        "observation_preprocessor": None,
+        "state_preprocessor": None,
+        "value_preprocessor": "RunningStandardScaler",
     }
 
     result = add_runtime_config(
@@ -132,12 +135,30 @@ def test_add_runtime_config_skips_observation_scalers_when_disabled():
         run_dir="runs/cartpole-depth/skrl/torch/ppo/26-07-24_12-00-00-000000",
         logging=LoggingConfig(backend="tensorboard", interval=10),
         checkpoint=CheckpointConfig(interval=10),
-        normalize_observations=False,
     )
 
     assert result["observation_preprocessor"] is None
     assert result["state_preprocessor"] is None
     assert result["value_preprocessor"] is Scaler
+
+
+def test_add_runtime_config_rejects_unknown_preprocessor():
+    cfg = {
+        "learning_rate_scheduler": "KLAdaptiveLR",
+        "rewards_shaper_scale": 1.0,
+        "observation_preprocessor": "UnknownScaler",
+    }
+
+    with pytest.raises(ValueError, match="Unsupported SKRL preprocessor"):
+        add_runtime_config(
+            cfg,
+            DummyEnv(),
+            scheduler_cls=Scheduler,
+            scaler_cls=Scaler,
+            run_dir="runs/cartpole-depth/skrl/torch/ppo/26-07-24_12-00-00-000000",
+            logging=LoggingConfig(backend="tensorboard", interval=10),
+            checkpoint=CheckpointConfig(interval=10),
+        )
 
 
 def test_skrl_torch_wrap_forwards_final_obs():

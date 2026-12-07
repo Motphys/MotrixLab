@@ -107,6 +107,12 @@ agent:
   time_limit_bootstrap: true
   # Enable mixed-precision optimization when supported by the selected backend.
   mixed_precision: false
+  # Preprocessor applied to policy observations; set to null to disable.
+  observation_preprocessor: RunningStandardScaler
+  # Preprocessor applied to critic states; set to null to disable.
+  state_preprocessor: RunningStandardScaler
+  # Preprocessor applied to value targets; set to null to disable.
+  value_preprocessor: RunningStandardScaler
 trainer:
   # Total number of vectorized environment steps processed by the sequential trainer.
   timesteps: 10000

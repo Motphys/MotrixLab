@@ -26,5 +26,7 @@ algo:
     learning_epochs: 4
     learning_rate_scheduler_kwargs:
       max_lr: 0.0015
+    observation_preprocessor: null
+    state_preprocessor: null
   trainer:
     timesteps: 6400

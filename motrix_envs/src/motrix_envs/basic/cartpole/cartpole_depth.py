@@ -1,26 +1,31 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from math import sqrt
+import os
 
 import gymnasium as gym
-import motrixsim as mtx
 import numpy as np
 import torch
 
 from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.config import configclass
-from motrix_env_core.config.scene.base import SceneCfg, SceneSensorsCfg
+from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
+from motrix_env_core.config.scene.base import SceneSensorsCfg
 from motrix_env_core.config.scene.sensor import PinholeCameraCfg, RaycastCameraSensorCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
-from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
+from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery, RaycastCameraImageQuery
 
 from .cartpole_np import CartPoleEnv
 from .cfg import CartPoleEnvCfg
 
 _IMAGE_SIZE = 96
-_BACKGROUND_TOLERANCE = 1e-5
+_DEPTH_MODEL_FILE = os.path.dirname(__file__) + "/cartpole_depth.xml"
+_DEPTH_DATA_QUERIES = {
+    "dof_pos": DofPositionQuery(),
+    "dof_vel": DofVelocityQuery(),
+    "depth": RaycastCameraImageQuery(sensor="depth"),
+}
 
 
 @configclass
@@ -32,39 +37,10 @@ class DepthSensors(SceneSensorsCfg):
         near=0.1,
         far=20.0,
         exclude="none",
+        include_geom_groups=[1],
         update_period=0.0,
         projection=PinholeCameraCfg(fx=109.94989, fy=109.94989, cx=48, cy=48),
     )
-
-
-class DepthSceneCompiler(MotrixSimSceneCompiler):
-    def __init__(self, *, background_only: bool = False):
-        self.background_only = background_only
-
-    def build_world(self, scene: SceneCfg) -> mtx.msd.World:
-        world = super().build_world(scene)
-        rail = next(geom for geom in world.hierarchy.geoms if geom.name == "rail")
-        world.hierarchy.geoms = [rail]
-        world.hierarchy.lights = []
-        world.assets = mtx.msd.World().assets
-
-        # The raycaster sees the native rail and foreground solely in this camera scene.
-        visible = mtx.msd.CollisionMask()
-        visible.collide_with = 0
-        world.hierarchy.geoms[0].collision_mask = visible
-        cart = world.find_body("cart")
-        for name in ("cart", "cpole"):
-            cart.find_geom(name).collision_mask = (
-                mtx.msd.CollisionMask.non_collidable() if self.background_only else visible
-            )
-
-        mount = mtx.msd.Site()
-        mount.name = "depth_mount"
-        mount.position = (0.0, 3.0, 0.0)
-        half = sqrt(0.5)
-        mount.orientation = (0.0, -half, half, 0.0)
-        world.hierarchy.sites.append(mount)
-        return world
 
 
 @registry.envcfg("cartpole-depth")
@@ -75,6 +51,11 @@ class CartPoleDepthCfg(CartPoleEnvCfg):
     zh_CN: 使用连续两张深度图保持倒立摆直立。
     """
 
+    scene: SceneCfg = SceneCfg(
+        file=_DEPTH_MODEL_FILE,
+        sensors=DepthSensors(),
+        system_camera=SystemCameraCfg(distance=9.0, elevation=-30.0, azimuth=90.0),
+    )
     max_episode_seconds: float = 20.0
     reset_cart_pos_range: float = 0.3
     reset_pole_angle_range: float = 0.1
@@ -94,6 +75,7 @@ class CartPoleDepthEnv(CartPoleEnv):
         if backend not in (None, "motrixsim"):
             raise ValueError("cartpole-depth requires the MotrixSim backend")
         super().__init__(cfg, num_envs, backend="motrixsim", **kwargs)
+        self.sim_data = self.sim.compile_reads(_DEPTH_DATA_QUERIES)
         self._reset_rng = torch.Generator(device="cpu")
         if cfg.seed is None:
             self._reset_rng.seed()
@@ -109,30 +91,12 @@ class CartPoleDepthEnv(CartPoleEnv):
         )
         self._frames = torch.empty(self.num_envs, *self.observation_spec.policy.space.shape)
         self._prev_frame = torch.empty(self.num_envs, _IMAGE_SIZE, _IMAGE_SIZE)
-        scene = SceneCfg(file=cfg.scene.file, sensors=DepthSensors())
-        self._camera = DepthSceneCompiler().compile(scene, cfg.sim)
-        self._camera_data = mtx.SceneData(self._camera, batch=[num_envs])
-        background = DepthSceneCompiler(background_only=True).compile(scene, cfg.sim)
-        background_data = mtx.SceneData(background, batch=[1])
-        zeros = np.zeros((1, 2), dtype=np.float32)
-        background_data.reset(background, zeros, zeros, forward_kinematic=True)
-        depth = torch.from_numpy(np.asarray(background.get_sensor_value("depth", background_data))).reshape(
-            _IMAGE_SIZE, _IMAGE_SIZE
-        )
-        self._foreground_limit = torch.where(depth > 0, depth - _BACKGROUND_TOLERANCE, torch.inf)
 
     def _read_depth(self, env_ids: torch.Tensor | None = None) -> torch.Tensor:
-        pos, vel = self.sim_data["dof_pos"], self.sim_data["dof_vel"]
-        data = self._camera_data
+        depth = self.sim_data["depth"]
         if env_ids is not None:
-            pos, vel = pos[env_ids], vel[env_ids]
-            data = data[mtx.DisjointIndices(env_ids.tolist())]
-        # Refresh at the completed physics pose. The stepping cache can contain the pre-integration pose.
-        data.reset(self._camera, pos.contiguous().numpy(), vel.contiguous().numpy(), forward_kinematic=True)
-        depth = torch.from_numpy(np.asarray(self._camera.get_sensor_value("depth", data))).reshape(
-            -1, _IMAGE_SIZE, _IMAGE_SIZE
-        )
-        return torch.where((depth > 0) & (depth < self._foreground_limit), depth, 0.0)
+            depth = depth[env_ids]
+        return torch.where(depth > 0, depth, 0.0)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         rows = env_ids.numel()

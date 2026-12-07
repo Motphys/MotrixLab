@@ -19,31 +19,36 @@ def test_depth_frames_shift_with_20ms_lag_and_refresh_only_reset_rows():
     assert torch.isfinite(initial).all()
     torch.testing.assert_close(initial[:, 0], initial[:, 1])
 
-    # Step 1 (t=1): [f0, f1], _prev_frame = f0
+    # Step 1 (t=1): backend raycast samples pre-integration pose f0 -> [f0, f0], _prev_frame = f0
     step1 = env.step(torch.tensor([[3.0], [-3.0]])).obs.policy.clone()
     torch.testing.assert_close(step1[:, 0], initial[:, 1])
-    assert not torch.equal(step1[:, 0], step1[:, 1])
+    torch.testing.assert_close(step1[:, 1], initial[:, 1])
 
-    # Step 2 (t=2): [f0, f2], _prev_frame = f1
+    # Step 2 (t=2): backend samples f1 -> [f0, f1], _prev_frame = f0
     step2 = env.step(torch.tensor([[3.0], [-3.0]])).obs.policy.clone()
     torch.testing.assert_close(step2[:, 0], initial[:, 1])
-    assert not torch.equal(step2[:, 1], step1[:, 1])
+    assert not torch.equal(step2[:, 0], step2[:, 1])
 
-    # Step 3 (t=3): [f1, f3] (20 ms lag), while row 0 truncates and resets.
+    # Step 3 (t=3): backend samples f2 -> [f0, f2], _prev_frame = f1
+    step3 = env.step(torch.tensor([[3.0], [-3.0]])).obs.policy.clone()
+    torch.testing.assert_close(step3[:, 0], initial[:, 1])
+    assert not torch.equal(step3[:, 1], step2[:, 1])
+
+    # Step 4 (t=4): backend samples f3 -> [f1, f3] (20 ms lag), while row 0 truncates and resets.
     env.state.episode_steps[0] = cfg.max_episode_steps - 1
     state = env.step(torch.zeros(2, 1))
     assert state.truncated.tolist() == [True, False]
     assert not state.terminated.any()
     torch.testing.assert_close(state.obs.policy[0, 0], state.obs.policy[0, 1])
-    torch.testing.assert_close(state.obs.policy[1, 0], step1[1, 1])
+    torch.testing.assert_close(state.obs.policy[1, 0], step2[1, 1])
     assert state.final_obs is not None
     assert state.final_obs.env_ids.tolist() == [0]
-    torch.testing.assert_close(state.final_obs.obs.policy[0, 0], step1[0, 1])
+    torch.testing.assert_close(state.final_obs.obs.policy[0, 0], step2[0, 1])
 
     # Next step after reset: row 0 keeps its new initial frame in channel 0; row 1 shifts to f2.
-    step4 = env.step(torch.zeros(2, 1)).obs.policy.clone()
-    torch.testing.assert_close(step4[0, 0], state.obs.policy[0, 1])
-    torch.testing.assert_close(step4[1, 0], step2[1, 1])
+    step5 = env.step(torch.zeros(2, 1)).obs.policy.clone()
+    torch.testing.assert_close(step5[0, 0], state.obs.policy[0, 1])
+    torch.testing.assert_close(step5[1, 0], step3[1, 1])
 
 
 def test_depth_cartpole_reset_stays_within_configured_ranges():
