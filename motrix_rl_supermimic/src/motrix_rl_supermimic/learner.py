@@ -56,6 +56,20 @@ def _make_optimizer(
     raise ValueError(f"Unknown optimizer {opt!r}; expected 'adam' or 'muon'")
 
 
+def _lambda_returns(
+    rewards: torch.Tensor, terminations: torch.Tensor, values: torch.Tensor, gamma: float, lam: float
+) -> torch.Tensor:
+    """Time-major detached targets, including the last state's bootstrap value."""
+    target = values[-1]
+    targets = []
+    for step in reversed(range(rewards.shape[0])):
+        target = rewards[step].detach() + gamma * (1 - terminations[step].detach()) * (
+            (1 - lam) * values[step + 1] + lam * target
+        )
+        targets.append(target)
+    return torch.stack(targets[::-1]).flatten()
+
+
 class Learner:
     def __init__(
         self,
@@ -199,6 +213,10 @@ class Learner:
         # this live model's normalizer storage and must not be deep-copied.
         if t.compile_wm_norms:
             self.wm.compile_norm_updates()
+        self._lambda_returns = _lambda_returns
+        if on_cuda and t.compile_actor_kernel:
+            self.critic_input = torch.compile(self.critic_input, fullgraph=True, dynamic=False)
+            self._lambda_returns = torch.compile(_lambda_returns, fullgraph=True, dynamic=False)
 
     @torch.no_grad()
     def ingest_step(self, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None) -> torch.Tensor:
@@ -465,14 +483,7 @@ class Learner:
             features = self.critic_input(stacked, fs, cs, gs).view(cfg.horizon + 1, cfg.pi_batch, -1)
             self.critic.norm.update(features)
             values = self.critic(features)
-            target = values[-1]
-            targets = []
-            for t in reversed(range(cfg.horizon)):
-                target = r[t].detach() + cfg.gamma * (1 - d[t].detach()) * (
-                    (1 - cfg.lam) * values[t + 1] + cfg.lam * target
-                )
-                targets.append(target)
-            targets = torch.stack(targets[::-1]).flatten()
+            targets = self._lambda_returns(r, d, values, cfg.gamma, cfg.lam)
             features = features[:-1].flatten(0, 1)
             normalized_features = self.critic.norm(features) if self.cfg.trainer.cache_critic_features else None
         value_loss = self._critic_fit(features, targets, normalized_features)
