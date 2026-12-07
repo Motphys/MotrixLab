@@ -12,9 +12,12 @@ from motrix_deploy.artifact import ControlSpec
 from motrix_deploy.profile import DeploymentProfile
 from motrix_deploy_tasks.tasks.g1_walk import G1WalkTaskSpec
 from motrix_env_core import registry
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.mdp.action import JointPositionActionTerm
 from motrix_envs.deploy.robot import build_robot_model, build_robot_spec, read_position_servo_gains
 from motrix_envs.locomotion.humanoid.cfg import HumanoidVelocityTrackingManagerEnvCfg
+from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
 
 _ACTION_TERM_NAME = "joint_position"
 _COMMAND_TERM_NAME = "walk"
@@ -69,6 +72,7 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
             f"policy={action_joint_names}, robot={robot.joint_names}"
         )
 
+    env.initialize()
     action_shape = env.action_space.shape
     observation_shape = env.observation_spec.policy.space.shape
     expected_action_shape = (robot.joint_count,)
@@ -111,10 +115,8 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
             f"G1 walk previous-action observation must read {_ACTION_TERM_NAME!r}, "
             f"got {policy_obs.actions.action_name!r}"
         )
-    if (policy_obs.sin_phase.offset, policy_obs.sin_phase.size) != (0, 2):
-        raise ValueError("G1 walk sine-phase observation must select offset=0, size=2")
-    if (policy_obs.cos_phase.offset, policy_obs.cos_phase.size) != (2, 2):
-        raise ValueError("G1 walk cosine-phase observation must select offset=2, size=2")
+    _validate_gait_phase_observation(policy_obs.sin_phase, offset=0, label="sine-phase")
+    _validate_gait_phase_observation(policy_obs.cos_phase, offset=2, label="cosine-phase")
 
     task_values = {
         "action_scale": np.asarray(action_state.action_scales, dtype=np.float32).tolist(),
@@ -141,6 +143,14 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
         observation_size=observation_shape[0],
         action_size=action_shape[0],
     )
+
+
+def _validate_gait_phase_observation(cfg: FuncObservationCfg, *, offset: int, label: str) -> None:
+    if cfg.func is not gait_phase_obs:
+        raise ValueError(f"G1 walk {label} observation must use gait_phase_obs")
+    params = bind_functional_params(cfg.func, cfg.params)
+    if (params["offset"], params["size"]) != (offset, 2):
+        raise ValueError(f"G1 walk {label} observation must select offset={offset}, size=2")
 
 
 def _single_joint_position_action_term(env: object) -> JointPositionActionTerm:

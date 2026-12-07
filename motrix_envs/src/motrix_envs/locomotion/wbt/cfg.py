@@ -22,12 +22,12 @@ from motrix_env_core.manager import (
     SimQueriesCfg,
 )
 from motrix_env_core.manager.events import ManagerEventsCfg
+from motrix_env_core.manager.observations import UniformNoiseCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     ActionsObsCfg,
     BodyAngularVelocityObsCfg,
     BodyLinearVelocityObsCfg,
-    UniformNoiseCfg,
 )
 from motrix_env_core.mdp.rewards import ActionRateRewardCfg
 from motrix_env_core.sim import (
@@ -150,6 +150,8 @@ class ObservationsCfg(ManagerObservationsCfg):
         Robot-scoped terms read the standard robot sim-query inputs; the dof-pos
         reference pose comes from the robot's ``RobotCfg.key_pose``.
         """
+
+        enable_corruption: bool = True
 
         motion_joint: MotionJointObsCfg = MotionJointObsCfg()
         motion_ref_ori_b: MotionReferenceOrientationObsCfg = MotionReferenceOrientationObsCfg(

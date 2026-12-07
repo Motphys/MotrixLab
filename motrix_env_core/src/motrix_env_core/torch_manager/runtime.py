@@ -7,9 +7,9 @@ The runtime consumes the metadata produced by the manager resolver (read
 plan, layout, the live :class:`ManagerContext` host instance, and per-term
 typed call records) and executes the manager term schedule — command
 ``update`` hooks, terminations, rewards, command ``advance`` hooks for
-evaluate; per-group observation terms for observe; command ``reset``
-hooks plus simulator reset terms for reset — with one batched tensor call
-per term. The pre-physics stage fuses action-term processing and step-event
+evaluate; per-group observation terms for observe — with one batched
+tensor call per term. ResetManager owns command reset hooks and simulator
+reset terms. The pre-physics stage fuses action-term processing and step-event
 dispatch into one compiled graph; the environment submits the merged writes
 at the physics-step boundary.
 Terms receive the real host objects: Dynamo traces dataclass
@@ -18,9 +18,8 @@ guarding on object identity.
 
 By default each kernel schedule is additionally fused with ``torch.compile``
 into a compiled closure over the captured persistent tensors (one fused
-graph per kernel instead of one eager dispatch per tensor op; the reset
-graph computes over the full batch with a lane mask so every shape stays
-static). The eager schedule remains available as a debugging fallback
+graph per kernel instead of one eager dispatch per tensor op). The eager
+schedule remains available as a debugging fallback
 (``TorchManagerRuntime(env, program, compile=False)``).
 """
 
@@ -41,7 +40,6 @@ from motrix_env_core.manager.resolver import (
     CommandUpdateHook,
     ObservationTermCall,
     RewardTermCall,
-    SimResetTermCall,
     TerminationTermCall,
 )
 
@@ -98,7 +96,6 @@ class ManagerKernels:
 
     evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, ...], EvaluationOutputs], None]
     observe_kernel: Callable[[EnvObs], None]
-    reset_kernel: Callable[[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]], None]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
 
@@ -137,7 +134,12 @@ class TorchManagerRuntime:
     for debugging.
     """
 
-    def __init__(self, env: ManagerEnv, program: ResolvedManagerProgram, compile: bool = True) -> None:
+    def __init__(
+        self,
+        env: ManagerEnv,
+        program: ResolvedManagerProgram,
+        compile: bool = True,
+    ) -> None:
         self.env = env
         self.program = program
         self.layout = program.layout
@@ -163,14 +165,6 @@ class TorchManagerRuntime:
         self.reward_weights = torch.tensor(
             [float(reward_cfgs[term.name].weight) for term in self.layout.rewards], dtype=torch.float32
         )
-        # Reset-term compact-write layout mirrors SimResetRuntime.buffers:
-        # one entry per declared write, ordered by term then output name.
-        # The write-field names come from the host (same insertion order the
-        # resolver used when assigning offsets).
-        self._reset_terms: tuple[tuple[SimResetTermCall, int, tuple[str, ...]], ...] = tuple(
-            (reset.call, reset.output_offset, tuple(env.sim_reset_writes[name]))
-            for name, reset in zip(env.sim_reset_terms, program.sim_reset_terms, strict=True)
-        )
 
         self._compiled_kernels = CompiledKernels()
 
@@ -180,7 +174,6 @@ class TorchManagerRuntime:
         return ManagerKernels(
             evaluate_kernel=self.evaluate,
             observe_kernel=self.observe,
-            reset_kernel=self.reset,
             reward_weights=self.reward_weights,
             prephysics_kernel=self.prephysics,
         )
@@ -228,20 +221,6 @@ class TorchManagerRuntime:
     def observe(self, outputs: EnvObs) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
         kernel(outputs)
-
-    def reset(
-        self, env_ids: torch.Tensor, episode_reset: torch.Tensor, reset_buffers: tuple[torch.Tensor, ...]
-    ) -> None:
-        if not self.command_reset_hooks and not self._reset_terms:
-            return
-        # Normalize ids onto the kernel tensors' device (via the context
-        # anchor) so the cached static graph sees one form regardless of the
-        # caller's device, dtype, layout, or autograd history.
-        ids = env_ids.detach().to(device=self.ctx.env_id.device, dtype=torch.int64).contiguous()
-        kernel = self._compiled_kernels.get_or_build(
-            ("reset", id(reset_buffers)), lambda: self._build_compiled_reset(reset_buffers)
-        )
-        kernel(ids, episode_reset)
 
     def _build_compiled_evaluate(
         self,
@@ -319,7 +298,7 @@ class TorchManagerRuntime:
         ) -> Callable[[torch.Tensor], None]:
             def group_kernel(target: torch.Tensor) -> None:
                 for call, buf in entries:
-                    call.invoke(ctx, buf)
+                    call.observe(ctx, buf)
                 target.copy_(torch.cat([buf for _call, buf in entries], dim=1))
 
             if self.compile_enabled:
@@ -333,72 +312,6 @@ class TorchManagerRuntime:
                 group_kernel(outputs[name])
 
         return kernel
-
-    def _build_compiled_reset(
-        self, reset_buffers: tuple[torch.Tensor, ...]
-    ) -> Callable[[torch.Tensor, torch.Tensor], None]:
-        """Compile the reset schedule as a dynamic gather-compact graph.
-
-        The kernel receives the reset lanes' ids (``env_ids``, dynamic
-        length K). Command ``reset`` hooks run against the live receiver
-        instances and scatter their per-lane writes back through those ids;
-        sim reset terms fill compact views over the first K rows of the persistent
-        backend write buffers. SimResetRuntime clones that prefix before scattering
-        to the selected original rows, preserving unsorted selection semantics.
-        Terms must fill their declared outputs completely; failed dispatches do not
-        execute the backend and may leave write-buffer scratch partially written.
-        Only selected lanes are computed, with a symbolic compact axis where supported.
-        Terms use default Torch random draws through ``ctx.rand`` inside the numerical graph.
-        """
-        ctx = self.ctx
-        command_reset_hooks = self.command_reset_hooks
-        write_plan = tuple(
-            (
-                call,
-                tuple(reset_buffers[offset + index] for index in range(len(fields_))),
-                fields_,
-            )
-            for call, offset, fields_ in self._reset_terms
-        )
-
-        def kernel(
-            env_ids: torch.Tensor,
-            episode_reset: torch.Tensor,
-            writes_by_term: tuple[dict[str, torch.Tensor], ...],
-        ) -> None:
-            for hook in command_reset_hooks:
-                receiver = ctx.commands[hook.receiver_key]
-                hook.function(receiver, ctx, env_ids, episode_reset)
-            for (call, _buffers, _fields), sim_writes in zip(write_plan, writes_by_term, strict=True):
-                call.invoke(ctx, env_ids, sim_writes)
-
-        if self.compile_enabled:
-            kernel = torch.compile(kernel, dynamic=True, options=_compile_options())
-
-        last_count: int | None = None
-        writes_by_term: tuple[dict[str, torch.Tensor], ...] = ()
-
-        def wrapper(ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
-            nonlocal last_count, writes_by_term
-            torch._dynamo.mark_dynamic(ids, 0)
-            torch._dynamo.mark_dynamic(episode_reset, 0)
-            count = ids.shape[0]
-            if count != last_count:
-                writes_by_term = tuple(
-                    {name: buffer[:count] for name, buffer in zip(fields_, buffers, strict=True)}
-                    for _call, buffers, fields_ in write_plan
-                )
-                # Mark compact views before tracing so graph breaks cannot
-                # conflate their row count with fixed full-batch/field widths.
-                for sim_writes in writes_by_term:
-                    for output in sim_writes.values():
-                        torch._dynamo.mark_dynamic(output, 0)
-                        for dim in range(1, output.ndim):
-                            torch._dynamo.mark_static(output, dim)
-                last_count = count
-            kernel(ids, episode_reset, writes_by_term)
-
-        return wrapper
 
 
 __all__ = ["TorchManagerRuntime", "ManagerKernels"]

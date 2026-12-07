@@ -44,7 +44,7 @@ from motrix_env_core.manager import (  # noqa: E402
     metric,
 )
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.observations import create_observation_groups
+from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
 from motrix_env_core.mdp.observations import add_uniform_noise
 
 
@@ -101,53 +101,43 @@ class _ObservationParams:
     scale: float
 
 
-def _injected_observation(ctx: ManagerContext, out: torch.Tensor, params: _ObservationParams) -> None:
+def _injected_observation(ctx: ManagerContext, params: _ObservationParams) -> torch.Tensor:
     action = ctx.actions["test"]
-    out[:, 0] = action.source[:, 0] * params.scale + params.offset[0]
-    out[:, 1] = ctx.commands["counter"].command[:, 0]
+    return torch.cat((action.source * params.scale + params.offset[0], ctx.commands["counter"].command), dim=1)
 
 
 @configclass(kw_only=True)
 class _InjectedObservationCfg(ObservationTermCfg):
-    scale: float
+    action_gain: float
 
     def __call__(self, env: ManagerEnv) -> ObsTerm:
         del env
         return ObsTerm(
-            2,
             _injected_observation,
-            _ObservationParams(torch.from_numpy(np.asarray([1.0], dtype=np.float32)), float(self.scale)),
+            _ObservationParams(torch.from_numpy(np.asarray([1.0], dtype=np.float32)), float(self.action_gain)),
         )
 
 
-def _derived_observation(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out[:, 0] = ctx.commands["counter"].double[:, 0]
+def _derived_observation(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.commands["counter"].double
 
 
 @configclass(kw_only=True)
 class _DerivedObservationCfg(ObservationTermCfg):
-    def size(self, env: ManagerEnv) -> int:
-        del env
-        return 1
-
     def __call__(self, env: ManagerEnv) -> ObsTerm:
         del env
-        return ObsTerm(1, _derived_observation)
+        return ObsTerm(_derived_observation)
 
 
-def _lane_observation(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out[:, 0] = ctx.env_id
+def _lane_observation(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.env_id[:, None].to(torch.float32)
 
 
 @configclass(kw_only=True)
 class _LaneObservationCfg(ObservationTermCfg):
-    def size(self, env: ManagerEnv) -> int:
-        del env
-        return 1
-
     def __call__(self, env: ManagerEnv) -> ObsTerm:
         del env
-        return ObsTerm(1, _lane_observation)
+        return ObsTerm(_lane_observation)
 
 
 @configclass
@@ -260,7 +250,7 @@ class _CounterCommand(CommandTerm):
 
 @configclass
 class _ManagerPolicyObsCfg(ManagerObservationGroupCfg):
-    injected: _InjectedObservationCfg = _InjectedObservationCfg(scale=3.0)
+    injected: _InjectedObservationCfg = _InjectedObservationCfg(action_gain=3.0)
     derived: _DerivedObservationCfg = _DerivedObservationCfg()
     lane: _LaneObservationCfg = _LaneObservationCfg()
 
@@ -283,7 +273,7 @@ class _ManagerTerminationsCfg(ManagerTerminationsCfg):
 def _manager_groups(*, scale: float = 3.0, threshold: float = 0.5, reward_weight: float = 2.0) -> ManagerBasedEnvCfg:
     return ManagerBasedEnvCfg(
         observations=_ManagerObservationsCfg(
-            policy=_ManagerPolicyObsCfg(injected=_InjectedObservationCfg(scale=scale)),
+            policy=_ManagerPolicyObsCfg(injected=_InjectedObservationCfg(action_gain=scale)),
         ),
         rewards=_ManagerRewardsCfg(source=_InjectedRewardCfg(weight=reward_weight)),
         terminations=_ManagerTerminationsCfg(limit=_InjectedTerminationCfg(threshold=threshold)),
@@ -621,7 +611,11 @@ def test_action_factories_receive_complete_commands_without_partial_actions() ->
             return super().__call__(ctx, actuators)
 
     env = ManagerEnv(
-        _ManagerEnvCfg(actions={"first": IndependentActionCfg(), "second": IndependentActionCfg()}), num_envs=2
+        _ManagerEnvCfg(
+            actions={"first": IndependentActionCfg(), "second": IndependentActionCfg()},
+            observations=_LaneObservationsCfg(),
+        ),
+        num_envs=2,
     )
     assert tuple(env.action_terms) == ("first", "second")
     assert len(contexts) == 2
@@ -631,21 +625,14 @@ def test_action_factories_receive_complete_commands_without_partial_actions() ->
 
 
 def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -> None:
-    def _multiple_action_observation(ctx: ManagerContext, out: torch.Tensor) -> None:
-        first = ctx.actions["test"]
-        second = ctx.actions["second"]
-        out[:, 0] = first.source[:, 0]
-        out[:, 1:] = second.source
+    def _multiple_action_observation(ctx: ManagerContext) -> torch.Tensor:
+        return torch.cat((ctx.actions["test"].source, ctx.actions["second"].source), dim=1)
 
     @configclass(kw_only=True)
     class _MultipleActionObservationCfg(ObservationTermCfg):
-        def size(self, env: ManagerEnv) -> int:
-            del env
-            return 3
-
         def __call__(self, env: ManagerEnv) -> ObsTerm:
             del env
-            return ObsTerm(3, _multiple_action_observation)
+            return ObsTerm(_multiple_action_observation)
 
     @configclass
     class _MultipleActionPolicyCfg(ManagerObservationGroupCfg):
@@ -1051,14 +1038,15 @@ def test_final_observation_preview_consumes_shared_default_stream(monkeypatch: p
         lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")),
     )
 
-    def noisy(ctx: ManagerContext, out: torch.Tensor) -> None:
-        out.zero_()
+    def noisy(ctx: ManagerContext) -> torch.Tensor:
+        out = torch.zeros_like(ctx.env_id[:, None], dtype=torch.float32)
         add_uniform_noise(ctx, out, 0.25)
+        return out
 
     @configclass
     class NoisyCfg(ObservationTermCfg):
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(1, noisy)
+            return ObsTerm(noisy)
 
     cfg = _ManagerEnvCfg(observations={"policy": {"noise": NoisyCfg()}})
     torch.manual_seed(31)
@@ -1096,14 +1084,15 @@ def test_capture_request_preserves_seeded_noise_distribution_and_history(
     compile_torch = torch.compile
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True))
 
-    def noisy(ctx: ManagerContext, out: torch.Tensor) -> None:
-        out.zero_()
+    def noisy(ctx: ManagerContext) -> torch.Tensor:
+        out = torch.zeros_like(ctx.env_id[:, None], dtype=torch.float32)
         add_uniform_noise(ctx, out, 0.25)
+        return out
 
     @configclass
     class NoisyCfg(ObservationTermCfg):
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(1, noisy)
+            return ObsTerm(noisy)
 
     cfg = _ManagerEnvCfg(
         max_episode_seconds=0.02,
@@ -1175,6 +1164,7 @@ def test_repeated_termination_type_still_rejects_shared_metric_names() -> None:
 
 def test_shared_arrays_in_terms_are_writable() -> None:
     env = _ManagerEnv(num_envs=2)
+    env.initialize()
     injected = env.observation_groups["policy"].terms[0].term
 
     assert isinstance(injected, ObsTerm)
@@ -1189,10 +1179,6 @@ def test_observation_term_must_be_a_term_with_instance_compute() -> None:
 
     @configclass(kw_only=True)
     class _InvalidObservationCfg(ObservationTermCfg):
-        def size(self, env: ManagerEnv) -> int:
-            del env
-            return 1
-
         def __call__(self, env: ManagerEnv) -> ObsTerm:
             del env
             return _InvalidObservation()
@@ -1206,22 +1192,21 @@ def test_observation_term_must_be_a_term_with_instance_compute() -> None:
         policy: _InvalidPolicyCfg = _InvalidPolicyCfg()
 
     env = _ManagerEnv(num_envs=1)
+    env.initialize()
     cfg = ManagerBasedEnvCfg(observations=_InvalidObservationsCfg())
     with pytest.raises(TypeError, match="must return ObsTerm"):
-        create_observation_groups(cfg, env.build_context)
+        create_observation_groups(
+            cfg, env._compiled_manager_program.context, assemble_observation_terms(cfg, env.build_context)
+        )
 
-    def _static_observation(ctx: ManagerContext, out: torch.Tensor) -> None:
-        out[:, 0] = ctx.env_id
+    def _static_observation(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.env_id[:, None].to(torch.float32)
 
     @configclass(kw_only=True)
     class _StaticObservationCfg(ObservationTermCfg):
-        def size(self, env: ManagerEnv) -> int:
-            del env
-            return 1
-
         def __call__(self, env: ManagerEnv) -> ObsTerm:
             del env
-            return ObsTerm(1, _static_observation)
+            return ObsTerm(_static_observation)
 
     @configclass
     class _StaticPolicyCfg(ManagerObservationGroupCfg):
@@ -1232,7 +1217,9 @@ def test_observation_term_must_be_a_term_with_instance_compute() -> None:
         policy: _StaticPolicyCfg = _StaticPolicyCfg()
 
     cfg = ManagerBasedEnvCfg(observations=_StaticObservationsCfg())
-    static_groups = create_observation_groups(cfg, env.build_context)
+    static_groups = create_observation_groups(
+        cfg, env._compiled_manager_program.context, assemble_observation_terms(cfg, env.build_context)
+    )
     assert static_groups["policy"].terms[0].term.dispatch is _static_observation
 
 
@@ -1339,7 +1326,7 @@ def test_reward_terms_read_the_current_transition_termination() -> None:
 def test_term_histories_and_group_override(override: int | None) -> None:
     group = _ManagerPolicyObsCfg(
         history_length=override,
-        injected=_InjectedObservationCfg(scale=3.0, history_length=2),
+        injected=_InjectedObservationCfg(action_gain=3.0, history_length=2),
         derived=_DerivedObservationCfg(history_length=3),
     )
     env = ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2)
@@ -1381,7 +1368,7 @@ def test_nonflattened_group_history_matches_observation_spec(length: int) -> Non
 
 def test_incompatible_nonflattened_term_histories_fail_at_config_boundary() -> None:
     group = _ManagerPolicyObsCfg(
-        injected=_InjectedObservationCfg(scale=3.0, history_length=3, flatten_history_dim=False)
+        injected=_InjectedObservationCfg(action_gain=3.0, history_length=3, flatten_history_dim=False)
     )
     with pytest.raises(ValueError, match="cannot concatenate"):
-        ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2)
+        ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2).initialize()

@@ -27,10 +27,11 @@ from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermCfg,
+    assemble_observation_terms,
     create_observation_groups,
 )
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTermCfg
-from motrix_env_core.manager.sim_reset import SimResetRuntime
+from motrix_env_core.manager.sim_reset import ResetManager, ResetTerm
 from motrix_env_core.manager.terminations import (
     ManagerTerminationsCfg,
     TerminationManager,
@@ -158,7 +159,7 @@ class ManagerBasedEnvCfg(EnvCfg):
                 ManagerObservationGroupCfg,
                 ObservationTermCfg,
                 label=f"observation group {name}",
-                option_fields=("history_length", "flatten_history_dim"),
+                option_fields=("history_length", "flatten_history_dim", "enable_corruption"),
             )
             for name, group in self.observation_group_cfgs().items()
         }
@@ -224,6 +225,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._initialize_manager_state()
         self._build_managers(cfg)
         self._compile_simulator_reads(cfg)
+        from motrix_env_core.manager.resolver import ManagerProgramResolver
+
+        self._manager_context = ManagerProgramResolver(self).resolve_manager_context()
+        reset_terms = self._event_manager.reset_terms() if self._event_manager is not None else {}
+        self._reset_program = ManagerProgramResolver(self).resolve_reset_program(reset_terms)
+        self._reset_manager = ResetManager(reset_terms, self.sim, self._reset_program)
+        self._observations_ready = False
 
     def _initialize_manager_state(self) -> None:
         self.metrics: dict[str, torch.Tensor] = {}
@@ -262,14 +270,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         manager_context = self.build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
         event_cfgs = cfg.event_cfgs()
         self._event_manager = EventManager(event_cfgs, manager_context, self.sim) if event_cfgs else None
-        self._sim_reset_runtime = SimResetRuntime.create(
-            self._event_manager.reset_terms() if self._event_manager is not None else {}, self.sim
-        )
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self.termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)
         self._register_metrics(self.termination_manager.metrics)
-        self.observation_manager = ObservationManager(create_observation_groups(cfg, manager_context), self.num_envs)
+        self._observation_terms = assemble_observation_terms(cfg, manager_context)
 
     def _compile_prephysics_writes(self) -> None:
         """Compile action ctrl writes and all step-event writes into one program.
@@ -307,7 +312,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         terms = (
             self._reward_manager.terms.values(),
             self.termination_manager.terms.values(),
-            (entry.term for group in self.observation_manager.groups.values() for entry in group.terms),
+            (term for group in self._observation_terms.values() for term in group.values()),
         )
         for term_group in terms:
             for term in term_group:
@@ -368,6 +373,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     @property
     def state(self) -> ArrayEnvState:
         """Project the public state over the manager-owned runtime tensors."""
+        if not self._observations_ready:
+            raise RuntimeError("Manager state is available after initialize() prepares observations.")
         return ArrayEnvState(
             obs=self.observation_manager.observation,
             reward=self._reward_manager.total_reward,
@@ -382,18 +389,32 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _init_owned_state(self) -> None:
         startup_started = perf_counter()
         env_name = type(self).__name__
-        if self._manager_kernels is None:
+        if not self._observations_ready:
             logger.info("Manager env %r startup begin: num_envs=%d", env_name, self.num_envs)
-            self._manager_kernels = self._build_manager_kernels()
-            self.observation_manager.bind_observe_kernel(self._manager_kernels.observe_kernel)
-            # Initialize the simulator arena before the base lifecycle resets
-            # rows through the reset kernel.
+            # Reset hooks may read the simulator arena before overwriting rows.
             self._refresh_sim_reads()
         self._reward_manager.total_reward.zero_()
+        self._reward_manager.term_rewards.zero_()
+        self._reward_manager.weighted_term_rewards.zero_()
         self.termination_manager.terminated.zero_()
-        self._kernel_buffers = self._make_kernel_buffers()
-        self._metrics = self._make_metrics_view()
+        self.termination_manager._term_masks.zero_()
+        self._sim_reset_requested.zero_()
         logger.info("Manager env %r owned state ready in %.3fs", env_name, perf_counter() - startup_started)
+
+    def _finalize_initial_state(self) -> None:
+        """Resolve observation storage from the first formally reset inputs."""
+        for hook in self._reset_program.command_updates:
+            hook.function(self._manager_context.commands[hook.receiver_key], self._manager_context)
+        if not self._observations_ready:
+            groups = create_observation_groups(
+                self.cfg, self._manager_context, self._observation_terms, self._term_query_keys
+            )
+            self.observation_manager = ObservationManager(groups, self.num_envs)
+            self._manager_kernels = self._build_manager_kernels()
+            self.observation_manager.bind_observe_kernel(self._manager_kernels.observe_kernel)
+            self._kernel_buffers = self._make_kernel_buffers()
+            self._metrics = self._make_metrics_view()
+            self._observations_ready = True
 
     def _prev_physics_step(self) -> None:
         self._sim_reset_requested.fill_(False)
@@ -421,12 +442,12 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         return self._action_manager.terms
 
     @property
-    def sim_reset_terms(self) -> dict[str, Any]:
-        return self._sim_reset_runtime.terms
+    def sim_reset_terms(self) -> dict[str, ResetTerm]:
+        return self._reset_manager.terms
 
     @property
     def sim_reset_writes(self) -> dict[str, dict[str, SimWrite]]:
-        return self._sim_reset_runtime.writes
+        return self._reset_manager.writes
 
     @property
     def action_slices(self) -> dict[str, slice]:
@@ -438,6 +459,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
     @property
     def observation_spec(self) -> ObservationSpec:
+        if not self._observations_ready:
+            raise RuntimeError("Manager observation_spec is available after initialize().")
         return self.observation_manager.spec
 
     @property
@@ -499,9 +522,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             for buffer in self._action_buffers.values():
                 buffer[env_ids] = 0.0
         with self.perf.scope("apply_sim_reset"):
-            assert self._manager_kernels is not None
-            self._sim_reset_runtime.apply(self._manager_kernels, env_ids, episode_reset)
-        assert self._compiled_manager_program is not None
+            self._reset_manager.reset(env_ids, episode_reset)
         with self.perf.scope("reset_read_inputs"):
             self.sim_data.execute(env_ids)
 
@@ -562,7 +583,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if env_ids.numel():
             if self._event_manager is not None:
                 self._event_manager.reset(env_ids)
-            self.observation_manager.reset(env_ids)
+            # The first formal reset precedes observation allocation. New
+            # storage starts with every history marked for repeat-fill.
+            if self._observations_ready:
+                self.observation_manager.reset(env_ids)
             with self.perf.scope("action_reset"):
                 self._action_manager.reset(env_ids)
         # Bool (K,) flags align with the merged env_ids: True for full episode
@@ -646,13 +670,17 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         from motrix_env_core.manager.resolver import ManagerProgramResolver
         from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
 
-        self._compiled_manager_program = ManagerProgramResolver(self).build()
+        self._compiled_manager_program = ManagerProgramResolver(self).build(
+            self.observation_manager.groups, self.observation_manager.spec
+        )
         self._torch_runtime = TorchManagerRuntime(self, self._compiled_manager_program)
         return self._torch_runtime.kernels()
 
     @property
     def observation_groups(self) -> dict[str, ObservationGroupEntry]:
-        """Return the environment-local runtime observation groups."""
+        """Return the initialized environment-local runtime observation groups."""
+        if not self._observations_ready:
+            raise RuntimeError("Manager observation groups are available after initialize().")
         return self.observation_manager.groups
 
     def _make_kernel_buffers(self) -> tuple[torch.Tensor, ...]:

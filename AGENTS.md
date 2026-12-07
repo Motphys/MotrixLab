@@ -89,7 +89,7 @@ README 或教程；插件与任务 package 的 README 不重复这些内容，�
 ### Manager term 入口方法
 
 Manager 数值 term 是普通 Python 函数，契约由签名注解表达并由 resolver 校验（首参数注解
-`ManagerContext`，observation 的 `out` 注解 `torch.Tensor`）；sim-reset dispatch 签名为
+`ManagerContext`，observation 返回注解 `torch.Tensor`，输出为 `(N, D)`，不接收 `out`；`ObsTerm(dispatch, *args)` 的 D 在首次 `initialize()` 的正式 reset 和 command 更新后通过真实调用推导，不由用户声明；初始化前不读取观测规格或 state）；sim-reset dispatch 签名为
 `(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor], *static)`。
 数值执行由 Torch 执行器按整批张量调度；reset 时 ctx 仍为全批 N，`env_ids` 是 K 个原始环境行号，
 `sim_writes` 为紧凑 K 行。kernel_data 类上的钩子方法由 resolver 按方法名与签名注解解析：

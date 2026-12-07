@@ -379,6 +379,7 @@ class AppoTrainer(TrainerBase):
         )
         if not isinstance(env, ArrayEnv):
             raise TypeError("APPO requires a Torch ArrayEnv frontend")
+        state = env.initialize()
         dims = collector_metadata(env)
         actor = build_actor(context.rl_cfg.actor, dims.obs_dim, dims.action_dim).to(device)
         checkpoint = torch.load(policy, map_location=device, weights_only=False)
@@ -386,7 +387,6 @@ class AppoTrainer(TrainerBase):
         actor.eval()
         renderer = create_renderer(env, context.render)
         try:
-            state = env.initialize()
             with torch.no_grad():
                 while True:
                     state = env.step(actor.mean(state.obs.policy.to(device)).to(state.obs.policy.device))

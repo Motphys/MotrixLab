@@ -90,9 +90,11 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     cfg = ToyEnvCfg(goal_frames=2)
     cfg.observations["policy"].flatten_history_dim = flatten_history
     model_env = make_toy(num_envs=2, cfg=cfg)
+    model_env.initialize()
     policy_input_spec = model_env.observation_spec.policy
     manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager
+    env.initialize()
     agent = AgentCfg(hidden=16, z_dim=8, pi_ref_skip=False)
     schema = transition_schema(
         state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
@@ -331,7 +333,9 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
 
 def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
     register_toy()
-    policy_input_spec = make_toy(num_envs=1).observation_spec.policy
+    env = make_toy(num_envs=1)
+    env.initialize()
+    policy_input_spec = env.observation_spec.policy
     shared = WeightChannelShared(InferenceBundleSpec(modules=(ModuleSection("policy", 0),)))
     timings = _TimingQueue()
     closed = []
@@ -366,6 +370,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
     model_env = make_toy(num_envs=2, cfg=cfg)
+    model_env.initialize()
     policy_input_spec = model_env.observation_spec.policy
     manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager

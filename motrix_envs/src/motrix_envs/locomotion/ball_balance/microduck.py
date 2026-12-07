@@ -23,6 +23,7 @@ from motrix_env_core.manager import (
     SimQueriesCfg,
 )
 from motrix_env_core.manager.events import ManagerEventsCfg
+from motrix_env_core.manager.observations import UniformNoiseCfg
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
@@ -31,7 +32,6 @@ from motrix_env_core.mdp.observations import (
     BodyAngularVelocityObsCfg,
     BodyLinearVelocityObsCfg,
     BodyProjectedGravityObsCfg,
-    UniformNoiseCfg,
 )
 from motrix_env_core.mdp.rewards import ActionRateRewardCfg, AliveRewardCfg
 from motrix_env_core.sim import (
@@ -134,6 +134,8 @@ class TerminationsCfg(ManagerTerminationsCfg):
 class ObservationsCfg(ManagerObservationsCfg):
     @configclass
     class PolicyCfg(ManagerObservationGroupCfg):
+        enable_corruption: bool = True
+
         projected_gravity: BodyProjectedGravityObsCfg = BodyProjectedGravityObsCfg(
             noise=UniformNoiseCfg(amplitude=0.05)
         )

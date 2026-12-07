@@ -5,27 +5,9 @@
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
+from motrix_env_core.manager.context import ManagerContext
 
 
-def gait_phase_obs(ctx: ManagerContext, out: torch.Tensor, offset: int, size: int) -> None:
-    walk = ctx.commands["walk"]
-    out.copy_(walk.sin_cos[:, offset : offset + size])
-
-
-@configclass(kw_only=True)
-class GaitPhaseObsCfg(ObservationTermCfg):
-    """``sin``/``cos`` slice of the gait-phase clock.
-
-    The command term's ``sin_cos`` lane layout is
-    ``[sin_l, sin_r, cos_l, cos_r]``: offset 0 gives the two sin values and
-    offset 2 the two cos values, matching the direct env's obs order.
-    """
-
-    offset: int = 0
-    size: int = 2
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(self.size, gait_phase_obs, self.offset, self.size)
+def gait_phase_obs(ctx: ManagerContext, offset: int = 0, size: int = 2) -> torch.Tensor:
+    """Read a sin/cos slice of ``[sin_l, sin_r, cos_l, cos_r]`` without advancing it."""
+    return ctx.commands["walk"].sin_cos[:, offset : offset + size]

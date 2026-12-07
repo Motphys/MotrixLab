@@ -202,6 +202,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._episode_steps.zero_()
         self._init_owned_state()
         self.reset(torch.arange(self._num_envs))
+        self._finalize_initial_state()
         state = self.state
         with self.perf.scope("observation"):
             self.compute_observation(state)
@@ -215,6 +216,13 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         Frontends seed their owned reward/termination outputs and any
         additional owned state (compiled programs, kernel buffers) here;
         the reset pass over all lanes runs afterwards.
+        """
+
+    def _finalize_initial_state(self) -> None:
+        """Finish frontend storage after reset, before projecting or publishing state.
+
+        Frontends may infer observation layouts from the reset inputs here.
+        This hook runs during explicit initialization, never during a step.
         """
 
     def _zeros_box(self, space: gym.spaces.Box) -> torch.Tensor:

@@ -17,10 +17,10 @@ from __future__ import annotations
 import inspect
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from time import perf_counter
 from types import MappingProxyType
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, get_args, get_origin, get_type_hints
 
 import numpy as np
 import torch
@@ -32,10 +32,14 @@ from motrix_env_core.manager.kernel_data import (
     iter_leaves,
     leaf_value_type,
 )
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObsTerm
+from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
 from motrix_env_core.manager.rewards import RewardTerm
 from motrix_env_core.manager.terminations import TerminationTerm
+from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.sim import ReadProgram, SimDataQuery
+
+if TYPE_CHECKING:
+    from motrix_env_core.manager.sim_reset import ResetTerm
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +206,54 @@ class ObservationTermCall(TermCall):
 
     group: str
     name: str
+    postprocessing: ObservationPostprocessing = ObservationPostprocessing()
+
+    def observe(self, ctx: ManagerContext, out: torch.Tensor) -> None:
+        out.copy_(self.invoke(ctx))
+        self.postprocessing.apply(ctx, out)
+
+
+def infer_observation_size(call: ObservationTermCall, ctx: ManagerContext) -> int:
+    """Probe a pure raw dispatch with real inputs without consuming its RNG draws.
+
+    The caller supplies a valid context. As in normal observation execution,
+    dispatch must not mutate its inputs; probing does not isolate side effects.
+    Postprocessing and history publication are deliberately not executed.
+    """
+    label = f"Manager observation {call.group}.{call.name}"
+    devices: set[int] = set()
+    visited: set[int] = set()
+
+    def collect(value: Any) -> None:
+        if id(value) in visited:
+            return
+        visited.add(id(value))
+        if isinstance(value, torch.Tensor):
+            if value.device.type == "cuda":
+                devices.add(value.device.index if value.device.index is not None else torch.cuda.current_device())
+        elif is_dataclass(value) and not isinstance(value, type):
+            for item in fields(value):
+                collect(getattr(value, item.name))
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                collect(item)
+
+    collect((ctx, call.args, call.kwargs))
+    try:
+        with torch.no_grad(), torch.random.fork_rng(devices=sorted(devices)):
+            value = call.invoke(ctx)
+    except Exception as error:
+        raise ValueError(f"{label} cannot probe a fixed (N, D) shape: {error}") from error
+    if not isinstance(value, torch.Tensor):
+        raise TypeError(f"{label} must return a torch.Tensor, got {type(value).__name__}.")
+    if value.ndim != 2 or value.shape[0] != ctx.env_id.shape[0] or value.shape[1] <= 0:
+        raise ValueError(
+            f"{label} must return shape (N, D) with N={ctx.env_id.shape[0]} and D > 0, got {tuple(value.shape)}."
+        )
+    return value.shape[1]
 
 
 @dataclass(frozen=True)
@@ -215,6 +267,16 @@ class ResolvedSimReset:
     sim_writes_type: str
     output_offset: int
     output_count: int
+
+
+@dataclass(frozen=True)
+class ResolvedResetProgram:
+    """Shape-independent reset schedule over the persistent live context."""
+
+    context: ManagerContext
+    command_updates: tuple[CommandUpdateHook, ...]
+    command_reset_hooks: tuple[CommandResetHook, ...]
+    sim_reset_terms: tuple[ResolvedSimReset, ...]
 
 
 @dataclass(frozen=True)
@@ -260,6 +322,7 @@ __all__ = [
     "ObservationTermLayout",
     "PreparedArg",
     "ResolvedManagerProgram",
+    "ResolvedResetProgram",
     "ResolvedSimReset",
     "TermCall",
     "RewardTermCall",
@@ -295,32 +358,25 @@ class ManagerTermResolver:
     def __init__(self, query_keys: Mapping[SimDataQuery, str] | None = None) -> None:
         self._query_keys = {} if query_keys is None else dict(query_keys)
 
-    def resolve_observation(self, group: str, name: str, term: ObsTerm) -> ObservationTermCall:
-        function = term.dispatch
-        parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
-        ):
-            raise TypeError(f"Manager observation {group}.{name} dispatch args must be positional parameters.")
-        if len(parameters) != 2 + len(term.args):
-            raise TypeError(
-                f"Manager observation {group}.{name} dispatch must take a ManagerContext parameter, an "
-                "torch.Tensor output parameter, and "
-                f"{len(term.args)} positional args; got "
-                f"{tuple(parameter.name for parameter in parameters)}."
-            )
-        annotations = get_type_hints(function, include_extras=True)
-        if (
-            annotations.get(parameters[0].name) is not ManagerContext
-            or annotations.get(parameters[1].name) is not torch.Tensor
-        ):
-            raise TypeError(
-                f"Manager observation {group}.{name} dispatch must annotate its first two parameters as "
-                "ManagerContext and torch.Tensor (conventionally named ctx and out)."
-            )
-        args = tuple(self._resolve_term_arg(value) for index, value in enumerate(term.args))
-        return ObservationTermCall(function=function, args=args, group=group, name=name)
+    def resolve_observation(
+        self,
+        group: str,
+        name: str,
+        term: ObsTerm,
+        *,
+        postprocessing: ObservationPostprocessing = ObservationPostprocessing(),
+    ) -> ObservationTermCall:
+        args = self._resolve_dispatch_args("observation", f"{group}.{name}", term)
+        if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"Manager observation {group}.{name} must annotate its return as torch.Tensor.")
+        return ObservationTermCall(
+            function=term.dispatch,
+            args=args,
+            kwargs={key: self._resolve_term_arg(value) for key, value in term.kwargs.items()},
+            group=group,
+            name=name,
+            postprocessing=postprocessing,
+        )
 
     def resolve_reward(self, name: str, index: int, term: RewardTerm) -> RewardTermCall:
         return RewardTermCall(
@@ -339,7 +395,7 @@ class ManagerTermResolver:
         )
 
     def _resolve_dispatch_args(
-        self, group: str, name: str, term: RewardTerm | TerminationTerm
+        self, group: str, name: str, term: RewardTerm | TerminationTerm | ObsTerm
     ) -> tuple[PreparedArg, ...]:
         function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
@@ -404,12 +460,21 @@ class ManagerProgramResolver:
         self._sim_inputs = _manager_sim_inputs(env.sim_data)
         self._term_resolver = ManagerTermResolver(env._term_query_keys)
 
-    def build(self) -> ResolvedManagerProgram:
+    def resolve_reset_program(self, reset_terms: dict[str, ResetTerm]) -> ResolvedResetProgram:
+        return ResolvedResetProgram(
+            context=self._env._manager_context,
+            command_updates=tuple(CommandUpdateHook(key, fn) for key, fn in self._resolve_command_hooks("update")),
+            command_reset_hooks=tuple(CommandResetHook(key, fn) for key, fn in self._resolve_command_hooks("reset")),
+            sim_reset_terms=self._resolve_resets(reset_terms),
+        )
+
+    def build(
+        self, observation_groups: dict[str, ObservationGroupEntry], observation_spec: ObservationSpec
+    ) -> ResolvedManagerProgram:
         build_started = perf_counter()
-        observation_groups = self._env.observation_groups
         reward_terms = self._env._reward_manager.terms
         termination_terms = self._env.termination_manager.terms
-        context = self._resolve_manager_context()
+        context = self._env._manager_context
         command_updates = tuple(
             CommandUpdateHook(key, function) for key, function in self._resolve_command_hooks("update")
         )
@@ -422,13 +487,13 @@ class ManagerProgramResolver:
         observation_terms, observation_layout = self._resolve_observations(observation_groups)
         reward_calls, reward_layout, _ = self._resolve_rewards(self._env.cfg, reward_terms)
         termination_calls, termination_layout = self._resolve_terminations(termination_terms)
-        sim_reset_terms = self._resolve_resets()
+        sim_reset_terms = self._resolve_resets(self._env.sim_reset_terms)
         per_env_metric_layout = tuple(
             MetricFieldLayout(name, index, value.dtype)
             for index, (name, value) in enumerate(self._env.metrics.items())
             if value.shape in {(self._env.num_envs,), (self._env.num_envs, 1)}
         )
-        self._validate_observation_spaces(observation_groups)
+        self._validate_observation_spaces(observation_groups, observation_spec)
 
         layout = ManagerLayout(
             sim_inputs=tuple(
@@ -484,11 +549,11 @@ class ManagerProgramResolver:
 
     # -- resets -------------------------------------------------------------
 
-    def _resolve_resets(self) -> tuple[ResolvedSimReset, ...]:
+    def _resolve_resets(self, terms: dict[str, ResetTerm]) -> tuple[ResolvedSimReset, ...]:
         resolved = []
         output_offset = 0
-        for index, (name, term) in enumerate(self._env.sim_reset_terms.items()):
-            writes = self._env.sim_reset_writes[name]
+        for index, (name, term) in enumerate(terms.items()):
+            writes = term.writes
             outputs = tuple(writes)
             resolved.append(self._resolve_reset(name, term, index, output_offset, outputs, writes))
             output_offset += len(outputs)
@@ -553,7 +618,7 @@ class ManagerProgramResolver:
 
     # -- layouts ------------------------------------------------------------
 
-    def _resolve_manager_context(self) -> ManagerContext:
+    def resolve_manager_context(self) -> ManagerContext:
         actions = {name: term.state for name, term in self._env.action_terms.items()}
         # Sim views enter the context as zero-copy tensor views over the
         # read-program arena: the read program rewrites the arena contents in
@@ -634,7 +699,11 @@ class ManagerProgramResolver:
             layouts = []
             offset = 0
             for entry in group.terms:
-                terms.append(self._resolve_observation(group_name, entry.name, entry.term))
+                terms.append(
+                    self._term_resolver.resolve_observation(
+                        group_name, entry.name, entry.term, postprocessing=entry.postprocessing
+                    )
+                )
                 output_slice = slice(offset, offset + entry.size)
                 layouts.append(ObservationTermLayout(entry.name, output_slice))
                 offset = output_slice.stop
@@ -643,9 +712,6 @@ class ManagerProgramResolver:
             resolved_groups[group_name] = tuple(terms)
             layout_groups[group_name] = ObservationGroupLayout(group_name, tuple(layouts), group.size)
         return resolved_groups, layout_groups
-
-    def _resolve_observation(self, group: str, name: str, term: ObsTerm) -> ObservationTermCall:
-        return self._term_resolver.resolve_observation(group, name, term)
 
     # -- rewards and terminations --------------------------------------------
 
@@ -709,8 +775,7 @@ class ManagerProgramResolver:
                     f"{value_type.__name__}, got {type(leaf_value).__name__}."
                 )
 
-    def _validate_observation_spaces(self, groups: dict[str, ObservationGroupEntry]) -> None:
-        spec = self._env.observation_spec
+    def _validate_observation_spaces(self, groups: dict[str, ObservationGroupEntry], spec: ObservationSpec) -> None:
         if spec.groups.keys() != groups.keys():
             raise ValueError("Environment observation groups must match the manager config's groups.")
         for name, group in groups.items():

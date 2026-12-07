@@ -4,7 +4,7 @@
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import gymnasium as gym
 import numpy as np
@@ -53,7 +53,13 @@ def _make_env(history_length: int = 1, value_dim: int | None = None) -> Mock:
     env.cfg = SimpleNamespace(max_episode_steps=100)
     env.num_envs = _NUM_ENVS
     env.action_space = action_space
-    env.observation_spec = observation_spec
+
+    def read_spec() -> ObservationSpec:
+        if not env.initialize.called:
+            raise RuntimeError("Observation spec requires initialization")
+        return observation_spec
+
+    type(env).observation_spec = PropertyMock(side_effect=read_spec)
     env.state = state
     env.initialize.return_value = state
     env.step.return_value = state
@@ -81,9 +87,11 @@ def test_rl_trainer_supports_sim_backend(monkeypatch, trainer: str, history_leng
     env = _make_env(history_length, value_dim)
     renderer = Mock()
     wrapped = _wrap_env(monkeypatch, trainer, env, renderer)
+    env.initialize.assert_called_once_with()
     assert wrapped.observation_space.shape == (_OBS_DIM * history_length,)
     assert wrapped.state_space.shape == ((value_dim or _OBS_DIM) * history_length,)
     assert wrapped.state().shape == (_NUM_ENVS, (value_dim or _OBS_DIM) * history_length)
+    env.initialize.assert_called_once_with()
 
     if trainer == "skrl.torch":
         obs, _ = wrapped.reset()
@@ -96,6 +104,9 @@ def test_rl_trainer_supports_sim_backend(monkeypatch, trainer: str, history_leng
         result = wrapped.step(jnp.zeros((_NUM_ENVS, _ACT_DIM)))
         assert all(isinstance(array, jax.Array) for array in (obs, *result[:4]))
         assert all(array.device == wrapped.device for array in (obs, *result[:4]))
+    env.initialize.assert_called_once_with()
+    wrapped.reset()
+    assert env.initialize.call_count == 2
     actions = env.step.call_args.args[0]
     assert isinstance(actions, torch.Tensor)
     assert actions.device.type == "cpu"

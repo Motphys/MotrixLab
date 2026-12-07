@@ -410,6 +410,7 @@ class SuperMimicTrainer(TrainerBase):
         device = self._device()
         if not isinstance(env, SuperMimicEnv):
             raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
+        env.initialize()
         observation_spec = env.observation_spec
         obs_dim = observation_spec.policy.frame_space.shape[0]
         action_dim = env.action_space.shape[0]
@@ -436,7 +437,6 @@ class SuperMimicTrainer(TrainerBase):
         pi = pi.to(device)
         pi.load_state_dict(checkpoint["pi"])
         pi.eval()
-        env.initialize()
         result = env.state
         with torch.inference_mode():
             while True:

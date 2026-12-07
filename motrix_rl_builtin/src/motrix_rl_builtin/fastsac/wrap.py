@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
 from motrix_rl.utils import env_infos
@@ -32,6 +32,9 @@ class FastSacStepResult:
 class FastSacEnvWrap:
     """Environment adapter consumed by FastSAC.
 
+    Initializes the environment when constructed; the first reset reuses that
+    initial state rather than drawing a second initial episode.
+
     Wraps a Motrix environment (``ArrayEnv`` frontends) as the torch-tensor
     vectorized environment consumed by FastSAC. The frontend already exposes
     torch state and consumes torch actions; state passes through with only a
@@ -48,6 +51,7 @@ class FastSacEnvWrap:
             raise TypeError("FastSAC supports only Box action spaces.")
 
         self._env = env
+        self._initial_state: ArrayEnvState | None = env.initialize()
         self.device = device
         self.num_envs = env.num_envs
         # Bounds live on CPU alongside the env-bound actions clamped in step.
@@ -68,7 +72,10 @@ class FastSacEnvWrap:
         return self._high_t.to(self.device)
 
     def reset(self) -> tuple[torch.Tensor, torch.Tensor]:
-        state = self._env.initialize()
+        state = self._initial_state
+        self._initial_state = None
+        if state is None:
+            state = self._env.initialize()
         return state.obs.policy.to(self.device), state.obs.value_or_policy.to(self.device)
 
     @property
@@ -95,6 +102,7 @@ class FastSacEnvWrap:
         return FinalObs(final.env_ids, self.stage_frames(final.obs.policy, final.obs.value_or_policy))
 
     def step(self, actions: torch.Tensor) -> FastSacStepResult:
+        self._initial_state = None
         env_actions = torch.clamp(actions.detach().cpu(), self._low_t, self._high_t)
         state = self._env.step(env_actions)
         return FastSacStepResult(

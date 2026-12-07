@@ -15,6 +15,7 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.metrics import metric
 from motrix_env_core.manager.observations import (
+    FuncObservationCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
     ObservationTermCfg,
@@ -53,6 +54,7 @@ __all__ = [
     "BaseTerm",
     "RewardTerm",
     "RewardTermCfg",
+    "FuncObservationCfg",
     "FuncRewardCfg",
     "FuncTerminationCfg",
     "EventCfg",

@@ -7,16 +7,22 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
+import torch
 from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_deploy.profile import build_deployment_profile, registered_profile_compilers
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkTaskSpec
 from motrix_env_core import registry
+from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.observations import FuncObservationCfg
+from motrix_envs.deploy.g1_walk import _validate_gait_phase_observation
 from motrix_envs.deploy.robot import (
     build_robot_model,
     build_robot_spec,
     resolve_joint_actuators_in_canonical_order,
 )
+from motrix_envs.locomotion.humanoid.cfg import WalkObservationsCfg
+from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
 
 
 @dataclass
@@ -47,6 +53,30 @@ def test_go2_walk_environments_compile_shared_deployment_profiles(
     assert profile.task.command_upper == pytest.approx(env_cfg.commands.velocity.upper)
     # Command scale is an artifact/runtime input contract and intentionally differs by deployment environment.
     assert profile.task.command_scale == command_scale
+
+
+def test_g1_deploy_phase_validation_accepts_task_defaults_and_explicit_params() -> None:
+    policy = WalkObservationsCfg.PolicyCfg()
+    _validate_gait_phase_observation(policy.sin_phase, offset=0, label="sine-phase")
+    _validate_gait_phase_observation(policy.cos_phase, offset=2, label="cosine-phase")
+    for offset in (0, 2):
+        cfg = FuncObservationCfg(func=gait_phase_obs, params={"offset": offset, "size": 2})
+        _validate_gait_phase_observation(cfg, offset=offset, label="phase")
+
+
+@pytest.mark.parametrize("params", [{"offset": 2}, {"size": 1}])
+def test_g1_deploy_phase_validation_rejects_incompatible_slices(params: dict[str, int]) -> None:
+    cfg = FuncObservationCfg(func=gait_phase_obs, params=params)
+    with pytest.raises(ValueError, match="offset=0, size=2"):
+        _validate_gait_phase_observation(cfg, offset=0, label="sine-phase")
+
+
+def test_g1_deploy_phase_validation_rejects_other_observation_functions() -> None:
+    def other_phase(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.env_id[:, None].float()
+
+    with pytest.raises(ValueError, match="must use gait_phase_obs"):
+        _validate_gait_phase_observation(FuncObservationCfg(func=other_phase), offset=0, label="sine-phase")
 
 
 def test_robot_spec_is_built_without_an_environment_config() -> None:

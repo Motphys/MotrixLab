@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 from omegaconf import OmegaConf
+from test_functional_terms import _context
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
@@ -21,10 +22,12 @@ from motrix_env_core.manager.observations import (
     ManagerObservationsCfg,
     ObservationTermCfg,
     ObsTerm,
+    assemble_observation_terms,
     create_observation_groups,
 )
+from motrix_env_core.manager.resolver import ResolvedResetProgram
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import SimResetRuntime
+from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
 from motrix_env_core.mdp.randomization import JointDampingRandomizationCfg
 from motrix_env_core.sim.backend import SimBackend
@@ -77,14 +80,14 @@ class _TerminationCfg(TerminationTermCfg):
         raise AssertionError("Normalization must not execute termination factories")
 
 
-def _observe(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.fill_(1.0)
+def _observe(ctx: ManagerContext) -> torch.Tensor:
+    return torch.ones((ctx.env_id.shape[0], 2))
 
 
 @configclass
 class _ObservationCfg(ObservationTermCfg):
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(2, _observe)
+        return ObsTerm(_observe)
 
 
 @configclass
@@ -243,9 +246,9 @@ def test_outer_observation_none_preserves_order_and_required_policy(as_dict: boo
     ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
     if disable_policy:
         with pytest.raises(ValueError, match="requires a 'policy' observation group"):
-            create_observation_groups(cfg, ctx)
+            create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))
     else:
-        assert list(create_observation_groups(cfg, ctx)) == expected
+        assert list(create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))) == expected
 
 
 def test_native_observation_container_retains_group_metadata_and_term_history() -> None:
@@ -260,7 +263,7 @@ def test_native_observation_container_retains_group_metadata_and_term_history() 
         assert group_cfg.history_length == history_length
         assert group_cfg.flatten_history_dim is False
         ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
-        group = create_observation_groups(cfg, ctx)["policy"]
+        group = create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))["policy"]
         assert [term.name for term in group.terms] == ["first", "last"]
         assert group.output_shape == (2 if history_length is None else 3, 4)
         assert all(term.history_length == (2 if history_length is None else 3) for term in group.terms)
@@ -336,11 +339,16 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     sim = Mock(spec=SimBackend)
     sim.compile_writes.return_value = Mock(spec=WriteProgram)
     manager = EventManager(cfg.event_cfgs(), ctx, sim)
-    runtime = SimResetRuntime.create(manager.reset_terms(), sim)
-    assert runtime.terms == {}
-    assert runtime.writes == {}
-    assert runtime.buffers == ()
+    program = ResolvedResetProgram(context=_context(), command_updates=(), command_reset_hooks=(), sim_reset_terms=())
+    reset = ResetManager(manager.reset_terms(), sim, program, compile=False)
+    assert reset.terms == {}
+    assert reset.writes == {}
+    assert reset.buffers == ()
     sim.compile_writes.assert_called_once_with({}, reset=True)
+    ids = torch.tensor([1])
+    episode_reset = torch.ones(1, dtype=torch.bool)
+    reset.reset(ids, episode_reset)
+    reset.program.execute.assert_called_once_with(ids)
 
 
 @configclass

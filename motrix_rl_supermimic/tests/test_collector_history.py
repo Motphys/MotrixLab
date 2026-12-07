@@ -34,7 +34,7 @@ from motrix_env_core.observations import ObservationGroupSpec
 )
 def test_online_history_matches_manager_and_independent_frame_sequence(history_length: int, device: str) -> None:
     n, d = 4, 5
-    term = ObsTerm(d, lambda ctx, out: None)
+    term = ObsTerm(lambda ctx: torch.zeros(n, d))
     manager = ObservationManager(
         {
             "policy": ObservationGroupEntry(

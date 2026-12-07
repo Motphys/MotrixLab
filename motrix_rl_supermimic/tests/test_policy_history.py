@@ -17,10 +17,8 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
 
 
-def _policy_part(ctx: ManagerContext, out: torch.Tensor, start: int, stop: int) -> None:
-    frame = out.new_empty((ctx.env_id.numel(), 4))
-    _policy_term(ctx, frame)
-    out.copy_(frame[:, start:stop])
+def _policy_part(ctx: ManagerContext, start: int, stop: int) -> torch.Tensor:
+    return _policy_term(ctx)[:, start:stop]
 
 
 @configclass(kw_only=True)
@@ -29,7 +27,7 @@ class _PolicyPartCfg(ObservationTermCfg):
     stop: int
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(self.stop - self.start, _policy_part, self.start, self.stop)
+        return ObsTerm(_policy_part, self.start, self.stop)
 
 
 @configclass

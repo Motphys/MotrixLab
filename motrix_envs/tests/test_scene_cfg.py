@@ -931,7 +931,8 @@ def test_composite_terrain_supports_hydra_overrides():
     ],
 )
 def test_humanoid_walk_scene_is_assembled_from_robot_and_floor(cfg, expected_body, expected_hfields):
-    cfg = OmegaConf.to_object(OmegaConf.structured(cfg))
+    # Functional terms carry Python callables; structured snapshots opt in explicitly.
+    cfg = OmegaConf.to_object(OmegaConf.structured(cfg, flags={"allow_objects": True}))
     assert cfg.scene.file is None
 
     model = build_scene_model(cfg.scene, cfg.sim)

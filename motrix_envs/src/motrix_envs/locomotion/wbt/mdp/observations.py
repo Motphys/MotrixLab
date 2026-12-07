@@ -14,29 +14,24 @@ from motrix_env_core.manager import (
     ObservationTermCfg,
     ObsTerm,
 )
+from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.math import quaternion
 from motrix_env_core.math.quaternion import relative_orientation, rotate_inverse
-from motrix_env_core.mdp.observations import (
-    UniformNoiseCfg,
-    add_uniform_noise,
-)
 
 
-def motion_joint_obs(ctx: ManagerContext, out: torch.Tensor) -> None:
+def motion_joint_obs(ctx: ManagerContext) -> torch.Tensor:
     motion = ctx.commands["motion"]
     steps = motion.steps[:, 0]
-    joint_count = motion.clip.joint_pos.shape[1]
-    out[:, :joint_count] = motion.clip.joint_pos[steps]
-    out[:, joint_count:] = motion.clip.joint_vel[steps]
+    return torch.cat((motion.clip.joint_pos[steps], motion.clip.joint_vel[steps]), dim=-1)
 
 
 @configclass(kw_only=True)
 class MotionJointObsCfg(ObservationTermCfg):
-    def __call__(self, ctx) -> ObsTerm:
-        return ObsTerm(2 * len(ctx.cfg.commands.motion.joint_names), motion_joint_obs)
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(motion_joint_obs)
 
 
-def motion_reference_position_obs(ctx: ManagerContext, out: torch.Tensor) -> None:
+def motion_reference_position_obs(ctx: ManagerContext) -> torch.Tensor:
     motion = ctx.commands["motion"]
     reference_index = motion.reference_index
     reference_pos = ctx.sim["tracked_body_pos"][:, reference_index]
@@ -45,36 +40,29 @@ def motion_reference_position_obs(ctx: ManagerContext, out: torch.Tensor) -> Non
         reference_quat,
         motion.clip.reference_body_pos_w[motion.steps[:, 0]] - reference_pos,
     )
-    out.copy_(local)
+    return local
 
 
 @configclass(kw_only=True)
 class MotionReferencePositionObsCfg(ObservationTermCfg):
-    def __call__(self, ctx) -> ObsTerm:
-        return ObsTerm(3, motion_reference_position_obs)
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(motion_reference_position_obs)
 
 
-def motion_reference_orientation_obs(
-    ctx: ManagerContext,
-    out: torch.Tensor,
-    noise_amplitude: float,
-) -> None:
+def motion_reference_orientation_obs(ctx: ManagerContext) -> torch.Tensor:
     motion = ctx.commands["motion"]
     reference_quat = ctx.sim["tracked_body_quat"][:, motion.reference_index]
     local = relative_orientation(reference_quat, motion.clip.reference_body_quat_w[motion.steps[:, 0]])
-    out.copy_(local)
-    add_uniform_noise(ctx, out, noise_amplitude)
+    return local
 
 
 @configclass(kw_only=True)
 class MotionReferenceOrientationObsCfg(ObservationTermCfg):
-    noise: UniformNoiseCfg = UniformNoiseCfg()
-
-    def __call__(self, ctx) -> ObsTerm:
-        return ObsTerm(6, motion_reference_orientation_obs, float(self.noise.amplitude))
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(motion_reference_orientation_obs)
 
 
-def robot_body_position_in_reference_frame_obs(ctx: ManagerContext, out: torch.Tensor) -> None:
+def robot_body_position_in_reference_frame_obs(ctx: ManagerContext) -> torch.Tensor:
     motion = ctx.commands["motion"]
     reference_index = motion.reference_index
     reference_pos = ctx.sim["tracked_body_pos"][:, reference_index]
@@ -82,17 +70,16 @@ def robot_body_position_in_reference_frame_obs(ctx: ManagerContext, out: torch.T
         ctx.sim["tracked_body_quat"][:, reference_index][:, None, :],
         ctx.sim["tracked_body_pos"] - reference_pos[:, None, :],
     )
-    out.copy_(local.reshape(local.shape[0], -1))
+    return local.reshape(local.shape[0], -1)
 
 
 @configclass(kw_only=True)
 class RobotBodyPositionInReferenceFrameObsCfg(ObservationTermCfg):
-    def __call__(self, ctx) -> ObsTerm:
-        num_tracked = len(ctx.cfg.commands.motion.tracked_body_names)
-        return ObsTerm(3 * num_tracked, robot_body_position_in_reference_frame_obs)
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(robot_body_position_in_reference_frame_obs)
 
 
-def robot_body_orientation_obs(ctx: ManagerContext, out: torch.Tensor) -> None:
+def robot_body_orientation_obs(ctx: ManagerContext) -> torch.Tensor:
     # Bug-compatible with the historical per-lane oracle: body zero writes its
     # 6D matrix over the shared out[:4] inverse-quaternion scratch, and every
     # later body reads those four matrix entries as its reference quaternion.
@@ -102,25 +89,22 @@ def robot_body_orientation_obs(ctx: ManagerContext, out: torch.Tensor) -> None:
     reference_quat = tracked_body_quat[:, ctx.commands["motion"].reference_index]
     first = quaternion.matrix6d(quaternion.mul(quaternion.inverse(reference_quat), tracked_body_quat[:, 0, :]))
     rest = quaternion.matrix6d(quaternion.mul(first[:, None, :4], tracked_body_quat[:, 1:, :]))
-    out.copy_(torch.cat((first[:, None, :], rest), dim=1).reshape(tracked_body_quat.shape[0], -1))
+    return torch.cat((first[:, None, :], rest), dim=1).reshape(tracked_body_quat.shape[0], -1)
 
 
 @configclass(kw_only=True)
 class RobotBodyOrientationObsCfg(ObservationTermCfg):
-    def __call__(self, ctx) -> ObsTerm:
-        num_tracked = len(ctx.cfg.commands.motion.tracked_body_names)
-        return ObsTerm(6 * num_tracked, robot_body_orientation_obs)
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(robot_body_orientation_obs)
 
 
 @dataclass(frozen=True, slots=True)
 class RelativePositionParams:
     reference: torch.Tensor
-    noise_amplitude: float
 
 
-def dof_pos_rel_obs(ctx: ManagerContext, out: torch.Tensor, params: RelativePositionParams) -> None:
-    out.copy_(ctx.sim["robot_dof_pos"] - params.reference)
-    add_uniform_noise(ctx, out, params.noise_amplitude)
+def dof_pos_rel_obs(ctx: ManagerContext, params: RelativePositionParams) -> torch.Tensor:
+    return ctx.sim["robot_dof_pos"] - params.reference
 
 
 @configclass(kw_only=True)
@@ -133,9 +117,8 @@ class DofPosRelObsCfg(ObservationTermCfg):
     """
 
     reference_key_pose: str = "default"
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
-    def __call__(self, ctx) -> ObsTerm:
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
         # The motion command's __call__() already validates that
         # ``robot_dof_pos`` is a JointPositionQuery in motion joint order.
         queried_joints = ctx.model.bodies["robot"].joint_names
@@ -156,21 +139,17 @@ class DofPosRelObsCfg(ObservationTermCfg):
         if missing:
             raise ValueError(f"RobotCfg {robot_name!r} key pose is missing queried joints: {missing}.")
         reference = torch.tensor([positions[name] for name in queried_joints], dtype=torch.float32)
-        params = RelativePositionParams(reference, float(self.noise.amplitude))
-        return ObsTerm(reference.shape[0], dof_pos_rel_obs, params)
+        params = RelativePositionParams(reference)
+        return ObsTerm(dof_pos_rel_obs, params)
 
 
-def dof_vel_obs(ctx: ManagerContext, out: torch.Tensor, noise_amplitude: float) -> None:
-    out.copy_(ctx.sim["robot_dof_vel"])
-    add_uniform_noise(ctx, out, noise_amplitude)
+def dof_vel_obs(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.sim["robot_dof_vel"]
 
 
 @configclass(kw_only=True)
 class DofVelObsCfg(ObservationTermCfg):
     """Joint velocities from the WBT-owned ``robot_dof_vel`` query."""
 
-    noise: UniformNoiseCfg = UniformNoiseCfg()
-
-    def __call__(self, ctx) -> ObsTerm:
-        num_joints = len(ctx.model.bodies["robot"].joint_names)
-        return ObsTerm(num_joints, dof_vel_obs, float(self.noise.amplitude))
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(dof_vel_obs)

@@ -6,6 +6,12 @@
 内容覆盖任务文件组织、manager groups、term 创建、`SimDataQuery` 参数、kernel-data dataclass 字段和常用 term 接口。
 运行时边界见 [Manager Runtime](./runtime.md)。
 
+## 观测后处理
+
+`ObservationTermCfg` 统一提供 `noise: UniformNoiseCfg | None = None`、`clip: tuple[float, float] | None = None` 和 `scale: float = 1.0`。`UniformNoiseCfg` 从 `motrix_env_core.manager.observations` 导入，`amplitude` 表达原始信号单位的对称均匀噪声。Term dispatch 只写入原始观测，框架在同一 observation group 编译图内按 `compute -> noise -> clip -> scale` 执行，再发布 history；不要在公式里重复缩放或加噪。
+
+原生 group 的 `enable_corruption=False` 默认关闭 noise，显式设置 True 才应用 term 配置的噪声，clip/scale 不受该开关影响；普通 dict group 同样默认关闭 noise，需要噪声时应使用原生 group 并显式启用。该默认值与 mjlab、IsaacLab 一致。关闭噪声或 amplitude=0 不消耗随机数。配置在构建期固定，修改 cfg 不会热更新已编译 program；动态参数更新不属于该入口。旧 term 若采用先缩放再加噪，迁移到公共后处理时须把 amplitude 除以 abs(scale) 转回原始信号单位；scale=0 且旧噪声非零无法按此式转换，不能静默改变分布。
+
 ## 观测历史配置
 
 ObservationTermCfg提供`history_length=0`（不启用历史）和`flatten_history_dim=True`。Group的`history_length=None`默认尊重各term；显式设置非负整数则覆盖所有term的长度，同时应用group的flatten选项。每个term先形成自己的时间窗口，group按声明顺序term-major拼接。未展开的时间轴只有在各term输出rank/长度可拼接时允许，否则配置构造阶段报错。
@@ -85,6 +91,38 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
 
 ## 3. Term 创建与字段
 
+### 无状态 functional Observation
+
+简单观测可使用 `FuncObservationCfg`（从 `motrix_env_core.manager.observations` 或公共 `motrix_env_core.manager` 导入）：
+
+```python
+import torch
+
+from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
+from motrix_env_core.sim.read import JointVelocityQuery
+
+
+def selected_velocity(ctx: ManagerContext, *, velocity: torch.Tensor) -> torch.Tensor:
+    return velocity
+
+
+joint_velocity = FuncObservationCfg(
+    func=selected_velocity,
+    params={"velocity": JointVelocityQuery(joints=("left_knee", "right_knee"))},
+    noise=UniformNoiseCfg(amplitude=0.1),
+    scale=0.05,
+)
+```
+
+所有 observation dispatch 统一返回 `torch.Tensor`，形状必须为 `(num_envs, D)` 且 `D > 0`；不接收 `out`，不要求用户声明 `size`。首次 `initialize()` 在正式 reset、simulator reads 和 command 派生数据更新后真实调用原始函数，推导并保存固定单帧宽度；探测不执行公共后处理或 history，在 `no_grad` 下保存并恢复 Torch RNG。初始化前不得读取观测规格和 state。函数必须只读输入，保持输出宽度固定；推导不隔离 Python、外部 I/O 或任意用户副作用，也不证明未来输出 shape 恒定。初始化及形状错误按 group/term 定位。
+
+首参数必须注解为 `ManagerContext`，返回注解必须为 `torch.Tensor`。`FuncObservationCfg` 的其余参数必须支持关键字传入；只接受普通同步 Python 函数，拒绝 callable class、bound method、partial、生成器及可变参数签名。构建时复制遗漏的默认参数，显式 tensor/kernel-data 参数沿用 native 借用语义。返回值可借用输入；框架先复制到私有 buffer，再执行后处理，不原地修改返回的输入。函数应只读数据、不推进 command 或 history；noise/history/preview 的时钟沿用原有路径。需要构建期模型解析时使用 typed 工厂返回 `ObsTerm(dispatch, *args)`；它与 `FuncObservationCfg` 使用相同的返回值契约和融合编译路径。
+
+直接使用 OmegaConf structured 序列化带 callable 的配置时，须显式设置 `flags={"allow_objects": True}`；这不意味着普通 YAML 能保存 Python 函数。训练 CLI 通过 registry 构建环境，不需要改变全局 Hydra flags。
+
+### Typed term 工厂与 kernel-data
+
 各 term cfg 通过 `__call__()` 创建 concrete runtime term。Concrete term 使用 plain frozen dataclass（kernel-data record）声明固定字段：
 
 ```python
@@ -116,11 +154,11 @@ observation term 可以把 `SimDataQuery` 对象直接作为 term 参数传入�
 ```python
 @configclass(kw_only=True)
 class RobotPositionObsCfg(ObservationTermCfg):
-    def __call__(self, env):
-        return ObservationTerm(
-            size=3,
-            dispatch=robot_position_obs,
-            args=(LinkPositionQuery(link=env.cfg.scene.objs.robot.resolved_base_link_name), 0.5),
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(
+            robot_position_obs,
+            LinkPositionQuery(link=ctx.cfg.scene.objs.robot.resolved_base_link_name),
+            0.5,
         )
 ```
 
@@ -159,10 +197,10 @@ lane-scoped state，不能调用 process/reset callback。具体状态可增加 
 
 ## 6. Observation、Reward、Termination
 
-Observation term 将结果写入 caller-owned `out`，必须返回 `None`：
+Observation term 是纯函数，返回全批 `(N, D)` Tensor，框架推导宽度并负责输出缓冲区：
 
 ```python
-def compute(self, ctx: ManagerContext, out: torch.Tensor) -> None: ...
+def compute(ctx: ManagerContext, state: TrackingState) -> torch.Tensor: ...
 ```
 
 Reward term 返回当前 environment 的 scalar，Manager 最终按配置 weight 和 `ctrl_dt` 汇总；加权结果发布到 `ctx.reward`（与 `state.reward` 别名）。

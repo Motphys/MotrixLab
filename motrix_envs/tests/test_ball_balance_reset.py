@@ -8,13 +8,17 @@ Sim reset terms draw only the reset pass's compact rows before writing the
 failure directly at the term-function level, without a simulator.
 """
 
+from unittest.mock import Mock
+
 import pytest
 import torch
 
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.resolver import ConstantArg, SimResetTermCall
-from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
+from motrix_env_core.manager.resolver import ConstantArg, ResolvedResetProgram, ResolvedSimReset, SimResetTermCall
+from motrix_env_core.manager.sim_reset import ResetManager, ResetTerm
+from motrix_env_core.sim.backend import SimBackend
+from motrix_env_core.sim.write import JointQuaternionWrite, WriteProgram
 from motrix_envs.locomotion.ball_balance.mdp.reset import (
     DofResetParams,
     _reset_ball,
@@ -124,22 +128,34 @@ def test_partial_reset_ball_interleaves_position_and_velocity_draws() -> None:
     assert not writes["angular_velocity"].any()
 
 
-def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(monkeypatch) -> None:
+def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
     # K=4 equals the quaternion width; dynamic tracing must not infer their
     # dimensions as the same symbol and reject a later K=2 reset.
     compile_torch = torch.compile
-    monkeypatch.setattr(
-        torch,
-        "compile",
-        lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")),
+    compile_reset = Mock(
+        side_effect=lambda fn, **kwargs: compile_torch(
+            fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")
+        )
     )
-    runtime = object.__new__(TorchManagerRuntime)
-    runtime.ctx = _ctx()
-    runtime.command_reset_hooks = ()
-    runtime.compile_enabled = True
-    runtime._reset_terms = ((SimResetTermCall(_reset_body_rot, (ConstantArg(AMP),)), 0, ("rotation",)),)
+    monkeypatch.setattr(torch, "compile", compile_reset)
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    sim = Mock(spec=SimBackend)
+    backend_program = Mock(spec=WriteProgram)
     buffer = torch.full((_NUM_ENVS, 1, 4), -99.0)
-    reset = runtime._build_compiled_reset((buffer,))
+    backend_program.buffer.return_value = buffer
+    sim.compile_writes.return_value = backend_program
+    term = ResetTerm(_reset_body_rot, AMP, writes={"rotation": JointQuaternionWrite(joints=("body",))})
+    call = SimResetTermCall(_reset_body_rot, (ConstantArg(AMP),))
+    program = ResolvedResetProgram(
+        context=_ctx(),
+        command_updates=(),
+        command_reset_hooks=(),
+        sim_reset_terms=(ResolvedSimReset(call, "rotation_writes", 0, 1),),
+    )
+    manager = ResetManager({"rotation": term}, sim, program)
     reference_ctx = _ctx()
     default_before = torch.get_rng_state().clone()
     for ids in (torch.arange(4), torch.tensor([1, 3]), torch.tensor([2]), torch.tensor([0, 1, 3])):
@@ -150,8 +166,14 @@ def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(
         _reset_body_rot(reference_ctx, ids, writes, AMP)
         expected_after = torch.get_rng_state().clone()
         torch.set_rng_state(draw_state)
-        reset(ids, torch.ones(count, dtype=torch.bool))
-        torch.testing.assert_close(buffer[:count], writes["rotation"])
-        torch.testing.assert_close(buffer[count:], before[count:])
+        manager.reset(ids, torch.ones(count, dtype=torch.bool))
+        # Staging occupies the prefix, then selected original rows are scattered.
+        expected = before.clone()
+        expected[:count] = writes["rotation"]
+        expected[ids] = writes["rotation"]
+        torch.testing.assert_close(buffer, expected)
+        backend_program.execute.assert_called_with(ids)
         assert torch.equal(expected_after, torch.get_rng_state())
     assert not torch.equal(default_before, torch.get_rng_state())
+    # Changing compact K must reuse the schedule captured over the same buffers.
+    assert compile_reset.call_count == 1

@@ -11,7 +11,7 @@ from motrix_rl_builtin.fastsac.async_impl.transport import HostTransitionRing, f
 from motrix_rl_builtin.fastsac.buffer import SimpleReplayBuffer
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap, FastSacStepResult
 
-from motrix_env_core.array.env import EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 
 
@@ -79,6 +79,16 @@ def test_frame_views_are_copied_before_environment_buffer_reuse(with_value: bool
         observation_spec = ObservationSpec(groups)
         stack = torch.tensor([[3.0, 5.0, 7.0]])
         value_stack = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+        state = ArrayEnvState(
+            EnvObs({"policy": stack}),
+            torch.zeros(1),
+            torch.zeros(1, dtype=torch.bool),
+            torch.zeros(1, dtype=torch.bool),
+            torch.zeros(1, dtype=torch.long),
+        )
+
+        def initialize(self) -> ArrayEnvState:
+            return self.state
 
     env = Env()
     adapter = FastSacEnvWrap(env, torch.device("cpu"))

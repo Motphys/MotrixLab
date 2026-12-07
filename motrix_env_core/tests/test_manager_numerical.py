@@ -35,8 +35,8 @@ def _reward(ctx: ManagerContext, position: torch.Tensor, scale: float) -> torch.
     return position.square().sum(dim=-1) * scale
 
 
-def _observation(ctx: ManagerContext, out: torch.Tensor, position: torch.Tensor) -> None:
-    out.copy_(position * 2)
+def _observation(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+    return position * 2
 
 
 def _soft_termination(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
@@ -48,7 +48,7 @@ def test_resolved_terms_rebind_query_inputs_and_observation_batch_to_each_contex
     query = JointPositionQuery(joints=("joint",))
     resolver = ManagerTermResolver({query: "position"})
     reward = resolver.resolve_reward("energy", 0, RewardTerm(_reward, query, 3.0))
-    observation = resolver.resolve_observation("policy", "position", ObsTerm(1, _observation, query))
+    observation = resolver.resolve_observation("policy", "position", ObsTerm(_observation, query))
     invoke_reward = torch.compile(reward.invoke, backend="eager", fullgraph=True) if compiled else reward.invoke
     invoke_observation = (
         torch.compile(observation.invoke, backend="eager", fullgraph=True) if compiled else observation.invoke
@@ -58,11 +58,9 @@ def test_resolved_terms_rebind_query_inputs_and_observation_batch_to_each_contex
 
     torch.testing.assert_close(invoke_reward(first), torch.tensor([3.0, 12.0]))
     torch.testing.assert_close(invoke_reward(second), torch.tensor([48.0, 75.0, 108.0]))
-    first_out = torch.empty(2, 1)
-    invoke_observation(first, first_out)
+    first_out = invoke_observation(first)
     torch.testing.assert_close(first_out, torch.tensor([[2.0], [4.0]]))
-    second_out = torch.empty(3, 1)
-    invoke_observation(second, second_out)
+    second_out = invoke_observation(second)
     torch.testing.assert_close(second_out, torch.tensor([[8.0], [10.0], [12.0]]))
 
 
@@ -94,11 +92,11 @@ def test_term_resolver_rejects_missing_context_annotation() -> None:
 
 
 def test_term_resolver_rejects_wrong_observation_output_annotation() -> None:
-    def wrong_output(ctx: ManagerContext, out: float) -> None:
+    def wrong_output(ctx: ManagerContext) -> float:
         pass
 
-    with pytest.raises(TypeError, match="first two parameters"):
-        ManagerTermResolver().resolve_observation("policy", "position", ObsTerm(1, wrong_output))
+    with pytest.raises(TypeError, match="return"):
+        ManagerTermResolver().resolve_observation("policy", "position", ObsTerm(wrong_output))
 
 
 def test_term_resolver_rejects_missing_dispatch_argument() -> None:

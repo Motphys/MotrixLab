@@ -33,6 +33,7 @@ from motrix_env_core.manager import (
     SimQueriesCfg,
 )
 from motrix_env_core.manager.events import ManagerEventsCfg
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.events import RootVelocityKickCfg
 from motrix_env_core.mdp.observations import (
@@ -43,7 +44,6 @@ from motrix_env_core.mdp.observations import (
     BodyLinearVelocityObsCfg,
     BodyProjectedGravityObsCfg,
     CommandObsCfg,
-    UniformNoiseCfg,
 )
 from motrix_env_core.mdp.rewards import (
     AliveRewardCfg,
@@ -63,7 +63,7 @@ from motrix_env_core.sim import (
 )
 from motrix_envs.config.scene import StandardSceneAssetsCfg, StandardSceneCfg
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.command import WalkCommandCfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import GaitPhaseObsCfg
+from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.reset import WalkStateResetCfg
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import (
     FeetPhaseRewardCfg,
@@ -137,14 +137,16 @@ class WalkObservationsCfg(ManagerObservationsCfg):
 
     @configclass
     class PolicyCfg(ManagerObservationGroupCfg):
+        enable_corruption: bool = True
+
         base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg(scale=0.25)
         projected_gravity: BodyProjectedGravityObsCfg = BodyProjectedGravityObsCfg()
         command: CommandObsCfg = CommandObsCfg(command_name="walk")
         joint_pos: BodyJointPosRelObsCfg = BodyJointPosRelObsCfg(scale=1.0, noise=UniformNoiseCfg(amplitude=0.01))
-        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=0.1))
+        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=2.0))
         actions: ActionsObsCfg = ActionsObsCfg()
-        sin_phase: GaitPhaseObsCfg = GaitPhaseObsCfg(offset=0, size=2)
-        cos_phase: GaitPhaseObsCfg = GaitPhaseObsCfg(offset=2, size=2)
+        sin_phase: FuncObservationCfg = FuncObservationCfg(func=gait_phase_obs)
+        cos_phase: FuncObservationCfg = FuncObservationCfg(func=gait_phase_obs, params={"offset": 2})
 
     @configclass
     class ValueCfg(ManagerObservationGroupCfg):
@@ -155,8 +157,8 @@ class WalkObservationsCfg(ManagerObservationsCfg):
         joint_pos: BodyJointPosRelObsCfg = BodyJointPosRelObsCfg(scale=1.0)
         joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05)
         actions: ActionsObsCfg = ActionsObsCfg()
-        sin_phase: GaitPhaseObsCfg = GaitPhaseObsCfg(offset=0, size=2)
-        cos_phase: GaitPhaseObsCfg = GaitPhaseObsCfg(offset=2, size=2)
+        sin_phase: FuncObservationCfg = FuncObservationCfg(func=gait_phase_obs)
+        cos_phase: FuncObservationCfg = FuncObservationCfg(func=gait_phase_obs, params={"offset": 2})
 
     policy: PolicyCfg = PolicyCfg()
     value: ValueCfg = ValueCfg()

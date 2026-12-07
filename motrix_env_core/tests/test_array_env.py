@@ -144,6 +144,30 @@ def test_observation_preparation_is_step_only_and_receives_post_reset_state() ->
     torch.testing.assert_close(result.obs.policy[:, 0], torch.tensor([1.0, 0.0, 1.0, 1.0]))
 
 
+def test_initial_state_finalization_receives_reset_data_before_observation_publication() -> None:
+    class FinalizingEnv(_CounterEnv):
+        def __init__(self) -> None:
+            super().__init__()
+            self.finalized_values: list[np.ndarray] = []
+
+        def reset(self, env_ids: torch.Tensor) -> None:
+            super().reset(env_ids)
+            self.counters[env_ids.numpy()] = len(self.reset_rows)
+
+        def _finalize_initial_state(self) -> None:
+            self.finalized_values.append(self.counters.copy())
+            assert self.observation_calls == len(self.finalized_values) - 1
+
+    env = FinalizingEnv()
+    assert env.reset_rows == []
+    for reset_count in (1, 2):
+        state = env.initialize()
+        assert len(env.reset_rows) == reset_count
+        assert len(env.finalized_values) == reset_count
+        np.testing.assert_array_equal(env.finalized_values[-1], np.full(4, reset_count))
+        torch.testing.assert_close(state.obs.policy, torch.full((4, 1), float(reset_count)))
+
+
 def test_physics_errors_merge_with_task_termination_and_auto_reset() -> None:
     env = _CounterEnv()
     env.initialize()
@@ -206,8 +230,8 @@ def test_physics_error_preserves_time_limit_truncation() -> None:
 @pytest.mark.parametrize("with_value", [False, True])
 def test_observation_spec_controls_state_allocation_and_optional_value(with_value: bool) -> None:
     env = _CounterEnv(with_value=with_value)
-    spec = env.observation_spec
     env.initialize()
+    spec = env.observation_spec
     state = env.state
     assert spec.policy.history_length == 1
     assert state.obs.policy.shape[1:] == spec.policy.space.shape

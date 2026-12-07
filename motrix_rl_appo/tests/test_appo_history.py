@@ -27,7 +27,7 @@ def _unused_observe() -> None:
 
 
 def _history_group(name: str, size: int, history: int) -> ObservationGroupEntry:
-    entry = ObservationTermEntry("state", ObsTerm(size, _unused_observe), size, history)
+    entry = ObservationTermEntry("state", ObsTerm(_unused_observe), size, history)
     return ObservationGroupEntry(name, (entry,), size)
 
 
@@ -64,7 +64,7 @@ class NoisyHistoryEnv:
         for value in output.groups.values():
             value.copy_(torch.randn(value.shape, generator=self.generator))
 
-    def state(self, done: torch.Tensor) -> ArrayEnvState:
+    def _make_state(self, done: torch.Tensor) -> ArrayEnvState:
         return ArrayEnvState(
             self.manager.observation,
             torch.ones(self.num_envs),
@@ -75,7 +75,8 @@ class NoisyHistoryEnv:
 
     def initialize(self) -> ArrayEnvState:
         self.manager.publish_reset(torch.arange(self.num_envs))
-        return self.state(torch.zeros(self.num_envs, dtype=torch.bool))
+        self.state = self._make_state(torch.zeros(self.num_envs, dtype=torch.bool))
+        return self.state
 
     def step(self, actions: torch.Tensor) -> ArrayEnvState:
         self.critic_inputs.append(self.manager.observation.value_or_policy.clone())
@@ -87,7 +88,7 @@ class NoisyHistoryEnv:
         self.manager.preview(torch.tensor([0, 2]))
         self.manager.reset(done.nonzero().flatten())
         self.manager.commit()
-        return self.state(done)
+        return self._make_state(done)
 
 
 @pytest.mark.parametrize("steps,history,value_history", [(4, 3, 2), (2, 7, 5), (3, 4, None), (3, 1, 1)])
@@ -95,6 +96,7 @@ def test_sampled_noisy_windows_survive_chunks_and_lane_resets(
     steps: int, history: int, value_history: int | None
 ) -> None:
     env = NoisyHistoryEnv(history, value_history)
+    env.initialize()
     actor = RecordingActor()
     collector = ChunkCollector(env, actor, RecordingCritic(), AppoCfg(rollout_steps=steps), torch.device("cpu"))
     dims = collector.dims
@@ -150,6 +152,7 @@ def test_stacked_timeout_uses_full_owned_pre_action_critic(caplog) -> None:
             )
 
     env = TimeoutEnv(5, 4)
+    env.initialize()
     cfg = AppoCfg(rollout_steps=1)
     cfg.algorithm.gamma = 0.5
     collector = ChunkCollector(env, RecordingActor(), RecordingCritic(), cfg, torch.device("cpu"))

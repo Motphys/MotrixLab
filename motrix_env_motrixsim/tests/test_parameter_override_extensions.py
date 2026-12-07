@@ -14,7 +14,13 @@ from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventManager
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.sim_reset import SimResetRuntime
+from motrix_env_core.manager.resolver import (
+    ManagerTermResolver,
+    ResolvedResetProgram,
+    ResolvedSimReset,
+    SimResetTermCall,
+)
+from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.mdp.randomization import (
     ActuatorForceRangeRandomizationCfg,
     GeomContactImpedanceRandomizationCfg,
@@ -25,7 +31,6 @@ from motrix_env_core.mdp.randomization import (
     LinkInertiaRandomizationCfg,
 )
 from motrix_env_core.sim import model, read, write
-from motrix_env_core.torch_manager.runtime import ManagerKernels
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 
 pytestmark = pytest.mark.integration
@@ -136,7 +141,7 @@ def test_inertia_write_preserves_mass_and_current_com(backend) -> None:
     torch.testing.assert_close(reads["com"], center)
 
 
-def test_randomization_terms_execute_through_selected_sim_reset_runtime(backend) -> None:
+def test_randomization_terms_execute_through_selected_reset_manager(backend: MotrixSimBackend) -> None:
     # Keep the generic scene (including a ball joint), not a complete task fixture.
     joints, links, geoms = ("ball", "hinge"), ("second", "first"), ("g2", "g1")
     nominal_queries = {
@@ -173,7 +178,7 @@ def test_randomization_terms_execute_through_selected_sim_reset_runtime(backend)
         rand=RandomSource(),
     )
 
-    def reset_runtime(scale: float) -> tuple[SimResetRuntime, ManagerKernels]:
+    def reset_manager(scale: float) -> ResetManager:
         impedance = nominal["impedance"][0]
         configs = {
             "armature": JointArmatureRandomizationCfg(joints=joints, scale_range=(scale, scale)),
@@ -195,33 +200,37 @@ def test_randomization_terms_execute_through_selected_sim_reset_runtime(backend)
         metadata = backend.compile_model(queries)
         build = BuildContext(cfg=EnvCfg(), actions={}, commands={}, model=metadata, num_envs=3, seed=7)
         events = EventManager(configs, build, backend)
-        runtime = SimResetRuntime.create(events.reset_terms(), backend)
+        terms = events.reset_terms()
+        resolver = ManagerTermResolver()
+        resolved = []
+        output_offset = 0
+        for name, term in terms.items():
+            call = SimResetTermCall(
+                function=term.dispatch,
+                args=tuple(resolver._resolve_term_arg(arg) for arg in term.args),
+                kwargs={key: resolver._resolve_term_arg(value) for key, value in term.kwargs.items()},
+            )
+            resolved.append(ResolvedSimReset(call, f"sim_reset_{name}_writes", output_offset, len(term.writes)))
+            output_offset += len(term.writes)
+        program = ResolvedResetProgram(
+            context=ctx, command_updates=(), command_reset_hooks=(), sim_reset_terms=tuple(resolved)
+        )
+        return ResetManager(terms, backend, program, compile=False)
 
-        def reset_kernel(ids: torch.Tensor, episode_reset: torch.Tensor, buffers: tuple[torch.Tensor, ...]) -> None:
-            # Eager numerical scheduling only: runtime.apply owns prefix scatter
-            # and the actual compiled native reset, exactly as in ManagerEnv.
-            for term, buffer in zip(runtime.terms.values(), buffers, strict=True):
-                term.dispatch(ctx, ids, {"value": buffer[: ids.numel()]}, *term.args)
-
-        def unused(*args) -> None:
-            raise AssertionError("Only the reset kernel belongs to this integration")
-
-        return runtime, ManagerKernels(unused, unused, reset_kernel, torch.empty(0), unused)
-
-    initial, initial_kernels = reset_runtime(1.5)
-    initial.apply(initial_kernels, torch.arange(3), torch.ones(3, dtype=torch.bool))
+    initial = reset_manager(1.5)
+    initial.reset(torch.arange(3), torch.ones(3, dtype=torch.bool))
     reads.execute()
     before = {key: reads[key].clone() for key in reads.keys}
     for key in ("armature", "damping", "friction", "force", "response"):
         torch.testing.assert_close(before[key], (nominal[key] * 1.5).unsqueeze(0).expand_as(before[key]))
     torch.testing.assert_close(before["inertia"], nominal["inertia"].unsqueeze(0).expand_as(before["inertia"]))
 
-    selected, selected_kernels = reset_runtime(0.75)
+    selected = reset_manager(0.75)
     ids = torch.tensor([2, 0])
     # Both episode and sim-only reset must randomize selected rows, without
     # changing the other world's overrides or compounding the previous scale.
     for episode_reset in (torch.ones(2, dtype=torch.bool), torch.zeros(2, dtype=torch.bool)):
-        selected.apply(selected_kernels, ids, episode_reset)
+        selected.reset(ids, episode_reset)
         reads.execute()
         for key in reads.keys:
             torch.testing.assert_close(reads[key][1], before[key][1])

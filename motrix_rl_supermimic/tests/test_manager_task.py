@@ -35,12 +35,12 @@ class SimStateTerm(EuclideanState):
         return {"state": state}
 
 
-def policy(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.copy_(torch.cat((ctx.sim["state"][:, :1], ctx.actions["action"].current()), -1))
+def policy(ctx: ManagerContext) -> torch.Tensor:
+    return torch.cat((ctx.sim["state"][:, :1], ctx.actions["action"].current()), -1)
 
 
-def value(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.copy_(ctx.sim["state"][:, :1] + ctx.commands["reference"].context)
+def value(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.sim["state"][:, :1] + ctx.commands["reference"].context
 
 
 def reward(ctx: ManagerContext) -> torch.Tensor:
@@ -52,11 +52,14 @@ def soft(ctx: ManagerContext) -> torch.Tensor:
     return ctx.sim["state"][:, 0].sigmoid()
 
 
-def goal(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.copy_(ctx.commands["reference"].frame[:, None].expand(-1, 3))
+def goal(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.commands["reference"].frame[:, None].expand(-1, 3)
 
 
 class FixtureImagination(ImaginationTerm):
+    def initial_state(self, frame: torch.Tensor) -> torch.Tensor:
+        return frame.new_zeros((frame.numel(), 4), dtype=torch.float32)
+
     def goals(self, frame: torch.Tensor) -> torch.Tensor:
         return torch.ones(frame.numel(), 3)
 
@@ -95,7 +98,7 @@ class _ObsCfg(ObservationTermCfg):
     fn: Callable
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(self.size, self.fn)
+        return ObsTerm(self.fn)
 
 
 @configclass
@@ -205,6 +208,36 @@ def test_imagined_task_rejects_unsupported_temporal_layouts(kind: str) -> None:
         ImaginedTask(cfg.for_imagined(), "cpu")
 
 
+def test_observation_probe_uses_task_owned_physical_state_and_context_center(monkeypatch: pytest.MonkeyPatch) -> None:
+    def initial_state(self: FixtureImagination, frame: torch.Tensor) -> torch.Tensor:
+        return torch.ones(frame.numel(), 4, device=frame.device)
+
+    def physical_policy(ctx: ManagerContext) -> torch.Tensor:
+        # A valid physical domain is task-owned, not a framework zero tensor.
+        if bool((ctx.sim["state"] <= 0).any()):
+            raise ValueError("physical state must be positive")
+        if bool((ctx.commands["reference"].context != 2).any()):
+            raise ValueError("context must start at its configured center")
+        return policy(ctx)
+
+    monkeypatch.setattr(FixtureImagination, "initial_state", initial_state)
+    cfg = replace(
+        FixtureTaskCfg(),
+        world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))},
+        world_model_context={"reference": _ReferenceContextCfg()},
+    )
+    cfg.observations["policy"].task = _ObsCfg(size=2, fn=physical_policy)
+
+    @configclass
+    class CenteredContextCfg(WorldContextTermCfg):
+        def __call__(self, ctx: BuildContext) -> WorldContextTerm:
+            return WorldContextTerm(1, capture_context, (2.0,), (1.0,))
+
+    cfg.world_model_context["reference"] = CenteredContextCfg()
+    task = ImaginedTask(cfg, "cpu")
+    assert task.heads.observation_dim == 2
+
+
 def test_runtime_slices_named_physical_inputs_and_preserves_all_gradients() -> None:
     class AgentTerm(SimViewTerm):
         pass
@@ -268,13 +301,11 @@ def test_configured_observation_noise_is_shared_once_by_real_and_imagined_dispat
     )
     rng = torch.random.get_rng_state()
 
-    def noisy_policy(ctx: ManagerContext, out: torch.Tensor) -> None:
-        policy(ctx, out)
-        out.add_(2)
+    def noisy_policy(ctx: ManagerContext) -> torch.Tensor:
+        return policy(ctx) + 2
 
-    call = ManagerTermResolver().resolve_observation("policy", "noisy", ObsTerm(2, noisy_policy))
-    out = torch.empty_like(clean)
-    call.invoke(ctx, out)
+    call = ManagerTermResolver().resolve_observation("policy", "noisy", ObsTerm(noisy_policy))
+    out = call.invoke(ctx)
     torch.testing.assert_close(out, clean + 2)
     task.heads.policy_call = call
     predicted = state.clone().requires_grad_(True)
@@ -308,12 +339,12 @@ def test_resolved_numerical_calls_share_real_dispatch_and_reward_units() -> None
     # Observation action input is the previously applied action by contract.
     observed = task.contexts.context(frame, state=state, action=previous, previous=previous, xi=context)
     policy_out = torch.empty(4, 2)
-    task.heads.policy_call.invoke(observed, policy_out)
+    policy_out.copy_(task.heads.policy_call.invoke(observed))
     torch.testing.assert_close(task.heads.observation(observed), policy_out)
     zero = torch.zeros_like(action)
     critic_ctx = task.contexts.context(frame, state=state, action=zero, previous=zero, xi=context)
     value_out = torch.empty(4, 1)
-    task.heads.value_call.invoke(real, value_out)
+    value_out.copy_(task.heads.value_call.invoke(real))
     torch.testing.assert_close(task.heads.critic_observation(critic_ctx), value_out)
     torch.testing.assert_close(task.heads.soft_termination(real), task.heads.soft_call.invoke(real))
 
@@ -335,6 +366,33 @@ def test_heads_share_supplied_context_and_reward_soft_gradients() -> None:
     expected_state[:, 0] -= rewards * probability * (1 - probability)
     torch.testing.assert_close(gs, expected_state)
     torch.testing.assert_close(ga, -0.12 * (action - previous) * (1 - probability)[:, None])
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_postprocessed_borrowed_observation_preserves_inputs_and_gradients(compiled: bool, dtype: torch.dtype) -> None:
+    def borrowed(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.sim["state"][:, :1]
+
+    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))})
+    cfg.observations["policy"].task = _ObsCfg(size=1, fn=borrowed, clip=(-1.0, 1.0), scale=2.0)
+    task = ImaginedTask(cfg.for_imagined(), "cpu")
+    observe = task.heads.observation
+    if compiled:
+        observe = torch.compile(observe, backend="aot_eager", fullgraph=True)
+    state = torch.tensor([[-2.0, 3.0, 4.0, 5.0], [0.5, 3.0, 4.0, 5.0]], dtype=dtype, requires_grad=True)
+    before = state.detach().clone()
+    action = torch.zeros(2, 1, dtype=dtype)
+    ctx = task.contexts.context(
+        torch.arange(2), state=state, action=action, previous=action, xi=torch.zeros(2, 1, dtype=dtype)
+    )
+    out = observe(ctx)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, torch.tensor([[-2.0], [1.0]]))
+    torch.testing.assert_close(state, before)
+    expected = torch.zeros_like(state)
+    expected[1, 0] = 2.0
+    torch.testing.assert_close(torch.autograd.grad(out.sum(), state)[0], expected)
 
 
 def test_reward_output_is_float32_with_gradients_from_float64_term() -> None:
@@ -437,6 +495,15 @@ def test_contexts_use_configured_reference_command_name() -> None:
         reference_command="timeline",
         world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))},
     )
+
+    def timeline_value(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.sim["state"][:, :1] + ctx.commands["timeline"].context
+
+    def timeline_goal(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.commands["timeline"].frame[:, None].expand(-1, 3)
+
+    cfg.observations["value"].task = _ObsCfg(size=1, fn=timeline_value)
+    cfg.observations["goal"].task = _ObsCfg(size=3, fn=timeline_goal)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     frame = torch.tensor([1, 2])
     state = torch.randn(2, task.world_state.size, requires_grad=True)
@@ -473,17 +540,8 @@ def test_missing_predicted_input_reports_its_declared_key() -> None:
         def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
             out.copy_(sim["state"])
 
-    task = make_task(world_state=WorldStateManager({"state": SilentState(4)}))
-    with pytest.raises(KeyError, match="state"):
-        task.heads.reward(
-            task.contexts.context(
-                torch.arange(3),
-                state=torch.zeros(3, 4),
-                action=torch.zeros(3, 1),
-                previous=torch.zeros(3, 1),
-                xi=torch.zeros(3, task.world_context.size),
-            )
-        )
+    with pytest.raises(ValueError, match="policy.task.*state"):
+        make_task(world_state=WorldStateManager({"state": SilentState(4)}))
 
 
 def test_imagined_evaluation_does_not_mutate_the_supplied_context() -> None:

@@ -44,15 +44,15 @@ class ToyReference:
     context: torch.Tensor
 
 
-def _policy_term(ctx: ManagerContext, out: torch.Tensor) -> None:
+def _policy_term(ctx: ManagerContext) -> torch.Tensor:
     theta, velocity = ctx.sim["position"], ctx.sim["velocity"]
-    out.copy_(torch.cat((theta.sin(), theta.cos(), velocity, ctx.actions["velocity"].current()), -1))
+    return torch.cat((theta.sin(), theta.cos(), velocity, ctx.actions["velocity"].current()), -1)
 
 
-def _value_term(ctx: ManagerContext, out: torch.Tensor, targets: torch.Tensor) -> None:
+def _value_term(ctx: ManagerContext, targets: torch.Tensor) -> torch.Tensor:
     theta = ctx.sim["position"]
     target = targets[ctx.commands["reference"].frame % len(TARGETS)][:, None]
-    out.copy_(torch.cat((theta, ctx.sim["velocity"], target - theta), -1))
+    return torch.cat((theta, ctx.sim["velocity"], target - theta), -1)
 
 
 def _reward_term(ctx: ManagerContext, targets: torch.Tensor) -> torch.Tensor:
@@ -77,6 +77,9 @@ def _noise(value: torch.Tensor) -> torch.Tensor:
 
 @dataclass(kw_only=True)
 class ToyImaginationTerm(ImaginationTerm):
+    def initial_state(self, frame: torch.Tensor) -> torch.Tensor:
+        return frame.new_zeros((frame.numel(), 2), dtype=torch.float32)
+
     def goals(self, frame: torch.Tensor) -> torch.Tensor:
         return frame.new_empty((frame.numel(), 0), dtype=torch.float32)
 
@@ -263,26 +266,25 @@ class _ToyCommandCfg(CommandCfg):
 @configclass(kw_only=True)
 class _ToyObservationCfg(ObservationTermCfg):
     critic: bool = False
-    noise: bool = True
+    add_noise: bool = True
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         reference = ctx.commands["reference"]
         if not isinstance(reference, _ToyCommand):
             raise TypeError("Toy observations require a toy reference command")
         if self.critic:
-            return ObsTerm(3, _value_term, reference.targets)
-        if not self.noise:
-            return ObsTerm(4, _policy_term)
+            return ObsTerm(_value_term, reference.targets)
+        if not self.add_noise:
+            return ObsTerm(_policy_term)
 
-        def observe(ctx: ManagerContext, out: torch.Tensor) -> None:
-            _policy_term(ctx, out)
-            out.copy_(_noise(out))
+        def observe(ctx: ManagerContext) -> torch.Tensor:
+            return _noise(_policy_term(ctx))
 
-        return ObsTerm(4, observe)
+        return ObsTerm(observe)
 
 
-def _goal_term(ctx: ManagerContext, out: torch.Tensor, horizon: int, targets: torch.Tensor) -> None:
-    out.copy_(_goal(ctx.commands["reference"].frame, horizon, targets))
+def _goal_term(ctx: ManagerContext, horizon: int, targets: torch.Tensor) -> torch.Tensor:
+    return _goal(ctx.commands["reference"].frame, horizon, targets)
 
 
 @configclass(kw_only=True)
@@ -291,7 +293,7 @@ class _ToyGoalCfg(ObservationTermCfg):
         reference = ctx.commands["reference"]
         if not isinstance(reference, _ToyCommand):
             raise TypeError("Toy goals require a toy reference command")
-        return ObsTerm(ctx.cfg.goal_frames, _goal_term, ctx.cfg.goal_frames, reference.targets)
+        return ObsTerm(_goal_term, ctx.cfg.goal_frames, reference.targets)
 
 
 @configclass(kw_only=True)

@@ -13,7 +13,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import RobotCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
-from motrix_env_core.math.quaternion import rotate_inverse_
+from motrix_env_core.math.quaternion import rotate_inverse
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
@@ -24,11 +24,6 @@ from motrix_env_core.sim import (
 
 if TYPE_CHECKING:
     from motrix_env_core.sim.model import BodyModel
-
-
-@configclass(kw_only=True)
-class UniformNoiseCfg:
-    amplitude: float = 0.0
 
 
 def _body(ctx: BuildContext, name: str) -> BodyModel:
@@ -48,16 +43,12 @@ def add_uniform_noise(ctx: ManagerContext, out: torch.Tensor, amplitude: float) 
         out += (ctx.rand.uniform_like(out) * 2.0 - 1.0) * amplitude
 
 
-def body_joint_vel_obs(
-    ctx: ManagerContext, out: torch.Tensor, dof_vel: torch.Tensor, scale: float, noise_amplitude: float
-) -> None:
-    out.copy_(dof_vel)
-    out.mul_(scale)
-    add_uniform_noise(ctx, out, noise_amplitude)
+def body_joint_vel_obs(ctx: ManagerContext, dof_vel: torch.Tensor) -> torch.Tensor:
+    return dof_vel
 
 
-def actions_obs(ctx: ManagerContext, out: torch.Tensor, action_name: str) -> None:
-    out.copy_(ctx.actions[action_name].current())
+def actions_obs(ctx: ManagerContext, action_name: str) -> torch.Tensor:
+    return ctx.actions[action_name].current()
 
 
 @configclass(kw_only=True)
@@ -67,11 +58,11 @@ class ActionsObsCfg(ObservationTermCfg):
     action_name: str = "joint_position"
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(ctx.actions[self.action_name].action_space.shape[0], actions_obs, self.action_name)
+        return ObsTerm(actions_obs, self.action_name)
 
 
-def command_obs(ctx: ManagerContext, out: torch.Tensor, command_name: str) -> None:
-    out.copy_(ctx.commands[command_name].command)
+def command_obs(ctx: ManagerContext, command_name: str) -> torch.Tensor:
+    return ctx.commands[command_name].command
 
 
 @configclass(kw_only=True)
@@ -81,7 +72,7 @@ class CommandObsCfg(ObservationTermCfg):
     command_name: str
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(ctx.commands[self.command_name].command.shape[-1], command_obs, self.command_name)
+        return ObsTerm(command_obs, self.command_name)
 
 
 @configclass(kw_only=True)
@@ -95,31 +86,21 @@ class BodyJointVelObsCfg(ObservationTermCfg):
     """
 
     body: str = "robot"
-    scale: float = 1.0
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         body = _body(ctx, self.body)
         return ObsTerm(
-            len(body.joint_names),
             body_joint_vel_obs,
             BodyJointVelocityQuery(body=body.base_link_name),
-            float(self.scale),
-            float(self.noise.amplitude),
         )
 
 
 def body_linear_velocity_obs(
     ctx: ManagerContext,
-    out: torch.Tensor,
     base_quat: torch.Tensor,
     linear_velocity: torch.Tensor,
-    scale: float,
-    noise_amplitude: float,
-) -> None:
-    rotate_inverse_(base_quat, linear_velocity, out)
-    out.mul_(scale)
-    add_uniform_noise(ctx, out, noise_amplitude)
+) -> torch.Tensor:
+    return rotate_inverse(base_quat, linear_velocity)
 
 
 @configclass(kw_only=True)
@@ -127,32 +108,22 @@ class BodyLinearVelocityObsCfg(ObservationTermCfg):
     """Linear velocity observation of one scene body in its own frame."""
 
     body: str = "robot"
-    scale: float = 1.0
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         body = _body(ctx, self.body)
         return ObsTerm(
-            3,
             body_linear_velocity_obs,
             LinkQuaternionQuery(link=body.base_link_name),
             LinkLinearVelocityQuery(link=body.base_link_name),
-            float(self.scale),
-            float(self.noise.amplitude),
         )
 
 
 def body_angular_velocity_obs(
     ctx: ManagerContext,
-    out: torch.Tensor,
     base_quat: torch.Tensor,
     angular_velocity: torch.Tensor,
-    scale: float,
-    noise_amplitude: float,
-) -> None:
-    rotate_inverse_(base_quat, angular_velocity, out)
-    out.mul_(scale)
-    add_uniform_noise(ctx, out, noise_amplitude)
+) -> torch.Tensor:
+    return rotate_inverse(base_quat, angular_velocity)
 
 
 @configclass(kw_only=True)
@@ -160,28 +131,20 @@ class BodyAngularVelocityObsCfg(ObservationTermCfg):
     """Angular velocity observation of one scene body in its own frame."""
 
     body: str = "robot"
-    scale: float = 1.0
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         body = _body(ctx, self.body)
         return ObsTerm(
-            3,
             body_angular_velocity_obs,
             LinkQuaternionQuery(link=body.base_link_name),
             LinkAngularVelocityQuery(link=body.base_link_name),
-            float(self.scale),
-            float(self.noise.amplitude),
         )
 
 
-def body_projected_gravity_obs(
-    ctx: ManagerContext, out: torch.Tensor, base_quat: torch.Tensor, noise_amplitude: float
-) -> None:
-    gravity = out.new_zeros(out.shape)
+def body_projected_gravity_obs(ctx: ManagerContext, base_quat: torch.Tensor) -> torch.Tensor:
+    gravity = base_quat.new_zeros((base_quat.shape[0], 3))
     gravity[:, 2] = -1.0
-    rotate_inverse_(base_quat, gravity, out)
-    add_uniform_noise(ctx, out, noise_amplitude)
+    return rotate_inverse(base_quat, gravity)
 
 
 @configclass(kw_only=True)
@@ -189,28 +152,21 @@ class BodyProjectedGravityObsCfg(ObservationTermCfg):
     """Gravity direction of one scene body in its own frame."""
 
     body: str = "robot"
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         body = _body(ctx, self.body)
         return ObsTerm(
-            3,
             body_projected_gravity_obs,
             LinkQuaternionQuery(link=body.base_link_name),
-            float(self.noise.amplitude),
         )
 
 
 def body_joint_pos_rel_obs(
     ctx: ManagerContext,
-    out: torch.Tensor,
     joint_pos: torch.Tensor,
     defaults: torch.Tensor,
-    scale: float,
-    noise_amplitude: float,
-) -> None:
-    out.copy_((joint_pos - defaults.to(out.dtype)) * scale)
-    add_uniform_noise(ctx, out, noise_amplitude)
+) -> torch.Tensor:
+    return joint_pos - defaults.to(joint_pos.dtype)
 
 
 @configclass(kw_only=True)
@@ -224,18 +180,13 @@ class BodyJointPosRelObsCfg(ObservationTermCfg):
     """
 
     body: str = "robot"
-    scale: float = 1.0
-    noise: UniformNoiseCfg = UniformNoiseCfg()
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
         body = _body(ctx, self.body)
         return ObsTerm(
-            int(body.init_joint_pos.shape[0]),
             body_joint_pos_rel_obs,
             BodyJointPositionQuery(body=body.base_link_name),
             body.init_joint_pos,
-            float(self.scale),
-            float(self.noise.amplitude),
         )
 
 
@@ -247,5 +198,4 @@ __all__ = [
     "BodyLinearVelocityObsCfg",
     "BodyProjectedGravityObsCfg",
     "CommandObsCfg",
-    "UniformNoiseCfg",
 ]
