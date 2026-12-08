@@ -228,11 +228,16 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         self._command_rng.manual_seed(root_seed)
         self._randomization_rng = torch.Generator()
         self._randomization_rng.manual_seed(root_seed + 1)
+        # Episode-level standing sampling already zeroes the command for the
+        # whole episode in reset(); keep the per-command standing draw disabled
+        # so the two mechanisms do not compound into a higher standing rate.
         self._velocity_command_binding = RandomPlanarVelocityBinding(
             torch.as_tensor(velocity_cfg.lower, dtype=torch.float32),
             torch.as_tensor(velocity_cfg.upper, dtype=torch.float32),
             rng=self._command_rng,
-            standing_probability=velocity_cfg.standing_probability,
+            standing_probability=(
+                0.0 if velocity_cfg.standing_episode else velocity_cfg.standing_probability
+            ),
             hard_case_probability=velocity_cfg.hard_case_probability,
             hard_cases=velocity_cfg.hard_cases,
         )
