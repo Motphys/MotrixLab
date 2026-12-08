@@ -49,10 +49,10 @@ def _flat_robot() -> UnitreeGo1Robot:
                 joint_name=name,
                 kp=20.0,
                 kv=0.5,
-                ctrl_range=(angle - 25.0, angle + 25.0),
+                inherit_joint_range=True,
                 force_range=(-23.7, 23.7),
             )
-            for name, angle in zip(_JOINT_NAMES, _FLAT_DEFAULT_ANGLES)
+            for name in _JOINT_NAMES
         },
     )
 
