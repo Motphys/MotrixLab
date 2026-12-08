@@ -1,8 +1,9 @@
 # @package _global_
-# Task go2-walk-flat: rslrl.ppo shared training recipe.
+
 defaults:
   - /algo_base@algo: rslrl.ppo
   - _self_
+
 task:
   env: go2-walk-flat
   rllib: rslrl
@@ -12,26 +13,45 @@ num_envs: 1024
 play_num_envs: 16
 seed: 1
 checkpoint:
-  interval: 100
+  interval: 50
 algo:
-  max_iterations: 2000
+  num_steps_per_env: 24
+  max_iterations: 3000
   obs_groups:
     actor:
       - policy
     critic:
       - value
   actor:
-    hidden_dims:
-      - 512
-      - 256
-      - 128
-    init_noise_std: 0.5
-    noise_std_type: log
+    class_name: MLPModel
+    hidden_dims: [256, 128, 64]
+    activation: elu
+    obs_normalization: false
+    stochastic: true
+    init_noise_std: 1.0
+    noise_std_type: scalar
+    state_dependent_std: false
   critic:
-    hidden_dims:
-      - 512
-      - 256
-      - 128
+    class_name: MLPModel
+    hidden_dims: [256, 128, 64]
+    activation: elu
+    obs_normalization: false
+    stochastic: false
   algorithm:
+    class_name: PPO
+    optimizer: adam
+    learning_rate: 0.001
+    num_learning_epochs: 5
+    num_mini_batches: 4
+    schedule: adaptive
+    value_loss_coef: 1.0
+    clip_param: 0.2
+    use_clipped_value_loss: true
     desired_kl: 0.01
-    entropy_coef: 0.001
+    entropy_coef: 0.01
+    gamma: 0.99
+    lam: 0.95
+    max_grad_norm: 1.0
+    normalize_advantage_per_mini_batch: false
+    rnd_cfg: null
+    symmetry_cfg: null

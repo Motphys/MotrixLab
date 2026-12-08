@@ -1,8 +1,9 @@
 # @package _global_
-# Same environment count, rollout length and network capacity as rslrl.ppo.
+
 defaults:
   - /algo_base@algo: motrix.appo
   - _self_
+
 task:
   env: go2-walk-flat
   rllib: motrix
@@ -12,13 +13,30 @@ num_envs: 1024
 play_num_envs: 16
 seed: 1
 checkpoint:
-  interval: 100
+  interval: 50
 algo:
   rollout_steps: 24
-  max_iterations: 2000
+  max_iterations: 1000
+  actor:
+    hidden_dims: [256, 128, 64]
+    activation: elu
+    normalize_observations: false
+    init_noise_std: 1.0
+  critic:
+    hidden_dims: [256, 128, 64]
+    activation: elu
+    normalize_observations: false
   algorithm:
     execution: cuda_graph
     fused_optimizer: true
-    learning_rate: 0.0003
+    learning_rate: 0.001
+    num_learning_epochs: 5
+    num_mini_batches: 4
+    gamma: 0.99
+    clip_param: 0.2
+    value_loss_coef: 1.0
+    entropy_coef: 0.01
+    max_grad_norm: 1.0
+    use_clipped_value_loss: true
+    schedule: adaptive
     desired_kl: 0.01
-    entropy_coef: 0.001

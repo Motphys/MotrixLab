@@ -57,6 +57,10 @@ def build_go2_walk_profile(env_name: str) -> DeploymentProfile:
         command_upper=np.asarray(command_cfg.upper, dtype=np.float32).tolist(),
         command_scale=GO2_COMMAND_SCALES[env_name].tolist(),
         feet_phase_offsets=feet_offsets.tolist(),
+        angular_velocity_scale=env_cfg.observation.gyro,
+        joint_velocity_scale=env_cfg.observation.joint_velocity,
+        command_observation_scale=list(env_cfg.observation.command),
+        standing_phase_offsets=True,
         gait_frequency_hz=env_cfg.gait_frequency,
         gait_schedule_enabled=env_cfg.gait_schedule_enabled,
         gait_schedule_speed_low=env_cfg.gait_schedule_speed_low,
@@ -69,7 +73,6 @@ def build_go2_walk_profile(env_name: str) -> DeploymentProfile:
         gait_schedule_yaw_weight=env_cfg.gait_schedule_yaw_weight,
         gait_schedule_lateral_weight=env_cfg.gait_schedule_lateral_weight,
         standing_threshold=env_cfg.commands.velocity.standing_threshold,
-        # Match training's orientation-only fall termination.
         termination_min_up_z=env_cfg.termination_min_up_z,
         kp=kp.tolist(),
         kd=kd.tolist(),

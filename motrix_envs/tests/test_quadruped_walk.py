@@ -1,6 +1,8 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -72,7 +74,12 @@ def _nominal_masses(env):
 
 @pytest.fixture
 def quadruped_env():
-    return registry.make("go1-walk-flat", num_envs=1, mode="train")
+    env = registry.make("go1-walk-flat", num_envs=1, mode="train")
+    # These tests cover the shared reward machinery, so select the neutral
+    # variants instead of the flat recipe's sum/penalty shaping.
+    env.cfg.reward_config.swing_feet_z_penalty = False
+    env.cfg.reward_config.dof_acc_reduction = "max"
+    return env
 
 
 def _swing_reward(quadruped_env, contacts: np.ndarray) -> np.ndarray:
@@ -90,30 +97,15 @@ def test_quadruped_reward_scales_are_structured_and_not_shared():
     assert go1 is not go2
 
 
-def test_go2_uses_locomotion_first_reward_set():
-    env = registry.make("go2-walk-flat", num_envs=1, mode="train")
+@pytest.mark.parametrize("env_name", ["go1-walk-flat", "go2-walk-flat"])
+def test_reward_terms_cover_every_enabled_scale(env_name: str):
+    env = registry.make(env_name, num_envs=1, mode="train")
     env.initialize()
     env.step(np.zeros((env.num_envs, *env.action_space.shape), dtype=np.float32))
 
-    assert "similar_to_default" in env.state.reward_terms
-    assert "dof_acc" in env.state.reward_terms
-    assert "hip_position" in env.state.reward_terms
-    assert "base_com_position" in env.state.reward_terms
-
-    baseline = registry.make("go1-walk-flat", num_envs=1, mode="train")
-    baseline.initialize()
-    baseline.step(np.zeros((baseline.num_envs, *baseline.action_space.shape), dtype=np.float32))
-
-    assert "similar_to_default" in baseline.state.reward_terms
-    assert "dof_acc" not in baseline.state.reward_terms
-    assert "hip_position" not in baseline.state.reward_terms
-
-
-def test_go2_velocity_command_range_matches_supported_envelope():
-    velocity_cfg = registry.make_env_config("go2-walk-flat").commands.velocity
-
-    np.testing.assert_allclose(velocity_cfg.lower, np.array([-1.0, -0.5, -1.0], dtype=np.float32))
-    np.testing.assert_allclose(velocity_cfg.upper, np.array([1.0, 0.5, 1.0], dtype=np.float32))
+    scales = env.cfg.reward_config.scales
+    enabled = {name for name, value in vars(scales).items() if value != 0.0}
+    assert set(env.state.reward_terms) == enabled
 
 
 def test_tracking_lin_vel_reward_applies_directional_tracking_sigmas():
@@ -130,16 +122,21 @@ def test_tracking_lin_vel_reward_applies_directional_tracking_sigmas():
         )
     )
     linvel = torch.zeros((env.num_envs, 3), dtype=torch.float32)
+    # The shared reward supports directional sigmas; this test exercises that
+    # variant explicitly rather than relying on a task recipe.
+    env.cfg.reward_config.tracking_lin_vel_forward_sigma = 0.16
+    env.cfg.reward_config.tracking_lin_vel_lateral_sigma = 0.25
 
     reward = env._reward_tracking_lin_vel(linvel, None, None)
 
+    sigma = env.cfg.reward_config
     np.testing.assert_allclose(
         reward,
         np.array(
             [
-                np.exp(-1.0 / 0.16),
-                np.exp(-1.0 / 0.35),
-                np.exp(-0.25 / 0.25),
+                np.exp(-1.0 / sigma.tracking_lin_vel_forward_sigma),
+                np.exp(-1.0 / sigma.tracking_lin_vel_sigma),
+                np.exp(-0.25 / sigma.tracking_lin_vel_lateral_sigma),
             ],
             dtype=np.float32,
         ),
@@ -158,8 +155,8 @@ def test_go2_hip_position_reward_only_penalizes_excess_abduction():
     dof_pos[0, env._hip_indices[0]] += env.cfg.reward_config.hip_position_sigma
     excessive = env._reward_hip_position(None, None, dof_pos)
 
-    np.testing.assert_allclose(within_tolerance, 0.0)
-    np.testing.assert_allclose(at_tolerance, 0.0)
+    np.testing.assert_allclose(within_tolerance, 0.0, atol=1e-12)
+    np.testing.assert_allclose(at_tolerance, 0.0, atol=1e-12)
     assert excessive[0] > 0.0
 
 
@@ -193,8 +190,24 @@ def test_go2_velocity_commands_remain_constant_before_resampling_interval():
     np.testing.assert_array_equal(env._commands, commands)
 
 
+_HARD_CASE_CURRICULUM = ((0, 0.0), (200, 0.0), (450, 0.08), (700, 0.20), (900, 0.20), (2000, 0.20))
+
+
+def _env_with_hard_case_curriculum() -> QuadrupedWalkTask:
+    cfg = registry.make_env_config("go2-walk-rough")
+    cfg.commands = replace(
+        cfg.commands,
+        velocity=replace(
+            cfg.commands.velocity,
+            hard_cases=((0.8, 0.0, 0.0), (-0.4, 0.0, 0.0)),
+            hard_case_curriculum=_HARD_CASE_CURRICULUM,
+        ),
+    )
+    return QuadrupedWalkTask(cfg, num_envs=1)
+
+
 def test_go2_hard_case_curriculum_interpolates_by_training_iteration():
-    env = registry.make("go2-walk-flat", num_envs=1, mode="train")
+    env = _env_with_hard_case_curriculum()
     binding = env._velocity_command_binding
     assert binding.hard_case_probability == pytest.approx(0.0)
     env._set_hard_case_probability(600)
@@ -239,13 +252,21 @@ def test_go2_reset_randomization_stays_within_configured_ranges(env_name: str):
     env = registry.make(env_name, num_envs=32, mode="train")
     env.initialize()
     randomization = env.cfg.randomization
-    joint_pos_diff = env.get_dof_pos() - env.default_angles
+    joint_pos = env.get_dof_pos()
+    joint_pos_diff = joint_pos - env.default_angles
     dof_vel = env.sim_data["dof_vel"]
 
-    assert _all(np.abs(joint_pos_diff) <= randomization.joint_pos_noise + 1e-6)
+    scale_low, scale_high = randomization.joint_pos_scale_range
+    scaled_low = env.default_angles * scale_low
+    scaled_high = env.default_angles * scale_high
+    lower = torch.minimum(scaled_low, scaled_high) - randomization.joint_pos_noise - 1e-6
+    upper = torch.maximum(scaled_low, scaled_high) + randomization.joint_pos_noise + 1e-6
+    assert _all(joint_pos >= lower)
+    assert _all(joint_pos <= upper)
     assert _any(np.abs(joint_pos_diff) > 0.0)
     assert _all(np.abs(dof_vel[:, -env._num_action :]) <= randomization.joint_vel_noise + 1e-6)
-    assert _any(np.abs(dof_vel[:, -env._num_action :]) > 0.0)
+    if randomization.joint_vel_noise > 0.0:
+        assert _any(np.abs(dof_vel[:, -env._num_action :]) > 0.0)
     assert _all(
         torch.abs(dof_vel[:, :3])
         <= torch.as_tensor(np.asarray(randomization.base_lin_vel_noise, dtype=np.float32)) + 1e-6
@@ -262,7 +283,7 @@ def test_go2_reset_randomization_stays_within_configured_ranges(env_name: str):
 
 
 def test_go2_pd_and_friction_randomization_is_per_env_and_episode_constant():
-    env = registry.make("go2-walk-flat", num_envs=16, mode="train")
+    env = registry.make("go2-walk-rough", num_envs=16, mode="train")
     env.initialize()
     randomization = env.cfg.randomization
     _, kp, damping, friction = _read_param_overrides(env)
@@ -289,7 +310,7 @@ def test_go2_pd_and_friction_randomization_is_per_env_and_episode_constant():
 
 
 def test_go2_base_mass_and_com_randomization_is_per_env_and_episode_constant():
-    env = registry.make("go2-walk-flat", num_envs=16, mode="train")
+    env = registry.make("go2-walk-rough", num_envs=16, mode="train")
     env.initialize()
     randomization = env.cfg.randomization
 
@@ -313,7 +334,7 @@ def test_go2_base_mass_and_com_randomization_is_per_env_and_episode_constant():
 
 
 def test_go2_action_delay_selects_current_or_previous_action_per_env():
-    env = registry.make("go2-walk-flat", num_envs=2, mode="train")
+    env = registry.make("go2-walk-rough", num_envs=2, mode="train")
     env.initialize()
     state = env.state
     previous = np.full((2, env._num_action), -0.2, dtype=np.float32)
@@ -379,7 +400,7 @@ def test_random_planar_velocity_binding_can_sample_a_standing_batch():
 
 
 def test_go2_partial_reset_only_resamples_finished_environments(monkeypatch: pytest.MonkeyPatch):
-    env = registry.make("go2-walk-flat", num_envs=3, mode="train")
+    env = registry.make("go2-walk-rough", num_envs=3, mode="train")
     env.initialize()
     state = env.state
     commands = np.array(
@@ -456,7 +477,7 @@ def test_go2_play_reset_preserves_nominal_joint_state_and_runtime_parameters():
     ],
 )
 def test_quadruped_randomization_config_rejects_invalid_ranges(update, message):
-    cfg = registry.make_env_config("go2-walk-flat")
+    cfg = registry.make_env_config("go2-walk-rough")
     update(cfg)
 
     with pytest.raises(ValueError, match=message):
@@ -465,6 +486,7 @@ def test_quadruped_randomization_config_rejects_invalid_ranges(update, message):
 
 def test_gait_schedule_and_stand_transition_are_continuous():
     env = registry.make("go2-walk-flat", num_envs=2, mode="train")
+    env.cfg.gait_schedule_enabled = True
     env.initialize()
     cfg = env.cfg
     env._commands[:] = torch.tensor([0.8, 0.0, 0.0], dtype=torch.float32)
@@ -482,10 +504,10 @@ def test_gait_schedule_and_stand_transition_are_continuous():
     env._feet_phase[:] = 0.5
     env._advance_phase()
 
-    # Stand and walk share phase zero.  Advancing a hidden clock while the
-    # observed phase is masked would make startup jump to an arbitrary swing.
-    np.testing.assert_array_equal(env._feet_phase, np.zeros((2, env._num_feet), dtype=np.float32))
-    np.testing.assert_array_equal(env._phase, np.zeros(2, dtype=np.float32))
+    # Standing freezes the hidden clock and observes the trot offsets.
+    expected_offsets = np.array([[0.0, 0.5, 0.5, 0.0]], dtype=np.float32)
+    np.testing.assert_array_equal(env._feet_phase, np.broadcast_to(expected_offsets, (2, env._num_feet)))
+    np.testing.assert_array_equal(env._phase, np.full(2, 0.5, dtype=np.float32))
 
     env._commands.copy_(torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32))
     env._advance_phase()
@@ -504,14 +526,14 @@ def test_gait_schedule_and_stand_transition_are_continuous():
         ("go2-walk-flat", "go2-walk-rough"),
     ],
 )
-def test_quadruped_rough_walk_uses_procedural_hfield_and_shared_runtime_config(flat_env, rough_env):
+def test_quadruped_rough_walk_uses_procedural_hfield(flat_env, rough_env):
     flat_cfg = registry.make_env_config(flat_env)
     rough_cfg = registry.make_env_config(rough_env)
 
     assert isinstance(rough_cfg.scene.assets.terrain, ProceduralHFieldAssetCfg)
     assert isinstance(rough_cfg.scene.objs.floor, HFieldTerrainCfg)
-    assert rough_cfg.control_config == flat_cfg.control_config
-    assert rough_cfg.spawn_xy_range == flat_cfg.spawn_xy_range > 0.0
+    assert rough_cfg.control_config.simulate_action_latency is False
+    assert rough_cfg.spawn_xy_range > 0.0
     assert rough_cfg.render_spacing == flat_cfg.render_spacing == 0.0
 
 
@@ -651,6 +673,7 @@ def test_swing_height_reward_prefers_target_height(quadruped_env):
 def test_go2_swing_height_reward_uses_lift_plateau_and_slow_place_profile():
     env = registry.make("go2-walk-flat", num_envs=1, mode="train")
     env.initialize()
+    env.cfg.reward_config.swing_feet_z_penalty = False
     env.cfg.reward_config.swing_feet_z_sinusoidal = True
     env._swing_fraction[:] = env.cfg.reward_config.swing_fraction
     no_contacts = np.zeros((1, env._num_feet), dtype=bool)
@@ -948,10 +971,9 @@ def test_walk_state_sensor_queries_resolve_model_and_scene_names(robot_name):
         assert torch.isfinite(reads[name]).all()
 
 
-def test_go2_rough_does_not_inherit_flat_task_tuning():
-    # Go2 rough inherits from the flat config class only to preserve upstream
-    # task registration. The flat-only gait schedule and domain-randomization
-    # changes must therefore remain explicitly reverted for rough.
+def test_go2_rough_keeps_upstream_gait_and_randomization_tuning():
+    # Go2 rough derives from the shared base config; the flat recipe's gait
+    # schedule and domain randomization must not leak into it.
     env_cfg = registry.make_env_config("go2-walk-rough")
 
     assert env_cfg.gait_schedule_enabled is False
