@@ -33,7 +33,7 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
     observations: ObservationsCfg = ObservationsCfg()  # 必须有 policy 观测组
     rewards: RewardsCfg = RewardsCfg()
     terminations: TerminationsCfg = TerminationsCfg()
-    sim_reset: ManagerResetCfg = ResetCfg()
+    events: EventsCfg = EventsCfg()
 
 
 registry.env("my-task")(ManagerEnv)
@@ -235,14 +235,16 @@ class BadOrientationTerminationCfg(TerminationTermCfg):
                                metric_names=("base_tilt",))
 ```
 
-## 重置项（sim_reset）
+## 重置事件（events）
 
-**做什么**：回合重置（以及命令项请求的中途重算，见命令一节）时，改写选中环境行的
-仿真器状态——初始位姿、速度、关节角等，由 reset kernel 按声明顺序执行。
+**做什么**：初始化、显式或自动回合重置、命令项请求的 sim-only reset 时，重置事件改写
+选中环境行的仿真器状态——初始位姿、速度、关节角等。先执行 command reset hooks，
+再按 `events` 声明顺序执行 reset 事件；它们共用一个 compiled reset kernel 和一个 reset
+write program，只向 backend 提交一次 reset。
 
-**如何定义**：一个重置 term 是 `ResetTermCfg` 子类，`__call__(ctx)` 返回
-`ResetTerm(dispatch, *args, writes={...})`。`writes` 声明本 term 要写哪些仿真状态
-（`BodyPositionWrite`、`JointVelocityWrite` 等，键名即 dispatch 里的写入通道）；
+**如何定义**：继承 `EventCfg` 并设置 `mode="reset"`，`__call__(ctx)` 返回
+`EventTerm(dispatch, *args, mode="reset", sim_writes={...})`。`sim_writes` 声明本事件要写的
+仿真状态（`BodyPositionWrite`、`JointVelocityWrite` 等，键名即 dispatch 里的写入通道）。
 dispatch 计算写入值，签名为
 `(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor], *static)`。
 `ctx` 与 query 参数始终保持全批 N 个环境；`env_ids` 是本次 reset 的 K 个原始环境行号，
@@ -252,6 +254,8 @@ dispatch 计算写入值，签名为
 
 ```python
 from collections.abc import Mapping
+
+from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
 
 
 def _reset_body_pos(ctx: ManagerContext, env_ids: torch.Tensor,
@@ -263,18 +267,33 @@ def _reset_body_pos(ctx: ManagerContext, env_ids: torch.Tensor,
 
 
 @configclass(kw_only=True)
-class BodyPosResetCfg(ResetTermCfg):
+class BodyPosResetCfg(EventCfg):
+    mode: str = "reset"
     spawn: tuple[float, float, float]
     noise: tuple[float, float, float] = (0.02, 0.02, 0.005)
 
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
-        return ResetTerm(
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(
             _reset_body_pos,
             self.spawn,
             self.noise,
-            writes={"position": BodyPositionWrite((base_link,))},
+            mode=self.mode,
+            sim_writes={"position": BodyPositionWrite((base_link,))},
         )
+
+
+@configclass
+class EventsCfg(ManagerEventsCfg):
+    body_position: BodyPosResetCfg = BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))
 ```
+
+上例使用 `ManagerEventsCfg` typed group，也支持普通字典：
+`cfg.events = {"body_position": BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))}`。
+同一 `events` 组还接受每控制步触发的 `mode="step"` 事件，以及设置
+`interval_range_s=(low, high)` 的 `mode="interval"` 事件（边界有限且满足
+`0 < low <= high`）；reset 事件不使用该间隔设置。
+所有 reset 写路由必须互不重叠，声明顺序不允许后一个事件覆盖前一个事件的路由。
+dispatch 中的 `ctx.sim` 保持 reset 前的快照；共享 write program 提交后才刷新读取。
 
 ## 命令项（commands）
 

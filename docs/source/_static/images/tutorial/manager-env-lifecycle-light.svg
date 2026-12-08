@@ -38,7 +38,7 @@
 <rect x="20" y="344" width="220" height="36" rx="6" fill="#f3eeff" stroke="#9775fa"/><text x="30" y="359" class="chip" fill="#5f3dc4">host-side resets</text>
 <text x="30" y="373" class="sub" fill="#5f3dc4">command reset(ctx) &#183; action reset(env_ids)</text>
 <rect x="20" y="386" width="220" height="36" rx="6" fill="#e8f7ed" stroke="#3fb950"/><text x="30" y="401" class="chip" fill="#1e6b34">reset kernel</text>
-<text x="30" y="415" class="sub" fill="#1e6b34">reset hooks &#8594; sim_reset terms</text>
+<text x="30" y="415" class="sub" fill="#1e6b34">reset hooks &#8594; reset events</text>
 <rect x="20" y="428" width="220" height="22" rx="6" fill="#ffffff" stroke="#3fb950" stroke-dasharray="4 3"/><text x="30" y="443" class="chip" fill="#1e6b34">sim_reset_requested rows join this run</text>
 <g stroke="#7a828c" stroke-width="1.2" fill="#7a828c"><path d="M126 338h8l-4 6zM126 380h8l-4 6z"/></g>
 

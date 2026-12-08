@@ -19,7 +19,7 @@ from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid import cfg as humanoid_cfg
 from motrix_envs.locomotion.humanoid.cfg import (
     HumanoidVelocityTrackingManagerEnvCfg,
-    WalkResetCfg,
+    WalkEventsCfg,
     WalkRewardsCfg,
     WalkTerminationsCfg,
 )
@@ -129,7 +129,6 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
         # Holosoma g1_29dof_randomization parity: reset-time kp/kd, friction,
         # mass, and base-com randomization plus per-episode gait-period jitter
         # and a [0, 1]-step control delay. Interval pushes add world XY velocity.
-        events={"push": RootVelocityKickCfg(interval_range_s=(5.0, 10.0))},
         actions=humanoid_cfg.WalkActionsCfg(
             joint_position=JointPositionActionCfg(
                 action_scale=0.25,
@@ -138,7 +137,8 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
             )
         ),
         commands=humanoid_cfg.WalkCommandsCfg(walk=WalkCommandCfg(gait_period_randomization_width=0.2)),
-        sim_reset=WalkResetCfg(
+        events=WalkEventsCfg(
+            push=RootVelocityKickCfg(interval_range_s=(5.0, 10.0)),
             humanoid_state=WalkStateResetCfg(
                 randomization=WalkRandomizationCfg(
                     enabled=True,
@@ -149,7 +149,7 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                     base_mass_offset_range=(-1.0, 3.0),
                     base_com_offset_noise=(0.05, 0.05, 0.05),
                 )
-            )
+            ),
         ),
         sim=SimCfg(dt=0.01, solver_iterations=3, solver_tolerance=1e-4),
     )
@@ -161,8 +161,9 @@ def make_g129dof_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
 
     zh_CN: 控制 Unitree G1 在起伏地形上跟踪行走指令。
     """
+    flat = make_g129dof_walk_flat_cfg()
     return replace(
-        make_g129dof_walk_flat_cfg(),
+        flat,
         scene=humanoid_cfg.HumanoidWalkSceneCfg(
             system_camera=SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0),
             assets=humanoid_cfg.TerrainSceneAssetsCfg(),
@@ -171,7 +172,7 @@ def make_g129dof_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 robot=UnitreeG129Dof(),
             ),
         ),
-        sim_reset=WalkResetCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
+        events=replace(flat.events, humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
         render_spacing=0.0,
     )
 

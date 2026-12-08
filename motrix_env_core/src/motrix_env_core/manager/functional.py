@@ -9,8 +9,13 @@ from copy import deepcopy
 from typing import Any
 
 
-def bind_functional_params(func: Callable[..., Any], params: Mapping[str, Any]) -> dict[str, Any]:
-    """Bind ``func(ctx, **params)`` and copy omitted defaults once at build time.
+def bind_functional_params(
+    func: Callable[..., Any], params: Mapping[str, Any], *, runtime_parameters: int = 1
+) -> dict[str, Any]:
+    """Bind static keywords after runtime arguments and copy omitted defaults once.
+
+    Numerical scalar terms receive one runtime argument (ctx); event terms
+    receive three (ctx, env_ids, sim_writes).
 
     Managers validate argument values and the resolver checks annotations;
     neither signature binding nor default handling runs in the numerical schedule.
@@ -23,19 +28,22 @@ def bind_functional_params(func: Callable[..., Any], params: Mapping[str, Any]) 
         raise TypeError("params must be a mapping with string parameter names.")
     signature = inspect.signature(func)
     parameters = tuple(signature.parameters.values())
-    if not parameters or parameters[0].kind not in (
-        inspect.Parameter.POSITIONAL_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    if len(parameters) < runtime_parameters or any(
+        parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        for parameter in parameters[:runtime_parameters]
     ):
-        raise TypeError("func must take a positional ManagerContext parameter first.")
-    if parameters[0].name in params:
-        raise TypeError(f"params.{parameters[0].name}: the context is supplied by the manager.")
-    for parameter in parameters[1:]:
+        raise TypeError(
+            f"func must take {runtime_parameters} positional runtime parameters first, starting with ManagerContext."
+        )
+    for parameter in parameters[:runtime_parameters]:
+        if parameter.name in params:
+            raise TypeError(f"params.{parameter.name}: the runtime argument is supplied by the manager.")
+    for parameter in parameters[runtime_parameters:]:
         if parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
             raise TypeError(f"params.{parameter.name}: configuration parameters must accept keyword arguments.")
-    bound = signature.bind(None, **params)
+    bound = signature.bind(*(None,) * runtime_parameters, **params)
     keywords: dict[str, Any] = {}
-    for parameter in parameters[1:]:
+    for parameter in parameters[runtime_parameters:]:
         if parameter.name in bound.arguments:
             keywords[parameter.name] = bound.arguments[parameter.name]
         else:

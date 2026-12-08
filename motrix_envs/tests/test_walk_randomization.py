@@ -159,7 +159,7 @@ def test_joint_position_term_methods_manage_history_and_specific_state():
 
 def test_flat_cfg_randomization_settings_are_wired():
     cfg = make_g129dof_walk_flat_cfg()
-    randomization = cfg.sim_reset.humanoid_state.randomization
+    randomization = cfg.events.humanoid_state.randomization
     assert randomization.enabled
     assert randomization.kp_scale_range[0] < randomization.kp_scale_range[1]
     assert randomization.sliding_friction_range is not None

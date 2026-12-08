@@ -28,12 +28,13 @@ from motrix_env_core.manager import (
     ManagerCommandsCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
-    ManagerResetCfg,
     ManagerRewardsCfg,
     ManagerTerminationsCfg,
     SimQueriesCfg,
 )
+from motrix_env_core.manager.events import ManagerEventsCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.mdp.events import RootVelocityKickCfg
 from motrix_env_core.mdp.observations import (
     ActionsObsCfg,
     BodyAngularVelocityObsCfg,
@@ -162,8 +163,9 @@ class WalkObservationsCfg(ManagerObservationsCfg):
 
 
 @configclass
-class WalkResetCfg(ManagerResetCfg):
+class WalkEventsCfg(ManagerEventsCfg):
     humanoid_state: WalkStateResetCfg = WalkStateResetCfg()
+    push: RootVelocityKickCfg | None = None
 
 
 @configclass
@@ -183,7 +185,7 @@ class HumanoidVelocityTrackingManagerEnvCfg(ManagerBasedEnvCfg):
     ctrl_dt: float = 0.02
 
     queries: SimQueriesCfg = SimQueriesCfg()
-    sim_reset: WalkResetCfg = WalkResetCfg()
+    events: WalkEventsCfg = WalkEventsCfg()
     actions: WalkActionsCfg = WalkActionsCfg()
     commands: WalkCommandsCfg = WalkCommandsCfg()
     observations: WalkObservationsCfg = WalkObservationsCfg()
@@ -210,7 +212,7 @@ class HumanoidVelocityTrackingManagerEnvCfg(ManagerBasedEnvCfg):
             "robot_joint_position_limits": BodyJointPositionLimitsQuery(body=robot.resolved_base_link_name),
         }
 
-        randomization = self.sim_reset.humanoid_state.randomization
+        randomization = self.events.humanoid_state.randomization
         if randomization.enabled:
             self.queries.model.update(
                 {
@@ -230,5 +232,5 @@ class HumanoidVelocityTrackingManagerEnvCfg(ManagerBasedEnvCfg):
 
         # Scene-level facts shared by several terms.
         self.rewards.feet_phase.ground_geom = ground_geom
-        self.sim_reset.humanoid_state.ground_geom = ground_geom
+        self.events.humanoid_state.ground_geom = ground_geom
         self.commands.walk.ctrl_dt = self.ctrl_dt

@@ -154,13 +154,14 @@ def test_navigation_heading_arrows_align_when_reached():
 
 
 def test_navigation_heading_arrows_are_play_only():
-    # Training pays nothing for the visualization: no event term and no extra
-    # query; for_play enables both.
+    # Training pays nothing for visualization; for_play adds heading arrows
+    # alongside the same reset event and enables their extra query.
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="train")
     env.initialize()
 
-    assert env._event_manager is None
+    assert env.cfg.events.heading_arrows is None
     assert "base_linvel" not in env.cfg.queries.data
     play_cfg = env.cfg.for_play()
-    assert set(play_cfg.events) == {"heading_arrows"}
+    assert set(play_cfg.events.to_dict()) == {"robot_state", "heading_arrows"}
+    assert play_cfg.events.robot_state == env.cfg.events.robot_state
     assert "base_linvel" in play_cfg.queries.data

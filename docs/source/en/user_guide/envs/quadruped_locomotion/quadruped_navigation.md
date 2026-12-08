@@ -57,7 +57,7 @@ direction. Below 0.05 m/s or once the target is reached, the affected arrow rest
 heading, so the two align exactly when the lane is stationary or done. A `mode="step"` event
 term writes the heading arrows through the same pre-physics write program as the action ctrl
 writes, and is injected only for play/view through `for_play()` — the training configuration
-keeps `events` empty and pays nothing for visualization.
+omits `events.heading_arrows` while retaining reset events, avoiding per-step heading-arrow writes.
 
 ## Action space
 
@@ -122,10 +122,10 @@ stable stance instead of overshooting.
 
 ## Reset logic
 
-At reset the base is placed at the lane's sampled spawn position with the default orientation and
-height, all joint velocities are zeroed, and joints return to the default pose. The command term
-then samples the fresh target relative to that spawn, so every lane's target offset is defined in
-its own spawn frame. There is no dynamics randomization at reset.
+At episode reset the command reset hook first samples the lane's spawn position and a fresh target relative
+to that spawn. The reset event then places the base at the sampled spawn with the default orientation
+and height, zeros all joint velocities, and restores the default joint pose. Each lane's target
+offset is defined in its own spawn frame. There is no dynamics randomization at reset.
 
 ## Configuration
 

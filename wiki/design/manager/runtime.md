@@ -84,17 +84,30 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### Interval events（pre-physics）
 
-`ManagerBasedEnvCfg.events` 是按声明顺序执行的 `dict[str, EventCfg]`。
+`ManagerBasedEnvCfg.events` 支持 `dict[str, EventCfg]` 或继承 `ManagerEventsCfg` 的 typed config group，
+归一化保留声明顺序。任务通过 `events` 统一声明 simulator reset、step 和 interval 行为，
+不另设 `sim_reset` 配置组。`ResetTerm` 仅是 runtime lowering 的内部 descriptor，不是用户配置接口。
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
-在每个控制步对全部环境触发，不使用 `interval_range_s`。配置构造
-`EventTerm(dispatch, *static, sim_writes=...)`；调度模式以 `EventCfg.mode` 为准，由 manager
-绑定到运行期 descriptor。事件调度独立于 evaluate/observe/reset
-数值调度，不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
+在每个控制步对全部环境触发；`mode="reset"` 在初始化、显式/自动回合重置以及 sim-only
+reset 时对选中行触发。step/reset 不使用 `interval_range_s`。配置构造
+`EventTerm(dispatch, *static, mode=self.mode, sim_writes=...)`；reset 事件的 mode 为 `"reset"`。
+调度模式以 `EventCfg.mode` 为准，由 manager
+绑定到运行期 descriptor。interval/step 不参与 evaluate/observe/reset 数值调度；reset 事件
+复用现有 reset 数值调度。不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
 持有 dispatch、静态参数、触发模式和独立复制的写声明映射，不以 frozen 机制绕过初始化。
 `ManagerContext` 由环境的 resolved program 持有，每次通过
 `EventManager.apply_interval(ctx, dt)` 显式传入；事件管理器不保存构造或执行 context。
 step 模式事件由 pre-physics fused kernel 驱动（见下节），context 同样来自 resolved program。
+
+无需自定义配置 factory 时，可使用
+`FuncEventCfg(func=event, params={...}, sim_writes={...}, mode="reset")`；也支持 step/interval 模式。
+函数签名为 `event(ctx, env_ids, sim_writes, **params)`，前三个运行期参数由框架提供，不可在
+`params` 中覆写。命名参数、keyword-only 参数及省略的默认值均在构造 runtime term 时绑定；
+静态参数支持标量、标量 tuple、tensor 和 kernel-data dataclass；事件不自动绑定 `SimDataQuery`，
+读取仿真 tensor 应通过 `ctx.sim`，直接传 query 参数会在 manager 构造期报错。
+执行阶段直接调用原函数，reset/step 不增加独立 dispatch
+wrapper 或后端提交，继续参与原有融合 kernel。
 
 ```text
 apply_action（action 处理 + step events，fused kernel，只填 buffers）
@@ -121,6 +134,19 @@ runtime 按原始行号 scatter 到 backend-owned write buffers，再执行选�
 不追赶执行历史事件。初始化、显式 episode reset 与自动 episode reset 只重采样对应行；
 sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由训练入口播种，
 环境构造不重设进程 seed。关闭 events 不消耗事件随机数。
+
+### Reset events（fused reset kernel）
+
+reset 事件沿用相同 dispatch 签名：`ctx` 仍为完整 N 行，`env_ids` 为 K 个原始行号，
+`sim_writes` 为按 ids 顺序排列的紧凑 K 行输出。执行顺序为 command reset hooks → reset events；
+reset 事件按 `events` 声明顺序执行。reset 事件不接收 `episode_reset`，
+对回合级和仅 simulator 重置均执行，也不改变 interval deadline 的重采样规则。
+
+事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `SimResetRuntime`；
+command reset hooks 与全部 reset 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
+统一 scatter 紧凑输出后只提交一次后端 reset。所有 reset 写路由必须互不重叠，由 write compiler
+校验；不能通过事件声明顺序覆盖同一路由。dispatch 读取的 `ctx.sim` 始终是 reset 前的快照，
+不会看到前一 reset 事件尚未提交的输出；写入完成后才按选中行刷新 simulator reads。
 
 ### Pre-physics fused kernel（action + step events）
 
@@ -162,7 +188,7 @@ interval 事件仍使用各自独立的 program。
 
 `motrix_env_core.mdp.events.RootVelocityKickCfg` 提供世界坐标 XYZ 速度增量，
 不是力或冲量；幅度为零的轴保持不变。G1 walk preset 启用 5–10 秒间隔、XY 各 1 m/s
-幅度的 push；设置 `cfg.events = {}` 可关闭。其他 humanoid preset 不隐式启用 push。
+幅度的 push；设置 `cfg.events.push = None` 可单独关闭 push，保留 reset 事件。其他 humanoid preset 不隐式启用 push。
 该 term 仅采样 delta，使用 backend-neutral `AddBodyLinearVelocityWrite` 映射到 MotrixSim
 原生 `AddBodyLinearVelocity`，直接在当前线速度 DOF 上累加，不读取 root velocity 或
 link kinematics；Z 增量为零即保留当前 Z 速度。buffer 不自动清零，重复执行继续累加；
@@ -173,7 +199,7 @@ link kinematics；Z 增量为零即保留当前 Z 速度。buffer 不自动清�
 
 reset 只处理指定的原始 `env_ids`：
 
-- action/reset terms 只修改目标 rows；
+- action terms/reset 事件只修改目标 rows；
 - backend reset program 只写目标 rows；
 - read program 只刷新目标 rows；
 - reset 路径按原始 environment id gather lane 状态，不把 reset batch row 当作环境 id；
@@ -275,10 +301,10 @@ term 只读取条目或原地更新 tensor，不修改映射结构。
 
 Command term 的三个 hooks 都是常驻实例上的数值实例方法，无 host reset 钩子。
 `advance(self, ctx)` 在 evaluate 末尾推进整批状态，
-`reset(self, ctx, env_ids, episode_reset)` 在 reset 路径开头、sim reset terms 之前按原始行号重采样状态。
+`reset(self, ctx, env_ids, episode_reset)` 在 reset 路径开头、reset 事件之前按原始行号重采样状态。
 lane 在 `advance` 中置 `ctx.sim_reset_requested`（Manager 常驻 buffer，每次 physics step 前清零）
 即可请求 sim-only reset：该 lane 与当步的 episode reset 合并进**同一次** reset 运行
-（command `reset` 重采样 → sim reset terms 重写仿真状态 → 按行重读 kernel inputs），但不会
+（command `reset` 重采样 → reset 事件重写仿真状态 → 按行重读 kernel inputs），但不会
 触发 episode bookkeeping（`episode_steps`、truncation）或 action reset，也不清 action history。
 WBT 在 motion clip wrap 时使用该机制。sim-reset dispatch 通过 `env_ids` 从全批 context/query 输入 gather，
 直接填紧凑 `(K, *write_shape)` 的 `sim_writes`；第 j 个写入行对应 `env_ids[j]`，不能再按原始行号索引写入缓冲。

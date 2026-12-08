@@ -11,12 +11,11 @@ from omegaconf import OmegaConf
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
-from motrix_env_core.manager.events import EventCfg, EventTerm
+from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, ManagerEventsCfg
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -25,7 +24,7 @@ from motrix_env_core.manager.observations import (
     create_observation_groups,
 )
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import ResetTerm, SimResetRuntime
+from motrix_env_core.manager.sim_reset import SimResetRuntime
 from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import ActuatorSpec
@@ -71,12 +70,6 @@ class _ObservationCfg(ObservationTermCfg):
 
 
 @configclass
-class _ResetCfg(ResetTermCfg):
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
-        raise AssertionError("Normalization must not execute reset factories")
-
-
-@configclass
 class _EventCfg(EventCfg):
     def __call__(self, ctx: BuildContext) -> EventTerm:
         raise AssertionError("Normalization must not execute event factories")
@@ -118,10 +111,10 @@ class _Policy(ManagerObservationGroupCfg):
 
 
 @configclass
-class _Resets(ManagerResetCfg):
-    first: ResetTermCfg = _ResetCfg()
-    disabled: ResetTermCfg | None = None
-    last: ResetTermCfg = _ResetCfg()
+class _Events(ManagerEventsCfg):
+    first: EventCfg = _EventCfg(mode="reset")
+    disabled: EventCfg | None = None
+    last: EventCfg | None = _EventCfg(mode="reset")
 
 
 _GROUP_CASES = [
@@ -131,7 +124,7 @@ _GROUP_CASES = [
     pytest.param(
         _Terminations, "terminations", lambda cfg: cfg.termination_cfgs(), TerminationTermCfg, id="terminations"
     ),
-    pytest.param(_Resets, "sim_reset", lambda cfg: cfg.sim_reset_cfgs(), ResetTermCfg, id="sim-reset"),
+    pytest.param(_Events, "events", lambda cfg: cfg.event_cfgs(), EventCfg, id="reset-events"),
     pytest.param(
         _Policy, "observations", lambda cfg: cfg.observation_cfgs()["policy"], ObservationTermCfg, id="observations"
     ),
@@ -313,18 +306,19 @@ def test_event_dict_filters_none_without_executing_factories() -> None:
 
 
 @pytest.mark.parametrize("as_dict", [False, True], ids=["native", "dict"])
-def test_sim_reset_runtime_accepts_disabled_only_group_without_write_dependencies(as_dict: bool) -> None:
+def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_dict: bool) -> None:
     @configclass
-    class DisabledReset(ManagerResetCfg):
-        missing_dependency: ResetTermCfg | None = None
+    class DisabledEvents(ManagerEventsCfg):
+        missing_dependency: EventCfg | None = None
 
-    source = {"missing_dependency": None} if as_dict else DisabledReset()
-    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), sim_reset=source)
-    assert cfg.sim_reset_cfgs() == {}
+    source = {"missing_dependency": None} if as_dict else DisabledEvents()
+    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), events=source)
+    assert cfg.event_cfgs() == {}
     ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
     sim = Mock(spec=SimBackend)
     sim.compile_writes.return_value = Mock(spec=WriteProgram)
-    runtime = SimResetRuntime.create(ctx, source, sim)
+    manager = EventManager(cfg.event_cfgs(), ctx, sim)
+    runtime = SimResetRuntime.create(manager.reset_terms(), sim)
     assert runtime.terms == {}
     assert runtime.writes == {}
     assert runtime.buffers == ()
@@ -338,8 +332,8 @@ class _StructuredTaskCfg(ManagerBasedEnvCfg):
 
 
 @configclass
-class _StructuredDictResetTaskCfg(_StructuredTaskCfg):
-    sim_reset: dict[str, ResetTermCfg | None] = {}
+class _StructuredDictEventTaskCfg(_StructuredTaskCfg):
+    events: dict[str, EventCfg | None] = {}
 
 
 def test_structured_task_inherits_default_manager_schemas_and_filters_overrides() -> None:
@@ -363,30 +357,40 @@ def test_structured_task_inherits_default_manager_schemas_and_filters_overrides(
     assert restored.event_cfgs() == {}
     assert restored.reward_cfgs() == {}
     assert restored.termination_cfgs() == {}
-    assert restored.sim_reset_cfgs() == {}
     assert list(restored.observation_cfgs()["policy"]) == ["first"]
     assert restored.observations.policy.last is None
     assert list(_StructuredTaskCfg().observation_cfgs()["policy"]) == ["first", "last"]
 
 
-def test_structured_native_groups_and_dict_resets_preserve_concrete_configs() -> None:
+def test_structured_native_groups_and_dict_events_preserve_concrete_configs() -> None:
     @configclass
     class NativeTaskCfg(_StructuredTaskCfg):
         rewards: _Rewards = _Rewards()
+        events: _Events = _Events()
 
     native = OmegaConf.to_object(
-        OmegaConf.merge(OmegaConf.structured(NativeTaskCfg(scene=SceneCfg())), {"rewards": {"last": None}})
+        OmegaConf.merge(
+            OmegaConf.structured(NativeTaskCfg(scene=SceneCfg())),
+            {"rewards": {"last": None}, "events": {"last": None}},
+        )
     )
     assert isinstance(native.rewards, _Rewards)
     assert list(native.reward_cfgs()) == ["first"]
     assert native.rewards.first.weight == 0.0
+    assert isinstance(native.events, _Events)
+    assert isinstance(native.events.first, _EventCfg)
+    assert native.events.first.mode == "reset"
+    assert list(native.event_cfgs()) == ["first"]
+    assert native.events.last is None
 
-    source = _StructuredDictResetTaskCfg(scene=SceneCfg(), sim_reset={"enabled": _ResetCfg(), "disabled": None})
+    source = _StructuredDictEventTaskCfg(
+        scene=SceneCfg(), events={"enabled": _EventCfg(mode="reset"), "disabled": None}
+    )
     structured = OmegaConf.structured(source)
     restored = OmegaConf.to_object(structured)
-    assert isinstance(restored, _StructuredDictResetTaskCfg)
-    assert isinstance(restored.sim_reset["enabled"], _ResetCfg)
-    assert restored.sim_reset["disabled"] is None
-    assert list(restored.sim_reset_cfgs()) == ["enabled"]
-    disabled = OmegaConf.to_object(OmegaConf.merge(structured, {"sim_reset": {"enabled": None}}))
-    assert disabled.sim_reset_cfgs() == {}
+    assert isinstance(restored, _StructuredDictEventTaskCfg)
+    assert isinstance(restored.events["enabled"], _EventCfg)
+    assert restored.events["disabled"] is None
+    assert list(restored.event_cfgs()) == ["enabled"]
+    disabled = OmegaConf.to_object(OmegaConf.merge(structured, {"events": {"enabled": None}}))
+    assert disabled.event_cfgs() == {}

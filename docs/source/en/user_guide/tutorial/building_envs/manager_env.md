@@ -36,7 +36,7 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
     observations: ObservationsCfg = ObservationsCfg()  # the policy group is required
     rewards: RewardsCfg = RewardsCfg()
     terminations: TerminationsCfg = TerminationsCfg()
-    sim_reset: ManagerResetCfg = ResetCfg()
+    events: EventsCfg = EventsCfg()
 
 
 registry.env("my-task")(ManagerEnv)
@@ -257,17 +257,18 @@ class BadOrientationTerminationCfg(TerminationTermCfg):
                                metric_names=("base_tilt",))
 ```
 
-## Reset terms (sim_reset)
+## Reset events (events)
 
-**What they do**: on episode resets (and on mid-transition recomputation requested by a
-command term, see the commands section) they rewrite the simulator state of the selected
-environment rows — initial poses, velocities, joint angles, ... — executed by the reset
-kernel in declaration order.
+**What they do**: on initialization, explicit or automatic episode resets, and sim-only
+resets requested by a command term, reset events rewrite the simulator state of selected
+environment rows — initial poses, velocities, joint angles, ... Command reset hooks run
+first, then reset events run in `events` declaration order. They share one compiled reset
+kernel and one reset write program, with a single backend reset submission.
 
-**How to define one**: a reset term is a `ResetTermCfg` subclass whose `__call__(ctx)`
-returns `ResetTerm(dispatch, *args, writes={...})`. `writes` declares which simulator
-state the term writes (`BodyPositionWrite`, `JointVelocityWrite`, ...; the dict keys are
-the write channels inside the dispatch); the dispatch computes the values to write.
+**How to define one**: subclass `EventCfg` with `mode="reset"`; `__call__(ctx)` returns
+`EventTerm(dispatch, *args, mode="reset", sim_writes={...})`. `sim_writes` declares which
+simulator state the event writes (`BodyPositionWrite`, `JointVelocityWrite`, ...; the dict
+keys are the write channels inside the dispatch). The dispatch computes the values to write.
 Its signature is `(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor], *static)`.
 `ctx` and query arguments retain the full batch of `N` environments. `env_ids` contains
 this pass's `K` original environment row indices; gather full-batch inputs with these
@@ -279,6 +280,8 @@ its tensors in place without changing the mapping structure.
 ```python
 from collections.abc import Mapping
 
+from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
+
 
 def _reset_body_pos(ctx: ManagerContext, env_ids: torch.Tensor,
                     sim_writes: Mapping[str, torch.Tensor],
@@ -289,18 +292,34 @@ def _reset_body_pos(ctx: ManagerContext, env_ids: torch.Tensor,
 
 
 @configclass(kw_only=True)
-class BodyPosResetCfg(ResetTermCfg):
+class BodyPosResetCfg(EventCfg):
+    mode: str = "reset"
     spawn: tuple[float, float, float]
     noise: tuple[float, float, float] = (0.02, 0.02, 0.005)
 
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
-        return ResetTerm(
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(
             _reset_body_pos,
             self.spawn,
             self.noise,
-            writes={"position": BodyPositionWrite((base_link,))},
+            mode=self.mode,
+            sim_writes={"position": BodyPositionWrite((base_link,))},
         )
+
+
+@configclass
+class EventsCfg(ManagerEventsCfg):
+    body_position: BodyPosResetCfg = BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))
 ```
+
+The example uses a `ManagerEventsCfg` typed group. A plain dictionary is also supported:
+`cfg.events = {"body_position": BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))}`.
+The same `events` group accepts `mode="step"` events on every control step and
+`mode="interval"` events with `interval_range_s=(low, high)` (finite bounds satisfying
+`0 < low <= high`); reset events do not use that interval setting.
+All reset write routes must be disjoint: declaration order does not allow one event to
+overwrite another event's route. `ctx.sim` remains the pre-reset snapshot during dispatch;
+reads are refreshed after the shared write program is submitted.
 
 ## Command terms (commands)
 
