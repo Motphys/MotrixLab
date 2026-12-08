@@ -1,17 +1,21 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import inspect
 import logging
 import time
+from collections.abc import Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Protocol
+
+from hydra.utils import get_object, instantiate
 
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl_skrl.config import SkrlCfg
+from motrix_rl_skrl.config import SkrlCfg, SkrlModelsCfg
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,39 @@ def _resolve_preprocessor(value: Any, scaler_cls: type) -> Any:
     if value == "RunningStandardScaler":
         return scaler_cls
     raise ValueError(f"Unsupported SKRL preprocessor: {value!r}")
+
+
+def instantiate_models(
+    factory_cfg: Mapping[str, Any],
+    *,
+    observation_space: Any,
+    state_space: Any,
+    action_space: Any,
+    device: Any,
+    models_cfg: SkrlModelsCfg | None = None,
+) -> dict[str, Any]:
+    """Instantiate SKRL policy/value models from a Hydra ``_target_`` factory config."""
+    if not isinstance(factory_cfg, Mapping):
+        raise TypeError(f"models.factory must be a mapping with '_target_', got {type(factory_cfg).__name__}")
+    target = factory_cfg.get("_target_")
+    if not isinstance(target, str) or not target:
+        raise ValueError("models.factory must specify a non-empty '_target_' callable path")
+
+    kwargs: dict[str, Any] = {
+        "observation_space": observation_space,
+        "state_space": state_space,
+        "action_space": action_space,
+        "device": device,
+    }
+    if models_cfg is not None:
+        params = inspect.signature(get_object(target)).parameters
+        if "models_cfg" in params or any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()):
+            kwargs["models_cfg"] = models_cfg
+
+    models = instantiate(dict(factory_cfg), _recursive_=False, **kwargs)
+    if not isinstance(models, Mapping) or "policy" not in models or "value" not in models:
+        raise TypeError("Model factory must return a mapping containing 'policy' and 'value' entries")
+    return dict(models)
 
 
 def add_runtime_config(

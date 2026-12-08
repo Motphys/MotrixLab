@@ -8,10 +8,8 @@ defaults:
 models:
   # Build separate policy/value networks; false uses one shared trunk based on the policy architecture.
   separate: false
-  # Use a shared CNN + SpatialSoftmax encoder for 3D (C, H, W) image observations.
-  shared_image_encoder: false
-  # Enforce horizontal mirror symmetry (odd policy, even value) when using the shared image encoder.
-  image_mirror_symmetry: false
+  # Optional Hydra instantiate config (`_target_` callable) returning a {"policy": ..., "value": ...} mapping.
+  factory: null
   policy:
     # Clip sampled actions to the action-space bounds inside the policy model.
     clip_actions: false
@@ -46,12 +44,12 @@ models:
     clip_actions: false
     # Symbolic input used by the to_network helper; current PPO trainers read privileged state directly.
     input: STATES
-    # Number of units in each value hidden layer when models.separate is true.
+    # Number of units in each value hidden layer (used when models.separate is true or by custom model factories with a value head).
     hiddens:
       - 256
       - 128
       - 64
-    # Value activations used when models.separate is true; one entry is reused for all hidden layers.
+    # Value activations (used when models.separate is true or by custom model factories with a value head); one entry is reused for all hidden layers.
     hidden_activation:
       - elu
     # Symbolic output used by the to_network helper; current PPO trainers always emit one state value.

@@ -19,6 +19,7 @@ Configuration Hierarchy:
 
 import dataclasses
 from dataclasses import dataclass, field
+from typing import Any
 
 from omegaconf import MISSING
 
@@ -258,15 +259,15 @@ class SkrlModelsCfg:
     """
 
     separate: bool = MISSING
+    factory: dict[str, Any] | None = None
     policy: SkrlPolicyCfg = field(default_factory=SkrlPolicyCfg)
     value: SkrlValueCfg = field(default_factory=SkrlValueCfg)
-    shared_image_encoder: bool = False
-    image_mirror_symmetry: bool = False
 
     def to_dict(self) -> dict:
         """Convert to dict with nested configs."""
         return {
             "separate": self.separate,
+            "factory": dict(self.factory) if self.factory is not None else None,
             "policy": self.policy.to_dict(),
             "value": self.value.to_dict(),
         }

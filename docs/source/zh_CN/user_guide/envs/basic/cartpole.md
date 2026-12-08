@@ -129,9 +129,9 @@ mxlab play env=cartpole
 
 ## 深度倒立摆
 
-`cartpole-depth` 复用原生小车、轨道和电机，并在仿真场景（`cartpole_depth.xml`）中声明射线深度相机，将小车与摆杆隔离在碰撞分组 1 中。训练配置在 MotrixSim 上使用 SKRL Torch PPO，Actor 和 Critic 共享 CNN + `SpatialSoftmax` 编码器并解耦策略/价值 MLP 头，通过配置禁用图像输入标准化（`observation_preprocessor: null`、`state_preprocessor: null`），同时启用水平镜像对称（`image_mirror_symmetry: true`，保证策略奇对称、价值偶对称）。两者接收形状为 `(2, 96, 96)` 的观测，包含 100 Hz 下间隔 20 ms 的两帧米制深度图（来自后端射线相机缓存的 `[d_{k-2}, d_k]`）。背景与未命中的射线填零。重置时在 ±0.3 m（小车位置）、±0.1 rad（摆角）、±0.2 m/s（小车速度）与 ±0.25 rad/s（摆杆角速度）范围内随机采样，并把新回合的首帧填入两个通道。
+`cartpole-depth` 仅支持 `motrixsim` 后端，复用原生小车、轨道和电机，并在 `CartPoleDepthCfg.scene.sensors` 中声明射线深度相机（量程 0.1–20 m，挂载在 `cartpole_depth.xml` 的 `depth_mount` 上，并将小车与摆杆隔离在碰撞分组 1 中）。SKRL Torch PPO 训练配置通过模型工厂入口（`algo.models.factory._target_: motrix_rl_skrl.torch.models.make_horizontal_flip_odd_action_image_models`）选择水平翻转奇对称动作视觉模型（复用共享 CNN + `SpatialSoftmax` 编码器与解耦策略/价值 MLP 头，保证策略奇对称、价值偶对称），同时在配方中禁用图像输入标准化（`algo.agent.observation_preprocessor: null`、`algo.agent.state_preprocessor: null`）。Actor 与 Critic 均接收形状为 `(2, 96, 96)` 的观测，包含 100 Hz 下间隔 20 ms 的两帧米制深度图（来自后端射线相机缓存的 `[d_{k-2}, d_k]`），背景与未命中的射线填零。重置时仅做初始状态随机化（不做物理参数域随机化）：在 ±0.3 m（小车位置）、±0.1 rad（摆角）、±0.2 m/s（小车速度）与 ±0.25 rad/s（摆杆角速度）范围内均匀采样，并把新回合的首帧填入两个通道。
 
-单步奖励以 1 为基数，扣除摆角平方、摆杆角速度绝对值、归一化小车偏心距（`min(|x| / 0.8, 1.0)`）和失败惩罚，再乘以控制步长。小车位置超出 ±0.8 m、摆角超出 ±0.2 rad 或计算出的奖励为非有限值时终止回合。奖励为非有限值时，该步只计入基础奖励和失败惩罚。满 20 秒时截断回合，并基于重置前的 `final_obs` 进行时间截断自举。
+单步奖励为 `(1.0 - 10.0 * terminated - 2.5 * angle^2 - 0.04 * |angular_speed| - 0.7 * min(|x| / 0.8, 1.0)) * ctrl_dt`（`ctrl_dt = 0.01 s`）。小车位置超出 ±0.8 m、摆角超出 ±0.2 rad 或计算出的奖励为非有限值时终止回合。奖励为非有限值时，该步回退为 `(1.0 - 10.0) * ctrl_dt`。满 20 秒时截断回合，并基于重置前的 `final_obs` 进行时间截断自举。
 
 ```bash
 mxlab train task=cartpole-depth/skrl.ppo.torch

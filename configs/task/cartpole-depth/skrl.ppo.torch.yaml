@@ -17,9 +17,11 @@ checkpoint:
   interval: 1280
 algo:
   models:
-    shared_image_encoder: true
-    image_mirror_symmetry: true
+    factory:
+      _target_: motrix_rl_skrl.torch.models.make_horizontal_flip_odd_action_image_models
     policy:
+      hiddens: [512]
+    value:
       hiddens: [512]
   agent:
     rollouts: 64
