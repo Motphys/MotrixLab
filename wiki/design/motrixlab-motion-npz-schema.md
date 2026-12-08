@@ -6,7 +6,7 @@
 
 ## 背景与动机
 
-当前 `motrix_envs/src/motrix_envs/locomotion/g1/wbt_np.py` 的 `G1WbtMotionLoader` 直接读取 Holosoma 风格 npz (MuJoCo qpos layout、wxyz 四元数、root 拼在 `joint_pos[:, :7]`),schema 隐式埋在 loader 代码里。这带来几个问题:
+早期 G1 WBT 的 `G1WbtMotionLoader` 直接读取 Holosoma 风格 npz (MuJoCo qpos layout、wxyz 四元数、root 拼在 `joint_pos[:, :7]`),schema 隐式埋在 loader 代码里。这带来几个问题:
 
 - 字段约定 (root prefix、quat 顺序、joint order) 没有文档化,只能读 loader 源码反推
 - 来自其它生态 (BeyondMimic 原生、AMP、IsaacGymEnvs) 的 npz 无法直接读

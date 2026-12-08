@@ -3,8 +3,6 @@
 
 import os
 
-import numpy as np
-
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
@@ -25,7 +23,7 @@ class InitState:
         "joint_6",
         "gripper_Left_1_Joint",
     ]
-    default_joint_pos = np.array([0.09, 0.71, 0.92, -0.18, 1.19, -0.85, 0.0], np.float32)
+    default_joint_pos: tuple[float, ...] = (0.09, 0.71, 0.92, -0.18, 1.19, -0.85, 0.0)
     joint_pos_reset_noise_scale = 0.005
 
 

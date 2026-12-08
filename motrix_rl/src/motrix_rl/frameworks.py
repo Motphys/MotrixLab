@@ -90,10 +90,6 @@ def iter_frameworks() -> tuple[RlFramework, ...]:
     return tuple(_frameworks[name] for name in sorted(_frameworks))
 
 
-def agent_exists(framework_name: str, agent_name: str, train_backend: str) -> bool:
-    return get_agent_provider(framework_name, agent_name, train_backend) is not None
-
-
 def supported_train_backends(framework_name: str, agent_name: str) -> tuple[str, ...]:
     return get_framework(framework_name).supported_train_backends(agent_name)
 

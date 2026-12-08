@@ -31,7 +31,7 @@ from motrix_envs.locomotion.quadruped.walk.cfg import (
     RewardScales,
     Sensor,
 )
-from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk import QuadrupedWalkTask
 
 
 @configclass

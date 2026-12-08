@@ -70,13 +70,15 @@ class LqrEnv(DirectEnv):
             raise ValueError(f"LQR model mismatch: expected nu={cfg.expected_nu}, got nu={self._nu}.")
 
         obs_dim = self._nq + self._nv
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
-        self._action_low = torch.from_numpy(ctrl_ranges[:, 0].copy())
-        self._action_high = torch.from_numpy(ctrl_ranges[:, 1].copy())
+        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
+        self._action_low = ctrl_ranges[:, 0].contiguous()
+        self._action_high = ctrl_ranges[:, 1].contiguous()
         self._observation_spec = ObservationSpec(
             {"policy": ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (obs_dim,), dtype=np.float32))}
         )
-        self._action_space = gym.spaces.Box(ctrl_ranges[:, 0], ctrl_ranges[:, 1], (self._nu,), dtype=np.float32)
+        self._action_space = gym.spaces.Box(
+            ctrl_ranges[:, 0].cpu().numpy(), ctrl_ranges[:, 1].cpu().numpy(), (self._nu,), dtype=np.float32
+        )
 
     @property
     def observation_spec(self) -> ObservationSpec:

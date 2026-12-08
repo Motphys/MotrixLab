@@ -3,7 +3,8 @@
 
 """Task-specific random planar-velocity command binding for quadruped training."""
 
-import numpy as np
+import math
+
 import torch
 
 from motrix_env_core.input import CommandBinding, PlanarVelocityCommand
@@ -52,7 +53,7 @@ class RandomPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
 
     def set_hard_case_probability(self, probability: float) -> None:
         """Update the hard-case sampling probability for a training curriculum."""
-        if not np.isfinite(probability) or not 0.0 <= probability <= 1.0:
+        if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
             raise ValueError(f"hard-case probability must be inside [0, 1], got {probability}")
         if probability > 0.0 and not len(self._hard_cases):
             raise ValueError("hard-case probability requires at least one hard case")

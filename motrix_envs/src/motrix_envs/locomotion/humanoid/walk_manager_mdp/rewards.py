@@ -5,7 +5,6 @@
 
 import math
 
-import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
@@ -156,15 +155,15 @@ class PoseRewardCfg(RewardTermCfg):
         missing = sorted(set(body.joint_names).difference(self.pose_weights))
         if missing:
             raise KeyError(f"pose_weights must cover all joints; missing={missing}")
-        weights = np.asarray([self.pose_weights[name] for name in body.joint_names], dtype=np.float32)
-        if np.any(weights < 0.0):
+        weights = torch.tensor([self.pose_weights[name] for name in body.joint_names], dtype=torch.float32)
+        if torch.any(weights < 0.0):
             raise ValueError("pose_weights must be non-negative")
         # The query must use the compiled body joint names (prefix/suffix
         # resolved) so it stays aligned with body.init_joint_pos and weights.
         return RewardTerm(
             pose_reward,
             body.init_joint_pos,
-            torch.from_numpy(weights),
+            weights,
             JointPositionQuery(joints=body.joint_names),
         )
 

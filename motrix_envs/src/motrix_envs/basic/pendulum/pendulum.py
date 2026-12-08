@@ -49,9 +49,8 @@ class PendulumEnv(DirectEnv):
         )
         self._reset_position = self._reset_program.buffer("pendulum_position")
         self._reset_velocity = self._reset_program.buffer("pendulum_velocity")
-        ctrl_limits = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32).T
-        self._action_low = float(ctrl_limits[0, 0])
-        self._action_high = float(ctrl_limits[1, 0])
+        ctrl_limits = torch.tensor(self.model.actuators[0].ctrl_range, dtype=torch.float32)
+        self._action_low, self._action_high = ctrl_limits.tolist()
         self._action_space = gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
         self._observation_spec = ObservationSpec(
             {"policy": ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (3,), dtype=np.float32))}

@@ -53,8 +53,8 @@ def build_go2_walk_profile(env_name: str) -> DeploymentProfile:
     feet_offsets = _feet_phase_offsets(env_cfg)
     task = Go2WalkTaskSpec(
         action_scale=np.broadcast_to(action_scale, (action_size,)).tolist(),
-        command_lower=command_cfg.lower.tolist(),
-        command_upper=command_cfg.upper.tolist(),
+        command_lower=np.asarray(command_cfg.lower, dtype=np.float32).tolist(),
+        command_upper=np.asarray(command_cfg.upper, dtype=np.float32).tolist(),
         command_scale=GO2_COMMAND_SCALES[env_name].tolist(),
         feet_phase_offsets=feet_offsets.tolist(),
         gait_frequency_hz=env_cfg.gait_frequency,

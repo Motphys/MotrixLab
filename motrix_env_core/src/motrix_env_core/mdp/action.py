@@ -70,8 +70,7 @@ class JointPositionActionTerm(ActionTerm):
 
         Stays on tensors end to end: the delayed-slot lookup uses
         ``torch.take_along_dim`` and the affine target map multiplies torch
-        buffers directly, mirroring
-        ``motrix_env_core.torch_manager.actions.process_joint_position_actions``.
+        buffers directly.
         """
         state = self.state
         ptr = state.action_ptr

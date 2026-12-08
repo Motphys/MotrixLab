@@ -120,11 +120,11 @@ class AsyncTrainerTopology:
         return tuple(collector.num_envs for collector in self.collectors)
 
 
-def resolve_learner_numa_node(device: torch.device, multi_node: bool) -> int | None:
-    """Resolve the NUMA node local to a learner's accelerator.
+def _resolve_device_numa_node(device: torch.device, multi_node: bool) -> int | None:
+    """Resolve the NUMA node local to a worker's accelerator.
 
     Args:
-        device: Learner device.
+        device: Worker device.
         multi_node: Whether the host exposes multiple NUMA nodes.
 
     Returns:
@@ -391,12 +391,6 @@ def resolve_async_trainer_topology(
             cpus &= inherited_cpus
         return sorted(cpus)
 
-    def learner_node(device: torch.device) -> int | None:
-        if not multi_node or device.type != "cuda":
-            return None
-        index = device.index if device.index is not None else 0
-        return system_numa.gpu_numa_node(index, runtime="hip" if torch.version.hip else "cuda")
-
     reserved_cpus: set[int] = set()
 
     def allocate_collector_cpus(node: int | None) -> tuple[int, ...]:
@@ -416,14 +410,14 @@ def resolve_async_trainer_topology(
     learners: list[LearnerInfo] = []
     for rank in range(num_learners):
         device = rank_device(rank)
-        node = learner_node(device)
+        node = _resolve_device_numa_node(device, multi_node)
         learners.append(LearnerInfo(rank=rank, device=device, numa_node=node, cpus=base_cpus(node)))
 
     collectors: list[CollectorInfo] = []
     collector_learner_ranks: list[int] = []
     assigned_counts = [0] * num_learners
     for collector_id, (num_envs_i, collector_device) in enumerate(zip(env_shards, collector_devices)):
-        collector_node = learner_node(collector_device)
+        collector_node = _resolve_device_numa_node(collector_device, multi_node)
         learner_rank = _select_collector_learner(
             collector_device,
             collector_node,

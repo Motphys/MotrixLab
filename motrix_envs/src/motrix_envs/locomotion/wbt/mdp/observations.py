@@ -5,7 +5,6 @@
 
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
@@ -145,7 +144,7 @@ class DofPosRelObsCfg(ObservationTermCfg):
             raise TypeError(f"WBT scene robot must be RobotCfg, got {type(robot).__name__}.")
         robot_name = robot.resolved_base_link_name
         try:
-            key_pose = np.asarray(robot.key_pose.poses[self.reference_key_pose], dtype=np.float32)
+            key_pose = robot.key_pose.poses[self.reference_key_pose]
         except KeyError as error:
             raise ValueError(
                 f"WBT key pose {self.reference_key_pose!r} is not defined on RobotCfg {robot_name!r}; "
@@ -156,8 +155,8 @@ class DofPosRelObsCfg(ObservationTermCfg):
         missing = sorted(set(queried_joints).difference(positions))
         if missing:
             raise ValueError(f"RobotCfg {robot_name!r} key pose is missing queried joints: {missing}.")
-        reference = np.asarray([positions[name] for name in queried_joints], dtype=np.float32)
-        params = RelativePositionParams(torch.from_numpy(reference), float(self.noise.amplitude))
+        reference = torch.tensor([positions[name] for name in queried_joints], dtype=torch.float32)
+        params = RelativePositionParams(reference, float(self.noise.amplitude))
         return ObsTerm(reference.shape[0], dof_pos_rel_obs, params)
 
 

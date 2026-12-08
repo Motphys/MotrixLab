@@ -14,13 +14,13 @@ class DeviceSupports:
     jax_gpu: bool = False
 
 
-def _check_gpu_available_for_torch():
+def _check_gpu_available_for_torch() -> bool:
     try:
         import torch
 
         if not torch.cuda.is_available():
             return False
-        torch.zeros((1,)).cuda().numpy(force=True)
+        torch.zeros((), device="cuda").item()
         return True
     except Exception:
         return False

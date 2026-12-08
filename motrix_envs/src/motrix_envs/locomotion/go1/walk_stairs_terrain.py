@@ -1,5 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+import math
+
 import gymnasium as gym
 import numpy as np
 import torch
@@ -25,8 +27,6 @@ from motrix_env_core.sim import (
 )
 from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
 from motrix_envs.locomotion.go1.cfg import Go1WalkDirectStairsEnvCfg
-
-from .common import generate_repeating_array
 
 _GRAVITY = torch.tensor([0, 0, -1], dtype=torch.float32)
 
@@ -187,7 +187,7 @@ class Go1WalkStairsTask(DirectEnv):
         self._last_actions = torch.zeros((num_envs, self._num_action), dtype=torch.float32)
 
         spacing = 2.0
-        cols = int(np.ceil(np.sqrt(self._num_envs)))
+        cols = int(math.ceil(math.sqrt(self._num_envs)))
         offsets = []
         for i in range(self._num_envs):
             row = i // cols
@@ -313,9 +313,9 @@ class Go1WalkStairsTask(DirectEnv):
         base_pose = self._init_base_pose.repeat(num_reset, 1)
 
         num_period = 25
-        idx = generate_repeating_array(num_period, num_reset, self.period_counter)
+        idx = (torch.arange(num_reset, device=env_ids.device) + self.period_counter) % num_period
         self.period_counter = (self.period_counter + num_reset) % num_period
-        base_pose[:, :3] = self.offset_list[torch.as_tensor(idx, dtype=torch.int64)]
+        base_pose[:, :3] = self.offset_list[idx]
 
         _reset_pose = base_pose
         self._reset_position[env_ids] = _reset_pose[:, :3]

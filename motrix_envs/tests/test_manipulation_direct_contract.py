@@ -3,7 +3,7 @@
 
 """Contract tests for the manipulation DirectEnv step pipeline.
 
-Every ``*_np`` manipulation environment must follow the split:
+Every manipulation Direct environment must follow the split:
 
 - ``reset(env_ids)`` only writes reset rows and returns ``None``;
 - ``compute_transition`` executes the read program exactly once at the top and

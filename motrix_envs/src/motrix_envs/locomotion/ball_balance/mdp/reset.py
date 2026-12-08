@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
@@ -171,7 +170,7 @@ class BodyDofPosResetCfg(EventCfg):
         joints = tuple(robot.resolve_name(name) for name in robot.key_pose.joint_names)
         if "default" not in robot.key_pose.poses:
             raise ValueError("ball-balance robot must define key pose 'default'")
-        default_pos = np.asarray(robot.key_pose.poses["default"], dtype=np.float32)
+        default_pos = torch.as_tensor(robot.key_pose.poses["default"], dtype=torch.float32)
         joint_lower, joint_upper = ctx.model.others["robot_joint_position_limits"]
         expected_joint_shape = (len(joints),)
         if (
@@ -187,7 +186,7 @@ class BodyDofPosResetCfg(EventCfg):
         return EventTerm(
             _reset_body_dof_pos,
             DofResetParams(
-                default_pos=torch.as_tensor(default_pos),
+                default_pos=default_pos,
                 joint_lower=torch.as_tensor(joint_lower),
                 joint_upper=torch.as_tensor(joint_upper),
                 noise_scale=float(self.noise * self.noise_scale),

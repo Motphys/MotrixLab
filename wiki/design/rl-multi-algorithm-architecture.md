@@ -111,23 +111,10 @@ mxlab train task=g1-walk-flat/motrix.fastsac algo.asynchronous=false
 `mxlab` 是唯一 CLI 入口；train/play/export 的实现与内部可调用 adapter 保留在 `motrix_rl.commands`，不提供独立模块 CLI。
 版本查询只使用 `mxlab --version`。
 
-### 5.2 method 解析
+### 5.2 方法来源
 
-```python
-@dataclass(frozen=True)
-class RlMethod:
-    rllib: str
-    algo: str
-
-
-def parse_method(value: str, deprecated_rllib: str | None = None) -> RlMethod: ...
-```
-
-规则：
-
-- `skrl.ppo` → `rllib="skrl"`, `algo="ppo"`。
-- 裸算法名（如 `ppo`）只在同时传入 `--rllib` 时作为兼容 shorthand 允许。
-- 三段形式（如 `skrl.torch.ppo`）不作为主接口，train backend 继续由 `--train-backend` 指定或自动选择。
+Hydra 组合选定的任务配置，训练入口从其中的 `task.rllib` 和 `task.algo` 构造 `RlMethod`，
+再用这两个字段和选定的训练后端查找对应的 provider。
 
 ### 5.3 play 不需要 `--algo`
 

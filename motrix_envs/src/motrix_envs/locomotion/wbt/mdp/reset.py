@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
@@ -49,10 +48,10 @@ class BodyPosResetCfg(EventCfg):
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
-        amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
+        amplitude = torch.tensor(self.noise, dtype=torch.float32) * torch.tensor(self.noise_scale, dtype=torch.float32)
         return EventTerm(
             _reset_body_pos,
-            torch.from_numpy(amplitude),
+            amplitude,
             mode=self.mode,
             sim_writes={"position": BodyPositionWrite((body,))},
         )
@@ -106,10 +105,10 @@ class BodyRotResetCfg(EventCfg):
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
-        amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
+        amplitude = torch.tensor(self.noise, dtype=torch.float32) * torch.tensor(self.noise_scale, dtype=torch.float32)
         return EventTerm(
             _reset_body_rot,
-            torch.from_numpy(amplitude),
+            amplitude,
             mode=self.mode,
             sim_writes={"rotation": BodyRotationWrite((body,))},
         )
@@ -140,10 +139,10 @@ class BodyLinVelResetCfg(EventCfg):
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
-        amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
+        amplitude = torch.tensor(self.noise, dtype=torch.float32) * torch.tensor(self.noise_scale, dtype=torch.float32)
         return EventTerm(
             _reset_body_lin_vel,
-            torch.from_numpy(amplitude),
+            amplitude,
             mode=self.mode,
             sim_writes={"linear_velocity": BodyLinearVelocityWrite((body,))},
         )
@@ -174,10 +173,10 @@ class BodyRotVelResetCfg(EventCfg):
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
-        amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
+        amplitude = torch.tensor(self.noise, dtype=torch.float32) * torch.tensor(self.noise_scale, dtype=torch.float32)
         return EventTerm(
             _reset_body_rot_vel,
-            torch.from_numpy(amplitude),
+            amplitude,
             mode=self.mode,
             sim_writes={"angular_velocity": BodyAngularVelocityWrite((body,))},
         )

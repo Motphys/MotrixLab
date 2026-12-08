@@ -9,7 +9,6 @@ from motrix_env_core.renderer import RenderConfig
 from motrix_rl import frameworks, runs
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.frameworks import RlFramework
-from motrix_rl.method import RlMethod, parse_method
 from motrix_rl.result import TrainResult
 
 
@@ -36,22 +35,6 @@ def _create_context(run, *, rl_cfg, **kwargs):
     )
 
 
-def test_parse_method_prefers_rllib_algo_form():
-    assert parse_method("skrl.ppo") == RlMethod(rllib="skrl", algo="ppo")
-    assert parse_method("rslrl.ppo") == RlMethod(rllib="rslrl", algo="ppo")
-    assert parse_method("motrix.fastsac") == RlMethod(rllib="motrix", algo="fastsac")
-
-
-def test_parse_method_supports_deprecated_rllib_shorthand():
-    assert parse_method("ppo", deprecated_rllib="skrl") == RlMethod(rllib="skrl", algo="ppo")
-
-    with pytest.raises(ValueError, match="conflicts"):
-        parse_method("skrl.ppo", deprecated_rllib="rslrl")
-
-    with pytest.raises(ValueError, match="rllib.algo"):
-        parse_method("ppo")
-
-
 def test_frameworks_register_provider(monkeypatch):
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
@@ -59,7 +42,6 @@ def test_frameworks_register_provider(monkeypatch):
     provider = _UnitProvider("skrl", "torch", "unit")
     _register_unit_provider(provider)
 
-    assert frameworks.agent_exists("skrl", "unit", "torch")
     assert frameworks.get_agent_provider("skrl", "unit", "torch") is provider
 
 

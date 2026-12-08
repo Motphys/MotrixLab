@@ -3,11 +3,10 @@
 
 """Configuration for the generic quadruped flat-terrain walk task."""
 
+import math
 from dataclasses import replace
 
-import numpy as np
 from motrix_robots.quadruped import QuadrupedRobotCfg
-from numpy.typing import NDArray
 from omegaconf import MISSING
 
 from motrix_env_core.base import SimCfg
@@ -118,11 +117,10 @@ class QuadrupedWalkRandomizationCfg:
             "base_com_offset_noise": self.base_com_offset_noise,
         }
         for name, value in scalar_noise.items():
-            if not np.isfinite(value) or value < 0.0:
+            if not math.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and non-negative, got {value}")
         for name, value in vector_noise.items():
-            array = np.asarray(value, dtype=np.float64)
-            if array.shape != (3,) or not np.all(np.isfinite(array)) or np.any(array < 0.0):
+            if len(value) != 3 or not all(math.isfinite(component) and component >= 0.0 for component in value):
                 raise ValueError(f"{name} must contain three finite non-negative values, got {value}")
 
         delay_low, delay_high = self.action_delay_steps
@@ -146,11 +144,11 @@ class QuadrupedWalkRandomizationCfg:
             "base_mass_scale_range": self.base_mass_scale_range,
         }.items():
             low, high = value
-            if not np.isfinite(low) or not np.isfinite(high) or low <= 0.0 or low > high:
+            if not math.isfinite(low) or not math.isfinite(high) or low <= 0.0 or low > high:
                 raise ValueError(f"{name} must be a finite positive ordered range, got {value}")
         if self.sliding_friction_range is not None:
             low, high = self.sliding_friction_range
-            if not np.isfinite(low) or not np.isfinite(high) or low <= 0.0 or low > high:
+            if not math.isfinite(low) or not math.isfinite(high) or low <= 0.0 or low > high:
                 raise ValueError(
                     f"sliding_friction_range must be a finite positive ordered range, got {self.sliding_friction_range}"
                 )
@@ -158,8 +156,8 @@ class QuadrupedWalkRandomizationCfg:
 
 @configclass
 class VelocityCommandCfg:
-    lower: NDArray[np.float32] = np.array([0.5, 0.0, 0.0], dtype=np.float32)
-    upper: NDArray[np.float32] = np.array([0.5, 0.0, 0.0], dtype=np.float32)
+    lower: tuple[float, float, float] = (0.5, 0.0, 0.0)
+    upper: tuple[float, float, float] = (0.5, 0.0, 0.0)
     standing_probability: float = 0.0
     hard_case_probability: float = 0.0
     hard_cases: tuple[tuple[float, float, float], ...] = ()
@@ -175,12 +173,12 @@ class VelocityCommandCfg:
     def validate(self) -> None:
         for name in ("standing_probability", "hard_case_probability"):
             probability = getattr(self, name)
-            if not np.isfinite(probability) or not 0.0 <= probability <= 1.0:
+            if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
                 raise ValueError(f"{name} must be finite and inside [0, 1], got {probability}")
         if self.hard_case_probability > 0.0 and not self.hard_cases:
             raise ValueError("hard_case_probability requires at least one hard case")
         for hard_case in self.hard_cases:
-            if len(hard_case) != 3 or not np.all(np.isfinite(hard_case)):
+            if len(hard_case) != 3 or not all(math.isfinite(component) for component in hard_case):
                 raise ValueError(f"hard case must contain three finite values, got {hard_case}")
         if self.hard_case_curriculum_steps_per_iteration <= 0:
             raise ValueError("hard_case_curriculum_steps_per_iteration must be positive")
@@ -193,14 +191,14 @@ class VelocityCommandCfg:
                 raise ValueError(f"hard-case curriculum iteration must be a non-negative integer, got {iteration}")
             if iteration <= previous_iteration:
                 raise ValueError("hard-case curriculum iterations must be strictly increasing")
-            if not np.isfinite(probability) or not 0.0 <= probability <= 1.0:
+            if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
                 raise ValueError(f"hard-case curriculum probability must be inside [0, 1], got {probability}")
             previous_iteration = iteration
         if self.hard_case_curriculum and not self.hard_cases:
             raise ValueError("hard_case_curriculum requires at least one hard case")
         if self.resampling_seconds_range is not None:
             low, high = self.resampling_seconds_range
-            if not np.isfinite(low) or not np.isfinite(high) or low <= 0.0 or low > high:
+            if not math.isfinite(low) or not math.isfinite(high) or low <= 0.0 or low > high:
                 raise ValueError(
                     "resampling_seconds_range must be a finite positive ordered range, "
                     f"got {self.resampling_seconds_range}"
@@ -312,13 +310,13 @@ class QuadrupedWalkEnvCfg(DirectEnvCfg):
         super().validate()
         self.randomization.validate()
         self.commands.velocity.validate()
-        if not np.isfinite(self.termination_min_up_z) or not -1.0 <= self.termination_min_up_z <= 1.0:
+        if not math.isfinite(self.termination_min_up_z) or not -1.0 <= self.termination_min_up_z <= 1.0:
             raise ValueError("termination_min_up_z must be finite and inside [-1, 1]")
-        if not np.isfinite(self.gait_schedule_smoothing_time_s) or self.gait_schedule_smoothing_time_s <= 0.0:
+        if not math.isfinite(self.gait_schedule_smoothing_time_s) or self.gait_schedule_smoothing_time_s <= 0.0:
             raise ValueError("gait_schedule_smoothing_time_s must be finite and positive")
-        if not np.isfinite(self.gait_schedule_yaw_weight) or self.gait_schedule_yaw_weight < 0.0:
+        if not math.isfinite(self.gait_schedule_yaw_weight) or self.gait_schedule_yaw_weight < 0.0:
             raise ValueError("gait_schedule_yaw_weight must be finite and non-negative")
-        if not np.isfinite(self.gait_schedule_lateral_weight) or self.gait_schedule_lateral_weight < 0.0:
+        if not math.isfinite(self.gait_schedule_lateral_weight) or self.gait_schedule_lateral_weight < 0.0:
             raise ValueError("gait_schedule_lateral_weight must be finite and non-negative")
         if (
             self.randomization.enabled
