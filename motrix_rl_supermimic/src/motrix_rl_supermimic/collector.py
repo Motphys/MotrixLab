@@ -11,9 +11,9 @@ bundle before every block."""
 from __future__ import annotations
 
 import time
-import traceback
 from dataclasses import dataclass, replace
 from multiprocessing.connection import Connection
+from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 
 import gymnasium as gym
@@ -22,7 +22,12 @@ import torch
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.perf import Perf
+from motrix_rl.log.collector_stats import CompletedEpisodes, EpisodeStatsTracker
+from motrix_rl.log.perf_timing import PerfTimingWindow, timing_scope_from_perf
+from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.common import bind_flat_params
+from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
 from motrix_rl.worker import Worker
@@ -58,6 +63,17 @@ class CollectorStartup:
 
 
 @dataclass(frozen=True)
+class CollectorReport:
+    """Published transition sideband; ``valid_env_ids=None`` means every lane is valid."""
+
+    timings: TimingReport
+    env_metrics: dict[str, float]
+    reward_terms: dict[str, float]
+    valid_env_ids: tuple[int, ...] | None
+    completed_episodes: CompletedEpisodes
+
+
+@dataclass(frozen=True)
 class CollectorWorker(Worker):
     """Collector task: configuration and IPC objects only; runtime lives in ``run``."""
 
@@ -74,24 +90,19 @@ class CollectorWorker(Worker):
     weight_shared: WeightChannelShared
     weight_params: list[torch.Tensor]
     stop: Event
-    errors: Connection
     startup: Connection
-    preregister: str | None = None
+    timings: Queue
     amp_dtype: torch.dtype | None = None
 
     def run(self) -> None:
         env: SuperMimicEnv | None = None
         inputs: CollectorInputs | None = None
+        perf_window: PerfTimingWindow | None = None
         try:
             root_seed = resolve_seed(self.seed)
             env_seed = derive_seed(root_seed, "environment", worker_id=0)
             # Manager numerical terms share the process-default Torch stream.
             torch.manual_seed(env_seed)
-            if self.preregister:
-                import importlib
-
-                module = importlib.import_module(self.preregister)
-                module.register()
             build = env_registry.resolve(self.env_name, sim=self.sim)
             if not isinstance(build.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
@@ -152,47 +163,119 @@ class CollectorWorker(Worker):
                     goal = packed.goal
                 else:
                     history.initialize(result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev))
+                episode_stats = EpisodeStatsTracker(
+                    num_envs=self.num_envs, device=env_device, collect_episode_deltas=True
+                )
+                perf_window = PerfTimingWindow(env.perf)
+                perf_window.start()
+                last_metric_sample: float | None = None
+                perf = Perf(enabled=True)
                 while not self.stop.is_set():
-                    receiver.maybe_load(modules, norm_views, flat_params)
-                    for _ in range(self.block_steps):
-                        if inputs is None:
-                            goal = result.obs["goal"].to(inference_dev)
-                        action = pi(history.window, goal).to(env_device)
-                        noise = torch.randn(action.shape, dtype=action.dtype, device=env_device, generator=exploration)
-                        action = (action + self.action_noise * noise).clamp(-self.action_limit, self.action_limit)
-                        # Transition recording owns pre-reset s1; this consumer
-                        # does not bootstrap from timeout observations.
-                        result = env.step(action, capture_final_obs=False)
-                        # The endpoint is already post-auto-reset. Sim-only resets
-                        # preserve history; terminated and truncated lanes repeat-fill.
-                        if inputs is not None:
-                            packed = inputs.transfer(
-                                result.obs["policy"].reshape(self.num_envs, obs_dim), result.obs["goal"], result.done
+                    for block_step in range(self.block_steps):
+                        with perf.scope("collector"):
+                            if block_step == 0:
+                                with perf.scope("weight_load"):
+                                    receiver.maybe_load(modules, norm_views, flat_params)
+                            with perf.scope("policy_inference"):
+                                if inputs is None:
+                                    goal = result.obs["goal"].to(inference_dev)
+                                action = pi(history.window, goal).to(env_device)
+                                noise = torch.randn(
+                                    action.shape, dtype=action.dtype, device=env_device, generator=exploration
+                                )
+                                action = (action + self.action_noise * noise).clamp(
+                                    -self.action_limit, self.action_limit
+                                )
+                            with perf.scope("env_step"):
+                                result = env.step(action, capture_final_obs=False)
+                            env_timings = perf_window.snapshot()
+                            with perf.scope("input_history"):
+                                # The endpoint is already post-auto-reset. Sim-only resets
+                                # preserve history; terminated and truncated lanes repeat-fill.
+                                if inputs is not None:
+                                    packed = inputs.transfer(
+                                        result.obs["policy"].reshape(self.num_envs, obs_dim),
+                                        result.obs["goal"],
+                                        result.done,
+                                    )
+                                    history.append(packed.frame, packed.episode_reset)
+                                    goal = packed.goal
+                                else:
+                                    history.append(
+                                        result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev),
+                                        result.done.to(inference_dev),
+                                    )
+                            with perf.scope("publish"):
+                                # Statistics belong to the environment device, independent
+                                # of how transitions are transported to the learner.
+                                episode_stats.record_step(result.reward, result.done)
+                                transition = env.snapshot_transition(result)
+                                valid_env_ids = None
+                                if bool(env.engine_error_mask.any()):
+                                    valid = (~env.engine_error_mask).nonzero(as_tuple=True)[0]
+                                    valid_env_ids = tuple(valid.tolist())
+                                    # Keep fixed-capacity transport slots, but publish only
+                                    # packed valid samples. Padding contains no failed data
+                                    # and is never decoded or consumed by the learner.
+                                    for name, value in transition.items():
+                                        packed = torch.zeros_like(value)
+                                        packed[: valid.numel()] = value[valid]
+                                        transition[name] = packed
+                                # Host rings need host values. CUDA IPC accepts CPU H2D
+                                # staging or same-device D2D sources without a CPU detour.
+                                target = (
+                                    ring.slots.device if isinstance(ring, GpuIpcTransitionRing) else torch.device("cpu")
+                                )
+                                if env_device.type != "cpu" and env_device != target:
+                                    transition = {name: value.to(target) for name, value in transition.items()}
+                                while not ring.push(transition):
+                                    if self.stop.is_set():
+                                        return
+                                    time.sleep(0.001)
+                        root = timing_scope_from_perf(perf.snapshot()[0])
+                        perf.reset()
+                        root = TimingScope(
+                            root.name,
+                            root.total_s,
+                            root.calls,
+                            tuple(
+                                TimingScope(child.name, child.total_s, child.calls, env_timings)
+                                if child.name == "env_step"
+                                else child
+                                for child in root.children
+                            ),
+                        )
+                        published = time.monotonic()
+                        # FIFO sideband follows successful publication. The parent
+                        # commits the transition before waiting for this record.
+                        env_metrics: dict[str, float] = {}
+                        if last_metric_sample is None or published - last_metric_sample >= 1.0:
+                            # Reuse the environment's scalar/vector/bool reduction
+                            # contract. Names and nonfinite values are not filters.
+                            env_metrics = result.process_metrics()
+                            last_metric_sample = published
+                        # Consume borrowed rewards at the per-step host report boundary.
+                        reward_terms = {
+                            name: value.detach().float().mean().item() for name, value in result.reward_terms.items()
+                        }
+                        self.timings.put(
+                            CollectorReport(
+                                timings=TimingReport((root,)),
+                                env_metrics=env_metrics,
+                                reward_terms=reward_terms,
+                                valid_env_ids=valid_env_ids,
+                                completed_episodes=episode_stats.take_episodes(),
                             )
-                            history.append(packed.frame, packed.episode_reset)
-                            goal = packed.goal
-                        else:
-                            history.append(
-                                result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev),
-                                result.done.to(inference_dev),
-                            )
-                        # Both ring producers currently accept host tensors. Keep
-                        # this transfer at transport ingress, not in env computation.
-                        transition = {name: value.cpu() for name, value in env.snapshot_transition(result).items()}
-                        while not ring.push(transition):
-                            if self.stop.is_set():
-                                return
-                            time.sleep(0.001)
+                        )
                         if self.stop.is_set():
                             return
-        except BaseException:
-            try:
-                self.errors.send(traceback.format_exc())
-            except (BrokenPipeError, EOFError, OSError):
-                # The original worker failure must still produce a nonzero exit.
-                pass
-            raise
         finally:
+            # Shutdown may leave records after the parent stops consuming. Never
+            # wait for the child queue feeder while joining this worker.
+            self.timings.cancel_join_thread()
+            self.timings.close()
+            if perf_window is not None:
+                perf_window.close()
             if inputs is not None:
                 inputs.finish()
             self.startup.close()

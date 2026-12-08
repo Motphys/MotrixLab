@@ -63,7 +63,7 @@ Manager group 可以使用普通 `dict[str, TermCfg]`，也可以使用对应的
 | `observations` | 生成 policy/value observation |
 | `rewards` | 计算 reward term |
 | `terminations` | 计算 termination term |
-| `sim_reset` | 声明 reset 行为 |
+| `events` | 以 `EventCfg.mode` 声明 reset、step 或 interval 行为；支持 `ManagerEventsCfg` typed group 或 dict |
 
 例如：
 
@@ -185,8 +185,17 @@ Observation、reward、termination term 不应通过共享全局 registry 查找
 
 ## 7. Reset
 
-Reset 配置声明 simulator state 和 term state 的恢复行为，只修改指定 environment rows；
-不要在 term 中实现全局 auto-reset、episode step 或 truncation。
+Simulator reset 通过 `events` 中的 `EventCfg` 声明，配置的 `mode="reset"`，
+`__call__(ctx: BuildContext)` 返回 `EventTerm(dispatch, *static, mode="reset", sim_writes={...})`。
+`sim_writes` 声明 `BodyPositionWrite`、`JointVelocityWrite` 等 backend-neutral 写路由。
+`events` 可以是 `dict[str, EventCfg]`，也可以是继承 `ManagerEventsCfg` 的 `@configclass` typed group；
+`EventCfg`、`EventTerm` 与 `ManagerEventsCfg` 从 `motrix_env_core.manager.events` 导入。
+用户配置不使用 `ResetTerm`；它仅用于 runtime lowering。
+
+初始化、显式/自动 episode reset 与 sim-only reset 都执行 reset 事件。command reset hooks 先执行，
+再按 `events` 声明顺序执行 reset 事件；全部复用同一次 compiled reset kernel 和一个 reset write program，
+不逐事件提交 backend reset。写路由必须互不重叠，声明顺序不是覆盖同一路由的机制。
+恢复行为只修改指定 environment rows；不要在 term 中实现全局 auto-reset、episode step 或 truncation。
 这些职责属于 [Manager Runtime](./runtime.md) 所述的 `ArrayEnv` lifecycle 和 backend reset program。
 
 对外 API 层面，`ManagerEnv.reset(env_ids, sim_reset_ids=None)` 接收整数 `torch.Tensor`

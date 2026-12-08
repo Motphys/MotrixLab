@@ -27,11 +27,11 @@ from motrix_env_core.manager import (
     ManagerCommandsCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
-    ManagerResetCfg,
     ManagerRewardsCfg,
     ManagerTerminationsCfg,
     SimQueriesCfg,
 )
+from motrix_env_core.manager.events import ManagerEventsCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
@@ -186,10 +186,11 @@ class NavigationObservationsCfg(ManagerObservationsCfg):
 
 
 @configclass
-class NavigationResetCfg(ManagerResetCfg):
-    """Reset terms of the quadruped navigation task."""
+class NavigationEventsCfg(ManagerEventsCfg):
+    """Reset and optional visualization events for quadruped navigation."""
 
     robot_state: NavigationStateResetCfg = NavigationStateResetCfg()
+    heading_arrows: NavigationHeadingArrowsCfg | None = None
 
 
 @configclass
@@ -210,7 +211,7 @@ class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
     ground_geom: str = "floor"
 
     queries: SimQueriesCfg = SimQueriesCfg()
-    sim_reset: NavigationResetCfg = NavigationResetCfg()
+    events: NavigationEventsCfg = NavigationEventsCfg()
     actions: NavigationActionsCfg = NavigationActionsCfg()
     commands: NavigationCommandsCfg = NavigationCommandsCfg()
     observations: NavigationObservationsCfg = NavigationObservationsCfg()
@@ -232,7 +233,7 @@ class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
             "root_pos": LinkPositionQuery(link=base_link),
             "root_quat": LinkQuaternionQuery(link=base_link),
         }
-        if "heading_arrows" in self.events:
+        if self.events.heading_arrows is not None:
             self.queries.data["base_linvel"] = LinkLinearVelocityQuery(link=base_link)
         self.queries.model = {
             "actuator_kp": ActuatorKpQuery(),
@@ -247,17 +248,17 @@ class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
     def for_play(self) -> "QuadrupedNavigationEnvCfg":
         """Enable the visualization-only heading arrows for play/evaluation.
 
-        Training keeps ``events`` empty: the mocap writes would run every
+        Training omits heading-arrow events: their mocap writes would run every
         control step without affecting the learned behavior.
         """
-        return replace(self, events={"heading_arrows": NavigationHeadingArrowsCfg()})
+        return replace(self, events=replace(self.events, heading_arrows=NavigationHeadingArrowsCfg()))
 
 
 __all__ = [
     "NavigationActionsCfg",
     "NavigationCommandsCfg",
     "NavigationObservationsCfg",
-    "NavigationResetCfg",
+    "NavigationEventsCfg",
     "NavigationRewardsCfg",
     "NavigationSceneCfg",
     "NavigationTerminationsCfg",

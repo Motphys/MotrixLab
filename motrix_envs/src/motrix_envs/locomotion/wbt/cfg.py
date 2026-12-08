@@ -17,11 +17,11 @@ from motrix_env_core.manager import (
     ManagerCommandsCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
-    ManagerResetCfg,
     ManagerRewardsCfg,
     ManagerTerminationsCfg,
     SimQueriesCfg,
 )
+from motrix_env_core.manager.events import ManagerEventsCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     ActionsObsCfg,
@@ -184,7 +184,7 @@ class ObservationsCfg(ManagerObservationsCfg):
 
 
 @configclass
-class ResetCfg(ManagerResetCfg):
+class EventsCfg(ManagerEventsCfg):
     """Typed reset terms for WBT."""
 
     body_pos: BodyPosResetCfg = BodyPosResetCfg()
@@ -206,7 +206,7 @@ class WbtEnvCfg(ManagerBasedEnvCfg):
     )
 
     max_episode_seconds: float = 10.0
-    sim_reset: ManagerResetCfg = ResetCfg()
+    events: EventsCfg = EventsCfg()
     sim: SimCfg = SimCfg(dt=0.005)
     ctrl_dt: float = 0.02
     commands: CommandsCfg = CommandsCfg()
@@ -241,9 +241,9 @@ class WbtEnvCfg(ManagerBasedEnvCfg):
         cfg.commands.motion.start_at_timestep_zero_prob = 1.0
         cfg.commands.motion.sequential_clips = True
         cfg.commands.motion.hold_at_clip_end = False
-        cfg.sim_reset.body_pos.noise_scale = 0.0
-        cfg.sim_reset.body_rot.noise_scale = 0.0
-        cfg.sim_reset.body_lin_vel.noise_scale = 0.0
-        cfg.sim_reset.body_rot_vel.noise_scale = 0.0
-        cfg.sim_reset.body_dof_pos.noise_scale = 0.0
+        cfg.events.body_pos.noise_scale = 0.0
+        cfg.events.body_rot.noise_scale = 0.0
+        cfg.events.body_lin_vel.noise_scale = 0.0
+        cfg.events.body_rot_vel.noise_scale = 0.0
+        cfg.events.body_dof_pos.noise_scale = 0.0
         return cfg

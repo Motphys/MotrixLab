@@ -215,7 +215,7 @@ class _SyncEnv:
             terminated=torch.full((n,), self._t % 2 == 0),
             truncated=torch.zeros(n, dtype=torch.bool),
             final_obs=None,
-            info={"Reward": {"alive": np.full(n, 0.5)}, "metrics": {"height": 0.9}},
+            info={"Reward": {"alive": torch.full((n,), 0.5)}, "metrics": {"height": 0.9}},
         )
 
 

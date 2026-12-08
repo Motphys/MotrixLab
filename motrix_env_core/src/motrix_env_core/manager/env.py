@@ -16,11 +16,10 @@ from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvCfgType, Final
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionManager, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandManager, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.events import EventCfg, EventManager
+from motrix_env_core.manager.events import EventCfg, EventManager, ManagerEventsCfg
 from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
@@ -109,7 +108,6 @@ class ManagerBasedEnvCfg(EnvCfg):
     backend: str | None = None
     # OmegaConf cannot represent unions of native groups and dictionaries.
     # Tasks using a different supported group form override its concrete annotation.
-    sim_reset: ManagerResetCfg = ManagerResetCfg()
     commands: dict[str, CommandCfg | None] = field(default_factory=dict)
     events: dict[str, EventCfg | None] = field(default_factory=dict)
     actions: dict[str, ActionCfg | None] = field(default_factory=dict)
@@ -127,15 +125,18 @@ class ManagerBasedEnvCfg(EnvCfg):
         return manager_group_to_dict(self.actions, ManagerActionsCfg, ActionCfg, label="action")
 
     def event_cfgs(self) -> dict[str, EventCfg]:
-        return manager_group_to_dict(self.events, None, EventCfg, label="event")
-
-    def sim_reset_cfgs(self) -> dict[str, ResetTermCfg]:
-        return manager_group_to_dict(self.sim_reset, ManagerResetCfg, ResetTermCfg, label="reset term")
+        return manager_group_to_dict(self.events, ManagerEventsCfg, EventCfg, label="event")
 
     def model_query_cfgs(self) -> dict[str, ModelQuery]:
-        """Return the task-declared model queries."""
+        """Collect task and event model inputs before constructing runtime terms."""
         self.queries.validate()
-        return dict(self.queries.model)
+        queries = dict(self.queries.model)
+        for event in self.event_cfgs().values():
+            for key, query in event.model_queries().items():
+                if key in queries and queries[key] != query:
+                    raise ValueError(f"Conflicting model query declarations for {key!r}.")
+                queries[key] = query
+        return queries
 
     def observation_group_cfgs(self) -> dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None]]:
         if isinstance(self.observations, dict):
@@ -217,9 +218,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # compiled ctrl write program; routing happens here, the backend only
         # receives the merged targets.
         # BuildContext availability follows this fixed order (see its docstring):
-        # commands -> sim resets -> actions -> rewards -> terminations -> observations.
-        # Commands see preceding commands; resets/actions see all commands but no
-        # actions. Only the last three groups see both complete collections.
+        # commands -> actions -> events -> rewards -> terminations -> observations.
+        # Action factories see all commands but no actions; event and numerical
+        # term factories see both complete collections.
         self._initialize_manager_state()
         self._build_managers(cfg)
         self._compile_simulator_reads(cfg)
@@ -253,9 +254,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             num_envs=self.num_envs,
         )
         self._register_metrics(self._command_manager.metrics)
-        self._sim_reset_runtime = SimResetRuntime.create(
-            self.build_context(actions={}, commands=self._command_manager.terms), cfg.sim_reset_cfgs(), self.sim
-        )
         self._action_manager = ActionManager(
             cfg.action_cfgs(),
             build_context=self.build_context(actions={}, commands=self._command_manager.terms),
@@ -264,6 +262,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         manager_context = self.build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
         event_cfgs = cfg.event_cfgs()
         self._event_manager = EventManager(event_cfgs, manager_context, self.sim) if event_cfgs else None
+        self._sim_reset_runtime = SimResetRuntime.create(
+            self._event_manager.reset_terms() if self._event_manager is not None else {}, self.sim
+        )
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self.termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)

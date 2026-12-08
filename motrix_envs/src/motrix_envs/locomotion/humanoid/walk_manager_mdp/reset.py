@@ -9,12 +9,8 @@ from dataclasses import dataclass
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager import (
-    ManagerContext,
-    ResetTerm,
-    ResetTermCfg,
-)
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventCfg, EventTerm
 from motrix_env_core.mdp.terrain import HeightFieldGrid, heightfield_lookup
 from motrix_env_core.sim.write import (
     ActuatorDampingWrite,
@@ -201,7 +197,7 @@ def reset_walk_state_randomized(
 
 
 @configclass(kw_only=True)
-class WalkStateResetCfg(ResetTermCfg):
+class WalkStateResetCfg(EventCfg):
     """Reset the floating base to the sampled spawn pose, joints to default.
 
     ``spawn_xy_range > 0`` samples each lane's world xy uniformly and lifts
@@ -212,11 +208,13 @@ class WalkStateResetCfg(ResetTermCfg):
     when ``randomization.enabled`` is set.
     """
 
+    mode: str = "reset"
+
     spawn_xy_range: float = 0.0
     ground_geom: str = ""
     randomization: WalkRandomizationCfg = WalkRandomizationCfg()
 
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         from motrix_env_core.sim.model import ActuatorType
         from motrix_envs.locomotion.humanoid.walk_manager_mdp.terrain import ground_height_grid
 
@@ -312,8 +310,9 @@ class WalkStateResetCfg(ResetTermCfg):
             )
 
         kernel = reset_walk_state_randomized if randomization.enabled else reset_walk_state
-        return ResetTerm(
+        return EventTerm(
             kernel,
             WalkResetParams(**params),
-            writes=writes,
+            mode=self.mode,
+            sim_writes=writes,
         )

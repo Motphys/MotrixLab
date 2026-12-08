@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Torch interval events applied before physics, independently of episode terms."""
+"""Torch events dispatched on intervals, control steps, or simulator resets."""
 
 from __future__ import annotations
 
@@ -9,27 +9,34 @@ import abc
 import inspect
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, get_type_hints
 
 import torch
 
 from motrix_env_core.config import configclass
+from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.terms import canonicalize_term_args
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.sim_reset import ResetTerm
+from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.sim.backend import SimBackend
+from motrix_env_core.sim.model import ModelQuery
+from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite, WriteProgram
 
-EventMode = Literal["interval", "step"]
+EventMode = Literal["interval", "step", "reset"]
 
 
 @configclass(kw_only=True)
 class EventCfg(abc.ABC):
-    """Construct an interval or step event.
+    """Construct an interval, step, or reset event.
 
     ``mode="interval"`` samples independently per-lane delays in
     ``interval_range_s``; ``mode="step"`` fires every control step for all
-    environments and does not use ``interval_range_s``.
+    environments. ``mode="reset"`` fires for selected rows on every simulator
+    reset, including initialization, episode resets, and simulator-only resets.
+    Step and reset modes do not use ``interval_range_s``.
 
     Step-event writes must not overlap action-owned actuator ctrl routes:
     the merged pre-physics write program rejects duplicate routes at compile
@@ -41,8 +48,8 @@ class EventCfg(abc.ABC):
     interval_range_s: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
-        if self.mode not in ("interval", "step"):
-            raise ValueError(f"Event mode must be 'interval' or 'step', got {self.mode!r}.")
+        if self.mode not in ("interval", "step", "reset"):
+            raise ValueError(f"Event mode must be 'interval', 'step', or 'reset', got {self.mode!r}.")
         if self.mode == "interval":
             if self.interval_range_s is None:
                 raise ValueError("Event interval_range_s is required when mode is 'interval'.")
@@ -52,10 +59,44 @@ class EventCfg(abc.ABC):
             if not (math.isfinite(low) and math.isfinite(high) and 0 < low <= high):
                 raise ValueError("Event interval_range_s must satisfy 0 < low <= high with finite bounds.")
 
+    def model_queries(self) -> dict[str, ModelQuery]:
+        """Declare static model inputs needed before constructing this event."""
+        return {}
+
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> EventTerm:
         """Construct an independently owned descriptor without retaining an environment."""
         raise NotImplementedError
+
+
+@configclass(kw_only=True)
+class FuncEventCfg(EventCfg):
+    """Declare ``func(ctx, env_ids, sim_writes, **params)`` for any event mode.
+
+    Static parameters, including omitted defaults, are bound at build time.
+    Simulator writes and scheduling follow the same contract as custom EventCfgs.
+    Read simulator tensors through ``ctx.sim``; event params do not bind data queries.
+    """
+
+    func: Callable[..., None]
+    sim_writes: dict[str, SimWrite]
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(
+            self.func,
+            sim_writes=self.sim_writes,
+            mode=self.mode,
+            kwargs=bind_functional_params(self.func, self.params, runtime_parameters=3),
+        )
+
+
+@configclass
+class ManagerEventsCfg:
+    """Typed declaration group for interval, step, and reset events."""
+
+    def to_dict(self) -> dict[str, EventCfg]:
+        return manager_group_to_dict(self, ManagerEventsCfg, EventCfg, label="event")
 
 
 @dataclass(slots=True, init=False)
@@ -68,10 +109,16 @@ class EventTerm:
     outputs are the merged program's full-batch buffers (K=N). Fully populate
     each output in place without changing the mapping structure. Interval
     dispatch runs eagerly; step dispatch joins the compiled pre-physics kernel.
+    Reset outputs are compact K-row views aligned with the original ``env_ids``;
+    ``ctx`` remains full-batch. Reset events run after command reset hooks in
+    the same compiled reset kernel and write program, in declaration order.
+    Their routes must not overlap other reset writes. All dispatches read the
+    existing ``ctx.sim`` snapshot, not intermediate simulator write outputs.
     """
 
     dispatch: Callable[..., None]
     args: tuple[Any, ...]
+    kwargs: dict[str, Any]
     sim_writes: dict[str, SimWrite]
     mode: EventMode
 
@@ -81,26 +128,37 @@ class EventTerm:
         *args: Any,
         sim_writes: dict[str, SimWrite],
         mode: EventMode = "interval",
+        kwargs: dict[str, Any] | None = None,
     ) -> None:
         if not inspect.isfunction(dispatch):
             raise TypeError(f"Event dispatch must be a Python function, got {type(dispatch).__name__}.")
-        if mode not in ("interval", "step"):
-            raise ValueError(f"Event mode must be 'interval' or 'step', got {mode!r}.")
+        if mode not in ("interval", "step", "reset"):
+            raise ValueError(f"Event mode must be 'interval', 'step', or 'reset', got {mode!r}.")
         self.dispatch = dispatch
         self.args = args
+        self.kwargs = {} if kwargs is None else dict(kwargs)
         self.sim_writes = dict(sim_writes)
         self.mode = mode
 
 
 def _validate_dispatch(name: str, term: EventTerm) -> None:
     parameters = tuple(inspect.signature(term.dispatch).parameters.values())
-    if len(parameters) != 3 + len(term.args) or any(
-        parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        for parameter in parameters
+    positional_count = 3 + len(term.args)
+    if (
+        len(parameters) != positional_count + len(term.kwargs)
+        or any(
+            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for parameter in parameters[:positional_count]
+        )
+        or set(parameter.name for parameter in parameters[positional_count:]) != term.kwargs.keys()
+        or any(
+            parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            for parameter in parameters[positional_count:]
+        )
     ):
         raise TypeError(
             f"Manager event {name!r} dispatch must take ctx, env_ids, sim_writes "
-            f"and {len(term.args)} static positional arguments."
+            f"and {len(term.args)} static positional arguments plus keyword parameters {tuple(term.kwargs)}."
         )
     annotations = get_type_hints(term.dispatch, include_extras=True)
     expected = (ManagerContext, torch.Tensor, Mapping[str, torch.Tensor])
@@ -137,7 +195,7 @@ class _IntervalEvent:
             return
         env_ids = torch.nonzero(self.deadlines <= cutoff, as_tuple=True)[0]
         compact = {key: scratch[: env_ids.numel()] for key, scratch in self.scratch.items()}
-        self.term.dispatch(ctx, env_ids, compact, *self.term.args)
+        self.term.dispatch(ctx, env_ids, compact, *self.term.args, **self.term.kwargs)
         for key, buffer in self.buffers.items():
             buffer[env_ids] = compact[key]
         self.write_program.execute(env_ids)
@@ -165,7 +223,9 @@ class EventManager:
     their write declarations with the action ctrl writes into one pre-physics
     write program and passes its full-batch buffers explicitly to
     :meth:`apply_step` on every control step for all environments before the
-    single merged write execution.
+    single merged write execution. ``mode="reset"`` events also hold no clock;
+    :meth:`reset_terms` lowers them into the environment's shared reset program.
+    The :meth:`reset` method only resamples interval clocks, not reset events.
     """
 
     def __init__(self, cfgs: dict[str, EventCfg], build_context: BuildContext, sim: SimBackend) -> None:
@@ -182,8 +242,18 @@ class EventManager:
             if not isinstance(created, EventTerm):
                 raise TypeError(f"Manager event {name!r} __call__() must return EventTerm.")
             args = canonicalize_term_args(created.args, context=f"Manager event {name!r}")
-            term = EventTerm(created.dispatch, *args, sim_writes=created.sim_writes, mode=cfg.mode)
+            term = EventTerm(
+                created.dispatch,
+                *args,
+                sim_writes=created.sim_writes,
+                mode=cfg.mode,
+                kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager event {name!r}"),
+            )
             _validate_dispatch(name, term)
+            if any(isinstance(value, SimDataQuery) for value in (*term.args, *term.kwargs.values())):
+                raise TypeError(
+                    f"Manager event {name!r} does not bind data query arguments; read tensors through ctx.sim."
+                )
             if not term.sim_writes:
                 raise ValueError(f"Manager event {name!r} must declare at least one simulator write.")
             for key, write in term.sim_writes.items():
@@ -191,13 +261,14 @@ class EventManager:
                     raise ValueError("Manager event write names must be non-empty strings.")
                 if not isinstance(write, SimWrite):
                     raise TypeError(f"Manager event {name!r} write {key!r} must be a SimWrite.")
+            self.terms[name] = term
+            if term.mode == "reset":
+                continue
             if term.mode == "step":
-                self.terms[name] = term
                 self._step_events.append(_StepEvent(name=name, term=term))
                 continue
             write_program = sim.compile_writes(term.sim_writes, reset=False)
             buffers = {key: write_program.buffer(key) for key in term.sim_writes}
-            self.terms[name] = term
             deadlines = torch.full(
                 (build_context.num_envs,), math.inf, dtype=torch.float64, device=next(iter(buffers.values())).device
             )
@@ -212,6 +283,14 @@ class EventManager:
                 )
             )
 
+    def reset_terms(self) -> dict[str, ResetTerm]:
+        """Lower reset events into the shared simulator-reset schedule."""
+        return {
+            name: ResetTerm(term.dispatch, *term.args, writes=term.sim_writes, kwargs=term.kwargs)
+            for name, term in self.terms.items()
+            if term.mode == "reset"
+        }
+
     def step_write_declarations(self) -> dict[str, dict[str, SimWrite]]:
         """Return step-event write declarations keyed by event, in declaration order."""
         return {event.name: dict(event.term.sim_writes) for event in self._step_events}
@@ -219,7 +298,7 @@ class EventManager:
     def apply_step(self, ctx: ManagerContext, buffers: Mapping[str, Mapping[str, torch.Tensor]]) -> None:
         """Fire every step event for the full batch into the supplied merged buffers."""
         for event in self._step_events:
-            event.term.dispatch(ctx, ctx.env_id, buffers[event.name], *event.term.args)
+            event.term.dispatch(ctx, ctx.env_id, buffers[event.name], *event.term.args, **event.term.kwargs)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Resample only episode-reset rows without firing or changing other clocks."""
@@ -241,4 +320,4 @@ class EventManager:
             event.apply(ctx, self._elapsed)
 
 
-__all__ = ["EventCfg", "EventManager", "EventMode", "EventTerm"]
+__all__ = ["EventCfg", "EventManager", "EventMode", "EventTerm", "FuncEventCfg", "ManagerEventsCfg"]

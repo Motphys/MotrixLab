@@ -17,7 +17,7 @@ from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid import cfg as humanoid_cfg
 from motrix_envs.locomotion.humanoid.cfg import (
     HumanoidVelocityTrackingManagerEnvCfg,
-    WalkResetCfg,
+    WalkEventsCfg,
     WalkRewardsCfg,
     WalkTerminationsCfg,
 )
@@ -139,7 +139,7 @@ def make_dex_evt_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 robot=_make_dex_evt_robot(),
             ),
         ),
-        sim_reset=WalkResetCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
+        events=WalkEventsCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
         render_spacing=0.0,
     )
 

@@ -505,16 +505,23 @@ class ManagerProgramResolver:
     ) -> ResolvedSimReset:
         function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
+        positional_count = 3 + len(term.args)
+        if (
+            len(parameters) != positional_count + len(term.kwargs)
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for parameter in parameters[:positional_count]
+            )
+            or set(parameter.name for parameter in parameters[positional_count:]) != term.kwargs.keys()
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                for parameter in parameters[positional_count:]
+            )
         ):
-            raise TypeError(f"Manager simulator reset term {name!r} dispatch args must be positional parameters.")
-        if len(parameters) != 3 + len(term.args):
             raise TypeError(
                 f"Manager simulator reset term {name!r} dispatch must take a ManagerContext parameter, a "
                 "torch.Tensor env-ids parameter, a Mapping[str, torch.Tensor] sim-writes parameter, "
-                f"and {len(term.args)} positional args; got "
+                f"and {len(term.args)} positional args plus keyword parameters {tuple(term.kwargs)}; got "
                 f"{tuple(parameter.name for parameter in parameters)}."
             )
         annotations = get_type_hints(function, include_extras=True)
@@ -534,7 +541,11 @@ class ManagerProgramResolver:
         dispatcher = function
         args = tuple(self._resolve_term_arg(value) for index, value in enumerate(term.args))
         return ResolvedSimReset(
-            SimResetTermCall(function=dispatcher, args=args),
+            SimResetTermCall(
+                function=dispatcher,
+                args=args,
+                kwargs={key: self._resolve_term_arg(value) for key, value in term.kwargs.items()},
+            ),
             f"sim_reset_{name}_writes",
             output_offset,
             len(fields),

@@ -18,11 +18,11 @@ from motrix_env_core.manager import (
     ManagerEnv,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
-    ManagerResetCfg,
     ManagerRewardsCfg,
     ManagerTerminationsCfg,
     SimQueriesCfg,
 )
+from motrix_env_core.manager.events import ManagerEventsCfg
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
@@ -162,7 +162,7 @@ class ObservationsCfg(ManagerObservationsCfg):
 
 
 @configclass
-class ResetCfg(ManagerResetCfg):
+class EventsCfg(ManagerEventsCfg):
     body_pos: BodyPosResetCfg = BodyPosResetCfg(spawn=(0.0, 0.0, _ROBOT_BASE_SPAWN_Z))
     body_rot: BodyRotResetCfg = BodyRotResetCfg()
     body_lin_vel: BodyLinVelResetCfg = BodyLinVelResetCfg()
@@ -186,7 +186,7 @@ class MicroduckBallBalanceEnvCfg(ManagerBasedEnvCfg):
     )
 
     max_episode_seconds: float = 20.0
-    sim_reset: ManagerResetCfg = ResetCfg()
+    events: EventsCfg = EventsCfg()
     sim: SimCfg = SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=1e-4)
     ctrl_dt: float = 0.02
     actions: ActionsCfg = ActionsCfg()

@@ -27,7 +27,7 @@ from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import Critic, WorldModel, build_policy, resolve_amp_dtype, run_mlp
 from motrix_rl_supermimic.optim import MuonAdam, policy_multiplier
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
-from motrix_rl_supermimic.replay import ReplayBuffer
+from motrix_rl_supermimic.replay import ReplayBuffer, ReplayNotReady
 from motrix_rl_supermimic.survival import SurvivalCumprod
 from motrix_rl_supermimic.transitions import Transitions
 from motrix_rl_supermimic.wm_graph import WMLossGraph
@@ -147,7 +147,7 @@ class Learner:
         self._critic_step_graphs: dict[tuple[int, ...], CriticStepGraph] = {}
         # overlap_wm: frozen iteration-start WM for the actor; live WM updates
         # run on a side stream driven by the async loop.
-        self.wm_imag = copy.deepcopy(self.wm).to(self.dev) if t.overlap_wm else self.wm
+        self.wm_imag = copy.deepcopy(self.wm) if t.overlap_wm else self.wm
         if self.wm_imag is not self.wm:
             for p in self.wm_imag.parameters():
                 p.requires_grad_(False)
@@ -201,35 +201,33 @@ class Learner:
             self.wm.compile_norm_updates()
 
     @torch.no_grad()
-    def ingest(self, transitions: Transitions) -> torch.Tensor:
-        """Ingest a time-major batch of real transitions and return scaled mean reward.
+    def ingest_step(self, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None) -> torch.Tensor:
+        """Consume one collector step: compact valid samples and original lane ids.
 
-        Inputs have leading (steps, environments) dimensions and canonical transition
-        dtypes. Transport ownership and decoding belong to the caller; replay owns
-        their copies after this method returns. Normalizers advance in sampling order.
+        An empty batch records a replay gap and advances real environment time,
+        but contributes neither normalization samples nor synthetic transitions.
         """
         if self.wm_side is not None:
-            # Queued WM updates still read replay and live normalizer buffers.
             torch.cuda.current_stream(self.dev).wait_stream(self.wm_side)
-        batch = transitions.to(self.dev)
-        steps = batch.reward.shape[0]
-        for step in range(steps):
-            row = batch.at_step(step)
-            self.buffer.add(row)
-            # Reconstruct policy inputs rather than transporting them. Observation
-            # noise is freshly sampled, matching the imagination path.
-            ctx = self.task.contexts.context(
-                row.frame,
-                state=row.state,
-                action=row.previous_action,
-                previous=row.previous_action,
-                xi=row.context,
-            )
-            self.pi.obs_norm.update(self.task.heads.observation(ctx))
-            self.pi.goal_norm.update(self.task.heads.goal(ctx))
+        row = transitions.to(self.dev)
+        ids = None if env_ids is None else torch.tensor(env_ids, dtype=torch.long, device=self.dev)
+        self.buffer.add(row, env_ids=ids)
+        self.sim_steps += self.buffer.N
+        if row.reward.numel() == 0:
+            return torch.zeros((), device=self.dev)
+        ctx = self.task.contexts.context(
+            row.frame, state=row.state, action=row.previous_action, previous=row.previous_action, xi=row.context
+        )
+        self.pi.obs_norm.update(self.task.heads.observation(ctx))
+        self.pi.goal_norm.update(self.task.heads.goal(ctx))
+        if env_ids is None:
             self.wm.update_norms(row.state, row.next_state, row.action, self.task.heads.normalize_context(row.context))
-            self.sim_steps += row.state.shape[0]
-        return batch.reward.mean() / self.return_normalizer
+        else:
+            # Rare compact batches do not specialize the normal fixed-N graph.
+            WorldModel.update_norms(
+                self.wm, row.state, row.next_state, row.action, self.task.heads.normalize_context(row.context)
+            )
+        return row.reward.sum() / self.buffer.N / self.return_normalizer
 
     def sync_imag_wm(self) -> None:
         """Wait for the side-stream WM updates, then copy live WM -> wm_imag.
@@ -259,6 +257,8 @@ class Learner:
 
     def wm_update(self) -> torch.Tensor:
         cfg = self.cfg.trainer
+        if self.buffer.window_start_count(cfg.wm_window) == 0:
+            return torch.zeros((), device=self.dev)
         batch = self.buffer.sample_windows(cfg.wm_batch, cfg.wm_window)
         if self.cfg.agent.wm_mirror > 0:
             batch = self._mirror_windows(batch, int(cfg.wm_batch * self.cfg.agent.wm_mirror))
@@ -268,6 +268,8 @@ class Learner:
             state = batch["s"][:, 0]
             predictions = []
             for j in range(cfg.wm_window):
+                active = batch["mask"][:, j, None].bool()
+                state = torch.where(active, state, batch["s"][:, 0])
                 state = self.wm.step(state, batch["a"][:, j], self.task.heads.normalize_context(batch["xi"][:, j]))
                 predictions.append(state)
             states = torch.stack(predictions, 1)
@@ -354,7 +356,13 @@ class Learner:
                 wm_loss = self.wm_update()
         policy_row = (0.0, 0.0, 0.0, 0.0)
         if self.iteration >= t.wm_only_iters:
-            policy_row = self.policy_update()
+            try:
+                policy_row = self.policy_update()
+            except ReplayNotReady:
+                # Collector failures can evict all complete histories while
+                # leaving WM targets. Wait for a new episode without stepping
+                # actor/critic optimizers or hiding unrelated sampling errors.
+                pass
         self.iteration += 1
         return wm_loss, policy_row
 
@@ -565,9 +573,6 @@ class Learner:
             snapshot["pi_avg"] = ck["pi_avg"]
             snapshot["pi_avg_n_averaged"] = ck["pi_avg_n_averaged"]
         torch.save(snapshot, self.output / f"policy_{self.iteration:07d}.pt")
-
-    def load(self, path: str) -> None:
-        self.load_checkpoint(torch.load(path, map_location=self.dev, weights_only=False))
 
     def load_checkpoint(self, ck: Mapping[str, Any]) -> None:
         """Restore an already-read checkpoint after construction with its root seed."""

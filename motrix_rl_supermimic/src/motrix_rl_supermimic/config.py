@@ -106,9 +106,6 @@ class CollectorCfg:
     worker_timeout: float = 180.0
     # Device for collector-side policy inference ("cpu" or "cuda[:i]").
     policy_device: str = "cuda:0"
-    # Import path whose ``register()`` runs in the collector process before
-    # env resolution; only needed for programmatically registered test envs.
-    preregister: str | None = None
 
 
 @dataclass

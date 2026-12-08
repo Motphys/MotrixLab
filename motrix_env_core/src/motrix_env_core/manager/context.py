@@ -71,17 +71,18 @@ class BuildContext:
     """Explicit construction inputs and independently owned terms, without an environment.
 
     ManagerEnv constructs terms in this order: commands, command metric
-    materialization/validation, simulator resets, actions, rewards,
-    terminations, then observations.
+    materialization/validation, actions, events, rewards, terminations, then
+    observations. All event factories, including reset events, see the complete
+    action and command mappings.
 
     Availability during each factory call:
 
     * Command: ``actions`` and ``commands`` are empty. Command factories must
       be independent; runtime hooks receive the complete command mapping later.
-    * Simulator reset and action: ``commands`` is complete and validated;
-      ``actions`` is empty throughout all action factories. Action construction
-      publishes the collection only after every action factory returns.
-    * Reward, termination, and observation: both collections are complete.
+    * Action: ``commands`` is complete and validated; ``actions`` is empty
+      throughout all action factories. Action construction publishes the
+      collection only after every action factory returns.
+    * Event, reward, termination, and observation: both collections are complete.
 
     Treat dependencies as read-only. These mappings are not a lazy resolver:
     missing entries are not constructed on access. A factory must not retain

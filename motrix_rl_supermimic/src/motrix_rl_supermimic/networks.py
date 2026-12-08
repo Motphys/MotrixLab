@@ -68,8 +68,8 @@ class RunningNorm(nn.Module):
         n = x.shape[0]
         if n == 0:
             return
-        active = self.count < self.max_count
         m, v = x.mean(0), x.var(0, unbiased=False)
+        active = self.count < self.max_count
         tot = self.count + n
         delta = m - self.mean
         mean = torch.where(active, self.mean + delta * n / tot, self.mean)
@@ -150,9 +150,13 @@ class WorldModel(nn.Module):
 
     @torch.no_grad()
     def update_norms(
-        self, state: torch.Tensor, next_state: torch.Tensor, action: torch.Tensor, context: torch.Tensor
+        self,
+        state: torch.Tensor,
+        next_state: torch.Tensor,
+        action: torch.Tensor,
+        context: torch.Tensor,
     ) -> None:
-        """Share transition decoding across the three world-model normalizers."""
+        """Share transition decoding across valid dynamics samples."""
         statistics = self.world_state.statistics(state, next_state, structured=self.structured, dt=self.dt)
         self.in_norm.update(torch.cat((statistics.features, action, context), -1))
         self.out_norm.update(statistics.targets)

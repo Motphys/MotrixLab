@@ -9,8 +9,8 @@ from dataclasses import dataclass
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager import ManagerContext, ResetTerm, ResetTermCfg
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventCfg, EventTerm
 from motrix_env_core.sim.write import (
     BodyAngularVelocityWrite,
     BodyLinearVelocityWrite,
@@ -73,12 +73,14 @@ def reset_navigation_state(
 
 
 @configclass(kw_only=True)
-class NavigationStateResetCfg(ResetTermCfg):
+class NavigationStateResetCfg(EventCfg):
     """Reset the floating base to the command-sampled spawn pose, joints to default."""
+
+    mode: str = "reset"
 
     body: str = "robot"
 
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.model.bodies[self.body]
         base_link = body.base_link_name
         writes = {
@@ -96,7 +98,7 @@ class NavigationStateResetCfg(ResetTermCfg):
             init_base_quat=body.init_base_quat,
             init_base_z=float(body.init_base_position[2]),
         )
-        return ResetTerm(reset_navigation_state, params, writes=writes)
+        return EventTerm(reset_navigation_state, params, sim_writes=writes, mode=self.mode)
 
 
 __all__ = ["NavigationStateResetCfg"]
