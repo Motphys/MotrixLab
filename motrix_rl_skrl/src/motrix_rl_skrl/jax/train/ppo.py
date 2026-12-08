@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
 from motrix_rl_skrl.jax import wrap_env
-from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, ppo_memory_size
+from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, instantiate_models, ppo_memory_size
 from skrl.agents.jax.ppo import PPO as BasePPO
 from skrl.envs.wrappers.jax import Wrapper
 from skrl.models.jax import DeterministicMixin, GaussianMixin, Model
@@ -144,6 +144,16 @@ class Trainer(SkrlPpoTrainerBase):
         set_seed(seed)
 
     def _make_model(self, env: Wrapper, rlcfg: SkrlCfg) -> dict[str, Model]:
+        if rlcfg.models.factory is not None:
+            return instantiate_models(
+                rlcfg.models.factory,
+                observation_space=env.observation_space,
+                state_space=env.state_space,
+                action_space=env.action_space,
+                device=env.device,
+                models_cfg=rlcfg.models,
+            )
+
         _activation_fn = {
             "elu": nn.elu,
             "relu": nn.relu,

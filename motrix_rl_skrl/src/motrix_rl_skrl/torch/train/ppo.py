@@ -6,8 +6,9 @@ from typing import Any
 import torch
 import torch.nn as nn
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
-from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, ppo_memory_size
+from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, instantiate_models, ppo_memory_size
 from motrix_rl_skrl.torch import wrap_env
+from motrix_rl_skrl.torch.models import build_mlp, resolve_activations
 from motrix_rl_skrl.torch.preprocessing import DeviceRunningStandardScaler
 from skrl.agents.torch.ppo import PPO as BasePPO
 from skrl.envs.wrappers.torch import Wrapper
@@ -67,6 +68,13 @@ class PPO(BasePPO):
         timestep,
         timesteps,
     ) -> None:
+        if self.training and self.cfg.time_limit_bootstrap and truncated.any() and "final_obs" in infos:
+            env_ids, final_obs, final_states = infos["final_obs"]
+            next_observations = next_observations.clone()
+            next_observations[env_ids] = final_obs
+            if next_states is not None:
+                next_states = next_states.clone()
+                next_states[env_ids] = final_states
         super().record_transition(
             observations=observations,
             states=states,
@@ -143,40 +151,22 @@ class Trainer(SkrlPpoTrainerBase):
         return torch.no_grad()
 
     def _make_model(self, env: Wrapper, rlcfg: SkrlCfg) -> dict[str, Model]:
-        _activation_fn = {
-            "elu": nn.ELU,
-            "relu": nn.ReLU,
-            "tanh": nn.Tanh,
-            "sigmoid": nn.Sigmoid,
-            "leaky_relu": nn.LeakyReLU,
-            "selu": nn.SELU,
-        }
+        if rlcfg.models.factory is not None:
+            return instantiate_models(
+                rlcfg.models.factory,
+                observation_space=env.observation_space,
+                state_space=env.state_space,
+                action_space=env.action_space,
+                device=env.device,
+                models_cfg=rlcfg.models,
+            )
 
         policy_cfg = rlcfg.models.policy
         value_cfg = rlcfg.models.value
         separate = rlcfg.models.separate
 
-        def resolve_activations(activation_names: list[str], hiddens: list[int]) -> list:
-            if len(activation_names) == 1:
-                return [_activation_fn[activation_names[0]]] * len(hiddens)
-            if len(activation_names) != len(hiddens):
-                raise ValueError(
-                    f"hidden_activation length ({len(activation_names)}) must be 1 or "
-                    f"match hiddens length ({len(hiddens)})"
-                )
-            return [_activation_fn[name] for name in activation_names]
-
         policy_acts = resolve_activations(policy_cfg.hidden_activation, policy_cfg.hiddens)
         value_acts = resolve_activations(value_cfg.hidden_activation, value_cfg.hiddens)
-
-        def build_mlp(input_size: int, hidden_sizes: list[int], activations: list) -> nn.Sequential:
-            layers = []
-            current_size = input_size
-            for hidden_size, act in zip(hidden_sizes, activations):
-                layers.append(nn.Linear(current_size, hidden_size))
-                layers.append(act())
-                current_size = hidden_size
-            return nn.Sequential(*layers)
 
         models = {}
 

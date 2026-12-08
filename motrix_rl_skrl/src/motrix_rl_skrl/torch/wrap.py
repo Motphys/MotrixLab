@@ -19,7 +19,7 @@ class SkrlTorchEnvWrap(SkrlWrapper):
     Wrap a Motrix ArrayEnv (Direct or Manager frontend) for skrl (PyTorch)
 
     The environment exposes torch state and consumes torch actions; the
-    wrapper only moves tensors onto the training device.
+    wrapper flattens observations for SKRL memory and moves them onto the training device.
     """
 
     _env: ArrayEnv
@@ -38,7 +38,7 @@ class SkrlTorchEnvWrap(SkrlWrapper):
 
     def reset(self) -> tuple[torch.Tensor, Any]:
         state = self._env.initialize()
-        return state.obs.policy.to(device=self.device, dtype=torch.float32), env_infos(state)
+        return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), env_infos(state)
 
     def step(
         self, actions: torch.Tensor
@@ -50,16 +50,23 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         Any,
     ]:
         state = self._env.step(torch.as_tensor(actions, dtype=torch.float32).detach().cpu())
+        infos = env_infos(state)
+        if state.final_obs is not None:
+            infos["final_obs"] = (
+                state.final_obs.env_ids.to(device=self.device, dtype=torch.long),
+                state.final_obs.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32),
+                state.final_obs.obs.value_or_policy.flatten(1).to(device=self.device, dtype=torch.float32),
+            )
         return (
-            state.obs.policy.to(device=self.device, dtype=torch.float32),
+            state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32),
             state.reward.reshape(-1, 1).to(device=self.device, dtype=torch.float32),
             state.terminated.reshape(-1, 1).to(device=self.device, dtype=torch.bool),
             state.truncated.reshape(-1, 1).to(device=self.device, dtype=torch.bool),
-            env_infos(state),
+            infos,
         )
 
     def state(self) -> torch.Tensor:
-        return self._env.state.obs.value_or_policy.to(device=self.device, dtype=torch.float32)
+        return self._env.state.obs.value_or_policy.flatten(1).to(device=self.device, dtype=torch.float32)
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:
