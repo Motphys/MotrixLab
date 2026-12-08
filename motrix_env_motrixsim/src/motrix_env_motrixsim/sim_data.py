@@ -156,6 +156,50 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
             tuple(self._model.links[index].get_center_of_mass_override for index in indices), (len(indices), 3)
         )
 
+    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
+        names = self._validate_names(joints, key, "joints")
+        targets = tuple(self._get_joint(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(tuple(target.get_armature_override for target in targets), (len(targets),))
+
+    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
+        names = self._validate_names(joints, key, "joints")
+        targets = tuple(self._get_joint(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(tuple(target.get_damping_override for target in targets), (len(targets),))
+
+    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
+        names = self._validate_names(joints, key, "joints")
+        targets = tuple(self._get_joint(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_frictionloss_override for target in targets), (len(targets),)
+        )
+
+    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
+        targets = self._actuators(key, actuators)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_force_range_override for target in targets), (len(targets), 2)
+        )
+
+    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
+        names = self._validate_names(links, key, "links")
+        targets = tuple(self._get_link(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_inertia_override for target in targets), (len(targets), 6)
+        )
+
+    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
+        names = self._validate_names(geoms, key, "geoms")
+        targets = tuple(self._get_geom(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_contact_response_override for target in targets), (len(targets), 2)
+        )
+
+    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
+        names = self._validate_names(geoms, key, "geoms")
+        targets = tuple(self._get_geom(name, key) for name in names)
+        self._host[key] = _ResolvedHostQuery(
+            tuple(target.get_contact_impedance_override for target in targets), (len(targets), 5)
+        )
+
     def _actuators(self, key: str, names: tuple[str, ...]) -> tuple[mtx.Actuator, ...]:
         names = self._validate_names(names, key, "actuators")
         targets = []
@@ -367,6 +411,15 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
                 )
             joints.append(joint)
         return tuple(joints)
+
+    def _get_joint(self, name: str, key: str) -> mtx.Joint:
+        joint = self._model.get_joint(name)
+        if joint is None:
+            raise KeyError(f"Simulator query {key!r} references unknown joint {name!r}.")
+        return joint
+
+    def _get_link(self, name: str, key: str) -> mtx.Link:
+        return self._model.links[self._get_link_index(name, key)]
 
     def _get_body(self, name: str, key: str) -> mtx.Body:
         body = self._model.get_body(name)

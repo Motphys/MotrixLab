@@ -26,9 +26,27 @@ from motrix_env_core.manager.observations import (
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.sim_reset import SimResetRuntime
 from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
+from motrix_env_core.mdp.randomization import JointDampingRandomizationCfg
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import ActuatorSpec
+from motrix_env_core.sim.model import ActuatorSpec, JointDampingQuery
 from motrix_env_core.sim.write import WriteProgram
+
+
+def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
+    forward = JointDampingRandomizationCfg(joints=("left", "right"))
+    reverse = JointDampingRandomizationCfg(joints=("right", "left"))
+    absolute = JointDampingRandomizationCfg(joints=("left",), value_range=(0.1, 0.2))
+    cfg = ManagerBasedEnvCfg(events={"forward": forward, "same": forward, "reverse": reverse, "absolute": absolute})
+    cfg.queries.model["task_damping"] = JointDampingQuery(joints=("task",))
+    declarations = cfg.model_query_cfgs()
+    assert len(declarations) == 3
+    assert set(declarations.values()) == {
+        JointDampingQuery(joints=("left", "right")),
+        JointDampingQuery(joints=("right", "left")),
+        JointDampingQuery(joints=("task",)),
+    }
+    assert absolute.model_queries() == {}
+    assert list(cfg.queries.model) == ["task_damping"]
 
 
 @configclass

@@ -347,6 +347,79 @@ class LinkCenterOfMassQuery(OverrideParameterQuery):
         compiler.compile_link_center_of_mass(key, self.links)
 
 
+@dataclass(frozen=True, kw_only=True)
+class JointArmatureQuery(OverrideParameterQuery):
+    """Effective per-world joint_armature values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_joint_armature(key, self.joints)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JointDampingQuery(OverrideParameterQuery):
+    """Effective per-world joint_damping values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_joint_damping(key, self.joints)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JointFrictionLossQuery(OverrideParameterQuery):
+    """Effective per-world joint_friction_loss values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_joint_friction_loss(key, self.joints)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActuatorForceRangeQuery(OverrideParameterQuery):
+    """Effective per-world actuator_force_range values: ``(N, A, 2)``."""
+
+    actuators: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_actuator_force_range(key, self.actuators)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LinkInertiaQuery(OverrideParameterQuery):
+    """Effective per-world link inertia: ``(N, L, 6)``.
+
+    Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]``, link-local about the current COM.
+    """
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_link_inertia(key, self.links)
+
+
+@dataclass(frozen=True, kw_only=True)
+class GeomContactResponseQuery(OverrideParameterQuery):
+    """Effective per-world geom_contact_response values: ``(N, G, 2)``."""
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_geom_contact_response(key, self.geoms)
+
+
+@dataclass(frozen=True, kw_only=True)
+class GeomContactImpedanceQuery(OverrideParameterQuery):
+    """Effective per-world geom_contact_impedance values: ``(N, G, 5)``."""
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
+        compiler.compile_geom_contact_impedance(key, self.geoms)
+
+
 class SimDataQueryCompiler(abc.ABC):
     """Compile neutral simulator-data queries into one backend read program."""
 
@@ -581,6 +654,34 @@ class SimDataQueryCompiler(abc.ABC):
         Args:
             key: Logical name under which the read is exposed.
         """
+
+    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_armature values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointArmatureQuery")
+
+    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_damping values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointDampingQuery")
+
+    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_friction_loss values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointFrictionLossQuery")
+
+    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
+        """Compile actuator_force_range values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeQuery")
+
+    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
+        """Compile link_inertia values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaQuery")
+
+    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
+        """Compile geom_contact_response values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactResponseQuery")
+
+    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
+        """Compile geom_contact_impedance values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactImpedanceQuery")
 
 
 class ReadProgram(abc.ABC):

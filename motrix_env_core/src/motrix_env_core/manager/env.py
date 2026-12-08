@@ -128,9 +128,15 @@ class ManagerBasedEnvCfg(EnvCfg):
         return manager_group_to_dict(self.events, ManagerEventsCfg, EventCfg, label="event")
 
     def model_query_cfgs(self) -> dict[str, ModelQuery]:
-        """Return the task-declared model queries."""
+        """Collect task and event model inputs before constructing runtime terms."""
         self.queries.validate()
-        return dict(self.queries.model)
+        queries = dict(self.queries.model)
+        for event in self.event_cfgs().values():
+            for key, query in event.model_queries().items():
+                if key in queries and queries[key] != query:
+                    raise ValueError(f"Conflicting model query declarations for {key!r}.")
+                queries[key] = query
+        return queries
 
     def observation_group_cfgs(self) -> dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None]]:
         if isinstance(self.observations, dict):
