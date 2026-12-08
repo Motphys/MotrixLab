@@ -7,11 +7,13 @@ from dataclasses import dataclass
 
 import gymnasium as gym
 import torch
+from test_functional_terms import _context
 
 from motrix_env_core.manager.actions import ActionState, ActionTerm
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
+from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
 from motrix_env_core.manager.terminations import TerminationManager, TerminationTerm, TerminationTermCfg
 from motrix_env_core.mdp.observations import ActionsObsCfg, CommandObsCfg
 from motrix_env_core.sim.model import SimModel
@@ -52,8 +54,17 @@ def test_host_action_and_command_terms_build_observation_widths_without_environm
         actions=dict({"residual": MutableAction(7)}),
         commands=dict({"reference": Goal(torch.zeros(1, 11))}),
     )
-    assert ActionsObsCfg(action_name="residual")(ctx).size == 7
-    assert CommandObsCfg(command_name="reference")(ctx).size == 11
+    runtime = _context()
+    runtime.env_id = torch.arange(1)
+    runtime.actions = {"residual": ctx.actions["residual"].state}
+    runtime.commands = ctx.commands
+    for observation_cfg, width in (
+        (ActionsObsCfg(action_name="residual"), 7),
+        (CommandObsCfg(command_name="reference"), 11),
+    ):
+        call = ManagerTermResolver().resolve_observation("policy", "state", observation_cfg(ctx))
+        assert infer_observation_size(call, runtime) == width
+        assert call.invoke(runtime).shape == (1, width)
     assert ctx.cfg is cfg
     assert (ctx.num_envs, ctx.seed) == (1, 17)
     # Concrete task-owned host data remains available without a second schema.

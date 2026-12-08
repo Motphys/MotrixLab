@@ -19,7 +19,7 @@ def _unused_observe() -> None:
 
 @pytest.mark.parametrize("history_length", [0, 1, 3])
 def test_observation_manager_owns_commit_reset_and_preview(history_length: int) -> None:
-    term = ObservationTermEntry("state", ObsTerm(2, _unused_observe), 2, history_length)
+    term = ObservationTermEntry("state", ObsTerm(_unused_observe), 2, history_length)
     manager = ObservationManager({"policy": ObservationGroupEntry("policy", (term,), 2)}, 2)
     history_length = max(1, history_length)
     source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
@@ -61,8 +61,8 @@ def test_observation_manager_owns_commit_reset_and_preview(history_length: int) 
 @pytest.mark.parametrize("history_length", [1, 3])
 def test_uniform_unflattened_terms_publish_chronological_frames(history_length: int) -> None:
     terms = (
-        ObservationTermEntry("position", ObsTerm(2, _unused_observe), 2, history_length, False),
-        ObservationTermEntry("velocity", ObsTerm(1, _unused_observe), 1, history_length, False),
+        ObservationTermEntry("position", ObsTerm(_unused_observe), 2, history_length, False),
+        ObservationTermEntry("velocity", ObsTerm(_unused_observe), 1, history_length, False),
     )
     group = ObservationGroupEntry("policy", terms, 3)
     manager = ObservationManager({"policy": group}, 2)

@@ -297,6 +297,7 @@ def test_real_go2_timeout_hook_and_collector_bootstrap() -> None:
         device="cpu",
         collector_device="cpu",
     )
+    env.initialize()
     actor = build_actor(cfg.actor, env.observation_spec.policy.space.shape[0], env.action_space.shape[0])
     critic = build_critic(cfg.critic, env.observation_spec.value_or_policy.space.shape[0])
     # A constant nonzero bootstrap makes reward folding observable independently

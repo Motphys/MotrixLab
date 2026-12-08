@@ -135,7 +135,7 @@ def test_registered_toy_uses_configured_backend_and_records_transition(dynamo_ea
     result = manager.step(torch.full((2, 1), 0.1))
     transition = manager.snapshot_transition(result)
     assert transition["ep_step"].tolist() == [0, 0]
-    assert transition["f"].tolist() == [0, 0]
+    assert transition["f"].tolist() == [1, 1]
     torch.testing.assert_close(transition["s1"][:, 0], torch.full((2,), 0.1 * manager.cfg.sim_substeps))
     imagined = ImaginedTask(manager.cfg.for_imagined(), "cpu")
     torch.testing.assert_close(
@@ -163,19 +163,20 @@ def test_transition_dispatch_captures_before_command_mutation(dynamo_eager: None
     env.command_terms["reference"].context.fill_(2.0)
     action = torch.full((2, 1), 0.1)
     transition = env.snapshot_transition(env.step(action))
-    torch.testing.assert_close(transition["s"][:, :1], torch.zeros_like(action))
-    torch.testing.assert_close(transition["s"][:, :], torch.zeros(2, 2))
+    # The initial command update already mutates the physical view once.
+    torch.testing.assert_close(transition["s"], torch.tensor([[0.5, 0.0], [0.5, 0.0]]))
+    # Physics refresh replaces the mutated read view with the real endpoint.
     torch.testing.assert_close(transition["s1"][:, 0], action[:, 0] * cfg.sim_substeps)
     torch.testing.assert_close(transition["s1"][:, 1], action[:, 0])
     torch.testing.assert_close(transition["xi"], torch.full((2, 1), 2.0))
     torch.testing.assert_close(env.command_terms["reference"].context, torch.full((2, 1), 5.0))
-    assert transition["f"].tolist() == [0, 0]
-    assert env.command_terms["reference"].frame.tolist() == [1, 1]
+    assert transition["f"].tolist() == [1, 1]
+    assert env.command_terms["reference"].frame.tolist() == [2, 2]
     torch.testing.assert_close(transition["a"], action)
     torch.testing.assert_close(transition["a_prev"], torch.zeros_like(action))
     # The observation sees the command-mutated views; replay keeps the physical endpoint.
     torch.testing.assert_close(env.sim_data.view("position")[:, 0], transition["s1"][:, 0] + 0.5)
-    torch.testing.assert_close(env.state.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[1]))
+    torch.testing.assert_close(env.state.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[2]))
 
 
 class _AuxiliaryAction(ActionTerm):
@@ -203,15 +204,15 @@ def test_term_widths_drive_real_and_learner_assembly(dynamo_eager: None, tmp_pat
 
     from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
 
-    def observe(ctx: ManagerContext, out: torch.Tensor) -> None:
-        out.fill_(2.0)
+    def observe(ctx: ManagerContext, width: int) -> torch.Tensor:
+        return torch.full((ctx.env_id.numel(), width), 2.0, device=ctx.env_id.device)
 
     @configclass(kw_only=True)
     class Observation(ObservationTermCfg):
         width: int
 
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(self.width, observe)
+            return ObsTerm(observe, self.width)
 
     cfg = ToyEnvCfg()
     original = ImaginedTask(cfg.for_imagined(), "cpu")
@@ -294,7 +295,7 @@ def test_transition_frame_uses_selected_reference_command_before_update(dynamo_e
     snapshot = env.snapshot_transition(env.step(torch.zeros(2, 1)))
     assert snapshot["f"].tolist() == [1, 2]
     assert reference.frame.tolist() == [2, 3]
-    assert env.command_terms["reference"].frame.tolist() == [1, 1]
+    assert env.command_terms["reference"].frame.tolist() == [2, 2]
 
 
 @configclass
@@ -306,6 +307,11 @@ class _InvalidFrameCommandCfg(_ToyCommandCfg):
 def test_reference_command_rejects_non_integer_frame() -> None:
     cfg = ToyEnvCfg()
     cfg.commands["reference"] = _InvalidFrameCommandCfg()
+    # Keep observation inference independent of the invalid frame so this
+    # isolates the reference-command boundary validation.
+    frame_independent = replace(cfg.observations["policy"], history_length=0, flatten_history_dim=True)
+    cfg.observations["value"] = frame_independent
+    cfg.observations["goal"] = frame_independent
     with pytest.raises(ValueError, match="ReferenceCommand.frame"):
         make_toy(cfg=cfg, num_envs=2)
 
@@ -314,7 +320,8 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
     imagined = ImaginedTask(env.cfg.for_imagined(), "cpu")
     assert imagined.world_state.size == env.world_state.size
     assert imagined.world_context.size == env.world_context.size
-    assert env.command_terms["reference"].frame.tolist() == [0, 0, 0]
+    # initialize publishes commands after their initial update, not reset-only values.
+    assert env.command_terms["reference"].frame.tolist() == [1, 1, 1]
     assert env.observation_spec.policy.space.shape == (
         imagined.heads.observation_dim * imagined.heads.observation_spec.policy.history_length,
     )
@@ -384,8 +391,8 @@ def test_shared_heads_frame_reward_units_and_action_history(
             _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[:, 1], action[:, 0]
         )
         torch.testing.assert_close(env.action_terms["velocity"].state.current(), action)
-        assert env.command_terms["reference"].frame.tolist() == [(step + 1) % len(TARGETS)] * 3
-        assert transition["f"].tolist() == [step % len(TARGETS)] * 3
+        assert env.command_terms["reference"].frame.tolist() == [(step + 2) % len(TARGETS)] * 3
+        assert transition["f"].tolist() == [(step + 1) % len(TARGETS)] * 3
         assert transition["ep_step"].tolist() == [step] * 3
         torch.testing.assert_close(transition["a_prev"], previous)
         imagined = ImaginedTask(env.cfg.for_imagined(), "cpu")
@@ -434,9 +441,9 @@ def test_partial_autoreset_preserves_terminal_snapshots_and_live_rows(env: Super
     assert transition["ep_step"].tolist() == [1, 1, 1]
     assert transition["s1"][1, 0] > 2.5
     assert _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[1, :].tolist() == [0.0, 0.0]
-    assert env.command_terms["reference"].frame.tolist() == [2, 0, 2]
+    assert env.command_terms["reference"].frame.tolist() == [3, 0, 3]
     torch.testing.assert_close(
-        result.obs["goal"], torch.tensor([TARGETS[2], TARGETS[0], TARGETS[2]])[:, None].expand(-1, env.cfg.goal_frames)
+        result.obs["goal"], torch.tensor([TARGETS[3], TARGETS[0], TARGETS[3]])[:, None].expand(-1, env.cfg.goal_frames)
     )
     torch.testing.assert_close(env.action_terms["velocity"].state.current(), torch.tensor([[0.05], [0.0], [-0.05]]))
     assert env.sim.reset_rows[-1].tolist() == [1]
@@ -462,10 +469,10 @@ def test_public_partial_reset_uses_manager_actions_commands_and_read_program(env
         torch.zeros(2, env.world_state.size),
     )
     torch.testing.assert_close(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[1], before[1])
-    assert env.command_terms["reference"].frame.tolist() == [0, 1, 0]
+    assert env.command_terms["reference"].frame.tolist() == [0, 2, 0]
     assert env.action_terms["velocity"].state.current()[:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])
     env.step(torch.full((3, 1), 0.1))
-    assert env.command_terms["reference"].frame.tolist() == [1, 2, 1]
+    assert env.command_terms["reference"].frame.tolist() == [1, 3, 1]
     assert env.snapshot_transition(env.state)["a_prev"][:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])
 
 
@@ -497,13 +504,13 @@ def test_truncation_keeps_endpoint_and_resets_episode(dynamo_eager: None) -> Non
     assert env.command_terms["reference"].frame.tolist() == [0, 0]
     assert result.final_obs is not None
     torch.testing.assert_close(result.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[0]))
-    torch.testing.assert_close(result.final_obs.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[1]))
+    torch.testing.assert_close(result.final_obs.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[2]))
     imagined = ImaginedTask(env.cfg.for_imagined(), "cpu")
     torch.testing.assert_close(
         result.final_obs.obs.value,
         imagined.heads.critic_observation(
             imagined.contexts.context(
-                torch.ones(2, dtype=torch.long),
+                torch.full((2,), 2, dtype=torch.long),
                 state=env.snapshot_transition(env.state)["s1"],
                 action=(env.snapshot_transition(env.state)["s1"]).new_zeros(
                     (*(torch.ones(2, dtype=torch.long)).shape, imagined.heads.action_dim)

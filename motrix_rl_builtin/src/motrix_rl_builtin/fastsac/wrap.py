@@ -32,6 +32,9 @@ class FastSacStepResult:
 class FastSacEnvWrap:
     """Environment adapter consumed by FastSAC.
 
+    Construction does not initialize the environment. Owners must call reset
+    before reading observation specs or constructing networks.
+
     Wraps a Motrix environment (``ArrayEnv`` frontends) as the torch-tensor
     vectorized environment consumed by FastSAC. The frontend already exposes
     torch state and consumes torch actions; state passes through with only a

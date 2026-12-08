@@ -57,6 +57,15 @@ class ImaginationTerm(ABC):
     return_normalizer: float | None = None
 
     @abstractmethod
+    def initial_state(self, frame: torch.Tensor) -> torch.Tensor:
+        """Return valid canonical physical states for standalone observation probing.
+
+        The task owns the state geometry (including valid rotations). Construction
+        probes a single reference frame without creating a simulator.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     def goals(self, frame: torch.Tensor) -> torch.Tensor:
         """Derive the reference goal vector for each frame index."""
         raise NotImplementedError

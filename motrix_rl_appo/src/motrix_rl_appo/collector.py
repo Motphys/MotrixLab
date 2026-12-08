@@ -120,7 +120,7 @@ class ChunkCollector:
         self.cfg = cfg
         self.device = device
         storage_device = storage_device or torch.device("cpu")
-        self.state = env.initialize()
+        self.state = env.state
         self.env_device = self.state.obs.policy.device
         self._warned_timeout_approximation = False
         self.episode_stats = EpisodeStatsTracker(
@@ -244,6 +244,7 @@ class CollectorWorker(Worker):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
+            env.initialize()
             dims = collector_metadata(env)
             self.startup.send(dims)
             if not self.startup.poll(self.cfg.worker_timeout):

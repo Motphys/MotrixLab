@@ -17,7 +17,12 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
-from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
+from motrix_env_core.manager.observations import (
+    ManagerObservationGroupCfg,
+    ObservationTermCfg,
+    ObsTerm,
+    UniformNoiseCfg,
+)
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
 from motrix_env_core.sim.read import DofPositionQuery
 
@@ -124,13 +129,13 @@ def test_imagined_command_override_is_used_without_sharing_runtime_state() -> No
 
 
 def test_configured_goal_term_is_shared_by_real_and_imagined_observations() -> None:
-    def offset_goal(ctx: ManagerContext, out: torch.Tensor, width: int) -> None:
-        out.copy_(ctx.commands["reference"].frame[:, None].float().expand(-1, width) + 7)
+    def offset_goal(ctx: ManagerContext, width: int) -> torch.Tensor:
+        return ctx.commands["reference"].frame[:, None].float().expand(-1, width) + 7
 
     @configclass
     class OffsetGoalCfg(ObservationTermCfg):
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(ctx.cfg.goal_frames, offset_goal, ctx.cfg.goal_frames)
+            return ObsTerm(offset_goal, ctx.cfg.goal_frames)
 
     cfg = ToyEnvCfg(goal_frames=3)
     cfg.observations["goal"] = {"offset": OffsetGoalCfg()}
@@ -145,6 +150,62 @@ def test_configured_goal_term_is_shared_by_real_and_imagined_observations() -> N
         torch.tensor([[8.0, 9.0], [10.0, 11.0]]),
     )
     torch.testing.assert_close(env.command_terms["reference"].frame, frame)
+
+
+@pytest.mark.parametrize("enable_corruption", [False, True])
+def test_observation_postprocessing_matches_real_environment(
+    enable_corruption: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compile = torch.compile
+
+    def eager(function, **kwargs):
+        return compile(function, backend="eager", **kwargs)
+
+    monkeypatch.setattr(torch, "compile", eager)
+    cfg = ToyEnvCfg()
+    policy = cfg.observations["policy"]
+    policy.history_length = 0
+    policy.enable_corruption = enable_corruption
+    policy.task.add_noise = False
+    policy.task.noise = UniformNoiseCfg(amplitude=0.4)
+    policy.task.clip = (-0.25, 0.75)
+    policy.task.scale = -2.0
+    for name in ("value", "goal"):
+        term = next(iter(cfg.observations[name].values()))
+        term.noise = UniformNoiseCfg(amplitude=0.4)
+        term.clip = (-0.25, 0.75)
+        term.scale = 3.0
+
+        @configclass
+        class Group(ManagerObservationGroupCfg):
+            task: ObservationTermCfg = term
+
+        cfg.observations[name] = Group(enable_corruption=enable_corruption)
+    env = make_toy(num_envs=2, cfg=cfg)
+    env.initialize()
+    env.step(torch.tensor([[0.1], [-0.2]]))
+    task = ImaginedTask(cfg.for_imagined(), "cpu")
+    state = torch.cat((env.sim_data.view("position"), env.sim_data.view("velocity")), -1)
+    action = env.action_terms["velocity"].state.current()
+    ctx = task.contexts.context(
+        env.command_terms["reference"].frame.clone(),
+        state=state,
+        action=action,
+        previous=action,
+        xi=torch.zeros(2, 0),
+    )
+    rng = torch.random.get_rng_state()
+    env.observation_manager.commit()
+    real_rng = torch.random.get_rng_state()
+    torch.random.set_rng_state(rng)
+    for name, head in (
+        ("policy", task.heads.observation),
+        ("value", task.heads.critic_observation),
+        ("goal", task.heads.goal),
+    ):
+        torch.testing.assert_close(head(ctx), env.state.obs[name])
+    torch.testing.assert_close(torch.random.get_rng_state(), real_rng)
+    assert torch.equal(real_rng, rng) is not enable_corruption
 
 
 def test_task_program_builds_without_physics_and_exposes_extensions_explicitly(
@@ -182,18 +243,16 @@ def test_imagined_program_assembles_existing_multiple_observation_and_reward_ter
     def forbidden(*args, **kwargs):
         raise AssertionError("analytic task constructed a simulator")
 
-    def observe(ctx: ManagerContext, out: torch.Tensor, scale: float) -> None:
-        out.copy_(ctx.sim["position"] * scale)
+    def observe(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.sim["position"]
 
     def reward(ctx: ManagerContext, scale: float) -> torch.Tensor:
         return ctx.sim["position"][:, 0] * scale
 
     @configclass(kw_only=True)
     class Observation(ObservationTermCfg):
-        scale: float
-
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(1, observe, self.scale)
+            return ObsTerm(observe)
 
     @configclass(kw_only=True)
     class Reward(RewardTermCfg):

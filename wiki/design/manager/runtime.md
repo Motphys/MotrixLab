@@ -59,6 +59,14 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### 初始化
 
+`ResetManager` 独立持有 command reset hooks、sim-reset calls、编译 kernel 缓存、持久写入 buffers 和 backend reset program；一次 `reset(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
+
+观测布局不参与状态 reset 的依赖链。构造只准备 terms、与观测宽度无关的 context、command hooks 和 sim-reset calls；首次 `initialize()` 完成正式初始状态 reset、刷新 simulator reads 并更新 command 派生数据，再真实调用原始观测函数推导 `(N, D)`。布局建立后分配输出与 history、装配完整数值执行路径并发布首帧。不增加额外 reset。再次 `initialize()` 仍执行正常 reset，但复用观测规格、buffers 和 kernel。
+
+`observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `initialize()` 返回后构建网络、normalizer 与 replay。FastSAC/SKRL wrapper 的构造不初始化环境；其 `reset()` 调用 `env.initialize()`，owner 在读取规格前显式 reset，不缓存或特殊消费首帧状态。APPO collector 则只消费 worker 已初始化的环境。ArrayEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
+
+形状探测在 `no_grad` 和 Torch RNG 保存/恢复范围内执行，不运行公共 noise/clip/scale，不推进 history。观测函数必须只读输入、返回固定 `(N, D)`，其 Python 或外部副作用不由框架回滚；不要求 FakeTensor 支持。正常 step、auto-reset 和已构建 kernel 的调度、buffer 身份保持不变。
+
 1. backend 构造并完成 scene 编译；
 2. 解析并编译 model、read、write 和 reset declarations；
 3. 创建 action、command、observation、reward 和 termination terms；
@@ -142,7 +150,7 @@ reset 事件沿用相同 dispatch 签名：`ctx` 仍为完整 N 行，`env_ids` 
 reset 事件按 `events` 声明顺序执行。reset 事件不接收 `episode_reset`，
 对回合级和仅 simulator 重置均执行，也不改变 interval deadline 的重采样规则。
 
-事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `SimResetRuntime`；
+事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `ResetManager`；
 command reset hooks 与全部 reset 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
 统一 scatter 紧凑输出后只提交一次后端 reset。所有 reset 写路由必须互不重叠，由 write compiler
 校验；不能通过事件声明顺序覆盖同一路由。dispatch 读取的 `ctx.sim` 始终是 reset 前的快照，
@@ -261,12 +269,12 @@ class ManagerContext:
     metrics: Mapping[str, torch.Tensor]
 
 
-class ObservationTerm:
-    size: int
-    dispatch: Callable[..., None]
+class ObsTerm:
+    dispatch: Callable[..., torch.Tensor]
     args: tuple[Any, ...]
+    kwargs: dict[str, Any]
 
-    # dispatch(ctx, out, *args) -> None
+    # dispatch(ctx, *args, **kwargs) -> (N, D) tensor
 
 
 class RewardTerm:
@@ -322,7 +330,7 @@ route-local controls，不重复推进 history，也不直接写 simulator state
 Manager 根据 actuator route 合并 controls 后写入 backend。Term 不应调用其他 term 的行为方法，跨 term
 依赖通过 `ManagerContext` 的数据 store 表达。
 
-Observation terms use the host-side ``ObservationTerm(size, dispatch, *args)`` form. ``size`` is the fixed output width, and additional arguments are passed positionally; simple scalar/array arguments do not require a separate Args class. Reward terms use the analogous ``RewardTerm(dispatch, *args)`` form and return one float32 tensor per environment batch. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, out, *args)`` for observations and ``dispatch(ctx, *args)`` for rewards and terminations.
+Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``initialize()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Reward terms use the analogous ``RewardTerm(dispatch, *args)`` form and return one float32 tensor per environment batch. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, rewards and terminations.
 
 ## 5. 执行与性能边界
 

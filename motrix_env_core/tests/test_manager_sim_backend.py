@@ -243,14 +243,14 @@ class _CtrlActionCfg(ActionCfg):
         )
 
 
-def _sim_reading_observation(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.copy_(ctx.sim["dof_pos"])
+def _sim_reading_observation(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.sim["dof_pos"]
 
 
 @configclass(kw_only=True)
 class _SimReadingObservationCfg(ObservationTermCfg):
     def __call__(self, env):
-        return ObsTerm(2, _sim_reading_observation)
+        return ObsTerm(_sim_reading_observation)
 
 
 @configclass
@@ -874,7 +874,7 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
         untouched[ids] = False
         torch.testing.assert_close(runtime.dof_pos[untouched], before[untouched])
     assert write_addresses
-    assert set(write_addresses) == {env._sim_reset_runtime.buffers[0].data_ptr()}
+    assert set(write_addresses) == {env._reset_manager.buffers[0].data_ptr()}
 
 
 def _event_controls(

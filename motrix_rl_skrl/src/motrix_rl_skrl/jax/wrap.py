@@ -29,10 +29,11 @@ class SkrlJaxEnvWrap(SkrlWrapper):
     host views that JAX then transfers to its device.
     """
 
+    # Owners reset explicitly before reading observation spaces or building models.
     _env: ArrayEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
-    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None):
+    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
         super().__init__(env)
         self._renderer = create_renderer(env, render)
 

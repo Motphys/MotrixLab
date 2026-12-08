@@ -110,6 +110,7 @@ class CollectorWorker(Worker):
             env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
+            env.initialize()
             observation_spec = env.observation_spec
             if not same_observation_group(observation_spec.policy, replace(self.policy_input_spec, history_length=1)):
                 raise ValueError("Collector environment must publish single frames matching the policy input schema")
@@ -141,7 +142,6 @@ class CollectorWorker(Worker):
 
             modules: dict[str, Policy] = {"policy": pi}
             norm_views = {"obs_norm": NormStatsView(pi.obs_norm), "goal_norm": NormStatsView(pi.goal_norm)}
-            env.initialize()
             env_device = env.device
             exploration = torch.Generator(device=env_device).manual_seed(
                 derive_seed(root_seed, "exploration", worker_id=0)

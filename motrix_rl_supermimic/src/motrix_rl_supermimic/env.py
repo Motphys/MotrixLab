@@ -61,20 +61,26 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
         groups = self.observation_group_cfgs()
         source = groups["policy"]
         policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]
-        if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
+        if isinstance(source, ManagerObservationGroupCfg):
             policy = copy(source)
+        else:
+            policy = {}
+        if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
             policy.history_length = 1
             if source.history_length == 0:
                 policy.flatten_history_dim = True
         else:
-            policy = {}
             for name, term in self.observation_cfgs()["policy"].items():
                 frame = copy(term)
                 frame.history_length = 1
                 # History-free terms publish flat features even when their
                 # otherwise-unused flatten_history_dim setting is False.
                 frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
-                policy[name] = frame
+                if isinstance(policy, ManagerObservationGroupCfg):
+                    # Preserve group options while replacing declared term fields.
+                    setattr(policy, name, frame)
+                else:
+                    policy[name] = frame
         cfg.observations = {"policy": policy, "goal": groups["goal"]}
         return cfg
 
@@ -135,11 +141,6 @@ class SuperMimicEnv(ManagerEnv):
         super().__init__(cfg, num_envs, backend, seed)
         if not cfg.world_model_state:
             raise TypeError("SuperMimicEnv requires world-model state terms")
-        goal = self.observation_spec["goal"]
-        if len(goal.space.shape) != 1 or any(
-            term.history_length > 1 for term in self.observation_manager.groups["goal"].terms
-        ):
-            raise ValueError("MBRL goal observation must be flat without temporal history")
         reference = self.command_terms[cfg.reference_command]
         if not isinstance(reference, ReferenceCommand):
             raise TypeError("MBRL reference_command must select a ReferenceCommand")
@@ -164,8 +165,13 @@ class SuperMimicEnv(ManagerEnv):
         """Device of the initialized Manager runtime and its action tensors."""
         return self._compiled_manager_program.context.env_id.device
 
-    def _init_owned_state(self) -> None:
-        super()._init_owned_state()
+    def _finalize_initial_state(self) -> None:
+        super()._finalize_initial_state()
+        goal = self.observation_spec["goal"]
+        if len(goal.space.shape) != 1 or any(
+            term.history_length > 1 for term in self.observation_manager.groups["goal"].terms
+        ):
+            raise ValueError("MBRL goal observation must be flat without temporal history")
         self._recorder = TransitionRecorder.create(
             self.num_envs,
             device=self.device,

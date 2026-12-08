@@ -16,7 +16,12 @@ from motrix_rl_supermimic.replay import transition_schema
 
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ManagerObservationsCfg, ObservationTermCfg
+from motrix_env_core.manager.observations import (
+    ManagerObservationGroupCfg,
+    ManagerObservationsCfg,
+    ObservationTermCfg,
+    UniformNoiseCfg,
+)
 from motrix_env_core.registry import EnvBuildSpec
 
 
@@ -36,7 +41,10 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
     cfg = ToyEnvCfg()
     cfg.max_episode_seconds = 2 * cfg.ctrl_dt
     cfg.observations["policy"] = replace(
-        cfg.observations["policy"], history_length=10, flatten_history_dim=False, task=_ToyObservationCfg(noise=True)
+        cfg.observations["policy"],
+        history_length=10,
+        flatten_history_dim=False,
+        task=_ToyObservationCfg(add_noise=True),
     )
     source_groups = cfg.observations.copy()
     projected = cfg.for_collection()
@@ -47,6 +55,12 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
     assert projected.observations["policy"] is not cfg.observations["policy"]
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
+    rng = torch.get_rng_state()
+    full.initialize()
+    expected_rng = torch.get_rng_state()
+    torch.set_rng_state(rng)
+    collector.initialize()
+    assert torch.equal(torch.get_rng_state(), expected_rng)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     assert set(task.heads.observation_spec.groups) == {"policy", "value", "goal"}
     assert set(collector.observation_spec.groups) == {"policy", "goal"}
@@ -134,7 +148,7 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     cfg.max_episode_seconds = cfg.ctrl_dt
     # This endpoint/reset contract is independent of stochastic observations;
     # preview opt-out need not reproduce the full environment's RNG trajectory.
-    cfg.observations["policy"] = replace(cfg.observations["policy"], task=_ToyObservationCfg(noise=False))
+    cfg.observations["policy"] = replace(cfg.observations["policy"], task=_ToyObservationCfg(add_noise=False))
     projected = cfg.for_collection()
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
@@ -206,6 +220,8 @@ def test_collection_normalizes_supported_declarations_without_mutating_source(
     assert projected.observation_cfgs()["policy"]["task"] is not original_term
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
+    full.initialize()
+    collector.initialize()
     model = full.observation_spec.policy
     actual = collector.observation_spec.policy
     assert actual.history_length == 1
@@ -217,6 +233,40 @@ def test_collection_normalizes_supported_declarations_without_mutating_source(
     assert cfg.observation_cfgs()["policy"]["task"].history_length == history_length
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_collection_term_history_preserves_group_noise_and_rng(eager_compile: None, enabled: bool) -> None:
+    register()
+    cfg = ToyEnvCfg()
+    source = replace(
+        cfg.observations["policy"],
+        history_length=None,
+        enable_corruption=enabled,
+        task=_ToyObservationCfg(add_noise=False, noise=UniformNoiseCfg(amplitude=0.25)),
+    )
+    cfg.observations["policy"] = source
+    projected = cfg.for_collection()
+    full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
+    collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
+    rng = torch.get_rng_state()
+    full.initialize()
+    expected_rng = torch.get_rng_state()
+    torch.set_rng_state(rng)
+    collector.initialize()
+    torch.testing.assert_close(collector.state.obs.policy, full.state.obs.policy)
+    assert torch.equal(torch.get_rng_state(), expected_rng)
+    for _ in range(2):
+        rng = torch.get_rng_state()
+        expected = full.step(torch.full((2, 1), 0.1)).obs.policy.clone()
+        expected_rng = torch.get_rng_state()
+        torch.set_rng_state(rng)
+        actual = collector.step(torch.full((2, 1), 0.1)).obs.policy
+        torch.testing.assert_close(actual, expected)
+        assert torch.equal(torch.get_rng_state(), expected_rng)
+    assert source.history_length is None
+    assert source.task.history_length == 0
+    assert source.enable_corruption is enabled
+
+
 @pytest.mark.parametrize("flatten", [False, True])
 def test_collection_group_level_history_zero_preserves_flat_frame_contract(eager_compile: None, flatten: bool) -> None:
     register()
@@ -226,6 +276,8 @@ def test_collection_group_level_history_zero_preserves_flat_frame_contract(eager
     projected = cfg.for_collection()
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
+    full.initialize()
+    collector.initialize()
     assert source.history_length == 0
     assert source.flatten_history_dim == flatten
     assert projected.observations["policy"] is not source

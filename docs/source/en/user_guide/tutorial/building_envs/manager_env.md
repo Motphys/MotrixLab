@@ -42,6 +42,24 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
 registry.env("my-task")(ManagerEnv)
 ```
 
+After completing and registering the config groups, initialize the environment before
+building a network from its observation spec:
+
+```python
+import torch
+
+
+env = registry.make("my-task", num_envs=64)
+state = env.initialize()
+spec = env.observation_spec
+policy = torch.nn.Linear(spec.policy.space.shape[0], env.action_space.shape[0])
+obs = state.obs["policy"]
+```
+
+`initialize()` returns the first-frame state. Reading `env.observation_spec` or `env.state`
+before calling it raises `RuntimeError`; accessing these properties does not initialize
+the environment automatically.
+
 Each config group is a `@configclass` data class whose field names are the term names
 and whose values are term config objects. Factory methods receive `BuildContext`: use
 `ctx.cfg`, `ctx.model`, `ctx.num_envs`, `ctx.actions`, and `ctx.commands` for configuration,
@@ -152,26 +170,70 @@ add it to every provider's actor input. Commands continue to own target updates 
 a goal observation term only reads the current target representation. Future reference
 frames within a goal are not observation history.
 
-**How to define one**: an observation term is an `ObservationTermCfg` subclass whose
-`__call__(ctx)` returns `ObsTerm(size, dispatch, *args)`. `size` is the term's output
-width; the dispatch has the shape `def xxx_obs(ctx, out, *args) -> None` and writes the
-term's observation into `out` — `ctx.sim["key"]` reads data declared in `queries`, and
-noise is passed in as a scalar argument and added inside the dispatch.
+**How to define one**: write a plain function that returns an observation tensor and
+configure it with `FuncObservationCfg`, without a separate config subclass for a simple
+observation. For example, this function computes the gravity direction in the robot's base frame:
 
 ```python
-def projected_gravity_obs(ctx: ManagerContext, out: torch.Tensor,
-                          noise_amplitude: float) -> None:
-    ...  # compute and write out (width 3)
-    out.add_((2 * ctx.rand.uniform_like(out) - 1) * noise_amplitude)
+import torch
+
+from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
+from motrix_env_core.math.quaternion import rotate_inverse
+
+
+def projected_gravity_obs(ctx: ManagerContext) -> torch.Tensor:
+    base_quat = ctx.sim["robot_base_quat"]  # (N, 4), declared in queries
+    gravity = base_quat.new_zeros((base_quat.shape[0], 3))
+    gravity[:, 2] = -1.0
+    return rotate_inverse(base_quat, gravity)  # (N, 3)
+
+
+gravity = FuncObservationCfg(func=projected_gravity_obs)
+```
+
+Annotate the first parameter as `ManagerContext` and the return as `torch.Tensor`.
+Return a two-dimensional `(N, D)` tensor: `N` is the environment count and `D > 0` is
+the fixed single-frame width; no `size` declaration is needed.
+The first `initialize()` formally resets all environments, reads simulation data, and
+updates commands before calling the raw observation functions with real tensors to infer
+widths from their `(N, D)` outputs. The framework then allocates observation and history
+buffers, builds the full numerical kernels, and computes the first frame. Subsequent
+`reset()` calls reuse the spec and kernels without probing widths or rebuilding the full
+numerical program.
+
+The function only reads state; it must not modify inputs or advance commands. It may
+return an input view because the framework copies the result before processing it.
+Keep the output shape independent of tensor values. The real-tensor probe itself allows
+`.item()`, but observation functions must still satisfy `torch.compile` execution
+constraints: `.item()` and data-dependent Python branches can cause graph breaks or
+compilation failures. This is not a guarantee that arbitrary Python logic can be compiled.
+Pass other function parameters by name through `FuncObservationCfg(params={...})`.
+
+When constructing an observation requires model lookup or static argument assembly,
+define an `ObservationTermCfg` subclass whose `__call__(ctx: BuildContext)` returns
+`ObsTerm(dispatch, *args)`:
+
+```python
+from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
 
 
 @configclass(kw_only=True)
 class ProjectedGravityObsCfg(ObservationTermCfg):
-    noise_amplitude: float = 0.05
-
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(3, projected_gravity_obs, self.noise_amplitude)
+        return ObsTerm(projected_gravity_obs)
 ```
+
+Configure noise through the config's `noise` field rather than adding it inside the
+observation function. `UniformNoiseCfg(amplitude=a)` adds symmetric uniform noise in
+`[-a, a)` only when the group's `enable_corruption=True`. The group switch defaults
+to `False`, so a term's configured noise alone does not enable it.
+Postprocessing applies noise, then `clip`, then `scale`: `clip=(min, max)` limits the
+observation range, while `scale` adjusts network input magnitude. Values above 1
+amplify the input; positive values below 1 attenuate it. Noise amplitudes and clipping
+bounds use signal units before scaling. These transforms change neither simulation
+state nor the returned source tensor. The following policy group combines noise and
+history configuration.
 
 ### Configuring observation history
 
@@ -184,7 +246,8 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Man
 @configclass
 class PolicyObsCfg(ManagerObservationGroupCfg):
     history_length: int = 3
-    gravity: ProjectedGravityObsCfg = ProjectedGravityObsCfg()
+    enable_corruption: bool = True
+    gravity: ProjectedGravityObsCfg = ProjectedGravityObsCfg(noise=UniformNoiseCfg(amplitude=0.05))
 
 
 @configclass
@@ -192,8 +255,9 @@ class ObservationsCfg(ManagerObservationsCfg):
     policy: PolicyObsCfg = PolicyObsCfg()
 ```
 
-`history_length` defaults to `1` and includes the current frame. The example has a frame
-width of 3 and a returned policy width of 9, flattening whole frames from oldest to newest.
+By default, only the current frame is returned (group `history_length=None`, term
+`history_length=0`). A positive history length includes the current frame. This single-term
+example has a frame width of 3 and a returned policy width of 9, flattened from oldest to newest.
 `env.observation_spec.policy.frame_space` describes one frame, while `.space` describes
 the final window. At episode start or reset, the actual first frame is repeated to fill
 the window; history from the previous episode is not retained.

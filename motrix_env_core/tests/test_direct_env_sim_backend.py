@@ -242,8 +242,8 @@ def _make_env(num_envs: int = 3) -> _FakeDirectEnv:
 
 def test_direct_env_spec_describes_one_policy_frame() -> None:
     env = _make_env()
-    spec = env.observation_spec
     env.initialize()
+    spec = env.observation_spec
     state = env.state
     assert spec.policy.history_length == 1
     assert state.obs.policy.shape[1:] == spec.policy.space.shape

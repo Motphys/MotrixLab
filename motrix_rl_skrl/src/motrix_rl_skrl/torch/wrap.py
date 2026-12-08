@@ -22,10 +22,11 @@ class SkrlTorchEnvWrap(SkrlWrapper):
     wrapper flattens observations for SKRL memory and moves them onto the training device.
     """
 
+    # Owners reset explicitly before reading observation spaces or building models.
     _env: ArrayEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
-    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None):
+    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
         super().__init__(env)
         # skrl's fallback for device-less envs is cuda-else-cpu; resolve with
         # the shared cuda -> mps -> cpu policy so Apple Silicon trains on MPS.

@@ -27,7 +27,7 @@ from gymnasium.spaces import Box
 from motrix_env_core.manager.actions import ActionTerm
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import ObsTerm, create_observation_groups
+from motrix_env_core.manager.observations import ObsTerm, assemble_observation_terms, create_observation_groups
 from motrix_env_core.manager.resolver import ManagerTermResolver, ObservationTermCall
 from motrix_env_core.manager.rewards import RewardTerm, create_reward_terms
 from motrix_env_core.observations import ObservationSpec
@@ -116,7 +116,7 @@ class TaskHeads:
 
     def _observation(self, call: ObservationTermCall, ctx: ManagerContext, width: int) -> torch.Tensor:
         out = torch.empty((ctx.env_id.numel(), width), device=ctx.env_id.device, dtype=torch.float32)
-        call.invoke(ctx, out)
+        out.copy_(call.invoke(ctx))
         return out
 
     def normalize_context(self, context: torch.Tensor) -> torch.Tensor:
@@ -176,7 +176,19 @@ class ImaginedTask:
             world_state = WorldStateManager({name: term(context) for name, term in cfg.world_model_state.items()})
             world_context = WorldContext({name: term(context) for name, term in cfg.world_model_context.items()})
             imagination: ImaginationTerm = cfg.imagination(context)
-            groups = create_observation_groups(cfg, context)
+            contexts = ImaginationContextFactory(
+                imagination, world_state, world_context, action_slices, cfg.ctrl_dt, cfg.reference_command
+            )
+            terms = assemble_observation_terms(cfg, context)
+            initial_frame = torch.zeros(1, dtype=torch.long)
+            inference_context = contexts.context(
+                initial_frame,
+                state=imagination.initial_state(initial_frame),
+                action=torch.zeros(1, action_offset),
+                previous=torch.zeros(1, action_offset),
+                xi=world_context.center.unsqueeze(0),
+            )
+            groups = create_observation_groups(cfg, inference_context, terms)
             for name in ("policy", "value", "goal"):
                 if name not in groups:
                     raise ValueError(f"MBRL requires observation group {name!r}")
@@ -206,17 +218,22 @@ class ImaginedTask:
             def observation(group_name: str) -> ObsTerm:
                 group = groups[group_name]
                 calls = tuple(
-                    (resolver.resolve_observation(group_name, entry.name, entry.term), entry.size)
+                    resolver.resolve_observation(
+                        group_name, entry.name, entry.term, postprocessing=entry.postprocessing
+                    )
                     for entry in group.terms
                 )
+                sizes = tuple(entry.size for entry in group.terms)
 
-                def dispatch(ctx: ManagerContext, out: torch.Tensor) -> None:
+                def dispatch(ctx: ManagerContext) -> torch.Tensor:
+                    out = torch.empty((ctx.env_id.numel(), group.size), device=ctx.env_id.device, dtype=torch.float32)
                     offset = 0
-                    for call, size in calls:
-                        call.invoke(ctx, out[:, offset : offset + size])
+                    for call, size in zip(calls, sizes, strict=True):
+                        call.observe(ctx, out[:, offset : offset + size])
                         offset += size
+                    return out
 
-                return ObsTerm(group.size, dispatch)
+                return ObsTerm(dispatch)
 
             rewards = create_reward_terms(cfg.reward_cfgs(), context)
             reward_cfgs = cfg.reward_cfgs()
@@ -244,9 +261,7 @@ class ImaginedTask:
                 reward_weight=1.0,
                 world_context=world_context,
             )
-            self.contexts = ImaginationContextFactory(
-                imagination, world_state, world_context, action_slices, cfg.ctrl_dt, cfg.reference_command
-            )
+            self.contexts = contexts
             self.world_state = world_state
             self.world_context = world_context
             self.imagination = imagination

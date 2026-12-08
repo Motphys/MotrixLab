@@ -12,13 +12,12 @@ import torch
 from motrix_env_core.config.scene import KeyPoseCfg, ModelFileCfg, RobotCfg
 from motrix_env_core.manager.actions import ActionState, ActionTerm
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.observations import UniformNoiseCfg
 from motrix_env_core.mdp.observations import (
     ActionsObsCfg,
     BodyAngularVelocityObsCfg,
     BodyJointVelObsCfg,
     BodyLinearVelocityObsCfg,
-    UniformNoiseCfg,
 )
 from motrix_env_core.sim.model import BodyModel, SimModel
 from motrix_envs.locomotion.wbt.mdp.observations import (
@@ -106,9 +105,6 @@ def test_actions_observation_reads_current_actions() -> None:
     cfg = ActionsObsCfg()
     term = cfg.__call__(env)
     current = np.asarray([[1.0, 2.0, 3.0]], dtype=np.float32)
-    out = torch.empty((1, term.size), dtype=torch.float32)
-
-    assert term.size == 3
     # The batched context exposes the whole-batch queue; current() is the
     # queue row the action pointer selects.
     queue = torch.zeros((1, 2, 3), dtype=torch.float32)
@@ -119,7 +115,8 @@ def test_actions_observation_reads_current_actions() -> None:
         action_ptr=torch.asarray([1], dtype=torch.int64),
     )
     ctx = SimpleNamespace(actions={"joint_position": batch_state})
-    term.dispatch(ctx, out, *term.args)
+    out = term.dispatch(ctx, *term.args)
+    assert out.shape == (1, 3)
     np.testing.assert_array_equal(out.numpy(), current)
 
 
@@ -135,9 +132,13 @@ def test_robot_observation_cfg_uses_sim_query_layout_and_robot_key_pose() -> Non
     linear = linear_cfg.__call__(env)
     angular = angular_cfg.__call__(env)
 
-    assert relative_position.size == 3
-    assert velocity.size == 3  # size = len(bodies["robot"].joint_names)
-    assert linear.size == angular.size == 3
+    joint_pos = torch.tensor([[0.75, 1.5, 2.25]])
+    relative = relative_position.dispatch(SimpleNamespace(sim={"robot_dof_pos": joint_pos}), *relative_position.args)
+    torch.testing.assert_close(relative, torch.tensor([[0.25, 0.5, 0.75]]))
+    torch.testing.assert_close(velocity.dispatch(None, joint_pos), joint_pos)
+    quat = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
+    for term in (linear, angular):
+        torch.testing.assert_close(term.dispatch(None, quat, joint_pos), joint_pos)
     np.testing.assert_array_equal(relative_position.args[0].reference, np.asarray([0.5, 1.0, 1.5], dtype=np.float32))
 
 
@@ -161,41 +162,24 @@ def test_robot_base_velocities_are_expressed_in_the_base_local_frame() -> None:
     angular_velocity = torch.from_numpy(np.asarray([[0.0, 2.0, 0.0]], dtype=np.float32))
     linear = BodyLinearVelocityObsCfg().__call__(_env())
     angular = BodyAngularVelocityObsCfg().__call__(_env())
-    linear_out = torch.empty((1, 3), dtype=torch.float32)
-    angular_out = torch.empty((1, 3), dtype=torch.float32)
 
-    # Str args name sim keys; the resolver binds them to whole-batch arrays,
+    # Query args name simulator reads; the resolver binds them to whole-batch arrays,
     # so a direct dispatch call substitutes them explicitly.
-    linear.dispatch(None, linear_out, base_quat, linear_velocity, *linear.args[2:])
-    angular.dispatch(None, angular_out, base_quat, angular_velocity, *angular.args[2:])
+    linear_out = linear.dispatch(None, base_quat, linear_velocity, *linear.args[2:])
+    angular_out = angular.dispatch(None, base_quat, angular_velocity, *angular.args[2:])
 
     np.testing.assert_allclose(linear_out.numpy()[0], [0.0, -1.0, 0.0], atol=1e-6)
     np.testing.assert_allclose(angular_out.numpy()[0], [2.0, 0.0, 0.0], atol=1e-6)
 
 
-def test_robot_observation_noise_follows_training_seed_and_default_rng() -> None:
-    dof_vel = torch.from_numpy(np.tile(np.asarray([1.0, 2.0], dtype=np.float32), (2, 1)))
-    term = BodyJointVelObsCfg(noise=UniformNoiseCfg(amplitude=0.25)).__call__(_env())
-
-    def evaluate(ctx: SimpleNamespace) -> np.ndarray:
-        out = torch.empty((2, dof_vel.shape[1]), dtype=torch.float32)
-        term.dispatch(ctx, out, dof_vel, *term.args[1:])
-        return out.numpy()
-
-    torch.manual_seed(7)
+def test_robot_observation_dispatch_emits_raw_values_without_consuming_rng() -> None:
+    dof_vel = torch.tensor([[1.0, 2.0, 3.0], [-1.0, -2.0, -3.0]])
+    term = BodyJointVelObsCfg(scale=0.5, noise=UniformNoiseCfg(amplitude=0.25), clip=(-1.0, 1.0))(_env())
     default_state = torch.get_rng_state().clone()
-    ctx = SimpleNamespace(rand=RandomSource())
-    first = evaluate(ctx)
-    continued = evaluate(ctx)
-    assert not torch.equal(default_state, torch.get_rng_state())
-    torch.manual_seed(7)
-    reproduced = evaluate(SimpleNamespace(rand=RandomSource()))
-    torch.manual_seed(8)
-    different_seed = evaluate(SimpleNamespace(rand=RandomSource()))
 
-    np.testing.assert_array_equal(reproduced, first)
-    assert np.any(continued != first)
-    assert np.any(different_seed != first)
-    assert np.all(first >= dof_vel.numpy() - 0.25)
-    assert np.all(first < dof_vel.numpy() + 0.25)
-    assert not np.array_equal(first[0], first[1])
+    # Shared observation postprocessing, not the numerical sensor dispatch,
+    # owns noise, clipping, and scaling.
+    out = term.dispatch(None, dof_vel)
+
+    torch.testing.assert_close(out, dof_vel)
+    assert torch.equal(default_state, torch.get_rng_state())

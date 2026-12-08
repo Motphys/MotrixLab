@@ -146,6 +146,7 @@ class Trainer(TrainerBase):
         # Read dims once in the parent (cheap 1-env build), then discard. Each
         # child rebuilds its own env because env objects are not picklable across spawn.
         probe = self._make_env(1, render=None, device=torch.device("cpu"))
+        probe.reset()
         obs_dim, critic_obs_dim, act_dim, action_scale, action_bias = self._dims(probe)
         max_episode_steps = probe.max_episode_steps
         observation_spec = probe.observation_spec
@@ -660,6 +661,7 @@ class Trainer(TrainerBase):
             render=self._render,
             mode="play",
         )
+        obs, _ = env.reset()
         agent = self._make_agent(env)
         ckpt = torch.load(policy, map_location=agent.device, weights_only=False)
         agent.load_state_dict(ckpt)
@@ -667,7 +669,6 @@ class Trainer(TrainerBase):
         if hasattr(agent.obs_normalizer, "eval"):
             agent.obs_normalizer.eval()
 
-        obs, _ = env.reset()
         try:
             while True:
                 actions = agent.act(obs, deterministic=True)

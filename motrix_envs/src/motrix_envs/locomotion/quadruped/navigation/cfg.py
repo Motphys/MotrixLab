@@ -32,6 +32,7 @@ from motrix_env_core.manager import (
     SimQueriesCfg,
 )
 from motrix_env_core.manager.events import ManagerEventsCfg
+from motrix_env_core.manager.observations import UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
@@ -42,7 +43,6 @@ from motrix_env_core.mdp.observations import (
     BodyLinearVelocityObsCfg,
     BodyProjectedGravityObsCfg,
     CommandObsCfg,
-    UniformNoiseCfg,
 )
 from motrix_env_core.mdp.rewards import TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg, action_rate_reward
 from motrix_env_core.mdp.terminations import CollidingTerminationCfg
@@ -173,13 +173,15 @@ class NavigationObservationsCfg(ManagerObservationsCfg):
 
     @configclass
     class PolicyCfg(ManagerObservationGroupCfg):
+        enable_corruption: bool = True
+
         base_lin_vel: BodyLinearVelocityObsCfg = BodyLinearVelocityObsCfg(scale=2.0)
         base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg(scale=0.25)
         projected_gravity: BodyProjectedGravityObsCfg = BodyProjectedGravityObsCfg()
         command: CommandObsCfg = CommandObsCfg(command_name="navigation")
         navigation_state: NavigationStateObsCfg = NavigationStateObsCfg(command_name="navigation")
         joint_pos: BodyJointPosRelObsCfg = BodyJointPosRelObsCfg(scale=1.0, noise=UniformNoiseCfg(amplitude=0.01))
-        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=0.1))
+        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=2.0))
         actions: ActionsObsCfg = ActionsObsCfg()
 
     policy: PolicyCfg = PolicyCfg()

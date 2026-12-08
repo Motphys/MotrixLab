@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import abc
+import math
 import numbers
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
@@ -16,12 +17,38 @@ import torch
 from motrix_env_core.array.env import EnvObs, FinalObs
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation, repeat_observation
+from motrix_env_core.sim.read import SimDataQuery
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.env import ManagerBasedEnvCfg
+
+
+@configclass(kw_only=True)
+class UniformNoiseCfg:
+    """Symmetric additive uniform noise, measured before clipping and scaling."""
+
+    amplitude: float = 0.0
+
+
+@dataclass(frozen=True)
+class ObservationPostprocessing:
+    """Build-time constants consumed inside the fused observation group."""
+
+    noise_amplitude: float = 0.0
+    clip: tuple[float, float] | None = None
+    scale: float = 1.0
+
+    def apply(self, ctx: ManagerContext, out: torch.Tensor) -> None:
+        if self.noise_amplitude != 0.0:
+            out.add_((ctx.rand.uniform_like(out) * 2.0 - 1.0) * self.noise_amplitude)
+        if self.clip is not None:
+            out.clamp_(self.clip[0], self.clip[1])
+        if self.scale != 1.0:
+            out.mul_(self.scale)
 
 
 @configclass(kw_only=True)
@@ -30,6 +57,9 @@ class ObservationTermCfg(abc.ABC):
 
     history_length: int = 0
     flatten_history_dim: bool = True
+    noise: UniformNoiseCfg | None = None
+    clip: tuple[float, float] | None = None
+    scale: float = 1.0
 
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> ObsTerm:
@@ -38,25 +68,30 @@ class ObservationTermCfg(abc.ABC):
 
 @dataclass(slots=True, init=False)
 class ObsTerm(BaseTerm):
-    """Pure observation dispatch with a fixed output width.
+    """Pure batched Tensor-returning observation dispatch.
 
-    Read context and write only the supplied output, except observation noise
-    may consume the default Torch stream through ctx.rand. Do not advance
-    history or commands: truncated steps may observe again before reset.
+    Returned tensors may be borrowed views: the executor copies them before
+    postprocessing. Terms must not mutate inputs or advance runtime state.
     """
 
-    size: int
+    def __init__(
+        self,
+        dispatch: Callable[..., torch.Tensor],
+        *args: Any,
+        kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        BaseTerm.__init__(self, dispatch, *args, kwargs=kwargs)
 
-    def __init__(self, size: int, dispatch: Callable[..., Any], *args: Any) -> None:
-        self.size = size
-        BaseTerm.__init__(self, dispatch, *args)
 
-    def __post_init__(self) -> None:
-        BaseTerm.__post_init__(self)
-        if not isinstance(self.size, numbers.Integral) or isinstance(self.size, (bool, np.bool_)):
-            raise TypeError("Observation term size must be an integer.")
-        if self.size <= 0:
-            raise ValueError("Observation term size must be positive.")
+@configclass(kw_only=True)
+class FuncObservationCfg(ObservationTermCfg):
+    """Return a fixed-width batched signal from ``func(ctx, **params)``."""
+
+    func: Callable[..., torch.Tensor]
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(self.func, kwargs=bind_functional_params(self.func, self.params))
 
 
 @configclass
@@ -65,6 +100,7 @@ class ManagerObservationGroupCfg:
 
     history_length: int | None = None
     flatten_history_dim: bool = True
+    enable_corruption: bool = False
 
     def to_dict(self) -> dict[str, ObservationTermCfg]:
         """Return observation term configs keyed by their declaration names."""
@@ -73,7 +109,7 @@ class ManagerObservationGroupCfg:
             ManagerObservationGroupCfg,
             ObservationTermCfg,
             label="observation term",
-            option_fields=("history_length", "flatten_history_dim"),
+            option_fields=("history_length", "flatten_history_dim", "enable_corruption"),
         )
 
 
@@ -95,6 +131,7 @@ class ObservationTermEntry:
     size: int
     history_length: int = 0
     flatten_history_dim: bool = True
+    postprocessing: ObservationPostprocessing = ObservationPostprocessing()
 
     @property
     def output_shape(self) -> tuple[int, ...]:
@@ -142,32 +179,85 @@ def _validate_history_length(length: int, context: str) -> None:
         raise ValueError(f"{context} history_length must be non-negative.")
 
 
-def create_observation_groups(
+def _finite_scalar(value: float, context: str) -> float:
+    if not isinstance(value, numbers.Real) or isinstance(value, (bool, np.bool_)) or not math.isfinite(value):
+        raise ValueError(f"{context} must be a finite real scalar.")
+    return float(value)
+
+
+def _create_postprocessing(cfg: ObservationTermCfg, enable_corruption: bool, context: str) -> ObservationPostprocessing:
+    amplitude = 0.0
+    if cfg.noise is not None:
+        if not isinstance(cfg.noise, UniformNoiseCfg):
+            raise TypeError(f"{context} noise must be UniformNoiseCfg or None.")
+        amplitude = _finite_scalar(cfg.noise.amplitude, f"{context} noise.amplitude")
+        if amplitude < 0.0:
+            raise ValueError(f"{context} noise.amplitude must be non-negative.")
+    clip = None
+    if cfg.clip is not None:
+        if not isinstance(cfg.clip, (tuple, list)) or len(cfg.clip) != 2:
+            raise ValueError(f"{context} clip must be a (min, max) tuple.")
+        clip = tuple(_finite_scalar(value, f"{context} clip") for value in cfg.clip)
+        if clip[0] > clip[1]:
+            raise ValueError(f"{context} clip minimum must not exceed maximum.")
+    scale = _finite_scalar(cfg.scale, f"{context} scale")
+    return ObservationPostprocessing(amplitude if enable_corruption else 0.0, clip, scale)
+
+
+def assemble_observation_terms(
     cfg: ManagerBasedEnvCfg,
     ctx: BuildContext,
+) -> dict[str, dict[str, ObsTerm]]:
+    """Assemble dispatches before simulator queries and output widths are resolved."""
+    groups = {}
+    for group_name, term_cfgs in cfg.observation_cfgs().items():
+        terms = {}
+        for term_name, term_cfg in term_cfgs.items():
+            context = f"Observation term {group_name}.{term_name}"
+            try:
+                created = term_cfg(ctx)
+                if not isinstance(created, ObsTerm):
+                    raise TypeError(f"__call__() must return ObsTerm, got {type(created).__name__}.")
+                terms[term_name] = ObsTerm(
+                    created.dispatch,
+                    *canonicalize_term_args(created.args, context=context),
+                    kwargs=canonicalize_term_kwargs(created.kwargs, context=context),
+                )
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"{context}: {error}") from error
+        groups[group_name] = terms
+    return groups
+
+
+def create_observation_groups(
+    cfg: ManagerBasedEnvCfg,
+    ctx: ManagerContext,
+    terms: dict[str, dict[str, ObsTerm]],
+    query_keys: Mapping[SimDataQuery, str] | None = None,
 ) -> dict[str, ObservationGroupEntry]:
-    """Create and validate runtime observation terms grouped by output buffer."""
+    """Probe raw term widths against valid runtime inputs, then validate groups.
+
+    Manager environments call this after their first formal reset and command
+    update; analytic users supply their own valid inference context.
+    """
+    from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
+
+    resolver = ManagerTermResolver(query_keys)
     groups: dict[str, ObservationGroupEntry] = {}
     for group_name, term_cfgs in cfg.observation_cfgs().items():
         entries = []
         group_size = 0
         group_cfg = cfg.observation_group_cfgs()[group_name]
         group_history = group_cfg.history_length if isinstance(group_cfg, ManagerObservationGroupCfg) else None
+        enable_corruption = group_cfg.enable_corruption if isinstance(group_cfg, ManagerObservationGroupCfg) else False
+        if not isinstance(enable_corruption, bool):
+            raise TypeError(f"Observation group {group_name!r} enable_corruption must be a bool.")
         if group_history is not None:
             _validate_history_length(group_history, f"Observation group {group_name!r}")
         for term_name, term_cfg in term_cfgs.items():
-            created = term_cfg(ctx)
-            if not isinstance(created, ObsTerm):
-                raise TypeError(
-                    f"Observation term {group_name}.{term_name} __call__() must return ObsTerm, "
-                    f"got {type(created).__name__}."
-                )
-            term = ObsTerm(
-                int(created.size),
-                created.dispatch,
-                *canonicalize_term_args(created.args, context=f"Observation term {group_name}.{term_name}"),
-            )
-            resolved_size = int(term.size)
+            term = terms[group_name][term_name]
+            call = resolver.resolve_observation(group_name, term_name, term)
+            resolved_size = infer_observation_size(call, ctx)
             history_length = term_cfg.history_length if group_history is None else group_history
             flatten_history_dim = (
                 group_cfg.flatten_history_dim
@@ -176,7 +266,14 @@ def create_observation_groups(
             )
             if group_history is None:
                 _validate_history_length(history_length, f"Observation term {group_name}.{term_name}")
-            entries.append(ObservationTermEntry(term_name, term, resolved_size, history_length, flatten_history_dim))
+            postprocessing = _create_postprocessing(
+                term_cfg, enable_corruption, f"Observation term {group_name}.{term_name}"
+            )
+            entries.append(
+                ObservationTermEntry(
+                    term_name, term, resolved_size, history_length, flatten_history_dim, postprocessing
+                )
+            )
             group_size += resolved_size
         if entries:
             prefix = entries[0].output_shape[:-1]
@@ -193,6 +290,8 @@ def create_observation_groups(
 
 
 __all__ = [
+    "FuncObservationCfg",
+    "UniformNoiseCfg",
     "ObservationManager",
     "ManagerObservationGroupCfg",
     "ManagerObservationsCfg",
@@ -200,6 +299,7 @@ __all__ = [
     "ObservationGroupEntry",
     "ObservationTermCfg",
     "ObservationTermEntry",
+    "assemble_observation_terms",
     "create_observation_groups",
 ]
 

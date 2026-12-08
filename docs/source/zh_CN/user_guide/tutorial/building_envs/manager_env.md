@@ -39,6 +39,22 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
 registry.env("my-task")(ManagerEnv)
 ```
 
+配置组补齐并注册后，先初始化环境，再按观测规格创建网络：
+
+```python
+import torch
+
+
+env = registry.make("my-task", num_envs=64)
+state = env.initialize()
+spec = env.observation_spec
+policy = torch.nn.Linear(spec.policy.space.shape[0], env.action_space.shape[0])
+obs = state.obs["policy"]
+```
+
+`initialize()` 返回首帧状态。在调用它之前读取 `env.observation_spec` 或 `env.state`
+会抛出 `RuntimeError`；读取这些属性不会自动初始化环境。
+
 配置里的每个组是一个 `@configclass` 数据类，字段名即项名，字段值是项配置对象。
 构造方法接收 `BuildContext`，通过 `ctx.cfg`、`ctx.model`、`ctx.num_envs`、
 `ctx.actions` 和 `ctx.commands` 读取配置、模型与已创建的项，不接收整个环境。
@@ -135,25 +151,59 @@ RL provider 显式选择要消费的组，再决定拼接还是分别传给网�
 把它加入所有 provider 的 actor 输入。目标的更新与重置仍由 command 负责，goal 观测项
 只读取当前目标表示；goal 内的未来参考帧不属于观测历史。
 
-**如何定义**：一个观测 term 是 `ObservationTermCfg` 子类，`__call__(ctx)` 返回
-`ObsTerm(size, dispatch, *args)`。`size` 是本 term 的输出宽度；dispatch 形如
-`def xxx_obs(ctx, out, *args) -> None`，把本项的观测写入 `out`——`ctx.sim["key"]`
-读取 `queries` 声明的数据，噪声等作为标量参数传入、在 dispatch 内部添加。
+**如何定义**：编写返回观测张量的普通函数，再用 `FuncObservationCfg` 配置它，
+无需为简单观测单独定义配置子类。例如，下面的函数计算机器人基座坐标系下的重力方向：
 
 ```python
-def projected_gravity_obs(ctx: ManagerContext, out: torch.Tensor,
-                          noise_amplitude: float) -> None:
-    ...  # 计算并写入 out（宽度 3）
-    out.add_((2 * ctx.rand.uniform_like(out) - 1) * noise_amplitude)
+import torch
+
+from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
+from motrix_env_core.math.quaternion import rotate_inverse
+
+
+def projected_gravity_obs(ctx: ManagerContext) -> torch.Tensor:
+    base_quat = ctx.sim["robot_base_quat"]  # (N, 4)，在 queries 中声明
+    gravity = base_quat.new_zeros((base_quat.shape[0], 3))
+    gravity[:, 2] = -1.0
+    return rotate_inverse(base_quat, gravity)  # (N, 3)
+
+
+gravity = FuncObservationCfg(func=projected_gravity_obs)
+```
+
+函数首参数注解为 `ManagerContext`，返回注解为 `torch.Tensor`，输出是二维 `(N, D)`
+张量：`N` 为环境数，`D > 0` 为固定的单帧宽度，无需声明 `size`。
+首次 `initialize()` 先正式重置所有环境、读取仿真数据并更新命令，再用真实张量调用原始观测函数，
+从 `(N, D)` 输出推导宽度。随后框架分配观测与历史缓冲、构建完整数值 kernel，并计算首帧；
+后续 `reset()` 复用已有规格和 kernel，不重复探测宽度或重新构建完整数值程序。
+
+函数只读取状态，不修改输入或推进命令；可以返回输入的视图，框架会先复制再处理。
+输出形状不能依赖张量数值。真实张量探测本身允许 `.item()`，但观测函数仍须满足
+`torch.compile` 的执行约束：`.item()` 和依赖数据的 Python 分支可能导致图中断或编译失败，
+不能据此假定任意 Python 逻辑都能编译。函数的其他参数可通过
+`FuncObservationCfg(params={...})` 按名称传入。
+
+需要在创建观测项时解析模型或组装静态参数，可定义 `ObservationTermCfg` 子类，
+在 `__call__(ctx: BuildContext)` 中返回 `ObsTerm(dispatch, *args)`：
+
+```python
+from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
 
 
 @configclass(kw_only=True)
 class ProjectedGravityObsCfg(ObservationTermCfg):
-    noise_amplitude: float = 0.05
-
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(3, projected_gravity_obs, self.noise_amplitude)
+        return ObsTerm(projected_gravity_obs)
 ```
+
+通过配置的 `noise` 字段添加噪声，不在观测函数内手动添加。
+`UniformNoiseCfg(amplitude=a)` 仅在组的 `enable_corruption=True` 时添加 `[-a, a)`
+对称均匀噪声；组开关默认为 `False`，即使项已配置 `noise` 也不会加噪。
+后处理依次执行噪声、`clip`、`scale`：`clip=(min, max)` 限制观测范围，
+`scale` 调整网络输入幅度，大于 1 放大、小于 1 的正值缩小。噪声幅度和裁剪边界均以
+缩放前的信号单位表示。这些处理不改变仿真状态，也不会修改返回的源张量。
+下面将噪声与历史配置在同一个 policy 组中。
 
 ### 配置观测历史
 
@@ -166,7 +216,8 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Man
 @configclass
 class PolicyObsCfg(ManagerObservationGroupCfg):
     history_length: int = 3
-    gravity: ProjectedGravityObsCfg = ProjectedGravityObsCfg()
+    enable_corruption: bool = True
+    gravity: ProjectedGravityObsCfg = ProjectedGravityObsCfg(noise=UniformNoiseCfg(amplitude=0.05))
 
 
 @configclass
@@ -174,8 +225,8 @@ class ObservationsCfg(ManagerObservationsCfg):
     policy: PolicyObsCfg = PolicyObsCfg()
 ```
 
-`history_length` 默认为 `1`，且包含当前帧。上例单帧宽度为 3，返回的 policy
-观测宽度为 9，按旧到新顺序将整帧展开；`env.observation_spec.policy.frame_space`
+默认只返回当前帧（组的 `history_length=None`，项的 `history_length=0`）；正的历史长度
+包含当前帧。上例只有一个项，单帧宽度为 3，返回的 policy 观测宽度为 9，按旧到新顺序展开；`env.observation_spec.policy.frame_space`
 描述单帧，`.space` 描述最终窗口。回合开始或重置后，用实际首帧重复填满窗口，
 不会混入上一回合的历史。
 

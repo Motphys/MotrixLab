@@ -4,7 +4,7 @@
 import platform
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import gymnasium as gym
 import numpy as np
@@ -56,7 +56,14 @@ def _make_env():
     env.cfg = SimpleNamespace(max_episode_steps=100)
     env.num_envs = _NUM_ENVS
     env.action_space = action_space
-    env.observation_spec = ObservationSpec({"policy": ObservationGroupSpec(policy_space)})
+    observation_spec = ObservationSpec({"policy": ObservationGroupSpec(policy_space)})
+
+    def read_spec() -> ObservationSpec:
+        if not env.initialize.called:
+            raise RuntimeError("Observation spec requires initialization")
+        return observation_spec
+
+    type(env).observation_spec = PropertyMock(side_effect=read_spec)
     env.state = state
     env.initialize.return_value = state
     env.step.return_value = state
@@ -80,13 +87,21 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     wrapped = _wrap_env(monkeypatch, env, renderer)
 
     assert isinstance(wrapped, FastSacEnvWrap)
+    env.initialize.assert_not_called()
     initial = wrapped.reset()
+    assert wrapped.observation_spec.policy.space.shape == (_OBS_DIM,)
+    assert initial[0] is env.initialize.return_value.obs.policy
+    env.initialize.assert_called_once_with()
+    wrapped.reset()
+    assert env.initialize.call_count == 2
     result = wrapped.step(torch.zeros((_NUM_ENVS, _ACT_DIM)))
     assert isinstance(result, FastSacStepResult)
     tensors = (*initial, result.obs, result.critic_obs, result.reward, result.terminated, result.truncated)
     assert all(tensor.device.type == "cpu" for tensor in tensors)
     assert result.final_obs is None
     assert isinstance(result.info, dict)
+    wrapped.reset()
+    assert env.initialize.call_count == 3
 
     actions = env.step.call_args.args[0]
     assert isinstance(actions, torch.Tensor)
@@ -101,6 +116,7 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
 def test_fastsac_clips_actions_for_sim_backend() -> None:
     env = _make_env()
     wrapped = FastSacEnvWrap(env, torch.device("cpu"))
+    wrapped.reset()
     actions = torch.tensor([[3.0, -2.0], [0.5, 4.0]])
 
     wrapped.step(actions)
@@ -116,6 +132,7 @@ class _AsyncEnv:
 
         self.perf = Perf()
         self._cfg = cfg
+        self._initialized = False
         self._num_envs = num_envs
         self._device = torch.device("cpu")
         self._action_space = gym.spaces.Box(-1.0, 1.0, (_ACT_DIM,), dtype=np.float32)
@@ -125,6 +142,8 @@ class _AsyncEnv:
 
     @property
     def observation_spec(self) -> ObservationSpec:
+        if not self.is_initialized:
+            raise RuntimeError("Observation spec requires initialization")
         return self._observation_spec
 
     @property
@@ -142,6 +161,7 @@ class _AsyncEnv:
         return self._state
 
     def initialize(self):
+        self._initialized = True
         self._state = self._make_state(0.0)
         return self._state
 

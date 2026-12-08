@@ -16,10 +16,19 @@ def test_sync_train_closes_tensorboard_writer_when_training_fails(tmp_path, monk
 
     writer = Mock()
     monkeypatch.setattr(torch.utils.tensorboard, "SummaryWriter", Mock(return_value=writer))
-    monkeypatch.setattr(Trainer, "_make_env", Mock())
-    monkeypatch.setattr(Trainer, "_make_agent", Mock(return_value=SimpleNamespace(device="cpu", global_step=0)))
+    env = Mock()
+    env.reset.return_value = (Mock(), Mock())
+    monkeypatch.setattr(Trainer, "_make_env", Mock(return_value=env))
+
+    def make_agent(self, wrapped_env):
+        wrapped_env.reset.assert_called_once_with()
+        return SimpleNamespace(device="cpu", global_step=0)
+
+    monkeypatch.setattr(Trainer, "_make_agent", make_agent)
 
     def fail_after_logging(self, agent, env, training_log, **kwargs):
+        assert (kwargs["obs"], kwargs["critic_obs"]) == env.reset.return_value
+        env.reset.assert_called_once_with()
         training_log.advance(env_steps=1)
         training_log.record({"train/qf_loss": 1.0})
         training_log.flush(force=True)  # opens TensorBoard
