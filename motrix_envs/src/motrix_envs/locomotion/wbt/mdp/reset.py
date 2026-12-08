@@ -11,11 +11,8 @@ import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager import (
-    ManagerContext,
-    ResetTerm,
-    ResetTermCfg,
-)
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventCfg, EventTerm
 from motrix_env_core.math.quaternion import mul
 from motrix_env_core.sim import (
     BodyAngularVelocityWrite,
@@ -42,19 +39,22 @@ def _reset_body_pos(
 
 
 @configclass(kw_only=True)
-class BodyPosResetCfg(ResetTermCfg):
+class BodyPosResetCfg(EventCfg):
     """Reset floating-body world position from the WBT motion."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.05, 0.05, 0.01)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
-        return ResetTerm(
+        return EventTerm(
             _reset_body_pos,
             torch.from_numpy(amplitude),
-            writes={"position": BodyPositionWrite((body,))},
+            mode=self.mode,
+            sim_writes={"position": BodyPositionWrite((body,))},
         )
 
 
@@ -96,19 +96,22 @@ def _reset_body_rot(
 
 
 @configclass(kw_only=True)
-class BodyRotResetCfg(ResetTermCfg):
+class BodyRotResetCfg(EventCfg):
     """Reset floating-body world rotation from the WBT motion."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.1, 0.1, 0.2)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
-        return ResetTerm(
+        return EventTerm(
             _reset_body_rot,
             torch.from_numpy(amplitude),
-            writes={"rotation": BodyRotationWrite((body,))},
+            mode=self.mode,
+            sim_writes={"rotation": BodyRotationWrite((body,))},
         )
 
 
@@ -127,19 +130,22 @@ def _reset_body_lin_vel(
 
 
 @configclass(kw_only=True)
-class BodyLinVelResetCfg(ResetTermCfg):
+class BodyLinVelResetCfg(EventCfg):
     """Reset floating-body world linear velocity from the WBT motion."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.5, 0.5, 0.2)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
-        return ResetTerm(
+        return EventTerm(
             _reset_body_lin_vel,
             torch.from_numpy(amplitude),
-            writes={"linear_velocity": BodyLinearVelocityWrite((body,))},
+            mode=self.mode,
+            sim_writes={"linear_velocity": BodyLinearVelocityWrite((body,))},
         )
 
 
@@ -158,19 +164,22 @@ def _reset_body_rot_vel(
 
 
 @configclass(kw_only=True)
-class BodyRotVelResetCfg(ResetTermCfg):
+class BodyRotVelResetCfg(EventCfg):
     """Reset floating-body world angular velocity from the WBT motion."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.52, 0.52, 0.78)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = np.asarray(self.noise, dtype=np.float32) * np.float32(self.noise_scale)
-        return ResetTerm(
+        return EventTerm(
             _reset_body_rot_vel,
             torch.from_numpy(amplitude),
-            writes={"angular_velocity": BodyAngularVelocityWrite((body,))},
+            mode=self.mode,
+            sim_writes={"angular_velocity": BodyAngularVelocityWrite((body,))},
         )
 
 
@@ -191,16 +200,19 @@ def _reset_body_dof_pos(
 
 
 @configclass(kw_only=True)
-class BodyDofPosResetCfg(ResetTermCfg):
+class BodyDofPosResetCfg(EventCfg):
     """Reset articulated DOF position and velocity from the WBT motion."""
+
+    mode: str = "reset"
 
     noise: float = 0.1
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         joints = ctx.cfg.commands.motion.joint_names
-        return ResetTerm(
+        return EventTerm(
             _reset_body_dof_pos,
             float(self.noise * self.noise_scale),
-            writes={"position": JointPositionWrite(joints), "velocity": JointVelocityWrite(joints)},
+            mode=self.mode,
+            sim_writes={"position": JointPositionWrite(joints), "velocity": JointVelocityWrite(joints)},
         )

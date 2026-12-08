@@ -23,13 +23,12 @@ from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.sim import SimCfg
-from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.backend import RenderConfig, SimBackend
 from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, ModelQuery, SimModel
@@ -315,17 +314,19 @@ class _ToyTerminationCfg(TerminationTermCfg):
 
 
 @configclass
-class _ToyResetCfg(ResetTermCfg):
-    def __call__(self, ctx: BuildContext) -> ResetTerm:
+class _ToyResetCfg(EventCfg):
+    mode: str = "reset"
+
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         def reset(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor]) -> None:
             sim_writes["velocity"].zero_()
 
-        return ResetTerm(reset, writes={"velocity": CtrlTargetsWrite(actuators=("joint",))})
+        return EventTerm(reset, mode=self.mode, sim_writes={"velocity": CtrlTargetsWrite(actuators=("joint",))})
 
 
 @configclass
-class _ToyResetsCfg(ManagerResetCfg):
-    state: ResetTermCfg = _ToyResetCfg()
+class _ToyEventsCfg(ManagerEventsCfg):
+    state: EventCfg = _ToyResetCfg()
 
 
 @configclass(kw_only=True)
@@ -344,7 +345,7 @@ class _ToyPolicyGroupCfg(ManagerObservationGroupCfg):
 class ToyEnvCfg(SuperMimicEnvCfg):
     backend: str | None = _ToyBackend.name
     scene: SceneCfg = SceneCfg()
-    sim_reset: ManagerResetCfg = _ToyResetsCfg()
+    events: _ToyEventsCfg = _ToyEventsCfg()
     world_model_state: dict[str, WorldStateTermCfg] = {"joint": ToyWorldStateCfg()}
     imagination: ToyImaginationCfg = ToyImaginationCfg()
     soft_termination: TerminationTermCfg = _ToySoftCfg()

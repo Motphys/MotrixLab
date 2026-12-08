@@ -96,8 +96,8 @@ def test_walk_rough_only_overrides_scene_spawn_range_and_render_spacing(make_fla
     assert rough_cfg.actions == flat_cfg.actions
     assert rough_cfg.terminations == flat_cfg.terminations
     assert rough_cfg.sim == flat_cfg.sim
-    assert flat_cfg.sim_reset.humanoid_state.spawn_xy_range == 0.0
-    assert rough_cfg.sim_reset.humanoid_state.spawn_xy_range > flat_cfg.sim_reset.humanoid_state.spawn_xy_range
+    assert flat_cfg.events.humanoid_state.spawn_xy_range == 0.0
+    assert rough_cfg.events.humanoid_state.spawn_xy_range > flat_cfg.events.humanoid_state.spawn_xy_range
     assert flat_cfg.render_spacing > 0.0
     assert rough_cfg.render_spacing == 0.0
     assert isinstance(rough_cfg.scene.assets.terrain, ProceduralHFieldAssetCfg)

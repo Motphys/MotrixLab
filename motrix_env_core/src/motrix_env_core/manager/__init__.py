@@ -3,7 +3,6 @@
 
 """Public API for manager-based environments and terms."""
 
-from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import (
     ActionCfg,
     ActionState,
@@ -13,6 +12,7 @@ from motrix_env_core.manager.actions import (
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.metrics import metric
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
@@ -21,7 +21,6 @@ from motrix_env_core.manager.observations import (
     ObsTerm,
 )
 from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import (
     FuncTerminationCfg,
     ManagerTerminationsCfg,
@@ -56,9 +55,10 @@ __all__ = [
     "RewardTermCfg",
     "FuncRewardCfg",
     "FuncTerminationCfg",
-    "ManagerResetCfg",
-    "ResetTerm",
-    "ResetTermCfg",
+    "EventCfg",
+    "EventTerm",
+    "FuncEventCfg",
+    "ManagerEventsCfg",
     "TerminationManager",
     "TerminationTermCfg",
     "TerminationTerm",

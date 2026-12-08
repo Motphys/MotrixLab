@@ -12,11 +12,12 @@ from omegaconf import OmegaConf
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm
+from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.events import RootVelocityKickCfg
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import BodyModel, SimModel, SimModelCompiler
+from motrix_env_core.sim.read import LinkLinearVelocityQuery
 from motrix_env_core.sim.write import AddBodyLinearVelocityWrite, BodyLinearVelocityWrite, SimWrite, WriteProgram
 
 
@@ -89,6 +90,106 @@ def _add_velocity(
     sim_writes["velocity"].fill_(increment)
 
 
+def _functional_velocity(
+    ctx: ManagerContext,
+    env_ids: torch.Tensor,
+    sim_writes: Mapping[str, torch.Tensor],
+    scale: float,
+    increment: float = 2.0,
+    *,
+    bias: float = 1.0,
+) -> None:
+    sim_writes["velocity"].copy_(ctx.env_id[env_ids, None, None] * scale + increment + bias)
+
+
+@pytest.mark.parametrize("params", [{"scale": 2.0}, {"bias": 5.0, "increment": 4.0, "scale": 2.0}])
+@pytest.mark.parametrize("mode", ["interval", "step"])
+def test_functional_event_defaults_and_keyword_only_params_reach_backend(params: dict[str, float], mode: str) -> None:
+    manager, backend, ctx = _manager(
+        {
+            "functional": FuncEventCfg(
+                func=_functional_velocity,
+                params=params,
+                sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=("base",))},
+                mode=mode,
+                interval_range_s=(1.0, 1.0),
+            )
+        }
+    )
+    initial = backend.velocity.clone()
+    manager.reset(torch.tensor([3, 1]))
+    if mode == "interval":
+        manager.apply_interval(ctx, 0.5)
+        assert backend.writes == []
+        manager.apply_interval(ctx, 0.5)
+        ids = torch.tensor([1, 3])
+    else:
+        program, buffers = _compile_step_writes(manager, backend)
+        manager.apply_step(ctx, buffers)
+        program.execute()
+        ids = torch.arange(4)
+    expected = initial.clone()
+    expected[ids] += ids[:, None] * 2.0 + params.get("increment", 2.0) + params.get("bias", 1.0)
+    torch.testing.assert_close(backend.velocity, expected)
+    torch.testing.assert_close(backend.writes[0], ids)
+
+
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        ({}, "scale"),
+        ({"scale": 2.0, "unknown": 3.0}, "unknown"),
+        ({"scale": 2.0, "ctx": 3.0}, "ctx"),
+        ({"scale": 2.0, "env_ids": 3.0}, "env_ids"),
+        ({"scale": 2.0, "sim_writes": 3.0}, "sim_writes"),
+    ],
+)
+def test_functional_event_rejects_invalid_binding_at_term_construction(params: dict[str, float], message: str) -> None:
+    cfg = FuncEventCfg(
+        func=_functional_velocity,
+        params=params,
+        sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=("base",))},
+        mode="step",
+    )
+    with pytest.raises(TypeError, match=message):
+        cfg(_build_context(4))
+
+
+def test_functional_event_rejects_callable_objects_at_term_construction() -> None:
+    cfg = FuncEventCfg(
+        func=torch.nn.Identity(),
+        params={},
+        sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=("base",))},
+        mode="step",
+    )
+    with pytest.raises(TypeError, match="Python function"):
+        cfg(_build_context(4))
+
+
+def test_functional_event_validates_keyword_values_at_manager_boundary() -> None:
+    cfg = FuncEventCfg(
+        func=_functional_velocity,
+        params={"scale": {"not": "a static term argument"}},
+        sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=("base",))},
+        mode="step",
+    )
+    with pytest.raises(TypeError, match="scale|kwargs"):
+        _manager({"invalid": cfg})
+
+
+@pytest.mark.parametrize("mode", ["interval", "step", "reset"])
+def test_functional_event_rejects_data_query_params_at_manager_boundary(mode: str) -> None:
+    cfg = FuncEventCfg(
+        func=_functional_velocity,
+        params={"scale": LinkLinearVelocityQuery(link="base")},
+        sim_writes={"velocity": AddBodyLinearVelocityWrite(bodies=("base",))},
+        mode=mode,
+        interval_range_s=(1.0, 1.0),
+    )
+    with pytest.raises(TypeError, match=r"data query.*ctx\.sim"):
+        _manager({"invalid": cfg})
+
+
 def _scale_velocity(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
@@ -115,7 +216,7 @@ class _AddVelocityCfg(EventCfg):
         )
 
 
-@pytest.mark.parametrize("mode", ["interval", "step"])
+@pytest.mark.parametrize("mode", ["interval", "step", "reset"])
 def test_event_config_structured_round_trip_preserves_validation(mode: str) -> None:
     original = RootVelocityKickCfg(mode=mode, interval_range_s=(1.0, 2.0))
     structured = OmegaConf.structured(original)
@@ -393,6 +494,27 @@ def _compile_step_writes(
         for event_name, writes in manager.step_write_declarations().items()
     }
     return program, buffers
+
+
+def test_reset_event_has_no_interval_program_or_step_execution() -> None:
+    term = EventTerm(
+        _add_velocity,
+        2.0,
+        sim_writes={"velocity": BodyLinearVelocityWrite(bodies=("base",))},
+        mode="reset",
+    )
+    assert term.mode == "reset"
+    manager, backend, ctx = _manager({"reset_velocity": _AddVelocityCfg(mode="reset")})
+    initial = backend.velocity.clone()
+    before = torch.get_rng_state().clone()
+    manager.reset(torch.tensor([3, 1]))
+    for _ in range(3):
+        manager.apply_step(ctx, {})
+        manager.apply_interval(ctx, 1.0)
+    assert backend.writes == []
+    assert manager.step_write_declarations() == {}
+    torch.testing.assert_close(backend.velocity, initial)
+    assert torch.equal(before, torch.get_rng_state())
 
 
 def test_step_event_fires_full_batch_every_call_without_random_draws() -> None:

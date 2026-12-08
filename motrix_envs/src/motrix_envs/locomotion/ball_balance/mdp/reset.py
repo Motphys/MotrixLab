@@ -12,11 +12,8 @@ import numpy as np
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager import (
-    ManagerContext,
-    ResetTerm,
-    ResetTermCfg,
-)
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventCfg, EventTerm
 from motrix_env_core.math.quaternion import from_euler
 from motrix_env_core.sim import (
     BodyAngularVelocityWrite,
@@ -40,20 +37,23 @@ def _reset_body_pos(
 
 
 @configclass(kw_only=True)
-class BodyPosResetCfg(ResetTermCfg):
+class BodyPosResetCfg(EventCfg):
     """Reset the floating base to a fixed spawn pose with uniform noise."""
+
+    mode: str = "reset"
 
     spawn: tuple[float, float, float]
     noise: tuple[float, float, float] = (0.02, 0.02, 0.005)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
-        return ResetTerm(
+        return EventTerm(
             _reset_body_pos,
             torch.tensor(self.spawn, dtype=torch.float32),
             torch.tensor(self.noise, dtype=torch.float32) * self.noise_scale,
-            writes={"position": BodyPositionWrite((body,))},
+            mode=self.mode,
+            sim_writes={"position": BodyPositionWrite((body,))},
         )
 
 
@@ -67,19 +67,22 @@ def _reset_body_rot(
 
 
 @configclass(kw_only=True)
-class BodyRotResetCfg(ResetTermCfg):
+class BodyRotResetCfg(EventCfg):
     """Reset the floating base to upright with small Euler noise."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.05, 0.05, 0.05)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = torch.tensor(self.noise, dtype=torch.float32) * self.noise_scale
-        return ResetTerm(
+        return EventTerm(
             _reset_body_rot,
             amplitude,
-            writes={"rotation": BodyRotationWrite((body,))},
+            mode=self.mode,
+            sim_writes={"rotation": BodyRotationWrite((body,))},
         )
 
 
@@ -91,19 +94,22 @@ def _reset_body_lin_vel(
 
 
 @configclass(kw_only=True)
-class BodyLinVelResetCfg(ResetTermCfg):
+class BodyLinVelResetCfg(EventCfg):
     """Reset the floating base velocity to zero with uniform noise."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.1, 0.1, 0.05)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = torch.tensor(self.noise, dtype=torch.float32) * self.noise_scale
-        return ResetTerm(
+        return EventTerm(
             _reset_body_lin_vel,
             amplitude,
-            writes={"linear_velocity": BodyLinearVelocityWrite((body,))},
+            mode=self.mode,
+            sim_writes={"linear_velocity": BodyLinearVelocityWrite((body,))},
         )
 
 
@@ -115,19 +121,22 @@ def _reset_body_rot_vel(
 
 
 @configclass(kw_only=True)
-class BodyRotVelResetCfg(ResetTermCfg):
+class BodyRotVelResetCfg(EventCfg):
     """Reset the floating base angular velocity to zero with uniform noise."""
+
+    mode: str = "reset"
 
     noise: tuple[float, float, float] = (0.2, 0.2, 0.2)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         body = ctx.cfg.scene.objs.robot.resolved_base_link_name
         amplitude = torch.tensor(self.noise, dtype=torch.float32) * self.noise_scale
-        return ResetTerm(
+        return EventTerm(
             _reset_body_rot_vel,
             amplitude,
-            writes={"angular_velocity": BodyAngularVelocityWrite((body,))},
+            mode=self.mode,
+            sim_writes={"angular_velocity": BodyAngularVelocityWrite((body,))},
         )
 
 
@@ -149,13 +158,15 @@ def _reset_body_dof_pos(
 
 
 @configclass(kw_only=True)
-class BodyDofPosResetCfg(ResetTermCfg):
+class BodyDofPosResetCfg(EventCfg):
     """Reset articulated DOFs to the default key pose and zero velocity."""
+
+    mode: str = "reset"
 
     noise: float = 0.05
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
+    def __call__(self, ctx: BuildContext) -> EventTerm:
         robot = ctx.cfg.scene.objs.robot
         joints = tuple(robot.resolve_name(name) for name in robot.key_pose.joint_names)
         if "default" not in robot.key_pose.poses:
@@ -173,7 +184,7 @@ class BodyDofPosResetCfg(ResetTermCfg):
                 f"default={default_pos.shape}, lower={joint_lower.shape}, "
                 f"upper={joint_upper.shape}, dof_pos={expected_joint_shape}."
             )
-        return ResetTerm(
+        return EventTerm(
             _reset_body_dof_pos,
             DofResetParams(
                 default_pos=torch.as_tensor(default_pos),
@@ -181,7 +192,8 @@ class BodyDofPosResetCfg(ResetTermCfg):
                 joint_upper=torch.as_tensor(joint_upper),
                 noise_scale=float(self.noise * self.noise_scale),
             ),
-            writes={"position": JointPositionWrite(joints), "velocity": JointVelocityWrite(joints)},
+            mode=self.mode,
+            sim_writes={"position": JointPositionWrite(joints), "velocity": JointVelocityWrite(joints)},
         )
 
 
@@ -202,8 +214,10 @@ def _reset_ball(
 
 
 @configclass(kw_only=True)
-class BallResetCfg(ResetTermCfg):
+class BallResetCfg(EventCfg):
     """Reset the balance ball to rest at its spawn point with uniform noise."""
+
+    mode: str = "reset"
 
     ball_link_name: str
     spawn: tuple[float, float, float]
@@ -211,13 +225,14 @@ class BallResetCfg(ResetTermCfg):
     velocity_noise: tuple[float, float, float] = (0.05, 0.05, 0.0)
     noise_scale: float = 1.0
 
-    def __call__(self, ctx) -> ResetTerm:
-        return ResetTerm(
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(
             _reset_ball,
             torch.tensor(self.spawn, dtype=torch.float32),
             torch.tensor(self.noise, dtype=torch.float32) * self.noise_scale,
             torch.tensor(self.velocity_noise, dtype=torch.float32) * self.noise_scale,
-            writes={
+            mode=self.mode,
+            sim_writes={
                 "position": BodyPositionWrite((self.ball_link_name,)),
                 "linear_velocity": BodyLinearVelocityWrite((self.ball_link_name,)),
                 "angular_velocity": BodyAngularVelocityWrite((self.ball_link_name,)),

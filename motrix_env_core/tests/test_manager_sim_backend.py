@@ -15,11 +15,10 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.config.sim_reset import ManagerResetCfg, ResetTermCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm, ManagerActionsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
-from motrix_env_core.manager.events import EventCfg, EventTerm
+from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -27,7 +26,6 @@ from motrix_env_core.manager.observations import (
     ObsTerm,
 )
 from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terminations import (
     FuncTerminationCfg,
     ManagerTerminationsCfg,
@@ -43,7 +41,7 @@ from motrix_env_core.sim import (
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, SimModel
 from motrix_env_core.sim.registry import register_sim_backend
-from motrix_env_core.sim.write import CtrlTargetsWrite, WriteProgram
+from motrix_env_core.sim.write import BodyJointPositionWrite, CtrlTargetsWrite, WriteProgram
 
 _ACTUATORS = (
     ActuatorSpec(
@@ -87,6 +85,8 @@ class _FakeWriteProgram(WriteProgram):
                 )
                 self._routes[name] = route
                 self._buffers[name] = torch.zeros((backend.num_envs, len(route)), dtype=torch.float32)
+            elif isinstance(write, BodyJointPositionWrite):
+                self._buffers[name] = torch.zeros_like(backend.dof_pos)
 
     def buffer(self, name: str) -> torch.Tensor:
         return self._buffers[name]
@@ -347,7 +347,6 @@ def test_disabled_declarations_match_omitted_terms_on_fake_backend(
     cfg.rewards = {"disabled": None, "unit": _UnitRewardCfg()}
     cfg.terminations = {"disabled": None, "never": _NeverTerminationCfg()}
     cfg.events = {"disabled": None}
-    cfg.sim_reset = {"disabled": None}
     cfg.observations = {"policy": {"disabled": None, **cfg.observations.policy.to_dict()}}
 
     disabled = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -532,15 +531,17 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
         outputs["joint_position"].copy_(context.sim["dof_pos"][selected] + offset)
 
     @configclass
-    class PositionResetCfg(ResetTermCfg):
-        def __call__(self, ctx: BuildContext) -> ResetTerm:
-            return ResetTerm(reset_position, 10.0, writes={"joint_position": CtrlTargetsWrite()})
+    class PositionResetCfg(EventCfg):
+        mode: str = "reset"
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(reset_position, 10.0, sim_writes={"joint_position": CtrlTargetsWrite()}, mode="reset")
 
     @configclass
-    class ResetsCfg(ManagerResetCfg):
+    class EventsCfg(ManagerEventsCfg):
         position: PositionResetCfg = PositionResetCfg()
 
-    env = ManagerEnv(_FakeManagerCfg(sim_reset=ResetsCfg()), num_envs=4, backend="fake-manager")
+    env = ManagerEnv(_FakeManagerCfg(events=EventsCfg()), num_envs=4, backend="fake-manager")
     env.initialize()
     before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
     env.sim.dof_pos.copy_(before)
@@ -554,6 +555,253 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
     env.reset(torch.tensor([1]))
     expected[1] += 10.0
     torch.testing.assert_close(env.sim.dof_pos, expected)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("params", [{"scale": 2.0}, {"bias": 7.0, "offset": 3.0, "scale": 2.0}])
+def test_functional_reset_event_kwargs_reach_resolver_and_runtime(
+    compiled: bool,
+    params: dict[str, float],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")) if compiled else fn
+        ),
+    )
+
+    def reset_position(
+        ctx: ManagerContext,
+        env_ids: torch.Tensor,
+        sim_writes: Mapping[str, torch.Tensor],
+        scale: float,
+        offset: float = 10.0,
+        *,
+        bias: float = 1.0,
+    ) -> None:
+        assert ctx.env_id.shape == (4,)
+        assert sim_writes["joint_position"].shape == (env_ids.numel(), 2)
+        sim_writes["joint_position"].copy_(ctx.sim["dof_pos"][env_ids] * scale + offset + bias)
+
+    cfg = _FakeManagerCfg(
+        events={
+            "position": FuncEventCfg(
+                func=reset_position,
+                params=params,
+                sim_writes={"joint_position": BodyJointPositionWrite(body="robot")},
+                mode="reset",
+            )
+        }
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    env.initialize()
+    before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
+    env.sim.dof_pos.copy_(before)
+    env._refresh_sim_reads()
+    env.sim.reset_calls.clear()
+    expected = before.clone()
+    shift = params.get("offset", 10.0) + params.get("bias", 1.0)
+
+    # Unsorted episode ids and a sim-only lane retain original row identity.
+    env.reset(torch.tensor([3, 0]), sim_reset_ids=torch.tensor([2]))
+    expected[[3, 0, 2]] = before[[3, 0, 2]] * 2.0 + shift
+    torch.testing.assert_close(env.sim.dof_pos, expected)
+    torch.testing.assert_close(env.sim.reset_calls[-1][0], torch.tensor([3, 0, 2]))
+    torch.testing.assert_close(env.sim.reset_calls[-1][1], expected[[3, 0, 2]])
+
+    # A different compact K exercises the same reset runtime and static kwargs.
+    env.reset(torch.tensor([1]))
+    expected[1] = before[1] * 2.0 + shift
+    torch.testing.assert_close(env.sim.dof_pos, expected)
+    assert len(env.sim.reset_calls) == 2
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_reset_events_share_reset_program_and_lifecycle(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Reset events follow declaration order, share one commit, and never run per step."""
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")) if compiled else fn
+        ),
+    )
+    progress = torch.zeros(4)
+
+    def reset_position(
+        ctx: ManagerContext,
+        env_ids: torch.Tensor,
+        sim_writes: Mapping[str, torch.Tensor],
+        order: torch.Tensor,
+    ) -> None:
+        assert ctx.env_id.shape == (4,)
+        assert sim_writes["joint_position"].shape == (env_ids.numel(), 2)
+        order[env_ids] = 1.0
+        sim_writes["joint_position"].copy_(ctx.sim["dof_pos"][env_ids] + 10.0)
+
+    def reset_control(
+        ctx: ManagerContext,
+        env_ids: torch.Tensor,
+        sim_writes: Mapping[str, torch.Tensor],
+        order: torch.Tensor,
+        digit: float,
+    ) -> None:
+        assert ctx.env_id.shape == (4,)
+        assert sim_writes["ctrl"].shape == (env_ids.numel(), 1)
+        order[env_ids] = order[env_ids] * 10.0 + digit
+        sim_writes["ctrl"].copy_((order[env_ids] + ctx.env_id[env_ids])[:, None])
+
+    @configclass
+    class PositionResetCfg(EventCfg):
+        mode: str = "reset"
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(
+                reset_position,
+                progress,
+                sim_writes={"joint_position": BodyJointPositionWrite(body="robot")},
+                mode="reset",
+            )
+
+    @configclass(kw_only=True)
+    class ControlResetEventCfg(EventCfg):
+        mode: str = "reset"
+        actuator: str = "unrouted"
+        digit: float = 2.0
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(
+                reset_control,
+                progress,
+                self.digit,
+                sim_writes={"ctrl": CtrlTargetsWrite(actuators=(self.actuator,))},
+                mode="reset",
+            )
+
+    cfg = _FakeManagerCfg(
+        events={
+            "position": PositionResetCfg(),
+            "first": ControlResetEventCfg(),
+            "second": ControlResetEventCfg(actuator="routed", digit=3.0),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    backend = env.sim
+    assert tuple(env.sim_reset_writes) == ("position", "first", "second")
+    env.initialize()
+    assert len(backend.reset_calls) == 1
+    torch.testing.assert_close(progress, torch.full((4,), 123.0))
+    torch.testing.assert_close(backend.ctrl_targets[:, 0], torch.arange(4) + 12.0)
+    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.arange(4) + 123.0)
+
+    before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
+    backend.dof_pos.copy_(before)
+    env._refresh_sim_reads()
+    backend.ctrl_targets.fill_(-5.0)
+    progress.zero_()
+    backend.reset_calls.clear()
+    env._episode_steps.copy_(torch.tensor([5, 6, 7, 8]))
+    env.reset(torch.tensor([3, 0]), sim_reset_ids=torch.tensor([2]))
+    assert len(backend.reset_calls) == 1
+    torch.testing.assert_close(backend.reset_calls[0][0], torch.tensor([3, 0, 2]))
+    expected = before.clone()
+    expected[[3, 0, 2]] += 10.0
+    torch.testing.assert_close(backend.dof_pos, expected)
+    torch.testing.assert_close(progress, torch.tensor([123.0, 0.0, 123.0, 123.0]))
+    torch.testing.assert_close(backend.ctrl_targets[:, 0], torch.tensor([12.0, -5.0, 14.0, 15.0]))
+    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.tensor([123.0, -5.0, 125.0, 126.0]))
+    assert env._episode_steps.tolist() == [0, 6, 7, 0]
+
+    # A pure sim-only reset executes events without restarting the episode.
+    progress.zero_()
+    env.reset(torch.empty(0, dtype=torch.int64), sim_reset_ids=torch.tensor([1]))
+    assert len(backend.reset_calls) == 2
+    torch.testing.assert_close(progress, torch.tensor([0.0, 123.0, 0.0, 0.0]))
+    assert env._episode_steps.tolist() == [0, 6, 7, 0]
+
+    progress.zero_()
+    backend.reset_calls.clear()
+    env.step(torch.zeros(4, 1))
+    assert not backend.reset_calls
+    torch.testing.assert_close(progress, torch.zeros(4))
+
+    # Engine failures exercise the automatic episode-reset path.
+    backend.status_codes[2] = 7
+    state = env.step(torch.zeros(4, 1))
+    assert state.terminated.tolist() == [False, False, True, False]
+    assert len(backend.reset_calls) == 1
+    torch.testing.assert_close(backend.reset_calls[0][0], torch.tensor([2]))
+    torch.testing.assert_close(progress, torch.tensor([0.0, 0.0, 123.0, 0.0]))
+    torch.testing.assert_close(backend.ctrl_targets[2], torch.tensor([14.0, 125.0]))
+
+
+def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reset_control(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor]) -> None:
+        sim_writes["ctrl"].zero_()
+
+    @configclass
+    class ControlResetCfg(EventCfg):
+        mode: str = "reset"
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(
+                reset_control, sim_writes={"ctrl": CtrlTargetsWrite(actuators=("unrouted",))}, mode="reset"
+            )
+
+    compile_writes = _FakeWriteCompiler.compile
+    checked_reset_programs = []
+
+    def reject_duplicate_routes(self, writes, *, reset: bool = False, forward_kinematics: bool = True) -> WriteProgram:
+        if reset:
+            checked_reset_programs.append(dict(writes))
+            routes = [write.actuators for write in writes.values() if isinstance(write, CtrlTargetsWrite)]
+            if len(routes) != len(set(routes)):
+                raise ValueError("backend duplicate reset route")
+        return compile_writes(self, writes, reset=reset, forward_kinematics=forward_kinematics)
+
+    monkeypatch.setattr(_FakeWriteCompiler, "compile", reject_duplicate_routes)
+    cfg = _FakeManagerCfg(
+        events={"control": ControlResetCfg(), "noise": _NoiseEventCfg(mode="reset")},
+    )
+    with pytest.raises(ValueError, match="backend duplicate reset route"):
+        ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    assert len(checked_reset_programs) == 1
+    assert len(checked_reset_programs[0]) == 2
+
+
+def test_reset_event_dotted_flatten_collision_is_rejected() -> None:
+    @configclass
+    class ControlResetCfg(EventCfg):
+        mode: str = "reset"
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            # Distinct routes isolate flattened name collisions from backend
+            # route validation: neither declaration may silently disappear.
+            return EventTerm(
+                _event_controls,
+                sim_writes={"noise.ctrl": CtrlTargetsWrite(actuators=("routed",))},
+                mode="reset",
+            )
+
+    cfg = _FakeManagerCfg(
+        events={
+            "first": ControlResetCfg(),
+            "first.noise": _NoiseEventCfg(mode="reset", write_key="ctrl"),
+        },
+    )
+    with pytest.raises(ValueError, match="Duplicate simulator reset write key"):
+        ManagerEnv(cfg, num_envs=3, backend="fake-manager")
 
 
 def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: pytest.FixtureRequest) -> None:
@@ -592,15 +840,17 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
         outputs["joint_position"].copy_(frozen_state.nested.values[selected])
 
     @configclass(kw_only=True)
-    class DynamicResetCfg(ResetTermCfg):
-        def __call__(self, ctx: BuildContext) -> ResetTerm:
-            return ResetTerm(reset_selected, state, writes={"joint_position": CtrlTargetsWrite()})
+    class DynamicResetCfg(EventCfg):
+        mode: str = "reset"
+
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(reset_selected, state, sim_writes={"joint_position": CtrlTargetsWrite()}, mode="reset")
 
     @configclass
-    class DynamicResetsCfg(ManagerResetCfg):
+    class DynamicEventsCfg(ManagerEventsCfg):
         selected: DynamicResetCfg = DynamicResetCfg()
 
-    cfg = _FakeManagerCfg(sim_reset=DynamicResetsCfg())
+    cfg = _FakeManagerCfg(events=DynamicEventsCfg())
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
     env.initialize()
     runtime = _FakeBackend.last
@@ -735,7 +985,9 @@ class _NoiseEventCfg(EventCfg):
     def __call__(self, ctx: BuildContext) -> EventTerm:
         # The unrouted actuator is not owned by any action term, so the
         # merged program accepts this ctrl route.
-        return EventTerm(_ctrl_noise, sim_writes={self.write_key: CtrlTargetsWrite(actuators=("unrouted",))})
+        return EventTerm(
+            _ctrl_noise, sim_writes={self.write_key: CtrlTargetsWrite(actuators=("unrouted",))}, mode=self.mode
+        )
 
 
 @pytest.mark.parametrize(
