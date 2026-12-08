@@ -4,6 +4,7 @@
 from motrix_env_core.sim.body import assemble_body_model
 from motrix_env_core.sim.config import SimQueriesCfg
 from motrix_env_core.sim.model import (
+    ActuatorForceRangeQuery,
     ActuatorKdQuery,
     ActuatorKpQuery,
     ActuatorSpec,
@@ -12,12 +13,18 @@ from motrix_env_core.sim.model import (
     BodyMassesQuery,
     BodyModel,
     DofPositionLimitsQuery,
+    GeomContactImpedanceQuery,
+    GeomContactResponseQuery,
     GeomFrictionQuery,
     GeomSpec,
     GeomSpecsQuery,
     HeightFieldDataQuery,
+    JointArmatureQuery,
+    JointDampingQuery,
+    JointFrictionLossQuery,
     KinematicTreeQuery,
     LinkCenterOfMassQuery,
+    LinkInertiaQuery,
     LinkMassQuery,
     ModelQuery,
     SimModel,
@@ -66,6 +73,13 @@ from motrix_env_core.sim.write import (
 )
 
 __all__ = [
+    "JointArmatureQuery",
+    "JointDampingQuery",
+    "JointFrictionLossQuery",
+    "ActuatorForceRangeQuery",
+    "LinkInertiaQuery",
+    "GeomContactResponseQuery",
+    "GeomContactImpedanceQuery",
     "ActuatorCtrlQuery",
     "ActuatorKdQuery",
     "ActuatorKpQuery",

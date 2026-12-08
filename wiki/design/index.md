@@ -23,6 +23,8 @@
   把仿真采样与网络训练拆到两进程、经共享内存交换数据的异构 FastSAC 训练器：统一注册为 `motrix.fastsac`，由 `algo.asynchronous` 选择执行拓扑，并包含 SPSC 有界背压 replay 环、update-to-data 比例治理、seqlock 双缓冲权重/normalizer 快照，以及进程生命周期与 checkpoint 兼容。
 - [APPO 异步 actor–learner](./appo.md)
   定义 IMPACT/V-trace 目标、chunk/endpoint/timeout 契约、插件集成与 Go2 RSLRL 基准比较。
+- [物理参数随机化](./physics-parameter-randomization.md)
+  七项参数的 nominal/effective 查询、Manager reset 采样，以及通过中心二阶质量矩保证物理可实现性的惯性扰动。
 - [训练随机性与 Seed 所有权](./randomness-and-seeding.md)
   定义 `ctx.rand` 的默认 Torch 流、训练根 seed 职责、SuperMimic 模型初始化/探索隔离，以及异步训练与 warm resume 的可复现性边界。
 - [训练指标、日志与终端展示](./training-console.md)

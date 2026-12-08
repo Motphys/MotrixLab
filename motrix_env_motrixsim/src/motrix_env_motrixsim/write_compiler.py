@@ -12,6 +12,7 @@ from motrixsim import write as mtx_write
 
 from motrix_env_core.sim.write import (
     ActuatorDampingWrite,
+    ActuatorForceRangeWrite,
     ActuatorKpWrite,
     AddBodyLinearVelocityWrite,
     BodyAngularVelocityWrite,
@@ -21,15 +22,21 @@ from motrix_env_core.sim.write import (
     BodyPositionWrite,
     BodyRotationWrite,
     CtrlTargetsWrite,
+    GeomContactImpedanceWrite,
+    GeomContactResponseWrite,
     GeomFrictionWrite,
     GeomSizeWrite,
     JointAngularVelocityWrite,
+    JointArmatureWrite,
+    JointDampingWrite,
+    JointFrictionLossWrite,
     JointPositionWrite,
     JointQuaternionWrite,
     JointVelocityWrite,
     KinematicBodyPositionWrite,
     KinematicBodyRotationWrite,
     LinkComWrite,
+    LinkInertiaWrite,
     LinkMassWrite,
     SimWriteCompiler,
     WriteProgram,
@@ -303,6 +310,34 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 raise ValueError(f"GeomSizeWrite {name!r} requires resizable primitives, got geom {geom.name!r}.")
         self._pending.append((name, _CompiledWrite(native=mtx_write.GeomSizeOverride(list(write.geoms)))))
 
+    def compile_joint_armature(self, name: str, write: JointArmatureWrite) -> None:
+        self._targets(name, write.joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointArmatureOverride(list(write.joints)))))
+
+    def compile_joint_damping(self, name: str, write: JointDampingWrite) -> None:
+        self._targets(name, write.joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointDampingOverride(list(write.joints)))))
+
+    def compile_joint_friction_loss(self, name: str, write: JointFrictionLossWrite) -> None:
+        self._targets(name, write.joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointFrictionLossOverride(list(write.joints)))))
+
+    def compile_actuator_force_range(self, name: str, write: ActuatorForceRangeWrite) -> None:
+        self._targets(name, write.actuators, "actuator", _named_actuator)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.ActuatorForceRangeOverride(list(write.actuators)))))
+
+    def compile_link_inertia(self, name: str, write: LinkInertiaWrite) -> None:
+        self._targets(name, write.links, "link", _named_link)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.LinkInertiaOverride(list(write.links)))))
+
+    def compile_geom_contact_response(self, name: str, write: GeomContactResponseWrite) -> None:
+        self._targets(name, write.geoms, "geom", _named_geom)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.GeomContactResponseOverride(list(write.geoms)))))
+
+    def compile_geom_contact_impedance(self, name: str, write: GeomContactImpedanceWrite) -> None:
+        self._targets(name, write.geoms, "geom", _named_geom)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.GeomContactImpedanceOverride(list(write.geoms)))))
+
     def _joints(self, name: str, joint_names: tuple[str, ...]):
         if not joint_names:
             raise ValueError(f"Simulator write {name!r} must declare at least one joint.")
@@ -416,6 +451,13 @@ class _MotrixSimWriteProgram(WriteProgram):
             ids = None
         if self._native_program is not None:
             self._native_program.execute(self._data, env_ids=None if ids is None else np.sort(ids))
+
+
+def _named_joint(model: mtx.SceneModel, joint_name: str) -> mtx.Joint:
+    joint = model.get_joint(joint_name)
+    if joint is None:
+        raise KeyError(f"Unknown joint {joint_name!r}.")
+    return joint
 
 
 def _named_body(model: mtx.SceneModel, body_name: str):

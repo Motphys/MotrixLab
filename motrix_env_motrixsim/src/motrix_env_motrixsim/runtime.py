@@ -45,6 +45,7 @@ class MotrixSimModelCompiler(SimModelCompiler):
     def __init__(self, model: mtx.SceneModel) -> None:
         self._model = model
         self._others: dict[str, Any] = {}
+        self._defaults: mtx.SceneData | None = None
 
     def _begin_compile(self) -> None:
         self._others = {}
@@ -143,6 +144,88 @@ class MotrixSimModelCompiler(SimModelCompiler):
 
     def compile_geom_friction(self, key: str, geom: str) -> None:
         self._others[key] = torch.as_tensor(_named_geom(self._model, geom).friction, dtype=torch.float32)
+
+    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
+        names = _parameter_names(key, joints)
+        self._others[key] = torch.as_tensor(
+            np.asarray([_named_joint(self._model, name).armature for name in names], dtype=np.float32)
+        )
+
+    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
+        names = _parameter_names(key, joints)
+        self._others[key] = torch.as_tensor(
+            np.asarray([_named_joint(self._model, name).damping for name in names], dtype=np.float32)
+        )
+
+    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
+        names = _parameter_names(key, joints)
+        self._others[key] = torch.as_tensor(
+            np.asarray([_named_joint(self._model, name).frictionloss for name in names], dtype=np.float32)
+        )
+
+    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
+        names = _parameter_names(key, actuators)
+        self._others[key] = torch.as_tensor(
+            np.asarray(
+                [_named_actuator(self._model, name).force_range or (-float("inf"), float("inf")) for name in names],
+                dtype=np.float32,
+            )
+        )
+
+    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
+        names = _parameter_names(key, links)
+        defaults = self._parameter_defaults()
+        self._others[key] = torch.as_tensor(
+            np.asarray(
+                [_named_link(self._model, name).get_inertia_override(defaults)[0] for name in names], dtype=np.float32
+            )
+        )
+
+    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
+        names = _parameter_names(key, geoms)
+        defaults = self._parameter_defaults()
+        self._others[key] = torch.as_tensor(
+            np.asarray(
+                [_named_geom(self._model, name).get_contact_response_override(defaults)[0] for name in names],
+                dtype=np.float32,
+            )
+        )
+
+    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
+        names = _parameter_names(key, geoms)
+        defaults = self._parameter_defaults()
+        self._others[key] = torch.as_tensor(
+            np.asarray(
+                [_named_geom(self._model, name).get_contact_impedance_override(defaults)[0] for name in names],
+                dtype=np.float32,
+            )
+        )
+
+    def _parameter_defaults(self) -> mtx.SceneData:
+        """Read nominal tensors through public getters on pristine model data."""
+        # Temporary bridge until MotrixSim exposes high-level model-only getters
+        # for link COM inertia and geom contact response/impedance. A private,
+        # unmodified batch avoids reading randomized runtime overrides; parsing
+        # low-level link/collider storage here would couple us to engine layout.
+        # Replace this allocation with those getters when they become available.
+        if self._defaults is None:
+            self._defaults = mtx.SceneData(self._model, batch=[1])
+        return self._defaults
+
+
+def _parameter_names(key: str, names: tuple[str, ...]) -> tuple[str, ...]:
+    if not names or any(not isinstance(name, str) or not name for name in names):
+        raise ValueError(f"Model query {key!r} must declare non-empty target names.")
+    if len(set(names)) != len(names):
+        raise ValueError(f"Model query {key!r} contains duplicate target names.")
+    return names
+
+
+def _named_joint(model: mtx.SceneModel, name: str) -> mtx.Joint:
+    joint = model.get_joint(name)
+    if joint is None:
+        raise KeyError(f"Unknown joint {name!r}.")
+    return joint
 
 
 def _nominal_actuator_kp(model: mtx.SceneModel, actuator_names: tuple[str, ...] | None) -> FloatArray:

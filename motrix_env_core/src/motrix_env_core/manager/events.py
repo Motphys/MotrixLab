@@ -21,6 +21,7 @@ from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.sim.backend import SimBackend
+from motrix_env_core.sim.model import ModelQuery
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite, WriteProgram
 
@@ -57,6 +58,10 @@ class EventCfg(abc.ABC):
             low, high = self.interval_range_s
             if not (math.isfinite(low) and math.isfinite(high) and 0 < low <= high):
                 raise ValueError("Event interval_range_s must satisfy 0 < low <= high with finite bounds.")
+
+    def model_queries(self) -> dict[str, ModelQuery]:
+        """Declare static model inputs needed before constructing this event."""
+        return {}
 
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> EventTerm:

@@ -265,6 +265,102 @@ class GeomSizeWrite(ParameterOverrideWrite):
         compiler.compile_geom_size(name, self)
 
 
+@dataclass(frozen=True)
+class JointArmatureWrite(ParameterOverrideWrite):
+    """JointArmature overrides in declared order: ``(N, J)``.
+
+    One scalar per joint, including multi-DOF joints, not per velocity DOF.
+    """
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_joint_armature(name, self)
+
+
+@dataclass(frozen=True)
+class JointDampingWrite(ParameterOverrideWrite):
+    """JointDamping overrides in declared order: ``(N, J)``.
+
+    One scalar per joint, including multi-DOF joints, not per velocity DOF.
+    """
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_joint_damping(name, self)
+
+
+@dataclass(frozen=True)
+class JointFrictionLossWrite(ParameterOverrideWrite):
+    """JointFrictionLoss overrides in declared order: ``(N, J)``.
+
+    One scalar per joint, including multi-DOF joints, not per velocity DOF.
+    """
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_joint_friction_loss(name, self)
+
+
+@dataclass(frozen=True)
+class ActuatorForceRangeWrite(ParameterOverrideWrite):
+    """Actuator force bounds ``[lower, upper]`` in declared order: ``(N, A, 2)``.
+
+    Both bounds must be finite and ordered. Invalid pairs retain previous values.
+    Unbounded actuators may acquire bounds; model-unbounded readbacks use infinities.
+    """
+
+    actuators: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_actuator_force_range(name, self)
+
+
+@dataclass(frozen=True)
+class LinkInertiaWrite(ParameterOverrideWrite):
+    """LinkInertia overrides in declared order: ``(N, L, 6)``.
+
+    Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]`` in the link-local frame
+    about the current COM; mass and COM are unchanged.
+    """
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_link_inertia(name, self)
+
+
+@dataclass(frozen=True)
+class GeomContactResponseWrite(ParameterOverrideWrite):
+    """GeomContactResponse overrides in declared order: ``(N, G, 2)``.
+
+    Components are ``[timeconst, dampratio]``; both must be finite and positive.
+    Shared physics material slots share values; explicit contact pairs are unaffected.
+    """
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_geom_contact_response(name, self)
+
+
+@dataclass(frozen=True)
+class GeomContactImpedanceWrite(ParameterOverrideWrite):
+    """GeomContactImpedance overrides in declared order: ``(N, G, 5)``.
+
+    Components are ``[d0, dmax, width, middle, power]``. Shared physics material
+    slots share values; explicit contact pairs are unaffected.
+    Invalid rows retain previous effective values.
+    """
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_geom_contact_impedance(name, self)
+
+
 class SimWriteCompiler(abc.ABC):
     """Compile named neutral write declarations into an executable program.
 
@@ -381,6 +477,34 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_geom_size(self, name: str, write: GeomSizeWrite) -> None:
         """Record primitive geom size overrides."""
+
+    def compile_joint_armature(self, name: str, write: JointArmatureWrite) -> None:
+        """Record joint_armature overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointArmatureWrite")
+
+    def compile_joint_damping(self, name: str, write: JointDampingWrite) -> None:
+        """Record joint_damping overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointDampingWrite")
+
+    def compile_joint_friction_loss(self, name: str, write: JointFrictionLossWrite) -> None:
+        """Record joint_friction_loss overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointFrictionLossWrite")
+
+    def compile_actuator_force_range(self, name: str, write: ActuatorForceRangeWrite) -> None:
+        """Record actuator_force_range overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeWrite")
+
+    def compile_link_inertia(self, name: str, write: LinkInertiaWrite) -> None:
+        """Record link_inertia overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaWrite")
+
+    def compile_geom_contact_response(self, name: str, write: GeomContactResponseWrite) -> None:
+        """Record geom_contact_response overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactResponseWrite")
+
+    def compile_geom_contact_impedance(self, name: str, write: GeomContactImpedanceWrite) -> None:
+        """Record geom_contact_impedance overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactImpedanceWrite")
 
 
 class WriteProgram(abc.ABC):

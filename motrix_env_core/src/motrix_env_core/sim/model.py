@@ -305,6 +305,82 @@ class GeomFrictionQuery(ModelQuery):
         compiler.compile_geom_friction(key, self.name)
 
 
+@dataclass(frozen=True)
+class JointArmatureQuery(ModelQuery):
+    """Nominal joint_armature values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_joint_armature(key, self.joints)
+
+
+@dataclass(frozen=True)
+class JointDampingQuery(ModelQuery):
+    """Nominal joint_damping values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_joint_damping(key, self.joints)
+
+
+@dataclass(frozen=True)
+class JointFrictionLossQuery(ModelQuery):
+    """Nominal joint_friction_loss values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
+
+    joints: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_joint_friction_loss(key, self.joints)
+
+
+@dataclass(frozen=True)
+class ActuatorForceRangeQuery(ModelQuery):
+    """Nominal ``[lower, upper]`` force bounds: ``(A, 2)``.
+
+    Unbounded actuators return ``[-inf, inf]``.
+    """
+
+    actuators: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_actuator_force_range(key, self.actuators)
+
+
+@dataclass(frozen=True)
+class LinkInertiaQuery(ModelQuery):
+    """Nominal link inertia: ``(L, 6)``.
+
+    Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]``, link-local about the nominal COM.
+    """
+
+    links: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_link_inertia(key, self.links)
+
+
+@dataclass(frozen=True)
+class GeomContactResponseQuery(ModelQuery):
+    """Nominal geom_contact_response values: ``(G, 2)``."""
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_geom_contact_response(key, self.geoms)
+
+
+@dataclass(frozen=True)
+class GeomContactImpedanceQuery(ModelQuery):
+    """Nominal geom_contact_impedance values: ``(G, 5)``."""
+
+    geoms: tuple[str, ...]
+
+    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
+        compiler.compile_geom_contact_impedance(key, self.geoms)
+
+
 class SimModelCompiler(abc.ABC):
     """Assemble the backend-neutral model surface for one scene and query set.
 
@@ -444,3 +520,31 @@ class SimModelCompiler(abc.ABC):
             key: Logical key under which the result is stored.
             geom: Name of the geometry whose friction is read.
         """
+
+    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_armature values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointArmatureQuery")
+
+    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_damping values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointDampingQuery")
+
+    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
+        """Compile joint_friction_loss values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointFrictionLossQuery")
+
+    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
+        """Compile actuator_force_range values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeQuery")
+
+    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
+        """Compile link_inertia values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaQuery")
+
+    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
+        """Compile geom_contact_response values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactResponseQuery")
+
+    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
+        """Compile geom_contact_impedance values in declared order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactImpedanceQuery")
