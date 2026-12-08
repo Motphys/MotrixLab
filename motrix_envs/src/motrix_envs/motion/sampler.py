@@ -22,7 +22,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from motrix_env_core.manager import ManagerContext, metric
@@ -115,11 +114,11 @@ class UniformTimestepsSampler(MotionStartSampler):
         return torch.where(zero_unit[:, 0] < start_at_timestep_zero_prob, torch.zeros_like(steps), steps)
 
 
-def _clip_geometry(clip: WbtMotionClip) -> tuple[np.ndarray, np.ndarray]:
-    """Per-clip ``(start, end)`` global frame bounds from the per-frame boundaries."""
-    ends = np.unique(clip.frame_clip_end.numpy())
-    starts = np.concatenate(([0], ends[:-1] + 1)).astype(np.int64)
-    return starts, ends.astype(np.int64)
+def _clip_geometry(clip: WbtMotionClip) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-clip ``(start, end)`` global frame bounds, in clip order."""
+    ends = torch.unique_consecutive(clip.frame_clip_end).to(dtype=torch.int64)
+    starts = torch.cat((ends.new_zeros(1), ends[:-1] + 1))
+    return starts, ends
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,24 +177,24 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         starts, ends = _clip_geometry(clip)
         lengths = ends - starts + 1
         bins = lengths // max(int(env_fps), 1) + 1
-        offsets = np.concatenate(([0], np.cumsum(bins)[:-1]))
+        offsets = torch.cat((bins.new_zeros(1), bins.cumsum(dim=0)[:-1]))
         num_bins = int(bins.sum())
         return AdaptiveTimestepsSampler(
-            clip_frame_start=torch.from_numpy(starts),
-            clip_frame_end=torch.from_numpy(ends),
-            clip_bins=torch.from_numpy(bins),
-            bin_clip_offset=torch.from_numpy(offsets),
-            failed_count=torch.zeros((num_bins,), dtype=torch.float32),
-            current_failed=torch.zeros((num_bins,), dtype=torch.float32),
-            sampling_cdf=torch.cumsum(torch.full((num_bins,), 1.0 / num_bins), dim=0),
+            clip_frame_start=starts,
+            clip_frame_end=ends,
+            clip_bins=bins,
+            bin_clip_offset=offsets,
+            failed_count=starts.new_zeros((num_bins,), dtype=torch.float32),
+            current_failed=starts.new_zeros((num_bins,), dtype=torch.float32),
+            sampling_cdf=torch.cumsum(starts.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32), dim=0),
             uniform_ratio=float(uniform_ratio),
             alpha=float(alpha),
             kernel_size=int(kernel_size),
             kernel_lambda=float(kernel_lambda),
-            entropy=torch.zeros((), dtype=torch.float32),
-            top1_prob=torch.zeros((), dtype=torch.float32),
-            top1_bin=torch.zeros((), dtype=torch.float32),
-            failure_mass=torch.zeros((), dtype=torch.float32),
+            entropy=starts.new_zeros((), dtype=torch.float32),
+            top1_prob=starts.new_zeros((), dtype=torch.float32),
+            top1_bin=starts.new_zeros((), dtype=torch.float32),
+            failure_mass=starts.new_zeros((), dtype=torch.float32),
         )
 
     # -- Sampling ------------------------------------------------------------
@@ -275,24 +274,30 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         self.sampling_cdf.copy_(cdf)
 
 
-def per_clip_bins(clip: WbtMotionClip, bin_frames: int) -> tuple[np.ndarray, np.ndarray]:
+def _per_clip_bins(clip: WbtMotionClip, bin_frames: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Fixed one-per-``bin_frames`` start windows per clip: ``(start, span)``.
 
     Windows are integer global-frame ranges inside one clip; each span ends
     before its clip's terminal frame (span clamped to the clip end and to one
     frame minimum), so a drawn start never begins on a terminal frame while a
-    nonterminal one exists in that clip.
+    nonterminal one exists in that clip. Both tensors are int64 and stay
+    on the clip's device.
     """
-    ends_per_frame = clip.frame_clip_end.numpy()
-    starts = np.concatenate(([0], np.flatnonzero(np.diff(ends_per_frame) != 0) + 1)).astype(np.int64)
-    ends = ends_per_frame[starts]
-    bin_start = []
-    bin_span = []
-    for start, end in zip(starts, ends):
-        for frame in range(int(start), max(int(end), int(start) + 1), int(bin_frames)):
-            bin_start.append(frame)
-            bin_span.append(min(max(int(end) - frame, 1), int(bin_frames)))
-    return np.asarray(bin_start, dtype=np.int64), np.asarray(bin_span, dtype=np.int64)
+    if bin_frames <= 0:
+        raise ValueError("bin_frames must be positive")
+    starts, ends = _clip_geometry(clip)
+    # Terminal frames are excluded unless a clip has no earlier frame.
+    lengths = (ends - starts).clamp_min(1)
+    counts = (lengths + bin_frames - 1) // bin_frames
+    clip_indices = torch.repeat_interleave(
+        torch.arange(starts.numel(), device=starts.device),
+        counts,
+    )
+    offsets = counts.cumsum(dim=0) - counts
+    bin_indices = torch.arange(clip_indices.numel(), device=starts.device) - offsets[clip_indices]
+    bin_start = starts[clip_indices] + bin_indices * bin_frames
+    bin_span = (ends[clip_indices] - bin_start).clamp(1, bin_frames)
+    return bin_start, bin_span
 
 
 def max_discounted_return(ctrl_dt: float, positive_reward_sum: float, sampling_gamma: float) -> float:
@@ -316,7 +321,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
     and the sampling distribution mixes a uniform prior, a softmax that
     favors low-return bins, and a slow history prior (``rebuild``).
 
-    Bins are the fixed integer windows of :func:`per_clip_bins`; sampling
+    Bins are the fixed integer windows of :func:`_per_clip_bins`; sampling
     addresses them by integer offsets, so corpora beyond float32 frame
     precision stay exact.
     """
@@ -366,20 +371,20 @@ class ReturnTimestepsSampler(MotionStartSampler):
         g_max: float,
     ) -> ReturnTimestepsSampler:
         """Build the sampler over a clip corpus, accumulators zero-initialized."""
-        bin_start, bin_span = per_clip_bins(clip, env_fps)
-        num_bins = int(bin_start.size)
+        bin_start, bin_span = _per_clip_bins(clip, env_fps)
+        num_bins = bin_start.numel()
         num_frames = clip.joint_pos.shape[0]
         return ReturnTimestepsSampler(
-            bin_start=torch.from_numpy(bin_start),
-            bin_span=torch.from_numpy(bin_span),
-            sampling_cdf=torch.cumsum(torch.full((num_bins,), 1.0 / num_bins), dim=0),
-            bin_return=torch.zeros((num_bins,), dtype=torch.float32),
-            bin_history=torch.full((num_bins,), 1.0 / max(num_bins, 1), dtype=torch.float32),
-            lane_return=torch.zeros((num_envs,), dtype=torch.float32),
-            lane_undiscounted=torch.zeros((num_envs,), dtype=torch.float32),
-            lane_gamma=torch.ones((num_envs,), dtype=torch.float32),
-            lane_steps=torch.zeros((num_envs,), dtype=torch.int64),
-            lane_start_bin=torch.zeros((num_envs,), dtype=torch.int64),
+            bin_start=bin_start,
+            bin_span=bin_span,
+            sampling_cdf=torch.cumsum(bin_start.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32), dim=0),
+            bin_return=bin_start.new_zeros((num_bins,), dtype=torch.float32),
+            bin_history=bin_start.new_full((num_bins,), 1.0 / max(num_bins, 1), dtype=torch.float32),
+            lane_return=bin_start.new_zeros((num_envs,), dtype=torch.float32),
+            lane_undiscounted=bin_start.new_zeros((num_envs,), dtype=torch.float32),
+            lane_gamma=bin_start.new_ones((num_envs,), dtype=torch.float32),
+            lane_steps=bin_start.new_zeros((num_envs,), dtype=torch.int64),
+            lane_start_bin=bin_start.new_zeros((num_envs,), dtype=torch.int64),
             num_frames=num_frames,
             uniform_mix=float(uniform_mix),
             return_mix=float(return_mix),
@@ -387,10 +392,10 @@ class ReturnTimestepsSampler(MotionStartSampler):
             sampling_gamma=float(sampling_gamma),
             return_ema=float(return_ema),
             g_max=float(g_max),
-            mean_bin_return=torch.zeros((), dtype=torch.float32),
-            entropy=torch.zeros((), dtype=torch.float32),
-            top1_prob=torch.zeros((), dtype=torch.float32),
-            top1_bin=torch.zeros((), dtype=torch.float32),
+            mean_bin_return=bin_start.new_zeros((), dtype=torch.float32),
+            entropy=bin_start.new_zeros((), dtype=torch.float32),
+            top1_prob=bin_start.new_zeros((), dtype=torch.float32),
+            top1_bin=bin_start.new_zeros((), dtype=torch.float32),
         )
 
     # -- Sampling ------------------------------------------------------------
@@ -505,5 +510,4 @@ __all__ = [
     "ReturnTimestepsSampler",
     "UniformTimestepsSampler",
     "max_discounted_return",
-    "per_clip_bins",
 ]

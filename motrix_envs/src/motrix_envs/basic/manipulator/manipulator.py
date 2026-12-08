@@ -1,5 +1,6 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+
 import gymnasium as gym
 import numpy as np
 import torch
@@ -159,12 +160,12 @@ class ManipulatorBase(DirectEnv):
         self._prev_move_dist = torch.zeros(self._num_envs, dtype=torch.float32)
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
         self._action_space = gym.spaces.Box(
-            ctrl_ranges[:, 0], ctrl_ranges[:, 1], (self.num_actuators,), dtype=np.float32
+            ctrl_ranges[:, 0].cpu().numpy(), ctrl_ranges[:, 1].cpu().numpy(), (self.num_actuators,), dtype=np.float32
         )
-        self._act_low = torch.from_numpy(ctrl_ranges[:, 0])
-        self._act_high = torch.from_numpy(ctrl_ranges[:, 1])
+        self._act_low = ctrl_ranges[:, 0]
+        self._act_high = ctrl_ranges[:, 1]
 
     def _init_observation_spec(self) -> None:
         # arm_pos(sin,cos)=16 + arm_vel=8 + touch=5 + hand=3 + object=3 + target=3 + rel=3

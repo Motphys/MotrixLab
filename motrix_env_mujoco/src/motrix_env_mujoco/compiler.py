@@ -368,13 +368,3 @@ class MuJoCoSceneCompiler(SceneCompiler[mj.MjModel]):
             )
             return
         raise TypeError(f"MuJoCo does not support scene sensor config {type(cfg).__name__}")
-
-
-def build_mujoco_spec(scene: SceneCfg) -> mj.MjSpec:
-    """Build a MuJoCo specification without compiling it into a model."""
-    return MuJoCoSceneCompiler().build_spec(scene)
-
-
-def build_mujoco_model(scene: SceneCfg, sim: SimCfg | None = None) -> mj.MjModel:
-    """Compile a scene with the MuJoCo backend."""
-    return MuJoCoSceneCompiler().compile(scene, SimCfg() if sim is None else sim)

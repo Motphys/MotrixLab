@@ -14,15 +14,15 @@ import torch
 from motrix_envs.motion.loader import MotionFormatError, MotrixMotion
 
 
-def load_extension_channel(motion: MotrixMotion, name: str) -> np.ndarray:
-    """Read one declared ``ext_`` channel as a contiguous per-frame float32 array.
+def _load_extension_channel(motion: MotrixMotion, name: str) -> torch.Tensor:
+    """Read one declared ``ext_`` channel as a contiguous per-frame float32 tensor.
 
     Args:
         motion: Loaded source motion.
         name: Channel name without the ``ext_`` prefix (e.g. ``"smpl_joints"``).
 
     Returns:
-        Contiguous array whose first axis is the motion frame axis.
+        Contiguous tensor whose first axis is the motion frame axis.
 
     Raises:
         MotionFormatError: If the file lacks the channel, it is not a per-frame
@@ -38,7 +38,7 @@ def load_extension_channel(motion: MotrixMotion, name: str) -> np.ndarray:
         )
     if not np.all(np.isfinite(channel)):
         raise MotionFormatError(f"Extension channel 'ext_{name}' in {motion.path} contains non-finite values.")
-    return channel
+    return torch.as_tensor(channel)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,27 +125,24 @@ class WbtMotionClip:
         if motion.num_frames < 2:
             raise ValueError(f"Tracked motion must have at least two frames: {motion.path}")
 
-        joint_motion_idx = motion.joint_indices(joint_names)
-        tracked_idx = motion.body_indices(list(tracked_body_names))
+        joint_motion_idx = torch.tensor([motion.joint_index(name) for name in joint_names], dtype=torch.int64)
+        tracked_idx = torch.tensor([motion.body_index(name) for name in tracked_body_names], dtype=torch.int64)
         root_index = motion.body_index(root_body_name)
         reference_index = motion.body_index(reference_body_name)
 
         return WbtMotionClip(
-            joint_pos=torch.from_numpy(np.ascontiguousarray(motion.joint_pos[:, joint_motion_idx])),
-            joint_vel=torch.from_numpy(np.ascontiguousarray(motion.joint_vel[:, joint_motion_idx])),
-            tracked_bodies_pos_w=torch.from_numpy(np.ascontiguousarray(motion.body_pos_w[:, tracked_idx])),
-            tracked_bodies_quat_w=torch.from_numpy(np.ascontiguousarray(motion.body_quat_w[:, tracked_idx])),
-            tracked_bodies_lin_vel_w=torch.from_numpy(np.ascontiguousarray(motion.body_lin_vel_w[:, tracked_idx])),
-            tracked_bodies_ang_vel_w=torch.from_numpy(np.ascontiguousarray(motion.body_ang_vel_w[:, tracked_idx])),
-            root_body_pos_w=torch.from_numpy(np.ascontiguousarray(motion.body_pos_w[:, root_index])),
-            root_body_quat_w=torch.from_numpy(np.ascontiguousarray(motion.body_quat_w[:, root_index])),
-            root_body_lin_vel_w=torch.from_numpy(np.ascontiguousarray(motion.body_lin_vel_w[:, root_index])),
-            root_body_ang_vel_w=torch.from_numpy(np.ascontiguousarray(motion.body_ang_vel_w[:, root_index])),
-            reference_body_pos_w=torch.from_numpy(np.ascontiguousarray(motion.body_pos_w[:, reference_index])),
-            reference_body_quat_w=torch.from_numpy(np.ascontiguousarray(motion.body_quat_w[:, reference_index])),
+            joint_pos=torch.as_tensor(motion.joint_pos)[:, joint_motion_idx].contiguous(),
+            joint_vel=torch.as_tensor(motion.joint_vel)[:, joint_motion_idx].contiguous(),
+            tracked_bodies_pos_w=torch.as_tensor(motion.body_pos_w)[:, tracked_idx].contiguous(),
+            tracked_bodies_quat_w=torch.as_tensor(motion.body_quat_w)[:, tracked_idx].contiguous(),
+            tracked_bodies_lin_vel_w=torch.as_tensor(motion.body_lin_vel_w)[:, tracked_idx].contiguous(),
+            tracked_bodies_ang_vel_w=torch.as_tensor(motion.body_ang_vel_w)[:, tracked_idx].contiguous(),
+            root_body_pos_w=torch.as_tensor(motion.body_pos_w)[:, root_index].contiguous(),
+            root_body_quat_w=torch.as_tensor(motion.body_quat_w)[:, root_index].contiguous(),
+            root_body_lin_vel_w=torch.as_tensor(motion.body_lin_vel_w)[:, root_index].contiguous(),
+            root_body_ang_vel_w=torch.as_tensor(motion.body_ang_vel_w)[:, root_index].contiguous(),
+            reference_body_pos_w=torch.as_tensor(motion.body_pos_w)[:, reference_index].contiguous(),
+            reference_body_quat_w=torch.as_tensor(motion.body_quat_w)[:, reference_index].contiguous(),
             frame_clip_end=torch.full((motion.num_frames,), motion.num_frames - 1, dtype=torch.int64),
-            extensions={
-                name: MotionChannel(torch.from_numpy(load_extension_channel(motion, name)))
-                for name in extension_channels
-            },
+            extensions={name: MotionChannel(_load_extension_channel(motion, name)) for name in extension_channels},
         )

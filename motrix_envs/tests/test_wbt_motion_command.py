@@ -24,7 +24,6 @@ from motrix_envs.motion.sampler import (
     ReturnTimestepsSampler,
     UniformTimestepsSampler,
     max_discounted_return,
-    per_clip_bins,
 )
 
 
@@ -334,9 +333,9 @@ def test_per_clip_sample_stays_inside_the_drawn_clip():
 # -- return-mode curriculum ------------------------------------------------------
 
 
-def _return_sampler(num_frames: int, num_envs: int, env_fps: int = 25) -> ReturnTimestepsSampler:
+def _return_sampler(clip: WbtMotionClip, num_envs: int, env_fps: int = 25) -> ReturnTimestepsSampler:
     return ReturnTimestepsSampler.from_clip(
-        _clip(num_frames),
+        clip,
         env_fps,
         num_envs,
         uniform_mix=0.5,
@@ -349,11 +348,11 @@ def _return_sampler(num_frames: int, num_envs: int, env_fps: int = 25) -> Return
 
 
 def test_per_clip_bins_cover_clips_without_terminal_frames():
-    start, span = per_clip_bins(_multi_clip((100, 10)), 25)
-    # Clip 0 (frames 0..99): bins at 0/25/50/75, tail span 24 (99 - 75);
-    # clip 1 (frames 100..109): one bin covering its non-terminal span.
-    assert start.tolist() == [0, 25, 50, 75, 100]
-    assert span.tolist() == [25, 25, 25, 24, 9]
+    sampler = _return_sampler(_multi_clip((100, 1, 10)), num_envs=1)
+    # Clip 0 ends with a partial bin. Clip 1 has only its terminal frame,
+    # while clip 2's sole bin excludes its terminal frame.
+    torch.testing.assert_close(sampler.bin_start, torch.tensor([0, 25, 50, 75, 100, 101]))
+    torch.testing.assert_close(sampler.bin_span, torch.tensor([25, 25, 25, 24, 1, 9]))
 
 
 def test_max_discounted_return_formula():
@@ -361,7 +360,7 @@ def test_max_discounted_return_formula():
 
 
 def test_return_fold_step_accumulates_discounted_return():
-    sampler = _return_sampler(100, num_envs=2)
+    sampler = _return_sampler(_clip(100), num_envs=2)
     ctx = _ctx(torch.zeros((2, 1), dtype=torch.int64))
     ctx.reward.copy_(torch.tensor([1.0, 0.5]))
     sampler.fold_step(ctx)
@@ -374,7 +373,7 @@ def test_return_fold_step_accumulates_discounted_return():
 
 @pytest.mark.parametrize("episode_length", [1, 2, 25, 100])
 def test_return_bootstrap_is_independent_of_truncation_length(episode_length):
-    sampler = _return_sampler(100, num_envs=2)
+    sampler = _return_sampler(_clip(100), num_envs=2)
     ctx = _ctx(torch.zeros((2, 1), dtype=torch.int64), reward=torch.ones(2))
     sampler.lane_start_bin[:] = torch.tensor([1, 3], dtype=torch.int64)
     for _ in range(episode_length):
@@ -396,7 +395,7 @@ def test_return_bootstrap_is_independent_of_truncation_length(episode_length):
 
 def test_return_history_advances_once_per_rebuild_and_retains_memory():
     """History is a slow prior, not a permanently uniform extra mixture."""
-    sampler = _return_sampler(100, num_envs=1)
+    sampler = _return_sampler(_clip(100), num_envs=1)
     sampler.bin_return.copy_(torch.tensor([0.0, 5.0, 5.0, 5.0]))
     sampler.rebuild()
     for _ in range(100):
@@ -415,7 +414,7 @@ def test_return_history_advances_once_per_rebuild_and_retains_memory():
 
 
 def test_return_history_uniform_returns_preserve_symmetry():
-    sampler = _return_sampler(100, num_envs=1)
+    sampler = _return_sampler(_clip(100), num_envs=1)
     sampler.bin_return.fill_(2)
     for _ in range(10):
         sampler.rebuild()
@@ -424,7 +423,7 @@ def test_return_history_uniform_returns_preserve_symmetry():
 
 
 def test_return_sample_uses_integer_bin_addressing():
-    sampler = _return_sampler(100, num_envs=1)
+    sampler = _return_sampler(_clip(100), num_envs=1)
     # All mass on bin 2 (frames [50, 75)): search-left lands every unit in
     # [0, 1) on bin 2, integer offsets stay inside.
     cdf = torch.tensor([0.0, 0.0, 1.0, 1.0])
@@ -437,7 +436,7 @@ def test_return_sample_uses_integer_bin_addressing():
 
 
 def test_return_mark_episode_starts_resets_only_episode_rows():
-    sampler = _return_sampler(100, num_envs=3)
+    sampler = _return_sampler(_clip(100), num_envs=3)
     sampler.lane_return[:] = 2.0
     sampler.lane_gamma[:] = 0.5
     sampler.lane_steps[:] = 4
@@ -454,7 +453,7 @@ def test_return_mark_episode_starts_resets_only_episode_rows():
 
 
 def test_command_return_mode_end_to_end_fold_and_resample():
-    sampler = _return_sampler(100, num_envs=2)
+    sampler = _return_sampler(_clip(100), num_envs=2)
     command, state = _command(2, 100, sampler=sampler, steps=torch.tensor([[99], [10]]))
     ctx = _ctx(state, reward=torch.tensor([1.0, 1.0]))
     # Lane 0 wraps (99 -> beyond clip end): advance accumulates the reward,

@@ -349,10 +349,6 @@ class Go2WalkDeployTask(DeployTask[PlanarVelocityCommand]):
         self._preparation_ready = False
         self._zeros = np.zeros(robot.joint_count, dtype=np.float32)
 
-    def enable_simulation_preparation(self, settings: Go2WalkPreparationSettings | None = None) -> None:
-        """Configure measured crouch-to-stand and damping stages for simulation."""
-        self._preparation = settings if settings is not None else Go2WalkPreparationSettings()
-
     def prepare(
         self,
         *,

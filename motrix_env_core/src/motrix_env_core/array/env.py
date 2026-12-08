@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import gymnasium as gym
-import numpy as np
 import torch
 
 from motrix_env_core.base import ABEnv, EnvCfg
@@ -219,7 +218,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """
 
     def _zeros_box(self, space: gym.spaces.Box) -> torch.Tensor:
-        dtype = torch.from_numpy(np.empty((), dtype=space.dtype)).dtype
+        dtype = torch.from_numpy(space.low).dtype
         return torch.zeros((self._num_envs, *space.shape), dtype=dtype)
 
     def _zeros_obs(self, spec: ObservationSpec) -> EnvObs:

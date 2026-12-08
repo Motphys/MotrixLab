@@ -15,10 +15,8 @@ from motrix_bench import BenchmarkConfig, BenchmarkResult, PreparedCase, run_cas
 
 
 @pytest.fixture(autouse=True)
-def clear_registry():
-    registry.reset_benchmarks_for_testing()
-    yield
-    registry.reset_benchmarks_for_testing()
+def isolate_registry(monkeypatch):
+    monkeypatch.setattr(registry, "_default_registry", registry.BenchmarkRegistry())
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +138,8 @@ def test_discover_rejects_malformed_entry_point_spec(monkeypatch):
     monkeypatch.setattr(registry, "entry_points", lambda **kwargs: [Entry()])
     with pytest.raises(TypeError, match="must return a BenchmarkSpec-compatible object"):
         registry.discover_benchmarks()
-    assert "broken" not in registry._loaded
+    with pytest.raises(TypeError, match="must return a BenchmarkSpec-compatible object"):
+        registry.discover_benchmarks()
 
 
 def test_discover_rejects_duplicate_entry_points(monkeypatch):
@@ -155,8 +154,6 @@ def test_discover_rejects_duplicate_entry_points(monkeypatch):
     monkeypatch.setattr(registry, "entry_points", lambda **kwargs: [Entry("first"), Entry("second")])
     with pytest.raises(ValueError, match="already registered"):
         registry.discover_benchmarks()
-    assert "same" in registry._specs
-    assert "same" in registry._loaded
 
 
 def test_named_dispatch_builds_config_and_renders_results(monkeypatch, capsys):

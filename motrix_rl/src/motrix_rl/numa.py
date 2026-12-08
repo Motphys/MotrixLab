@@ -29,12 +29,6 @@ logger = logging.getLogger(__name__)
 _NODE_SYSFS = Path("/sys/devices/system/node")
 
 
-@dataclass(frozen=True)
-class NodePlacement:
-    node_id: int | None
-    cpus: tuple[int, ...]
-
-
 def parse_cpulist(text: str) -> list[int]:
     """Parse Linux CPU/node lists with sparse IDs and inclusive ranges."""
     result: set[int] = set()
@@ -65,37 +59,6 @@ def numa_node_cpus(node: int, sysfs_root: str | Path = _NODE_SYSFS) -> list[int]
         return parse_cpulist(cpulist.read_text())
     except FileNotFoundError as error:
         raise ValueError(f"NUMA node {node} does not exist ({cpulist} missing)") from error
-
-
-def discover_nodes(
-    sysfs_root: str | Path = _NODE_SYSFS,
-    status_path: str | Path = "/proc/self/status",
-    affinity: set[int] | None = None,
-) -> list[NodePlacement]:
-    """Intersect online nodes with inherited CPU and allowed-memory constraints.
-
-    Unavailable topology yields one inherited-placement entry. A known topology
-    without a usable CPU/memory node raises rather than bypassing restrictions.
-    """
-    try:
-        if affinity is None:
-            affinity = set(os.sched_getaffinity(0))
-        online = available_numa_nodes(sysfs_root)
-        if not online:
-            return [NodePlacement(None, ())]
-        status = Path(status_path).read_text()
-        allowed_line = next(line for line in status.splitlines() if line.startswith("Mems_allowed_list:"))
-        allowed = set(parse_cpulist(allowed_line.split(":", 1)[1]))
-        nodes = []
-        for node_id in sorted(set(online) & allowed):
-            usable = tuple(sorted(set(numa_node_cpus(node_id, sysfs_root)) & affinity))
-            if usable:
-                nodes.append(NodePlacement(node_id, usable))
-    except (OSError, AttributeError, StopIteration):
-        return [NodePlacement(None, ())]
-    if not nodes:
-        raise ValueError("No online NUMA nodes have both allowed memory and CPUs in the initial affinity")
-    return nodes
 
 
 def apply_cpu_affinity(cpus: list[int] | tuple[int, ...], role: str) -> list[int]:
@@ -188,35 +151,6 @@ def apply_memory_policy(node: int, role: str) -> bool:
         logger.warning("%s: memory binding to node %d failed: %s", role, node, error)
         return False
     return True
-
-
-def apply_placement(node: NodePlacement) -> dict[str, object]:
-    """Bind CPUs and future allocations, reporting effective affinity and errors."""
-    result: dict[str, object] = {
-        "node_id": node.node_id,
-        "requested_cpus": list(node.cpus),
-        "cpu_bound": False,
-        "memory_bound": False,
-        "memory_policy": "inherited",
-    }
-    if node.node_id is None:
-        if hasattr(os, "sched_getaffinity"):
-            result["actual_cpus"] = sorted(os.sched_getaffinity(0))
-        result["placement_warning"] = "NUMA topology unavailable; worker is unbound"
-        return result
-    actual_cpus = apply_cpu_affinity(node.cpus, "worker")
-    result["cpu_bound"] = bool(actual_cpus)
-    result["actual_cpus"] = actual_cpus
-    try:
-        bind_memory(node.node_id)
-        result["memory_bound"] = True
-        result["memory_policy"] = "bind"
-    except (OSError, AttributeError) as error:
-        if isinstance(error, OSError) and error.errno is not None:
-            result["memory_errno"] = error.errno
-        result["memory_error"] = str(error)
-        result["memory_policy"] = "cpu-only" if actual_cpus else "inherited"
-    return result
 
 
 @contextlib.contextmanager

@@ -5,7 +5,6 @@
 
 from dataclasses import replace
 
-import numpy as np
 from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_env_core import registry
@@ -22,7 +21,7 @@ from motrix_envs.locomotion.quadruped.walk.cfg import (
     RewardScales,
     VelocityCommandCfg,
 )
-from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk import QuadrupedWalkTask
 
 
 @registry.envcfg("go2-walk-flat")
@@ -38,8 +37,8 @@ class Go2WalkDirectEnvCfg(QuadrupedWalkEnvCfg):
     gait_schedule_enabled: bool = True
     commands: Commands = Commands(
         velocity=VelocityCommandCfg(
-            lower=np.array([-1.0, -0.5, -1.0], dtype=np.float32),
-            upper=np.array([1.0, 0.5, 1.0], dtype=np.float32),
+            lower=(-1.0, -0.5, -1.0),
+            upper=(1.0, 0.5, 1.0),
             standing_probability=0.50,
             hard_case_probability=0.20,
             hard_cases=(
@@ -176,8 +175,8 @@ class Go2WalkRoughDirectEnvCfg(Go2WalkDirectEnvCfg):
 
     commands: Commands = Commands(
         velocity=VelocityCommandCfg(
-            lower=np.array([-0.5, -0.4, -1.0], dtype=np.float32),
-            upper=np.array([1.0, 0.4, 1.0], dtype=np.float32),
+            lower=(-0.5, -0.4, -1.0),
+            upper=(1.0, 0.4, 1.0),
             standing_probability=0.1,
         )
     )

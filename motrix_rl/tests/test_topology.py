@@ -14,7 +14,6 @@ from motrix_rl.topology import (
     resolve_async_trainer_topology,
     resolve_collector_inference_devices,
     resolve_learner_devices,
-    resolve_learner_numa_node,
     split_num_envs,
 )
 
@@ -184,14 +183,14 @@ def test_topology_unbound_without_gpu_locality(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("hip_version", "runtime"), [(None, "cuda"), ("6.3", "hip")])
-def test_resolve_learner_numa_node_passes_runtime(monkeypatch, hip_version, runtime) -> None:
+def test_topology_uses_device_runtime_for_numa_lookup(monkeypatch, hip_version, runtime) -> None:
     seen = []
     monkeypatch.setattr(torch.version, "hip", hip_version)
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0, 2])
+    monkeypatch.setattr(system_numa, "numa_node_cpus", lambda _: [])
     monkeypatch.setattr(system_numa, "gpu_numa_node", lambda index, runtime: seen.append((index, runtime)) or 2)
-    assert resolve_learner_numa_node(torch.device("cuda:1"), multi_node=True) == 2
-    assert seen == [(1, runtime)]
-    assert resolve_learner_numa_node(torch.device("cpu"), multi_node=True) is None
-    assert resolve_learner_numa_node(torch.device("cuda:1"), multi_node=False) is None
+    topology = resolve_async_trainer_topology(2, 2, 1, None, "cpu", torch.device("cuda:1"))
+    assert topology.learners[0].numa_node == 2
     assert seen == [(1, runtime)]
 
 

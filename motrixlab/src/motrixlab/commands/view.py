@@ -10,14 +10,12 @@ from typing import cast
 import gymnasium as gym
 import hydra
 import motrixsim as mtx
-import numpy as np
 from hydra.core.config_store import ConfigStore
 from motrixsim.render import RenderApp, RenderClosedError, RenderSettings
 from omegaconf import DictConfig, OmegaConf
 
 from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnv
-from motrix_env_core.base import ABEnv
 from motrix_env_core.config import SimCfg, configclass
 from motrix_env_core.config.scene.base import RobotCfg, SceneCfg, SceneObjsCfg, SceneVisualCfg, SystemCameraCfg
 from motrix_env_core.config.scene.geometry import FlatTerrainCfg
@@ -39,29 +37,27 @@ class ViewConfig:
     num_envs: int = 1
 
 
-def _sample_random_action_np(env: ABEnv) -> np.ndarray:
-    action_space = env.action_space
-    if isinstance(action_space, gym.spaces.Box):
-        size = (env.num_envs, *action_space.shape)
-        low = action_space.low
-        high = action_space.high
-        low = np.where(np.isneginf(low), -1e6, low)
-        high = np.where(np.isposinf(high), 1e6, high)
-        return np.random.uniform(low=low, high=high, size=size).astype(action_space.dtype)
-    else:
-        raise NotImplementedError("Only Box action space is supported")
-
-
-def _run_np(env: ArrayEnv):
+def _run_env(env: ArrayEnv) -> None:
     import torch
+
+    action_space = env.action_space
+    if not isinstance(action_space, gym.spaces.Box):
+        raise NotImplementedError("Only Box action space is supported")
+    shape = (env.num_envs, *action_space.shape)
+    low = torch.as_tensor(action_space.low, device=env.engine_error_mask.device)
+    high = torch.as_tensor(action_space.high, device=low.device)
+    low = torch.where(torch.isneginf(low), -1e6, low)
+    high = torch.where(torch.isposinf(high), 1e6, high)
+    span = high.to(torch.float64) - low
+    generator = torch.Generator(device=low.device)
+    generator.seed()
 
     renderer = create_renderer(env, RenderConfig())
     env_dt = env.cfg.ctrl_dt
-    # ArrayEnv frontends (DirectEnv and ManagerEnv alike) consume torch
-    # tensor actions; sample in numpy and hand the env its tensor currency.
     while True:
         t0 = time.monotonic()
-        actions = torch.from_numpy(_sample_random_action_np(env))
+        actions = torch.rand(shape, generator=generator, device=low.device, dtype=torch.float64) * span + low
+        actions = actions.to(dtype=low.dtype)
         env.step(actions)
         renderer.render()
         real_dt = time.monotonic() - t0
@@ -196,7 +192,7 @@ def run(cfg: ViewConfig) -> None:
         raise
 
     if isinstance(env, ArrayEnv):
-        _run_np(env)
+        _run_env(env)
         return
 
     raise TypeError(f"Unsupported environment type '{type(env).__name__}'.")

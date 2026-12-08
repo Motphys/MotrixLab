@@ -249,12 +249,12 @@ class QuadrupedEnv(DirectEnv):
         )
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
         self._action_space = gym.spaces.Box(
-            ctrl_ranges[:, 0], ctrl_ranges[:, 1], (self.num_actuators,), dtype=np.float32
+            ctrl_ranges[:, 0].cpu().numpy(), ctrl_ranges[:, 1].cpu().numpy(), (self.num_actuators,), dtype=np.float32
         )
-        self._act_low = torch.from_numpy(ctrl_ranges[:, 0])
-        self._act_high = torch.from_numpy(ctrl_ranges[:, 1])
+        self._act_low = ctrl_ranges[:, 0]
+        self._act_high = ctrl_ranges[:, 1]
 
         # Episode-scoped action history: full-batch buffers, reset writes the
         # done rows in place.

@@ -4,6 +4,6 @@
 from .cfg import ShadowHandReposeEnvCfg
 
 # Use the full implementation from env.py (157-dim obs with fingertips)
-from .shadow_hand_np import ShadowHandReposeEnv
+from .shadow_hand import ShadowHandReposeEnv
 
 __all__ = ["ShadowHandReposeEnvCfg", "ShadowHandReposeEnv"]

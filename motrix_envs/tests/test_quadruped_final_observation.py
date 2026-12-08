@@ -8,7 +8,7 @@ import torch
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_envs.locomotion.quadruped.walk.go2 import Go2WalkDirectEnvCfg
-from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk import QuadrupedWalkTask
 
 
 class ObservationTask:

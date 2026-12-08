@@ -12,6 +12,7 @@ axis with per-frame clip boundaries. A single file is the N=1 special case.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import accumulate
 from pathlib import Path
 
 import numpy as np
@@ -100,13 +101,11 @@ class MotionLibrary:
             )
             for motion in motions
         ]
-        clip_lengths = np.asarray([segment.joint_pos.shape[0] for segment in segments], dtype=np.int64)
-        clip_offsets = np.zeros_like(clip_lengths)
-        np.cumsum(clip_lengths[:-1], out=clip_offsets[1:])
+        clip_offsets = accumulate((segment.joint_pos.shape[0] for segment in segments[:-1]), initial=0)
         return WbtMotionClip(
             **{field: torch.cat([getattr(segment, field) for segment in segments]) for field in _FRAME_AXIS_FIELDS},
             frame_clip_end=torch.cat(
-                [segment.frame_clip_end + offset for segment, offset in zip(segments, clip_offsets)]
+                [segment.frame_clip_end + offset for segment, offset in zip(segments, clip_offsets, strict=True)]
             ),
             extensions={
                 name: MotionChannel(torch.cat([segment.extensions[name].data for segment in segments]))

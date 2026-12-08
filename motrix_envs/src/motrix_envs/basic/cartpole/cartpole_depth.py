@@ -16,7 +16,7 @@ from motrix_env_core.config.scene.sensor import PinholeCameraCfg, RaycastCameraS
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery, RaycastCameraImageQuery
 
-from .cartpole_np import CartPoleEnv
+from .cartpole import CartPoleEnv
 from .cfg import CartPoleEnvCfg
 
 _IMAGE_SIZE = 96

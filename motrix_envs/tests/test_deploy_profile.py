@@ -43,8 +43,8 @@ def test_go2_walk_environments_compile_shared_deployment_profiles(
     assert profile.observation_size == env.observation_spec.policy.space.shape[0]
     assert profile.action_size == env.action_space.shape[0]
     assert profile.control.period_s == pytest.approx(env_cfg.ctrl_dt)
-    assert profile.task.command_lower == env_cfg.commands.velocity.lower.tolist()
-    assert profile.task.command_upper == env_cfg.commands.velocity.upper.tolist()
+    assert profile.task.command_lower == pytest.approx(env_cfg.commands.velocity.lower)
+    assert profile.task.command_upper == pytest.approx(env_cfg.commands.velocity.upper)
     # Command scale is an artifact/runtime input contract and intentionally differs by deployment environment.
     assert profile.task.command_scale == command_scale
 

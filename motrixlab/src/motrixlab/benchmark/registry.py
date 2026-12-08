@@ -133,15 +133,8 @@ class BenchmarkRegistry:
         spec.configure(parser)
         return parser
 
-    def reset_for_testing(self) -> None:
-        self._specs.clear()
-        self._loaded.clear()
-
 
 _default_registry = BenchmarkRegistry()
-# Private aliases retained for existing tests and introspection of the default facade.
-_specs = _default_registry._specs
-_loaded = _default_registry._loaded
 
 
 def builtin_benchmarks() -> tuple[BenchmarkSpec, ...]:
@@ -168,10 +161,6 @@ def register_benchmark(spec: BenchmarkSpec) -> None:
     _default_registry.register_benchmark(spec)
 
 
-def reset_benchmarks_for_testing() -> None:
-    _default_registry.reset_for_testing()
-
-
 __all__ = [
     "BenchmarkRegistry",
     "BenchmarkSpec",
@@ -181,5 +170,4 @@ __all__ = [
     "get_benchmark",
     "list_benchmarks",
     "register_benchmark",
-    "reset_benchmarks_for_testing",
 ]

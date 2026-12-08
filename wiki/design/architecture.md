@@ -273,7 +273,7 @@ motrix_envs/src/motrix_envs/
 ```
 cartpole/
 ├── cfg.py             ← @envcfg 配置
-├── cartpole_np.py     ← @env DirectEnv 实现
+├── cartpole.py        ← @env DirectEnv 实现
 ├── __init__.py        ← 触发注册
 └── cartpole.xml       ← MJCF 模型文件
 ```

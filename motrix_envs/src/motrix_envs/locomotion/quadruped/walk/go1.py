@@ -17,7 +17,7 @@ from motrix_envs.locomotion.quadruped.walk.cfg import (
     RewardConfig,
     RewardScales,
 )
-from motrix_envs.locomotion.quadruped.walk.walk_np import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.walk import QuadrupedWalkTask
 
 
 @registry.envcfg("go1-walk-flat")

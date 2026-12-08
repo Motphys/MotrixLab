@@ -3,7 +3,7 @@
 
 """Contract tests for the basic DirectEnv step pipeline.
 
-Every ``*_np`` basic environment must follow the split:
+Every basic Direct environment must follow the split:
 
 - ``reset(env_ids)`` only writes reset rows and returns None;
 - ``compute_transition`` executes the read program exactly once at the top and

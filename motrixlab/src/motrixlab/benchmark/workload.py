@@ -20,18 +20,16 @@ if TYPE_CHECKING:
 def load_runtime():
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
     os.environ.setdefault("GOMP_SPINCOUNT", "0")
-    import numpy as np
+    import torch
 
     from motrix_env_core import registry
-    from motrix_env_core.direct.env import DirectEnv
-    from motrix_env_core.manager import ManagerEnv
 
-    return np, registry, (DirectEnv, ManagerEnv)
+    return torch, registry
 
 
 def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, PreparedCase]:
     """Create one environment and its standard :class:`PreparedCase`."""
-    np, registry, manager_env_type = load_runtime()
+    torch, registry = load_runtime()
     name = config.env_name
     kwargs = {"mode": config.mode, "num_envs": num_envs}
     if config.sim_backend is not None:
@@ -43,16 +41,16 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
             raise ValueError(f"Environment {name!r} created {actual_num_envs} environments, requested {num_envs}.")
         space = env.action_space
         shape = (actual_num_envs, *space.shape)
+        low = torch.as_tensor(space.low, device="cpu")
         if config.zero_actions:
-            actions = np.zeros(shape, dtype=space.dtype)
+            actions = low.new_zeros(shape)
         else:
-            low = np.where(np.isfinite(space.low), space.low, -1.0)
-            high = np.where(np.isfinite(space.high), space.high, 1.0)
-            actions = np.random.default_rng(config.seed).uniform(low, high, size=shape).astype(space.dtype)
-        if isinstance(env, manager_env_type):
-            import torch
-
-            actions = torch.from_numpy(np.ascontiguousarray(actions))
+            high = torch.as_tensor(space.high, device=low.device)
+            low = torch.where(torch.isfinite(low), low, -1.0)
+            high = torch.where(torch.isfinite(high), high, 1.0)
+            generator = torch.Generator(device=low.device).manual_seed(config.seed)
+            draws = torch.rand(shape, dtype=torch.float64, generator=generator, device=low.device)
+            actions = (draws * (high.to(draws.dtype) - low) + low).to(dtype=low.dtype)
         case = PreparedCase(
             step=lambda: env.step(actions),
             close=lambda: close_env(env),
