@@ -54,7 +54,7 @@ mxlab deploy task=go2-walk-flat/sim \
   runtime.backend=motrixsim
 ```
 
-`task=go2-walk-rough/sim` 使用粗糙地形场景，但平地策略不因此就适用于粗糙地形。Go2 平地训练默认使用约 `kp=35, kd=0.5`，真机配方使用 `kp=50, kd=1`；这类差异需要在真机前确认。
+`task=go2-walk-rough/sim` 使用粗糙地形场景，但平地策略不因此就适用于粗糙地形。Go2 平地训练默认使用约 `kp=20, kd=0.5`，真机配方使用 `kp=50, kd=1`；这类差异需要在真机前确认。
 
 ## 3. 真机连接与安全准备
 
