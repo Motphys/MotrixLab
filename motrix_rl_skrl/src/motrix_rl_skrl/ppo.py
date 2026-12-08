@@ -210,6 +210,9 @@ class SkrlPpoTrainerBase(TrainerBase):
         self._set_seed(self._context.seed)
         env = self._make_env(num_envs=self._context.num_envs, mode="train")
         skrl_env = self._wrap_env(env, self._render)
+        # Resolve observation layouts before model creation. SKRL train() performs
+        # its own formal reset and has no initial-observation input.
+        skrl_env.reset()
         models = self._make_model(skrl_env, rlcfg)
         ppo_cfg = rlcfg.agent.to_dict()
         add_runtime_config(
@@ -252,6 +255,8 @@ class SkrlPpoTrainerBase(TrainerBase):
         self._set_seed(self._context.seed)
         env = self._make_env(num_envs=self._context.play_num_envs, mode="play")
         env = self._wrap_env(env, self._render)
+        obs, _ = env.reset()
+        state = env.state()
         models = self._make_model(env, rlcfg)
         ppo_cfg = rlcfg.agent.to_dict()
         add_runtime_config(
@@ -265,8 +270,6 @@ class SkrlPpoTrainerBase(TrainerBase):
         )
         agent = self._make_agent(models, env, ppo_cfg, rlcfg.memory)
         agent.load(policy)
-        obs, _ = env.reset()
-        state = env.state()
 
         recording = (
             self._render is not None and self._render.record is not None and self._render.record.path is not None

@@ -412,6 +412,9 @@ class _ProbeEnv:
     action_high = torch.tensor([1.0])
     max_episode_steps = None
 
+    def reset(self) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.zeros(1, 2), torch.zeros(1, 3)
+
     def close(self) -> None:
         pass
 

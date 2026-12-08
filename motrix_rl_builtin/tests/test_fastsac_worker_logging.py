@@ -142,6 +142,7 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
 @pytest.mark.parametrize("failure_point", ["startup", "collector_close"])
 def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failure_point):
     env = Mock()
+    env.reset.return_value = (torch.zeros(1, 1), torch.zeros(1, 1))
     collector = Mock()
     if failure_point == "startup":
         collector.warmup_inference.side_effect = RuntimeError("startup failed")

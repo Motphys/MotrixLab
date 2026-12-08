@@ -189,6 +189,7 @@ class CollectorWorker(Worker):
             device = torch.device("cpu")
             env_started = time.perf_counter()
             env = build_env(self.env_spec, self.num_envs, device, seed=self.seed)
+            obs, critic_obs = env.reset()
             logger.info(
                 "collector startup: env build (scene + manager kernels) finished in %.3fs",
                 time.perf_counter() - env_started,
@@ -230,7 +231,7 @@ class CollectorWorker(Worker):
                 is_resume=self.is_resume,
                 collector_id=self.collector_id,
             )
-            collector.reset()
+            collector.reset(obs, critic_obs)
             collector.sync_weights()
             warmup_started = time.perf_counter()
             collector.warmup_inference()

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from skrl.envs.wrappers.jax import Wrapper as SkrlWrapper
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState
+from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
 from motrix_rl.utils import env_infos
@@ -29,21 +29,16 @@ class SkrlJaxEnvWrap(SkrlWrapper):
     host views that JAX then transfers to its device.
     """
 
-    # Construction initializes the env; the first reset reuses its initial state.
+    # Owners reset explicitly before reading observation spaces or building models.
     _env: ArrayEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
     def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
-        # Resolve Manager observation layouts before skrl builds its networks.
-        self._initial_state: ArrayEnvState | None = env.initialize()
         super().__init__(env)
         self._renderer = create_renderer(env, render)
 
     def reset(self) -> tuple[jax.Array, Any]:
-        state = self._initial_state
-        self._initial_state = None
-        if state is None:
-            state = self._env.initialize()
+        state = self._env.initialize()
         return _as_jnp(state.obs.policy, jnp.float32), env_infos(state)
 
     def step(
@@ -57,7 +52,6 @@ class SkrlJaxEnvWrap(SkrlWrapper):
     ]:
         # ``from_dlpack`` is the direct JAX-to-torch path; ``.cpu()`` lands
         # GPU-resident batches on the host where the CPU frontend steps.
-        self._initial_state = None
         state = self._env.step(torch.from_dlpack(actions).cpu())
         return (
             _as_jnp(state.obs.policy, jnp.float32),

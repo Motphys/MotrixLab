@@ -87,26 +87,27 @@ def test_rl_trainer_supports_sim_backend(monkeypatch, trainer: str, history_leng
     env = _make_env(history_length, value_dim)
     renderer = Mock()
     wrapped = _wrap_env(monkeypatch, trainer, env, renderer)
-    env.initialize.assert_called_once_with()
+    env.initialize.assert_not_called()
+    obs, _ = wrapped.reset()
     assert wrapped.observation_space.shape == (_OBS_DIM * history_length,)
     assert wrapped.state_space.shape == ((value_dim or _OBS_DIM) * history_length,)
     assert wrapped.state().shape == (_NUM_ENVS, (value_dim or _OBS_DIM) * history_length)
     env.initialize.assert_called_once_with()
+    obs, _ = wrapped.reset()
+    assert env.initialize.call_count == 2
 
     if trainer == "skrl.torch":
-        obs, _ = wrapped.reset()
         result = wrapped.step(torch.zeros((_NUM_ENVS, _ACT_DIM), device=wrapped.device))
         assert all(tensor.device == wrapped.device for tensor in (obs, *result[:4]))
     elif trainer == "skrl.jax":
         jax = importlib.import_module("jax")
         jnp = importlib.import_module("jax.numpy")
-        obs, _ = wrapped.reset()
         result = wrapped.step(jnp.zeros((_NUM_ENVS, _ACT_DIM)))
         assert all(isinstance(array, jax.Array) for array in (obs, *result[:4]))
         assert all(array.device == wrapped.device for array in (obs, *result[:4]))
-    env.initialize.assert_called_once_with()
-    wrapped.reset()
     assert env.initialize.call_count == 2
+    wrapped.reset()
+    assert env.initialize.call_count == 3
     actions = env.step.call_args.args[0]
     assert isinstance(actions, torch.Tensor)
     assert actions.device.type == "cpu"

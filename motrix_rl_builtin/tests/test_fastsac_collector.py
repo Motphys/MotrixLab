@@ -157,7 +157,7 @@ def _collector(device: str, *, compile: bool = False, amp: bool = False):
         Control(),
         collector_device=resolved_device,
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     collector.sync_weights()
     return collector, source_actor, source_normalizer, weight_tx
 
@@ -298,7 +298,7 @@ def test_collector_reports_env_step_substage_timing() -> None:
         Control(),
         collector_device=torch.device("cpu"),
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     collector.sync_weights()
 
     assert collector.step_once()
@@ -494,7 +494,7 @@ def _backpressure_collector(*, capacity=16):
         control,
         collector_device=torch.device("cpu"),
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     actions = torch.full((2, 1), 0.25)
     calls = []
     collector._sample_actions = lambda warming: calls.append(warming) or actions

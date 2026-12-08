@@ -118,6 +118,35 @@ def test_trainer_sets_seed_before_creating_environment(entrypoint, args, num_env
     assert calls == [("seed", 17), ("make_env", num_envs, mode)]
 
 
+@pytest.mark.parametrize("entrypoint", ["train", "play"])
+def test_trainer_resets_before_building_models(entrypoint: str) -> None:
+    from unittest.mock import Mock
+
+    class StopAfterModel(Exception):
+        pass
+
+    env = Mock()
+    env.reset.return_value = ("initial-observation", {})
+    trainer = object.__new__(SkrlPpoTrainerBase)
+    trainer._rlcfg = object()
+    trainer._context = SimpleNamespace(seed=17, num_envs=2, play_num_envs=3)
+    trainer._render = None
+    trainer._set_seed = Mock()
+    trainer._make_env = Mock(return_value=env)
+    trainer._wrap_env = Mock(return_value=env)
+
+    def make_model(env, cfg):
+        env.reset.assert_called_once_with()
+        raise StopAfterModel
+
+    trainer._make_model = make_model
+    with pytest.raises(StopAfterModel):
+        if entrypoint == "train":
+            trainer.train()
+        else:
+            trainer.play("policy.pt")
+
+
 def test_add_runtime_config_resolves_disabled_preprocessors():
     cfg = {
         "learning_rate_scheduler": "KLAdaptiveLR",

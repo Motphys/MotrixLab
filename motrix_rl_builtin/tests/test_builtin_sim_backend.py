@@ -87,11 +87,13 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     wrapped = _wrap_env(monkeypatch, env, renderer)
 
     assert isinstance(wrapped, FastSacEnvWrap)
-    env.initialize.assert_called_once_with()
-    assert wrapped.observation_spec.policy.space.shape == (_OBS_DIM,)
+    env.initialize.assert_not_called()
     initial = wrapped.reset()
+    assert wrapped.observation_spec.policy.space.shape == (_OBS_DIM,)
     assert initial[0] is env.initialize.return_value.obs.policy
     env.initialize.assert_called_once_with()
+    wrapped.reset()
+    assert env.initialize.call_count == 2
     result = wrapped.step(torch.zeros((_NUM_ENVS, _ACT_DIM)))
     assert isinstance(result, FastSacStepResult)
     tensors = (*initial, result.obs, result.critic_obs, result.reward, result.terminated, result.truncated)
@@ -99,7 +101,7 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     assert result.final_obs is None
     assert isinstance(result.info, dict)
     wrapped.reset()
-    assert env.initialize.call_count == 2
+    assert env.initialize.call_count == 3
 
     actions = env.step.call_args.args[0]
     assert isinstance(actions, torch.Tensor)
@@ -114,6 +116,7 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
 def test_fastsac_clips_actions_for_sim_backend() -> None:
     env = _make_env()
     wrapped = FastSacEnvWrap(env, torch.device("cpu"))
+    wrapped.reset()
     actions = torch.tensor([[3.0, -2.0], [0.5, 4.0]])
 
     wrapped.step(actions)

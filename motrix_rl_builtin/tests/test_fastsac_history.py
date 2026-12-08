@@ -92,6 +92,7 @@ def test_frame_views_are_copied_before_environment_buffer_reuse(with_value: bool
 
     env = Env()
     adapter = FastSacEnvWrap(env, torch.device("cpu"))
+    adapter.reset()
     saved = adapter.stage_frames(env.stack, env.value_stack)
     assert saved.policy.untyped_storage().data_ptr() == env.stack.untyped_storage().data_ptr()
     if with_value:

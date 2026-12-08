@@ -63,7 +63,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 观测布局不参与状态 reset 的依赖链。构造只准备 terms、与观测宽度无关的 context、command hooks 和 sim-reset calls；首次 `initialize()` 完成正式初始状态 reset、刷新 simulator reads 并更新 command 派生数据，再真实调用原始观测函数推导 `(N, D)`。布局建立后分配输出与 history、装配完整数值执行路径并发布首帧。不增加额外 reset。再次 `initialize()` 仍执行正常 reset，但复用观测规格、buffers 和 kernel。
 
-`observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `initialize()` 返回后构建网络、normalizer 与 replay。ArrayEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
+`observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `initialize()` 返回后构建网络、normalizer 与 replay。FastSAC/SKRL wrapper 的构造不初始化环境；其 `reset()` 调用 `env.initialize()`，owner 在读取规格前显式 reset，不缓存或特殊消费首帧状态。APPO collector 则只消费 worker 已初始化的环境。ArrayEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
 
 形状探测在 `no_grad` 和 Torch RNG 保存/恢复范围内执行，不运行公共 noise/clip/scale，不推进 history。观测函数必须只读输入、返回固定 `(N, D)`，其 Python 或外部副作用不由框架回滚；不要求 FakeTensor 支持。正常 step、auto-reset 和已构建 kernel 的调度、buffer 身份保持不变。
 

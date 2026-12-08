@@ -7,7 +7,7 @@ import gymnasium
 import torch
 from skrl.envs.wrappers.torch import Wrapper as SkrlWrapper
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState
+from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
 from motrix_rl.device import resolve_default_device
@@ -22,13 +22,11 @@ class SkrlTorchEnvWrap(SkrlWrapper):
     wrapper flattens observations for SKRL memory and moves them onto the training device.
     """
 
-    # Construction initializes the env; the first reset reuses its initial state.
+    # Owners reset explicitly before reading observation spaces or building models.
     _env: ArrayEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
     def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
-        # Resolve Manager observation layouts before skrl builds its networks.
-        self._initial_state: ArrayEnvState | None = env.initialize()
         super().__init__(env)
         # skrl's fallback for device-less envs is cuda-else-cpu; resolve with
         # the shared cuda -> mps -> cpu policy so Apple Silicon trains on MPS.
@@ -40,10 +38,7 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         self._renderer = create_renderer(env, render)
 
     def reset(self) -> tuple[torch.Tensor, Any]:
-        state = self._initial_state
-        self._initial_state = None
-        if state is None:
-            state = self._env.initialize()
+        state = self._env.initialize()
         return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), env_infos(state)
 
     def step(
@@ -55,7 +50,6 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         torch.Tensor,
         Any,
     ]:
-        self._initial_state = None
         state = self._env.step(torch.as_tensor(actions, dtype=torch.float32).detach().cpu())
         infos = env_infos(state)
         if state.final_obs is not None:

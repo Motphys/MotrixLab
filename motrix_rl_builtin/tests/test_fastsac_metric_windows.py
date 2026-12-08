@@ -37,7 +37,7 @@ def test_async_reward_terms_drain_at_snapshot_and_survive_explicit_reset(monkeyp
             per_step.setattr(torch.Tensor, "item", reject_host_scalar)
             assert collector.step_once()
             collector.ring.commit_reads(1)
-            collector.reset()  # Discards unfinished episodes, not the reporting window.
+            collector.reset(*collector.env.reset())  # Discards unfinished episodes, not the reporting window.
             assert collector.step_once()
             collector.ring.commit_reads(1)
         with torch.no_grad():
@@ -116,7 +116,16 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
     monkeypatch.setattr(sync_train, "metric_values", capture_metrics)
     trainer = sync_train.Trainer(context=context)
     training_log = SimpleNamespace(iteration=0, env_steps=0, reductions={}, default_reduction="mean")
-    trainer._run_loop(agent, env, training_log, num_iterations=5, save_interval=0, record_checkpoint=Mock())
+    trainer._run_loop(
+        agent,
+        env,
+        training_log,
+        obs=torch.zeros(2, 1),
+        critic_obs=torch.zeros(2, 1),
+        num_iterations=5,
+        save_interval=0,
+        record_checkpoint=Mock(),
+    )
 
     assert [index for index, _ in snapshots] == [2, 4, 5]
     assert [stats.reward_terms["alive"] for _, stats in snapshots] == pytest.approx([1.5, 3.5, 5.0])

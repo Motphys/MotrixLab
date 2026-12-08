@@ -121,6 +121,7 @@ def prepare(config: FastSacCollectorConfig) -> PreparedCase:
         )
     )
     wrapped = stack.enter_context(worker_execution(lambda: FastSacEnvWrap(env, torch.device("cpu"))))
+    obs, critic_obs = wrapped.reset()
     spec = wrapped.observation_spec
     obs_dim = spec.policy.space.shape[-1]
     frame_dim = spec.policy.frame_space.shape[-1]
@@ -163,7 +164,7 @@ def prepare(config: FastSacCollectorConfig) -> PreparedCase:
         Control(),
         torch.device("cpu"),
     )
-    collector.reset()
+    collector.reset(obs, critic_obs)
 
     def step_once() -> None:
         if not collector.step_once():

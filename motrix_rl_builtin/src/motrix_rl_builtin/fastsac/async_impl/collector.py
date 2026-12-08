@@ -149,8 +149,9 @@ class Collector:
         self._sync_stage_seconds = {"wait_writer": 0.0, "host_snapshot": 0.0, "actor_load": 0.0}
         self._wait_started: float | None = None
 
-    def reset(self) -> None:
-        self.obs, self.critic_obs = self.env.reset()
+    def reset(self, obs: torch.Tensor, critic_obs: torch.Tensor) -> None:
+        """Start collecting from the owner's explicit environment reset."""
+        self.obs, self.critic_obs = obs, critic_obs
         self.episode_stats.reset()
         self._perf_window.start()
 

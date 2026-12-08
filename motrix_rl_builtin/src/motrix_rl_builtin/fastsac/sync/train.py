@@ -107,6 +107,7 @@ class Trainer(TrainerBase):
 
         run_dir = self._context.run_dir
         env = self._make_env(self._context.num_envs, render=self._render)
+        obs, critic_obs = env.reset()
         agent = self._make_agent(env)
         num_iterations = self._rlcfg.trainer.num_learning_iterations
         if self._resume_from:
@@ -158,6 +159,8 @@ class Trainer(TrainerBase):
                 agent,
                 env,
                 training_log,
+                obs=obs,
+                critic_obs=critic_obs,
                 num_iterations=num_iterations,
                 save_interval=self._context.checkpoint.interval,
                 record_checkpoint=_record_periodic_checkpoint,
@@ -193,6 +196,8 @@ class Trainer(TrainerBase):
         env: FastSacEnvWrap,
         training_log: TrainingLogger,
         *,
+        obs: torch.Tensor,
+        critic_obs: torch.Tensor,
         num_iterations: int,
         save_interval: int,
         record_checkpoint,
@@ -214,7 +219,6 @@ class Trainer(TrainerBase):
         device = agent.device
         agent.set_train_mode()
 
-        obs, critic_obs = env.reset()
         episode_stats = EpisodeStatsTracker(num_envs=agent.num_envs, device=device)
         reward_terms = TensorMetricWindow({}, default_reduction="mean")
         env_metrics: dict[str, float] = {}
@@ -349,6 +353,7 @@ class Trainer(TrainerBase):
             render=self._render,
             mode="play",
         )
+        obs, _ = env.reset()
         agent = self._make_agent(env)
         ckpt = torch.load(policy, map_location=agent.device, weights_only=False)
         agent.load_state_dict(ckpt)
@@ -356,7 +361,6 @@ class Trainer(TrainerBase):
         if hasattr(agent.obs_normalizer, "eval"):
             agent.obs_normalizer.eval()
 
-        obs, _ = env.reset()
         try:
             while True:
                 actions = agent.act(obs, deterministic=True)

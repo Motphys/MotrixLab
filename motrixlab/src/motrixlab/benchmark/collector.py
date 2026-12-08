@@ -114,6 +114,7 @@ def prepare(config: CollectorConfig) -> PreparedCase:
         headless=True,
     )
     wrapped = FastSacEnvWrap(env, torch.device("cpu"))
+    obs, critic_obs = wrapped.reset()
     spec = wrapped.observation_spec
     obs_dim = spec.policy.space.shape[-1]
     frame_dim = spec.policy.frame_space.shape[-1]
@@ -170,7 +171,7 @@ def prepare(config: CollectorConfig) -> PreparedCase:
             raise RuntimeError("collector ring unexpectedly became full")
         return True
 
-    collector.reset()
+    collector.reset(obs, critic_obs)
     return PreparedCase(
         step=_step_once,
         close=wrapped.close,
