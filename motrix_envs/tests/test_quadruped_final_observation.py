@@ -41,6 +41,11 @@ class ObservationTask:
         self._current_actions = torch.arange(6, dtype=torch.float32).reshape(3, 2) + 60
         self._feet_phase = torch.arange(12, dtype=torch.float32).reshape(3, 4) + 70
         self._phase = torch.arange(3, dtype=torch.float32)
+        observation_cfg = self.cfg.observation
+        self._gyro_scale = float(observation_cfg.gyro)
+        self._joint_velocity_scale = float(observation_cfg.joint_velocity)
+        self._command_scale = torch.tensor(observation_cfg.command, dtype=torch.float32)
+        self._linvel_scale = float(observation_cfg.linvel)
 
 
 def empty_state(task: ObservationTask) -> ArrayEnvState:
@@ -83,7 +88,12 @@ def test_final_observation_is_compact_owned_and_does_not_publish(noise: bool) ->
     assert final.obs.policy.shape == (2, task._policy_obs_dim())
     assert final.obs.value.shape == (2, task._value_obs_dim())
     if not noise:
-        torch.testing.assert_close(final.obs.value[:, -3:], inputs["local_linvel"][ids])
+        linvel_scale = torch.tensor(task.cfg.observation.linvel, dtype=torch.float32)
+        expected_linvel = inputs["local_linvel"][ids] * linvel_scale
+        if task.cfg.observation.value_linvel_first:
+            torch.testing.assert_close(final.obs.value[:, :3], expected_linvel)
+        else:
+            torch.testing.assert_close(final.obs.value[:, -3:], expected_linvel)
     for name, rows in task.sim_data.items():
         torch.testing.assert_close(rows, inputs[name])
     torch.testing.assert_close(task._commands, commands)

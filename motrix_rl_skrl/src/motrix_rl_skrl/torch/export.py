@@ -20,8 +20,9 @@ class _PolicyWeights:
     hidden_activations: tuple[str, ...]
     output_weight: np.ndarray
     output_bias: np.ndarray
-    observation_mean: np.ndarray
-    observation_variance: np.ndarray
+    # ``None`` marks a policy trained without observation normalization.
+    observation_mean: np.ndarray | None = None
+    observation_variance: np.ndarray | None = None
     normalizer_epsilon: float = 1e-8
     normalizer_clip: float = 5.0
 
@@ -50,7 +51,10 @@ class SkrlPpoTorchOnnxExporter(OnnxPolicyExporter):
         if not isinstance(checkpoint, Mapping):
             raise ValueError(f"SKRL checkpoint must contain a module mapping: {request.checkpoint}")
         policy_state = _module_state(checkpoint, "policy", request.checkpoint)
-        normalizer_state = _module_state(checkpoint, "observation_preprocessor", request.checkpoint)
+        if algo_cfg.agent.observation_preprocessor is None:
+            normalizer_state = None
+        else:
+            normalizer_state = _module_state(checkpoint, "observation_preprocessor", request.checkpoint)
         weights = _extract_weights(algo_cfg, policy_state, normalizer_state)
         model = _build_onnx(weights, request)
         reference = _build_reference(weights)
@@ -72,7 +76,7 @@ def _module_state(checkpoint: Mapping, name: str, path) -> Mapping:
     return state
 
 
-def _extract_weights(algo_cfg: SkrlCfg, policy_state: Mapping, normalizer_state: Mapping) -> _PolicyWeights:
+def _extract_weights(algo_cfg: SkrlCfg, policy_state: Mapping, normalizer_state: Mapping | None) -> _PolicyWeights:
     policy_cfg = algo_cfg.models.policy
     hidden_sizes = policy_cfg.hiddens
     if not hidden_sizes:
@@ -107,15 +111,18 @@ def _extract_weights(algo_cfg: SkrlCfg, policy_state: Mapping, normalizer_state:
             f"SKRL mean layer shapes are inconsistent: weight={output_weight.shape}, bias={output_bias.shape}"
         )
     observation_size = int(hidden_weights[0].shape[0])
-    observation_mean = _float_array(normalizer_state, "running_mean", rank=1)
-    observation_variance = _float_array(normalizer_state, "running_variance", rank=1)
-    if observation_mean.shape != (observation_size,) or observation_variance.shape != (observation_size,):
-        raise ValueError(
-            f"SKRL observation normalizer must have shape {(observation_size,)}, got "
-            f"mean={observation_mean.shape}, variance={observation_variance.shape}"
-        )
-    if np.any(observation_variance < 0):
-        raise ValueError("SKRL observation normalizer contains negative variance")
+    observation_mean: np.ndarray | None = None
+    observation_variance: np.ndarray | None = None
+    if normalizer_state is not None:
+        observation_mean = _float_array(normalizer_state, "running_mean", rank=1)
+        observation_variance = _float_array(normalizer_state, "running_variance", rank=1)
+        if observation_mean.shape != (observation_size,) or observation_variance.shape != (observation_size,):
+            raise ValueError(
+                f"SKRL observation normalizer must have shape {(observation_size,)}, got "
+                f"mean={observation_mean.shape}, variance={observation_variance.shape}"
+            )
+        if np.any(observation_variance < 0):
+            raise ValueError("SKRL observation normalizer contains negative variance")
     return _PolicyWeights(
         hidden_weights=tuple(hidden_weights),
         hidden_biases=tuple(hidden_biases),
@@ -161,14 +168,16 @@ def _build_reference(weights: _PolicyWeights):
     if unknown:
         raise ValueError(f"SKRL ONNX export does not support activations {unknown}")
 
-    normalizer = RunningStandardScaler(
-        size=weights.observation_size,
-        epsilon=weights.normalizer_epsilon,
-        clip_threshold=weights.normalizer_clip,
-        device="cpu",
-    )
-    normalizer.running_mean.copy_(torch.from_numpy(weights.observation_mean).to(torch.float64))
-    normalizer.running_variance.copy_(torch.from_numpy(weights.observation_variance).to(torch.float64))
+    normalizer = None
+    if weights.observation_mean is not None and weights.observation_variance is not None:
+        normalizer = RunningStandardScaler(
+            size=weights.observation_size,
+            epsilon=weights.normalizer_epsilon,
+            clip_threshold=weights.normalizer_clip,
+            device="cpu",
+        )
+        normalizer.running_mean.copy_(torch.from_numpy(weights.observation_mean).to(torch.float64))
+        normalizer.running_variance.copy_(torch.from_numpy(weights.observation_variance).to(torch.float64))
     layers = []
     for weight, bias, activation in zip(
         weights.hidden_weights,
@@ -187,7 +196,9 @@ def _build_reference(weights: _PolicyWeights):
 
     def reference(observations: np.ndarray) -> np.ndarray:
         with torch.inference_mode():
-            value = normalizer(torch.from_numpy(observations))
+            value = torch.from_numpy(observations)
+            if normalizer is not None:
+                value = normalizer(value)
             value = output(network(value))
         return value.numpy()
 
@@ -207,25 +218,27 @@ def _build_onnx(weights: _PolicyWeights, request: OnnxExportRequest) -> bytes:
     def initializer(name: str, value) -> None:
         initializers.append(numpy_helper.from_array(np.asarray(value, dtype=np.float32), name=name))
 
-    initializer("observation_mean", weights.observation_mean)
-    initializer("observation_variance", weights.observation_variance)
-    initializer("normalizer_epsilon", np.asarray(weights.normalizer_epsilon, dtype=np.float32))
-    initializer("normalizer_clip_min", np.asarray(-weights.normalizer_clip, dtype=np.float32))
-    initializer("normalizer_clip_max", np.asarray(weights.normalizer_clip, dtype=np.float32))
-    nodes.extend(
-        (
-            helper.make_node("Sub", ["obs", "observation_mean"], ["observation_centered"]),
-            helper.make_node("Sqrt", ["observation_variance"], ["observation_std"]),
-            helper.make_node("Add", ["observation_std", "normalizer_epsilon"], ["observation_denominator"]),
-            helper.make_node("Div", ["observation_centered", "observation_denominator"], ["observation_scaled"]),
-            helper.make_node(
-                "Clip",
-                ["observation_scaled", "normalizer_clip_min", "normalizer_clip_max"],
-                ["observation_normalized"],
-            ),
+    current = "obs"
+    if weights.observation_mean is not None and weights.observation_variance is not None:
+        initializer("observation_mean", weights.observation_mean)
+        initializer("observation_variance", weights.observation_variance)
+        initializer("normalizer_epsilon", np.asarray(weights.normalizer_epsilon, dtype=np.float32))
+        initializer("normalizer_clip_min", np.asarray(-weights.normalizer_clip, dtype=np.float32))
+        initializer("normalizer_clip_max", np.asarray(weights.normalizer_clip, dtype=np.float32))
+        nodes.extend(
+            (
+                helper.make_node("Sub", ["obs", "observation_mean"], ["observation_centered"]),
+                helper.make_node("Sqrt", ["observation_variance"], ["observation_std"]),
+                helper.make_node("Add", ["observation_std", "normalizer_epsilon"], ["observation_denominator"]),
+                helper.make_node("Div", ["observation_centered", "observation_denominator"], ["observation_scaled"]),
+                helper.make_node(
+                    "Clip",
+                    ["observation_scaled", "normalizer_clip_min", "normalizer_clip_max"],
+                    ["observation_normalized"],
+                ),
+            )
         )
-    )
-    current = "observation_normalized"
+        current = "observation_normalized"
     activation_nodes = {
         "elu": ("Elu", {"alpha": 1.0}),
         "relu": ("Relu", {}),

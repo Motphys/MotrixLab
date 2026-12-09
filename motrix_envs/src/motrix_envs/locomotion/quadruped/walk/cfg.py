@@ -12,6 +12,7 @@ from omegaconf import MISSING
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
+    ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
     NoiseTerrainGeneratorCfg,
@@ -22,10 +23,14 @@ from motrix_env_core.direct.env import DirectEnvCfg
 from motrix_envs.config.scene import StandardSceneAssetsCfg, StandardSceneCfg
 
 
-def _contact_sensor(geom_name: str | None) -> ContactSensorCfg:
+def _contact_sensor(
+    geom_name: str | None,
+    reduce: ContactSensorReduce,
+    data: list[ContactReportField],
+) -> ContactSensorCfg:
     if geom_name is None:
         raise ValueError("Quadruped task requires a contact geom name for every leg")
-    return ContactSensorCfg(geom1="floor", geom2=geom_name, reduce=ContactSensorReduce.mindist)
+    return ContactSensorCfg(geom1="floor", geom2=geom_name, reduce=reduce, data=list(data))
 
 
 @configclass
@@ -43,6 +48,11 @@ class QuadrupedSceneCfg(StandardSceneCfg):
     """A standard scene whose foot contact sensors are derived from its quadruped robot."""
 
     sensors: QuadrupedTaskSensorsCfg = QuadrupedTaskSensorsCfg()
+    # Contact reading shared by the walking recipe. ``netforce`` exposes the
+    # contact-frame force vector whose first component is the normal force.
+    contact_reduce: ContactSensorReduce = ContactSensorReduce.mindist
+    contact_data: list[ContactReportField] = [ContactReportField.found]
+    contact_force_threshold: float = 0.0
 
     def __post_init__(self) -> None:
         robot = self.objs.robot
@@ -50,10 +60,10 @@ class QuadrupedSceneCfg(StandardSceneCfg):
             raise TypeError(f"QuadrupedSceneCfg robot must be QuadrupedRobotCfg, got {type(robot).__name__}")
         front_left, front_right, rear_left, rear_right = robot.foot_contact_geom_names
         self.sensors = QuadrupedTaskSensorsCfg(
-            front_left_contact=_contact_sensor(front_left),
-            front_right_contact=_contact_sensor(front_right),
-            rear_left_contact=_contact_sensor(rear_left),
-            rear_right_contact=_contact_sensor(rear_right),
+            front_left_contact=_contact_sensor(front_left, self.contact_reduce, self.contact_data),
+            front_right_contact=_contact_sensor(front_right, self.contact_reduce, self.contact_data),
+            rear_left_contact=_contact_sensor(rear_left, self.contact_reduce, self.contact_data),
+            rear_right_contact=_contact_sensor(rear_right, self.contact_reduce, self.contact_data),
         )
 
 
@@ -75,6 +85,8 @@ class QuadrupedWalkTerrainSceneAssetsCfg(StandardSceneAssetsCfg):
 @configclass
 class NoiseConfig:
     level: float = 1.0
+    # Apply the same sensor noise to the critic-only value group.
+    apply_to_value: bool = True
     scale_joint_angle: float = 0.03
     scale_joint_vel: float = 0.5
     scale_gyro: float = 0.2
@@ -104,7 +116,13 @@ class QuadrupedWalkRandomizationCfg:
     sliding_friction_range: tuple[float, float] | None = None
     sliding_friction_high_traction_sampling: bool = False
     base_mass_scale_range: tuple[float, float] = (1.0, 1.0)
+    base_mass_offset_range: tuple[float, float] = (0.0, 0.0)
     base_com_offset_noise: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    joint_pos_scale_range: tuple[float, float] = (1.0, 1.0)
+    # Periodic horizontal velocity impulse applied to the base. Disabled when
+    # either the interval or the magnitude is zero.
+    push_interval_steps: int = 0
+    push_velocity_xy: float = 0.0
 
     def validate(self) -> None:
         scalar_noise = {
@@ -153,6 +171,21 @@ class QuadrupedWalkRandomizationCfg:
                     f"sliding_friction_range must be a finite positive ordered range, got {self.sliding_friction_range}"
                 )
 
+        low, high = self.joint_pos_scale_range
+        if not math.isfinite(low) or not math.isfinite(high) or low <= 0.0 or low > high:
+            raise ValueError(
+                f"joint_pos_scale_range must be a finite positive ordered range, got {self.joint_pos_scale_range}"
+            )
+        low, high = self.base_mass_offset_range
+        if not math.isfinite(low) or not math.isfinite(high) or low > high:
+            raise ValueError(
+                f"base_mass_offset_range must be a finite ordered range, got {self.base_mass_offset_range}"
+            )
+        if isinstance(self.push_interval_steps, bool) or self.push_interval_steps < 0:
+            raise ValueError(f"push_interval_steps must be a non-negative integer, got {self.push_interval_steps}")
+        if not math.isfinite(self.push_velocity_xy) or self.push_velocity_xy < 0.0:
+            raise ValueError(f"push_velocity_xy must be finite and non-negative, got {self.push_velocity_xy}")
+
 
 @configclass
 class VelocityCommandCfg:
@@ -168,6 +201,9 @@ class VelocityCommandCfg:
     hard_case_curriculum: tuple[tuple[int, float], ...] = ()
     hard_case_curriculum_steps_per_iteration: int = 24
     standing_threshold: float = 0.05
+    # Sample the standing probability once per episode instead of per command
+    # sample, so a standing episode stays standing across resampling.
+    standing_episode: bool = False
     resampling_seconds_range: tuple[float, float] | None = None
 
     def validate(self) -> None:
@@ -239,6 +275,12 @@ class RewardScales:
     dof_acc: float = 0.0
     hip_position: float = 0.0
     base_com_position: float = 0.0
+    # Optional regularizers. ``hip_pos`` is the squared hip offset gated by the
+    # lateral command, complementing the deadband-based ``hip_position`` term.
+    hip_pos: float = 0.0
+    torques: float = 0.0
+    dof_vel: float = 0.0
+    feet_slip: float = 0.0
 
 
 @configclass
@@ -268,6 +310,31 @@ class RewardConfig:
     base_com_position_tolerance: float = 0.02
     base_com_position_sigma: float = 0.05
     base_height_target: float = 0.3
+    # Flat-walk recipe: clamp the weighted sum at zero before scaling by the
+    # control period, and shape swing height as a squared-error penalty.
+    only_positive_rewards: bool = False
+    swing_feet_z_penalty: bool = False
+    # ``max`` keeps the original peak-acceleration penalty; ``sum`` aggregates
+    # all joints.
+    dof_acc_reduction: str = "max"
+
+
+@configclass
+class QuadrupedObservationCfg:
+    """Observation scales shared by training and deployment.
+
+    Noise is added to the raw sensor values before these scales are applied, so
+    a scale changes only the policy input encoding. Defaults preserve the
+    unscaled observation contract.
+    """
+
+    gyro: float = 1.0
+    joint_velocity: float = 1.0
+    command: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    # Linear velocity scale of the critic-only value group.
+    linvel: float = 1.0
+    # Put linear velocity at the head of the value group.
+    value_linvel_first: bool = False
 
 
 @configclass
@@ -301,8 +368,15 @@ class QuadrupedWalkEnvCfg(DirectEnvCfg):
     gait_schedule_smoothing_time_s: float = 0.60
     gait_schedule_yaw_weight: float = 0.80
     gait_schedule_lateral_weight: float = 1.00
+    observation: QuadrupedObservationCfg = QuadrupedObservationCfg()
     # Shared by training and the compiled deployment task, not backend recipes.
     termination_min_up_z: float = 0.5
+    # Self-collision geoms (ground pairs) whose contact terminates the episode.
+    # Empty keeps orientation-only fall termination.
+    termination_geom_names: tuple[str, ...] = ()
+    # Training fall detection by base tilt. Deployment keeps the tilt
+    # threshold, so contact-only recipes disable it for training only.
+    termination_use_up_z: bool = True
     sim: SimCfg = SimCfg(dt=0.01, solver_iterations=1)
     ctrl_dt: float = 0.02
 
@@ -310,6 +384,8 @@ class QuadrupedWalkEnvCfg(DirectEnvCfg):
         super().validate()
         self.randomization.validate()
         self.commands.velocity.validate()
+        if self.reward_config.dof_acc_reduction not in ("max", "sum"):
+            raise ValueError(f"dof_acc_reduction must be 'max' or 'sum', got {self.reward_config.dof_acc_reduction!r}")
         if not math.isfinite(self.termination_min_up_z) or not -1.0 <= self.termination_min_up_z <= 1.0:
             raise ValueError("termination_min_up_z must be finite and inside [-1, 1]")
         if not math.isfinite(self.gait_schedule_smoothing_time_s) or self.gait_schedule_smoothing_time_s <= 0.0:
@@ -347,6 +423,7 @@ __all__ = [
     "Commands",
     "ControlConfig",
     "NoiseConfig",
+    "QuadrupedObservationCfg",
     "QuadrupedWalkRandomizationCfg",
     "QuadrupedSceneCfg",
     "QuadrupedTaskSensorsCfg",
