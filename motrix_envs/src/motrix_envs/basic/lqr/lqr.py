@@ -158,9 +158,8 @@ class LqrEnv(DirectEnv):
         qpos = torch.randn(num_envs, self._nq, dtype=torch.float32)
         norms = torch.linalg.norm(qpos, dim=-1, keepdim=True)
         zero_norm = norms[:, 0] < 1e-8
-        if zero_norm.any():
-            qpos[zero_norm, 0] = 1.0
-            norms = torch.linalg.norm(qpos, dim=-1, keepdim=True)
+        qpos[:, 0].masked_fill_(zero_norm, 1.0)
+        norms.masked_fill_(zero_norm[:, None], 1.0)
         qpos *= self._cfg.reset_position_norm / norms.clamp_min(1e-8)
 
         qvel = torch.zeros((num_envs, self._nv), dtype=torch.float32)

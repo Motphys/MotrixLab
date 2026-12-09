@@ -6,11 +6,18 @@ import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint, entry_points
-from typing import Any, get_type_hints
+from typing import TYPE_CHECKING, Any, get_type_hints
+
+import torch
 
 from motrix_env_core.base import ABEnv, EnvCfg
 from motrix_env_core.config.scene import RobotCfg
 from motrix_env_core.sim.backend import RecordConfig
+from motrix_env_core.sim.device import execution_device_context
+from motrix_env_core.sim.registry import default_sim_backend_name, get_sim_backend_type
+
+if TYPE_CHECKING:
+    from motrix_env_core.array.env import ArrayEnv
 
 EnvCfgFactory = Callable[[], EnvCfg]
 RobotCfgFactory = Callable[[], RobotCfg]
@@ -31,6 +38,12 @@ class EnvBuildSpec:
     env_cls: type[ABEnv]
     env_cfg: EnvCfg
     sim: str | None = None
+    requested_sim_device: str | None = None
+
+    @property
+    def sim_device(self) -> str:
+        """Resolved training placement used by the worker topology."""
+        return str(_env_device(self.env_cfg, self.sim, self.requested_sim_device))
 
     def make(
         self,
@@ -40,13 +53,33 @@ class EnvBuildSpec:
         seed: int | None = None,
         headless: bool = False,
         record: RecordConfig | None = None,
-    ) -> ABEnv:
-        """Construct a fresh rollout config with mode-independent output settings."""
+    ) -> "ArrayEnv":
+        """Construct the environment. Use ``env.device_context()`` for initialization and rollout."""
         env_cfg = copy.deepcopy(self.env_cfg)
         if mode == "play":
             env_cfg = env_cfg.for_play()
         env_cfg.validate()
-        return _construct_env(self.env_cls, env_cfg, num_envs, self.sim, seed, headless=headless, record=record)
+        with execution_device_context(_env_device(env_cfg, self.sim, self.requested_sim_device)):
+            return _construct_env(self.env_cls, env_cfg, num_envs, self.sim, seed, headless=headless, record=record)
+
+
+def resolve_sim_placement(name: str | None, device: torch.device | str | None = None) -> tuple[str, torch.device]:
+    """Place the selected simulator on the execution role's requested device."""
+    if name is None:
+        name = default_sim_backend_name()
+    device_type = get_sim_backend_type(name).device_type
+    try:
+        placement = torch.device(device if device is not None else device_type)
+    except (TypeError, RuntimeError) as exc:
+        raise ValueError(f"Invalid sim_device {device!r}") from exc
+    if placement.type != device_type:
+        raise ValueError(f"Sim backend {name!r} does not support simulation on sim_device={placement}")
+    return name, placement
+
+
+def _env_device(cfg: EnvCfg, sim: str | None, sim_device: str | None) -> torch.device:
+    _, device = resolve_sim_placement(sim if sim is not None else cfg.backend, sim_device)
+    return device
 
 
 def _construct_env(
@@ -58,7 +91,7 @@ def _construct_env(
     *,
     headless: bool = False,
     record: RecordConfig | None = None,
-) -> ABEnv:
+) -> "ArrayEnv":
     """Instantiate ``env_cls``, passing ``sim`` through to the env constructor.
 
     ``sim=None`` lets the constructor fall back to the registered default
@@ -386,6 +419,8 @@ def resolve(
     name: str,
     env_cfg: EnvCfg | None = None,
     sim: str | None = None,
+    *,
+    sim_device: str | None = None,
 ) -> EnvBuildSpec:
     """Resolve a registered environment into spawn-safe construction metadata."""
 
@@ -397,10 +432,13 @@ def resolve(
         env_cfg = copy.deepcopy(env_cfg)
         env_cfg.validate()
 
+    if sim_device is not None:
+        _env_device(env_cfg, sim, sim_device)
     return EnvBuildSpec(
         env_cls=env_cls,
         env_cfg=env_cfg,
         sim=sim,
+        requested_sim_device=sim_device,
     )
 
 
@@ -412,11 +450,14 @@ def make(
     sim: str | None = None,
     seed: int | None = None,
     *,
+    sim_device: str | None = None,
     headless: bool = False,
     record: RecordConfig | None = None,
-) -> ABEnv:
+) -> "ArrayEnv":
     """
     Create an environment instance by name.
+
+    Use ``with env.device_context():`` for initialization, rollout and renderer cleanup.
 
     Args:
         name: Environment name
@@ -427,6 +468,7 @@ def make(
         sim: Simulator name resolved through the SimBackend registry
             (:func:`motrix_env_core.sim.registry.get_sim_backend_type`) and
             injected into manager-based environments.
+        sim_device: Simulation device override, such as cpu or cuda:0.
         seed: Override the direct task seed or pass a seed to the manager runtime.
         headless: Disable window output independently of the rollout config.
         record: Optional image dimensions and recording settings.
@@ -440,7 +482,8 @@ def make(
         mode=mode,
     )
     env_cls = _env_cls_or_raise(name, meta)
-    return _construct_env(env_cls, env_cfg, num_envs, sim, seed, headless=headless, record=record)
+    with execution_device_context(_env_device(env_cfg, sim, sim_device)):
+        return _construct_env(env_cls, env_cfg, num_envs, sim, seed, headless=headless, record=record)
 
 
 def list_registered_envs() -> dict[str, dict[str, Any]]:

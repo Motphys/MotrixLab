@@ -45,6 +45,10 @@ mxlab train task=cartpole/skrl.ppo task.train_backend=torch
 mxlab train task=g1-wbt-dance/motrix.fastsac sim=motrixsim
 ```
 
+CartPole uses CPU simulation by default. After installing the Warp backend with `--sim-gpu`, run `mxlab train task=cartpole/skrl.ppo sim=motrixsim-warp` for GPU simulation. In this example, the simulator uses the current CUDA device and SKRL trains on the same GPU by default. On a multi-GPU system, append `sim_device=cuda:1` to select the second GPU.
+
+Playback uses the simulation device recorded at training time by default. Use `mxlab play env=cartpole sim=motrixsim` to switch to CPU simulation or `mxlab view env=cartpole sim=motrixsim-warp` to inspect the GPU environment.
+
 ### Training Scale and Random Seed
 
 ```bash

@@ -4,6 +4,7 @@
 from typing import Any
 
 import flax.linen as nn
+import jax
 import jax.numpy as jnp
 import numpy as np
 import torch
@@ -19,7 +20,6 @@ from skrl.resources.schedulers.jax import KLAdaptiveLR
 from skrl.trainers.jax import SequentialTrainer
 from skrl.utils import set_seed
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
 
 
@@ -113,19 +113,11 @@ class Trainer(SkrlPpoTrainerBase):
 
     _trainer: SequentialTrainer
 
-    def _make_env(self, num_envs: int, mode: str = "train"):
-        return env_registry.make(
-            self._env_name,
-            num_envs=num_envs,
-            mode=mode,
-            sim=self._sim,
-            seed=self._context.seed,
-            headless=self._render.headless if self._render else False,
-            record=self._render.record if self._render else None,
-        )
-
     def _wrap_env(self, env, render: RenderConfig | None) -> Wrapper:
         return wrap_env(env, render)
+
+    def _policy_context(self, device):
+        return jax.default_device(device)
 
     def _set_seed(self, seed: int | None) -> None:
         set_seed(seed)

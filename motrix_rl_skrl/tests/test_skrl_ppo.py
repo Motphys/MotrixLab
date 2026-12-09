@@ -121,6 +121,7 @@ def test_trainer_sets_seed_before_creating_environment(entrypoint, args, num_env
 
 @pytest.mark.parametrize("entrypoint", ["train", "play"])
 def test_trainer_resets_before_building_models(entrypoint: str) -> None:
+    from contextlib import nullcontext
     from unittest.mock import Mock
 
     class StopAfterModel(Exception):
@@ -130,9 +131,10 @@ def test_trainer_resets_before_building_models(entrypoint: str) -> None:
     env.reset.return_value = ("initial-observation", {})
     trainer = object.__new__(SkrlPpoTrainerBase)
     trainer._rlcfg = object()
-    trainer._context = SimpleNamespace(seed=17, num_envs=2, play_num_envs=3)
+    trainer._context = SimpleNamespace(run=None, seed=17, num_envs=2, play_num_envs=3)
     trainer._render = None
     trainer._set_seed = Mock()
+    trainer._policy_context = lambda device: nullcontext()
     trainer._make_env = Mock(return_value=env)
     trainer._wrap_env = Mock(return_value=env)
 
@@ -212,10 +214,18 @@ def test_skrl_torch_wrap_forwards_final_obs():
     )
 
     wrap = object.__new__(SkrlTorchEnvWrap)
-    wrap._env = SimpleNamespace(step=lambda actions: step_state)
+
+    def step(actions):
+        assert torch.empty(0).device == actions.device == torch.device("cpu")
+        return step_state
+
+    wrap._env = SimpleNamespace(step=step, device=torch.device("cpu"), device_context=lambda: torch.device("cpu"))
     wrap._device = torch.device("cpu")
 
-    _, _, _, _, infos = wrap.step(torch.zeros(4, 1))
+    actions = torch.zeros(4, 1)
+    with torch.device("meta"):
+        _, _, _, _, infos = wrap.step(actions)
+        assert torch.empty(0).device.type == "meta"
     assert infos["metrics"] == {"step/value": 2.0}
     assert infos["episode_metrics"] is step_state.episode_metrics
     assert infos["Reward"] is step_state.reward_terms
@@ -257,8 +267,13 @@ def test_skrl_wrap_forwards_borrowed_episode_metrics_only_on_step(backend):
         reward_terms={"alive": torch.ones(2)},
     )
     wrap = object.__new__(wrapper_type)
-    wrap._env = SimpleNamespace(initialize=lambda: state, step=lambda actions: state)
-    wrap._device = torch.device("cpu")
+    wrap._env = SimpleNamespace(
+        initialize=lambda: state,
+        step=lambda actions: state,
+        device=torch.device("cpu"),
+        device_context=lambda: torch.device("cpu"),
+    )
+    wrap._device = actions.device
 
     _, reset_infos = wrap.reset()
     assert reset_infos["metrics"] == {"step/value": 2.0}

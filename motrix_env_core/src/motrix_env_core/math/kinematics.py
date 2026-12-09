@@ -41,7 +41,7 @@ class KinematicTree:
         off_R: Body orientations in the parent frame, as ``xyzw`` quaternions
             ``(N, 4)`` (the repo-wide convention of :mod:`motrix_env_core.math.quaternion`)
             or rotation matrices ``(N, 3, 3)``.
-        device: Device for the constant buffers.
+        device: Optional placement override for the constant buffers.
     """
 
     def __init__(
@@ -54,7 +54,7 @@ class KinematicTree:
         link_names: list[str] | None = None,
         joint_names: list[str] | None = None,
         *,
-        device: str | torch.device = "cpu",
+        device: str | torch.device | None = None,
     ) -> None:
         self.parent = list(parent)
         self.joint_idx = list(joint_idx)
@@ -81,9 +81,9 @@ class KinematicTree:
         return KinematicTree(
             parent=self.parent,
             joint_idx=self.joint_idx,
-            axes=self.axes.to(device),
-            off_p=self.off_p.to(device),
-            off_R=self.off_R.to(device),
+            axes=self.axes,
+            off_p=self.off_p,
+            off_R=self.off_R,
             link_names=self.link_names,
             joint_names=self.joint_names,
             device=device,

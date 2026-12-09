@@ -10,7 +10,7 @@ from motrix_env_core.config.scene.actuator import (
     PositionActuatorCfg,
     RefActuatorCfg,
 )
-from motrix_env_motrixsim.urdf import _iter_links
+from motrix_env_motrixsim_common.urdf import _iter_links
 
 
 def _build_actuator(name: str, cfg: JointActuatorCfg) -> mtx.msd.Actuator:

@@ -334,26 +334,30 @@ def test_state_only_reset_event_runs_for_compact_selected_rows(compile_reset: bo
 
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for cross-device event regression")
-def test_velocity_kick_uses_backend_device_not_default_device() -> None:
+@pytest.mark.parametrize("use_tensor", [False, True])
+def test_velocity_kick_uses_backend_device_not_default_device(use_tensor: bool) -> None:
     # Construct config/model on CPU, while the backend owns CUDA read/write buffers.
     backend = _Backend(4)
     backend.velocity = backend.velocity.cuda()
+    amplitudes = (1.0, 0.0, 0.0)
     cfg = FuncEventCfg(
         func=root_velocity_kick,
         params={
-            "max_velocity": (1.0, 0.0, 0.0),
+            "max_velocity": torch.tensor(amplitudes) if use_tensor else amplitudes,
             "sim_writes": {
                 "velocity": AddBodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("base",)))
             },
         },
         interval_range_s=(0.125, 0.125),
     )
-    manager = EventManager({"push": cfg}, _build_context(4), backend)
+    with torch.device(backend.velocity.device):
+        manager = EventManager({"push": cfg}, _build_context(4), backend)
     manager.bind_calls({}, {})
     _, _, ctx = _manager({})
     before = backend.velocity.clone()
     manager.reset(torch.arange(4, device="cuda"))
     manager.apply_interval(ctx, 0.125)
+    assert backend.writes[0].device == backend.velocity.device
     delta = backend.velocity - before
     assert delta.device.type == "cuda"
     assert torch.all(delta[:, 0].abs() <= 1.0)
@@ -508,14 +512,16 @@ def test_repeated_control_dt_fires_at_interval_boundary() -> None:
 
 
 def test_seeded_mixed_deadlines_and_kicks_are_reproducible() -> None:
-    def rollout() -> tuple[list[torch.Tensor], torch.Tensor, torch.Tensor]:
+    def rollout(
+        max_velocity: tuple[float, float, float] | torch.Tensor,
+    ) -> tuple[list[torch.Tensor], torch.Tensor, torch.Tensor]:
         torch.manual_seed(23)
         manager, backend, ctx = _manager(
             {
                 "kick": FuncEventCfg(
                     func=root_velocity_kick,
                     params={
-                        "max_velocity": (0.5, 0.75, 0.25),
+                        "max_velocity": max_velocity,
                         "sim_writes": {
                             "velocity": AddBodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("base",)))
                         },
@@ -533,8 +539,9 @@ def test_seeded_mixed_deadlines_and_kicks_are_reproducible() -> None:
         manager.apply_interval(ctx, 1.25)
         return backend.writes, backend.velocity.clone(), torch.get_rng_state().clone()
 
-    ids, velocity, state = rollout()
-    repeated_ids, repeated_velocity, repeated_state = rollout()
+    amplitudes = (0.5, 0.75, 0.25)
+    ids, velocity, state = rollout(amplitudes)
+    repeated_ids, repeated_velocity, repeated_state = rollout(torch.tensor(amplitudes))
     assert len(ids) == len(repeated_ids)
     for actual, repeated in zip(ids, repeated_ids, strict=True):
         torch.testing.assert_close(actual, repeated)

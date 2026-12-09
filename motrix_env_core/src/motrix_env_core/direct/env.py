@@ -56,7 +56,7 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         record: RecordConfig | None = None,
     ):
         super().__init__(cfg, num_envs)
-        from motrix_env_core.sim.registry import default_sim_backend_name, get_sim_backend_type
+        from motrix_env_core.sim.registry import resolve_env_backend
 
         for entity_name, obj in cfg.scene.iter_objs():
             if isinstance(obj, BodyCfg) and obj.actuators is not None:
@@ -66,12 +66,7 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
                             f"Actuator delay for {entity_name!r}/{actuator_name!r} is supported by ManagerEnv only."
                         )
 
-        factory = get_sim_backend_type(backend or default_sim_backend_name())
-        if not factory.capabilities.env_creation:
-            raise ValueError(
-                f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
-                f"{factory.capabilities.env_creation_unavailable_reason}"
-            )
+        factory = resolve_env_backend(backend if backend is not None else cfg.backend)
         # Construction compiles the scene inside the backend: no compiled
         # artifact crosses the boundary.
         render = RenderConfig(headless=headless, record=record)

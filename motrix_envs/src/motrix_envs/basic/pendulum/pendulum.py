@@ -138,4 +138,4 @@ class PendulumEnv(DirectEnv):
         self._reset_velocity[env_ids] = dof_vel
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
-        self._prev_ctrl[env_ids] = 0.0
+        self._prev_ctrl.index_fill_(0, env_ids, 0.0)

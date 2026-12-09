@@ -31,11 +31,18 @@ class SkrlDiagnostics:
     ) -> dict[str, float]:
         samples = self._rewards.record_step(reward_terms, done)
         values = {}
+        pending: dict[torch.device, dict[str, torch.Tensor]] = {}
         for prefix, terms in (("Reward Instant / ", samples.instant), ("Reward Total/ ", samples.completed)):
             for name, sample in terms.items():
-                values[f"{prefix}{name} (mean)"] = sample.mean.item()
-                values[f"{prefix}{name} (min)"] = sample.min.item()
-                values[f"{prefix}{name} (max)"] = sample.max.item()
+                for label, scalar in (("mean", sample.mean), ("min", sample.min), ("max", sample.max)):
+                    key = f"{prefix}{name} ({label})"
+                    if scalar.is_cuda:
+                        pending.setdefault(scalar.device, {})[key] = scalar
+                    else:
+                        values[key] = scalar.item()
+        # Keep the shared reward reductions on device until all terms are ready.
+        for batch in pending.values():
+            values.update(zip(batch, torch.stack(list(batch.values())).tolist(), strict=True))
         for name, value in gauges.items():
             for reduction in ("mean", "min", "max"):
                 values[f"metrics / {name} ({reduction})"] = value

@@ -141,7 +141,7 @@ class WbtMotionCommand(CommandTerm):
             steps.copy_(torch.minimum(advanced, clip_end[:, None]))
             return
         # Draw from the production default stream; only ended lanes change frames.
-        draws = 2 * ctx.rand.uniform((steps.shape[0], self.sampler.draw_count), device=steps.device) - 1
+        draws = 2 * ctx.rand.uniform((steps.shape[0], self.sampler.draw_count)) - 1
         sampled = self.sampler.sample(draws, self.start_at_timestep_zero_prob)
         steps.copy_(torch.where(ended[:, None], sampled[:, None], advanced))
         ctx.sim_reset_requested |= ended[:, None]
@@ -162,7 +162,7 @@ class WbtMotionCommand(CommandTerm):
             # Sequential playback rematerializes onto the current frame.
             self.sampler.mark_episode_starts(idx, episode_reset, self.steps[idx, 0])
             return
-        draws = 2 * ctx.rand.uniform((idx.numel(), self.sampler.draw_count), device=self.steps.device) - 1
+        draws = 2 * ctx.rand.uniform((idx.numel(), self.sampler.draw_count)) - 1
         steps = self.sampler.sample(draws, self.start_at_timestep_zero_prob)
         # ``clip_ended`` is intentionally left untouched; advance recomputes it
         # on the following transition.

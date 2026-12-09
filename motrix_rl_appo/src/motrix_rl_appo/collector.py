@@ -16,9 +16,10 @@ from multiprocessing.synchronize import Event
 import gymnasium as gym
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.timing import TimingReport, TimingScope
@@ -168,7 +169,8 @@ class ChunkCollector:
                 self._copy_observation("critic_obs", self.state.obs.value_or_policy, self.dims.critic_history, step)
             if self._pre_action_critic is not None:
                 self._pre_action_critic.copy_(self.state.obs.value_or_policy)
-            actions, logp = self._sample(obs)
+            with execution_device_context(self.device):
+                actions, logp = self._sample(obs)
             env_actions = actions.to(self.env_device)
             stored_actions = env_actions if chunk["actions"].device == self.env_device else actions
             chunk["actions"][:, step].copy_(stored_actions)
@@ -210,7 +212,8 @@ class ChunkCollector:
                         raise RuntimeError("APPO final observations do not cover all timeout rows")
                     timeout_obs = final.obs.value_or_policy[selected]
                 reward_ids = ids.to(reward.device)
-                values = self.critic(timeout_obs.to(self.device))
+                with execution_device_context(self.device):
+                    values = self.critic(timeout_obs.to(self.device))
                 corrected = reward[reward_ids].to(self.device) + self.cfg.algorithm.gamma * values
                 reward[reward_ids] = corrected.to(reward.device)
             done = state.done
@@ -225,8 +228,7 @@ class ChunkCollector:
 
 @dataclass(frozen=True)
 class CollectorWorker(Worker):
-    env_name: str
-    sim: str | None
+    env_spec: EnvBuildSpec
     num_envs: int
     seed: int
     cfg: AppoCfg
@@ -236,25 +238,29 @@ class CollectorWorker(Worker):
     metrics: Queue
 
     def run(self, context: WorkerContext) -> None:
-        try:
-            env = env_registry.make(self.env_name, sim=self.sim, num_envs=self.num_envs, mode="train", seed=self.seed)
+        with ExitStack() as resources:
+            # The learner may have stopped consuming before the queue feeder finishes.
+            resources.callback(self.metrics.close)
+            resources.callback(self.metrics.cancel_join_thread)
+            resources.callback(self.startup.close)
+            env = self.env_spec.make(num_envs=self.num_envs, seed=self.seed)
+            resources.enter_context(env.device_context())
             if not isinstance(env, ArrayEnv):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
             env.initialize()
             dims = collector_metadata(env)
-            self.startup.send(dims)
+            self.startup.send((dims, str(env.device)))
             if not self.startup.poll(self.cfg.worker_timeout):
                 raise TimeoutError("APPO learner did not complete collector handshake")
             connection: CollectorConnection = self.startup.recv()
             self.startup.close()
             device = torch.device(self.policy_device)
-            if device.type == "cuda":
-                torch.cuda.set_device(device)
             ring = connection.ring.endpoint() if isinstance(connection.ring, GpuRingConnection) else connection.ring
-            actor = build_actor(self.cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
-            critic = build_critic(self.cfg.critic, dims.critic_dim).to(device).eval()
+            with torch.device("cpu"):
+                actor = build_actor(self.cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
+                critic = build_critic(self.cfg.critic, dims.critic_dim).to(device).eval()
             modules = {"actor": actor, "critic": critic}
             norms = {"actor_norm": actor.obs_normalizer, "critic_norm": critic.obs_normalizer}
             flat = (
@@ -266,7 +272,8 @@ class CollectorWorker(Worker):
             with ExitStack() as affinity_scope:
                 while not self.stop.is_set():
                     cycle_started = time.monotonic()
-                    receiver.maybe_load(modules, norms, flat)
+                    with execution_device_context(device):
+                        receiver.maybe_load(modules, norms, flat)
                     weight_load_s = time.monotonic() - cycle_started
                     perf = env.perf
                     perf_owns_enable = not perf.enabled
@@ -317,8 +324,3 @@ class CollectorWorker(Worker):
                             timings,
                         )
                     )
-        finally:
-            self.startup.close()
-            # Do not wait for a queue feeder after the consumer has stopped.
-            self.metrics.cancel_join_thread()
-            self.metrics.close()

@@ -30,8 +30,8 @@ from motrix_env_core.sim import (
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_motrixsim.kinematics import kinematic_tree
 from motrix_env_motrixsim.runtime import MotrixSimBackend
+from motrix_env_motrixsim_common.kinematics import kinematic_tree
 
 
 @pytest.fixture(scope="module")

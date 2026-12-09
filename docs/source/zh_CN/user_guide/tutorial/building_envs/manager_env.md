@@ -719,17 +719,17 @@ Action 路由保存有序 engine 名 tuple，不持有 actuator specs。
 再用 `query.resolve(model, context="task setup")` 读取已声明结果，不直接索引模型结果存储。
 编译入口可接收声明 tuple，结果以原始声明为 key，相等声明共享结果。
 模型结果按声明值去重，每条 distinct 声明编译一次；`key_pose` 等静态参数是声明字段，不同声明不合并。
-`KinematicTreeQuery(selection=BodySelector(...))` 返回 CPU 树数据；消费者通过 `tree.to(device)`
-创建位于执行设备上的树，不修改已编译的树。
+`KinematicTreeQuery(selection=BodySelector(...))` 返回 MotrixSim 在仿真设备上编译的树。
+如需在其他设备上使用，调用 `tree.to(device)` 即可，原树保持不变。
 模型 Query 的 `.resolve(model, context=...)` 仅查找该已编译值。
 typed compiler hook 直接返回事实，不使用字符串 key 结果表。空查询 tuple 不提取数值事实，也不执行 FK。
 初始世界位姿 Query 在每次编译内共享惰性计算的初始 FK 快照。
 使用原生默认值时，单自由度位置与限位 Query 只校验所选关节，不因无关多自由度关节而失败。
 配置的命名 key pose 仍要求全 body 关节逐名标量覆盖；多自由度默认值使用原生完整 body 坐标，
 不使用这种姿态格式。
-`sim.input` 的 `JointValuesBinding` 只绑定本地配置值，不是 backend 事实：
-通过 `entity_map` 将传入的 local-name 标量映射排列成 CPU float32 `(J,)` Tensor，
-不依赖姿态 Query 或数值编译。不要将 engine 名重新作为 local Selector 的名称。
+`sim.input` 的 `JointValuesBinding` 通过 `entity_map` 按选定的关节顺序排列本地配置中的标量，
+在绑定时的默认设备上创建形状为 `(J,)` 的 float32 张量。
+这个过程不依赖姿态 Query 或后端数值编译。不要将 engine 名重新作为 local Selector 的名称。
 
 ### 静态地形高度
 

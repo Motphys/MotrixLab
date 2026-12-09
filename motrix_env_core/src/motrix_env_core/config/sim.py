@@ -15,6 +15,10 @@ class SimCfg:
     solver_tolerance: float | None = None
     gravity: tuple[float, float, float] | None = None
 
+    # Per-world capacities for backends with fixed-size contact storage.
+    max_contacts: int | None = None
+    max_contact_constraints: int | None = None
+
     def validate(self) -> None:
         if isinstance(self.dt, bool) or not isfinite(self.dt) or self.dt <= 0.0:
             raise ValueError(f"sim.dt must be positive and finite, got {self.dt}")
@@ -26,5 +30,11 @@ class SimCfg:
             raise ValueError(f"sim.solver_iterations must be a positive integer, got {self.solver_iterations}")
         if self.solver_tolerance is not None and (not isfinite(self.solver_tolerance) or self.solver_tolerance <= 0.0):
             raise ValueError(f"sim.solver_tolerance must be positive and finite, got {self.solver_tolerance}")
+        for name, limit in (
+            ("max_contacts", self.max_contacts),
+            ("max_contact_constraints", self.max_contact_constraints),
+        ):
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError(f"sim.{name} must be a positive integer, got {limit}")
         if self.gravity is not None and len(self.gravity) != 3:
             raise ValueError(f"sim.gravity must contain 3 values, got {self.gravity!r}")

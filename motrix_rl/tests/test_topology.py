@@ -277,3 +277,27 @@ def test_resolve_learner_devices_rejects_bad_configs(monkeypatch) -> None:
         resolve_learner_devices(["cuda:0", "cuda:5"], 2, torch.device("cuda"))
     with pytest.raises(ValueError, match="requires CUDA"):
         resolve_learner_devices(None, 2, torch.device("cpu"))
+
+
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        ("cpu", ["cpu", "cpu"]),
+        ("cuda", ["cuda:0", "cuda:1"]),
+        ("cuda:1", ["cuda:1", "cuda:1"]),
+    ],
+)
+def test_collector_sim_placement_is_independent_of_policy_device(monkeypatch, requested, expected):
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0])
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    topology = resolve_async_trainer_topology(
+        8,
+        2,
+        2,
+        ["cuda:0", "cuda:1"],
+        "cpu",
+        torch.device("cuda:0"),
+        sim_device=requested,
+    )
+    assert [str(collector.infer_device) for collector in topology.collectors] == ["cpu", "cpu"]
+    assert [str(collector.sim_device) for collector in topology.collectors] == expected

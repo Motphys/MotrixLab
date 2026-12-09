@@ -3,16 +3,13 @@
 
 """Process entry points and shared builders for the M1 two-process trainer.
 
-The collector process (CPU) runs the env + inference policy and feeds the shared
-transition ring; the learner process (GPU) drains the ring, trains, publishes
+The collector process runs the env + inference policy and feeds the shared
+transition ring; the learner process drains the ring, trains, publishes
 weights, and sends normalized training payloads to the parent. The parent owns
 panel rendering, TensorBoard/live logging, and checkpoint event recording. Both are spawned by
 :class:`~motrix_rl_builtin.fastsac.async_impl.train.Trainer`. Workers store explicit
 configuration and IPC handles; the core worker bootstrap applies logging,
 placement and runtime settings before their task runs.
-
-Build helpers (``build_env`` / ``build_agent``) are shared with the single-process
-(M0) path so both trainers construct env/agent identically.
 """
 
 from __future__ import annotations
@@ -35,9 +32,11 @@ import torch
 from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
-from motrix_env_core.renderer import RenderConfig
-from motrix_rl import checkpoints
 from motrix_rl.log.collector_stats import CollectorStats
+from motrix_env_core.sim.device import execution_device_context
+from motrix_rl import checkpoints, runs
+from motrix_rl.system_metrics import capture_system_info
+from motrix_rl.topology import AsyncTrainerTopology
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
@@ -61,22 +60,9 @@ from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 logger = logging.getLogger(__name__)
 
 
-def build_env(
-    env_spec: EnvBuildSpec,
-    num_envs: int,
-    device: torch.device,
-    render: RenderConfig | None = None,
-    mode: str = "train",
-    seed: int | None = None,
-) -> FastSacEnvWrap:
-    env = env_spec.make(
-        num_envs=num_envs,
-        mode=mode,
-        seed=seed,
-        headless=render.headless if render else False,
-        record=render.record if render else None,
-    )
-    return FastSacEnvWrap(env, device, render=render)
+def build_env(env_spec: EnvBuildSpec, num_envs: int, seed: int | None = None) -> FastSacEnvWrap:
+    env = env_spec.make(num_envs=num_envs, seed=seed)
+    return FastSacEnvWrap(env, env.device)
 
 
 def actor_param_numel(cfg: FastSacCfg, dims, action_scale, action_bias) -> int:
@@ -192,9 +178,12 @@ class CollectorWorker(Worker):
     handshake: StartupHandshake
     collector_device: torch.device
     collector_id: int = 0
-    final_store: FinalObsStorage | None = None
 
     def run(self, context: WorkerContext) -> None:
+        with execution_device_context(torch.device(self.env_spec.sim_device)):
+            self._collect(context)
+
+    def _collect(self, context: WorkerContext) -> None:
         ring = self.ring
         _install_graceful_sigint(self.control)
         env: FastSacEnvWrap | None = None
@@ -202,9 +191,8 @@ class CollectorWorker(Worker):
         try:
             opts = self.cfg.trainer.async_options
             obs_dim, critic_obs_dim, act_dim = self.dims
-            device = torch.device("cpu")
             env_started = time.perf_counter()
-            env = build_env(self.env_spec, self.num_envs, device, seed=self.seed)
+            env = build_env(self.env_spec, self.num_envs, seed=self.seed)
             obs, critic_obs = env.reset()
             logger.info(
                 "collector startup: env build (scene + manager kernels) finished in %.3fs",
@@ -221,6 +209,7 @@ class CollectorWorker(Worker):
             if isinstance(ring, RingCursors):
                 if ring_slots is None:
                     raise RuntimeError("the learner shipped no transition-ring slots for the IPC ring handshake")
+                ring_slots, final_store = ring_slots
                 ring = GpuIpcTransitionRing(
                     ring,
                     ring_slots,
@@ -231,7 +220,7 @@ class CollectorWorker(Worker):
                     ),
                     opts.ring_capacity,
                     self.num_envs,
-                    payload_store=self.final_store,
+                    payload_store=final_store,
                 )
             collector = Collector(
                 env,
@@ -314,8 +303,8 @@ class LearnerWorker(Worker):
     """One learner process; ``rank 0`` additionally owns stats aggregation,
     logging and checkpointing.
 
-    ``final_stores`` is either absent for all owned collectors or contains one
-    store per owned ring; final-observation support is uniform across collectors.
+    ``final_obs_enabled`` requests truncation bootstrapping and learner-owned
+    CUDA final-observation buffers for IPC rings.
     ``collector_ids`` gives the global collector ID for each local ring/weight
     endpoint, preserving channel identity when ownership is non-contiguous.
 
@@ -351,7 +340,8 @@ class LearnerWorker(Worker):
     num_learners: int = 1
     rendezvous_file: str | None = None
     learner_device: torch.device
-    final_stores: list[FinalObsStorage] | None = None
+    report_topology: AsyncTrainerTopology | None = None
+    final_obs_enabled: bool = False
     notify_checkpoints: bool = False
     observation_spec: ObservationSpec | None = None
 
@@ -364,6 +354,9 @@ class LearnerWorker(Worker):
         _install_graceful_sigint(self.control)
         try:
             opts = self.cfg.trainer.async_options
+            # GPU model discovery initializes CUDA, so the primary learner owns it.
+            if self.report_topology is not None:
+                runs.annotate_run(self.run_dir, system=capture_system_info(topology=self.report_topology))
             num_collectors = len(self.all_rings)
             device = self.learner_device
             if self.num_learners > 1:
@@ -397,7 +390,7 @@ class LearnerWorker(Worker):
                 self.action_scale,
                 self.action_bias,
                 world_size=self.num_learners,
-                final_obs_bootstrap=self.final_stores is not None,
+                final_obs_bootstrap=self.final_obs_enabled,
                 observation_spec=self.observation_spec,
             )
             if self.resume_from:
@@ -451,14 +444,22 @@ class LearnerWorker(Worker):
                         dtype=torch.float32,
                         device=device,
                     )
+                    final_store = (
+                        FinalObsStorage(
+                            opts.ring_capacity, per_collector_envs, agent.rb.n_obs, agent.rb.n_critic_obs, device=device
+                        )
+                        if self.final_obs_enabled
+                        else None
+                    )
                     self.rings[j] = GpuIpcTransitionRing(
                         ring,
                         ring_slots,
                         schema,
                         opts.ring_capacity,
                         per_collector_envs,
-                        payload_store=self.final_stores[j] if self.final_stores is not None else None,
+                        payload_store=final_store,
                     )
+                    ring_slots = (ring_slots, final_store)
                 self.handshake.ship_ring_slots(collector_id, ring_slots)
 
             endpoints = [

@@ -25,7 +25,7 @@ def reset_body_pos(
     position[:] = motion.clip.root_body_pos_w[motion.steps[env_ids, 0]]
     # Map unit-interval draws to centered uniform noise in
     # [-scale, +scale) per axis.
-    position[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1) * noise
+    position[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1) * noise
 
 
 def reset_body_rot(
@@ -38,7 +38,7 @@ def reset_body_rot(
     motion = ctx.commands["motion"]
     rotation = writes["rotation"]
     base_quat = motion.clip.root_body_quat_w[motion.steps[env_ids, 0]]
-    samples = (2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1) * noise
+    samples = (2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1) * noise
     # Euler roll/pitch/yaw noise left-multiplied onto the frame quaternion,
     # renormalized. Trig runs in float64 and rounds to float32 on store; the
     # squared-norm reduction accumulates sequentially in float32 and the
@@ -76,7 +76,7 @@ def reset_body_lin_vel(
     motion = ctx.commands["motion"]
     linear_velocity = writes["linear_velocity"]
     linear_velocity[:] = motion.clip.root_body_lin_vel_w[motion.steps[env_ids, 0]]
-    linear_velocity[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1) * noise
+    linear_velocity[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1) * noise
 
 
 def reset_body_rot_vel(
@@ -89,7 +89,7 @@ def reset_body_rot_vel(
     motion = ctx.commands["motion"]
     angular_velocity = writes["angular_velocity"]
     angular_velocity[:] = motion.clip.root_body_ang_vel_w[motion.steps[env_ids, 0]]
-    angular_velocity[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1) * noise
+    angular_velocity[:] += (2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1) * noise
 
 
 def reset_body_dof_pos(
@@ -106,7 +106,7 @@ def reset_body_dof_pos(
     velocity = writes["velocity"]
     position[:] = motion.clip.joint_pos[steps]
     velocity[:] = motion.clip.joint_vel[steps]
-    position += (2 * ctx.rand.uniform((env_ids.numel(), position.shape[1]), device=env_ids.device) - 1) * noise
+    position += (2 * ctx.rand.uniform((env_ids.numel(), position.shape[1])) - 1) * noise
     # clamp has no out= form Dynamo accepts on the arena-backed
     # (non-contiguous) write view; copy_ back instead.
     position.copy_(torch.clamp(position, min=position_limits[:, 0], max=position_limits[:, 1]))

@@ -12,7 +12,7 @@ from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import TerrainHeightQuery
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.terrain import HeightFieldGrid, heightfield_lookup
-from motrix_env_motrixsim.runtime import MotrixSimModelCompiler
+from motrix_env_motrixsim_common.model import MotrixSimModelCompiler
 
 
 def _compile(geom: str, asset: str = "") -> HeightFieldGrid:

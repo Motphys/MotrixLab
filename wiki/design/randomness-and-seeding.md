@@ -6,7 +6,7 @@
 
 ## RandomSource 与显式随机入口
 
-[RandomSource](../../motrix_env_core/src/motrix_env_core/manager/random.py) 是无状态的 Torch 随机能力入口，没有构造参数，不持有独立 `torch.Generator` 或自定义 PRNG state。`uniform(shape, dtype=..., device=...)` 直接调用 `torch.rand`；`uniform_like(tensor)` 直接调用 `torch.rand_like`，沿用输入张量的 shape、dtype 与 device，提供 `[0, 1)` 抽样。
+[RandomSource](../../motrix_env_core/src/motrix_env_core/manager/random.py) 是无状态的 Torch 随机能力入口，没有构造参数，不持有独立 `torch.Generator` 或自定义 PRNG state。`uniform(shape, dtype=..., device=None)` 直接调用 `torch.rand`。省略 `device` 或传入 `None` 时，采样使用当前执行作用域的默认设备。显式指定设备时，采样使用该设备的默认随机流。`uniform_like(tensor)` 直接调用 `torch.rand_like`，沿用输入张量的 shape、dtype 与 device，提供 `[0, 1)` 抽样。
 
 `ManagerContext.rand` 让 term 显式表达随机依赖。`RandomSource` 是空的 frozen dataclass，按普通嵌套数据递归校验，没有需要校验的数值叶子，不按字段名设置豁免。它并不意味着实例拥有独立随机流：同一进程、同一设备上的默认 Torch RNG 消费者仍共享状态，创建多个 `RandomSource()` 不产生隔离。例如观测噪声：
 

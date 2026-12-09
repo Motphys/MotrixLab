@@ -57,7 +57,7 @@ def randomize_parameter(
         output.copy_(ranges[0] + (ranges[1] - ranges[0]) * ctx.rand.uniform_like(output))
     else:
         shape = (env_ids.numel(), nominal.shape[0]) + (1,) * (nominal.ndim - 1)
-        unit = ctx.rand.uniform(shape, dtype=output.dtype, device=output.device)
+        unit = ctx.rand.uniform(shape, dtype=output.dtype)
         output.copy_(nominal * (ranges[0] + (ranges[1] - ranges[0]) * unit))
 
 
@@ -111,8 +111,8 @@ def randomize_link_inertia(
     second_moment = prepare_inertia_randomization(_inertia_nominal(nominal))
     validate_inertia_randomization_ranges(second_moment, log_range, shear_range)
     shape = (env_ids.numel(), second_moment.shape[0], 3)
-    log_scale = ctx.rand.uniform(shape, dtype=output.dtype, device=output.device)
-    shear = ctx.rand.uniform(shape, dtype=output.dtype, device=output.device)
+    log_scale = ctx.rand.uniform(shape, dtype=output.dtype)
+    shear = ctx.rand.uniform(shape, dtype=output.dtype)
     log_scale = log_range[0] + (log_range[1] - log_range[0]) * log_scale
     shear = shear_range[0] + (shear_range[1] - shear_range[0]) * shear
     output.copy_(randomize_inertia(second_moment, log_scale, shear))

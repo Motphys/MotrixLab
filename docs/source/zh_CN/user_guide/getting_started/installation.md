@@ -189,6 +189,7 @@ sh install.sh --docs
 | `--rslrl` | 添加 RSL-RL provider |
 | `--skrl-jax` | 添加 SKRL JAX runtime，仅 Linux |
 | `--skrl-torch` | 兼容性参数；SKRL Torch 已是仓库必需依赖 |
+| `--sim-gpu` | 运行 `sh install.sh --gpu cuda --sim-gpu` 安装 MotrixSim Warp 后端，然后用 `sim=motrixsim-warp` 启用 Warp。 |
 | `--docs` | 添加文档工具链 |
 | `--all` | 完整开发环境，仅 Python 3.10 |
 | `--help` | 查看脚本的完整参数说明 |

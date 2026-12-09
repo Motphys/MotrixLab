@@ -158,7 +158,7 @@ Selector、SimDataQuery 和 SimWrite 只依赖此映射，不依赖数值模型�
 不累计旧查询。`query_values` 以原始声明为 key，相等声明按值去重。
 各模型 Query 的 `compile_with` 直接解析 Selector，再调用 typed hook；模型结果按声明值去重，每条 distinct 声明
 编译一次，`key_pose` 等静态参数是声明字段，不同声明不合并。
-`KinematicTreeQuery` 只声明 body 选择，编译结果固定为 CPU 树；设备放置由消费者通过非原地 `tree.to(device)` 负责。不生成中间精确目标声明，也没有 `resolve_selection`。
+`KinematicTreeQuery` 只声明 body 选择，MotrixSim 在仿真设备上编译树。消费者需要在其他设备上使用时，可通过非原地 `tree.to(device)` 转换。不生成中间精确目标声明，也没有 `resolve_selection`。
 消费者使用 `backend.compile_model(queries)`，再以 `query.resolve(model, context=...)`
 只读查找已声明结果，不直接索引 `query_values`。此 `.resolve()` 是值查找，不是目标解析；
 typed compiler hook 直接返回事实，不向字符串 key 结果表写入。
@@ -383,7 +383,7 @@ Selector 决定；scene prefix/suffix 不改变这些 key。构造时复制 mapp
 键值 tuple，使声明可哈希且不受原字典后续修改影响；映射插入顺序不影响声明等价性。
 该 frozen 声明的自定义构造仅在初始化中写入规范化字段，不在 post-init 中绕写配置。
 解析时必须覆盖全部选中关节，缺项带 term 参数上下文报错，允许未选中额外项，不提供隐式默认值。
-结果为 CPU float32 Tensor，只依赖传入值与实体名称映射，不依赖初始姿态；不创建环境维度，也不在 step 中对齐。
+绑定时在当前作用域的默认设备上创建 float32 Tensor。结果只依赖传入值与实体名称映射，不依赖初始姿态，不创建环境维度，也不在 step 中对齐。
 负值是通用标量映射的合法输入；pose reward 自行检查权重非负。pose reward 的函数式 params 使用同一
 Selector 声明默认姿态、权重与实时位置，不直接读取模型或重复维护轴排序。
 

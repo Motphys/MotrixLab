@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
+from contextlib import nullcontext
 
 import gymnasium as gym
 import numpy as np
@@ -78,6 +79,8 @@ def test_run_sweeps_batches_and_reports_chunk_units(monkeypatch: pytest.MonkeyPa
 
 class FakeEnv:
     """Small borrowed-buffer env, with a timeout to exercise the real critic."""
+
+    device_context = staticmethod(nullcontext)
 
     num_envs = 2
     action_space = gym.spaces.Box(-1, 1, (1,), dtype=np.float32)

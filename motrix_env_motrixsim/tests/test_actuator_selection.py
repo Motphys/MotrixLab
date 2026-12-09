@@ -29,9 +29,9 @@ from motrix_env_core.sim.write import CtrlTargetsWrite
 mtx = pytest.importorskip("motrixsim")
 
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler  # noqa: E402
-from motrix_env_motrixsim.runtime import MotrixSimModelCompiler, _scene_entity_map  # noqa: E402
 from motrix_env_motrixsim.sim_data import compile_read_program  # noqa: E402
 from motrix_env_motrixsim.write_compiler import MotrixSimWriteCompiler  # noqa: E402
+from motrix_env_motrixsim_common.model import MotrixSimModelCompiler, build_scene_entity_map  # noqa: E402
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def decorated_model(tmp_path: Path):
     scene_compiler = MotrixSimSceneCompiler()
     native = scene_compiler.compile(scene, SimCfg())
     model = MotrixSimModelCompiler(
-        native, _scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
+        native, build_scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
     ).compile(scene, [])
     return native, model
 
@@ -186,7 +186,9 @@ def test_selected_nominal_gains_ignore_unrelated_motor_and_keep_queries_strict(t
     scene = SceneCfg(objs=Objects())
     scene_compiler = MotrixSimSceneCompiler()
     native = scene_compiler.compile(scene, SimCfg())
-    compiler = MotrixSimModelCompiler(native, _scene_entity_map(native, scene, scene_compiler.entity_actuator_names))
+    compiler = MotrixSimModelCompiler(
+        native, build_scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
+    )
     servo = ActuatorSelector("robot", names=("servo",))
     kp_input, damping_input = servo.default_kp, servo.default_damping
     model = compiler.compile(scene, [kp_input, damping_input])
@@ -237,7 +239,7 @@ def test_tendon_target_name_collision_is_not_registered_as_a_joint(tmp_path: Pat
     scene = SceneCfg(objs=SceneObjsCfg(robot=BodyCfg(model=MjcfFileCfg(file=source), base_link_name="base")))
     scene_compiler = MotrixSimSceneCompiler()
     native = scene_compiler.compile(scene, SimCfg())
-    entity_map = _scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
+    entity_map = build_scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
     assert entity_map.actuator_joint_targets == {"joint_drive": "hinge"}
     assert entity_map.entities["robot"].actuators == {
         "tendon_drive": "tendon_drive",

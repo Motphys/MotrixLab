@@ -3,6 +3,7 @@
 
 """Deployment NumPy policies exchange tensors with source environments."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
     policy_action.setflags(write=False)
 
     class SourceEnv:
+        device_context = staticmethod(nullcontext)
+
         def __init__(self) -> None:
             self.command_terms = {"velocity": SimpleNamespace(command=torch.from_numpy(command.copy()).unsqueeze(0))}
             self.actions: list[torch.Tensor] = []
@@ -59,13 +62,13 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
     monkeypatch.setattr(source_rollout, "read_artifact", lambda path: artifact)
     monkeypatch.setattr(source_rollout, "OnnxPolicy", lambda *args: Policy())
 
-    def make_env(*, num_envs, seed, headless):
+    def make(*, num_envs, seed, headless):
         assert num_envs == 1
         assert seed == 0
         assert headless
         return env
 
-    env_spec = SimpleNamespace(make=make_env)
+    env_spec = SimpleNamespace(make=make)
 
     result = source_rollout.validate_motrixsim_source_rollout("artifact", env_spec=env_spec, steps=2, seed=0)
 

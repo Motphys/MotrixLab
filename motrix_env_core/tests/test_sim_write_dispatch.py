@@ -11,6 +11,7 @@ import torch
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import SimBackend
+from motrix_env_core.sim.effective_parameters import EffectiveParameterCache
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import SimModel, SimModelCompiler
 from motrix_env_core.sim.read import ReadProgram, SimDataQuery
@@ -243,7 +244,7 @@ def test_compile_dispatches_every_write_in_order_and_builds_one_program() -> Non
 
 class _Backend(SimBackend):
     def __init__(self) -> None:
-        super().__init__(SceneCfg(), SimCfg(), 4)
+        super().__init__(SceneCfg(), SimCfg(), 4, effective_parameters=EffectiveParameterCache(4))
         self.compiler = _DispatchCompiler()
         self._model_compiler = Mock(spec=SimModelCompiler)
         self._model_compiler.compile.return_value = SimModel(entity_map=SceneEntityMap(), query_values={})

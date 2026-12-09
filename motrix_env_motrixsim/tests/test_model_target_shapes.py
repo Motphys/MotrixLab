@@ -24,7 +24,7 @@ from motrix_env_core.sim.model import (
 )
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_motrixsim.runtime import MotrixSimModelCompiler
+from motrix_env_motrixsim_common.model import MotrixSimModelCompiler
 
 pytestmark = pytest.mark.integration
 

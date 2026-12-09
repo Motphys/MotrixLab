@@ -207,8 +207,14 @@ class _SyncEnv:
     def state(self):
         return self
 
+    def device_context(self):
+        return torch.device("cpu")
+
     def process_metrics(self) -> dict[str, float]:
         return {"height": 0.9}
+
+    def close(self):
+        pass
 
     def stage_frames(self, obs, critic_obs):
         from motrix_env_core.array.env import EnvObs
@@ -268,9 +274,11 @@ def _train_sync(tmp_path, monkeypatch, *, resume_from=None, diverge_at=None, log
     writer = _RecordingWriter()
     monkeypatch.setattr(torch.utils.tensorboard, "SummaryWriter", lambda **kwargs: writer)
     num_envs = 3
-    monkeypatch.setattr(Trainer, "_make_env", lambda self, *args, **kwargs: _SyncEnv(num_envs, diverge_at))
+    monkeypatch.setattr(
+        "motrix_rl_builtin.fastsac.sync.train.FastSacEnvWrap", lambda *args, **kwargs: _SyncEnv(num_envs, diverge_at)
+    )
     monkeypatch.setattr(Trainer, "_make_agent", lambda self, env: _SyncAgent(num_envs, learning_starts=3))
-    rl_cfg = SimpleNamespace(trainer=SimpleNamespace(num_learning_iterations=8))
+    rl_cfg = SimpleNamespace(device="cpu", trainer=SimpleNamespace(num_learning_iterations=8))
     metrics, sink = _logger(tmp_path)
     context = _context(
         tmp_path,
@@ -420,10 +428,8 @@ class _ProbeEnv:
     )
     env = SimpleNamespace(
         observation_spec=observation_spec,
-        action_space=SimpleNamespace(shape=(1,)),
+        action_space=gym.spaces.Box(-1.0, 1.0, (1,)),
     )
-    action_low = torch.tensor([-1.0])
-    action_high = torch.tensor([1.0])
     max_episode_steps = None
 
     def reset(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -629,9 +635,9 @@ def _train_async(
     monkeypatch.setattr(torch.utils.tensorboard, "SummaryWriter", lambda **kwargs: writer)
     monkeypatch.setattr(async_train, "time", _FastTime(10.0))
     monkeypatch.setattr(async_train, "mp", SimpleNamespace(get_context=lambda method: workers.ctx))
-    monkeypatch.setattr(async_train, "resolve_fastsac_topology", lambda *args, **kwargs: topology)
+    monkeypatch.setattr(async_train, "resolve_async_trainer_topology", lambda *args, **kwargs: topology)
+    monkeypatch.setattr(async_train, "with_fastsac_transports", lambda layout, *_: layout)
     monkeypatch.setattr(async_train, "actor_param_numel", lambda *args: 0)
-    monkeypatch.setattr(async_train, "capture_system_info", lambda **kwargs: {})
     monkeypatch.setattr(
         async_train.CollectorWorker,
         "start",
@@ -642,7 +648,7 @@ def _train_async(
         "start",
         lambda task, ctx, **kwargs: workers.start(task, ctx, **kwargs),
     )
-    monkeypatch.setattr(async_train.Trainer, "_make_env", lambda self, *args, **kwargs: _ProbeEnv())
+    monkeypatch.setattr(async_train, "build_env", lambda *args, **kwargs: _ProbeEnv())
     (tmp_path / "metadata.json").write_text("{}")
     rl_cfg = SimpleNamespace(
         device="cpu",
@@ -688,14 +694,14 @@ def test_async_topology_accepts_resolved_worker_cpu_budget(tmp_path, monkeypatch
     workers = _Workers(sink, [_Stage((10,), updates=0)])
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
     trainer._context = replace(trainer._context, cpu_scheduling=CpuSchedulingCfg("topology"))
-    resolve = async_train.resolve_fastsac_topology
+    resolve = async_train.resolve_async_trainer_topology
     topology = resolve()
     topology = replace(
         topology,
         learners=tuple(replace(role, cpus=cpus) for role in topology.learners),
         collectors=tuple(replace(role, cpus=cpus) for role in topology.collectors),
     )
-    monkeypatch.setattr(async_train, "resolve_fastsac_topology", lambda *args, **kwargs: topology)
+    monkeypatch.setattr(async_train, "resolve_async_trainer_topology", lambda *args, **kwargs: topology)
     trainer.train()
     assert checkpoints.final_checkpoint_path("pt", tmp_path).exists()
     assert all(tuple(process.args[1].cpus) == cpus for process in workers.ctx.processes)

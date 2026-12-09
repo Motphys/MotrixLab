@@ -24,8 +24,8 @@ from motrix_env_core.sim.model import (
 from motrix_env_core.sim.read import BodyJointPositionQuery, BodyJointVelocityQuery
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_motrixsim.compiler import build_scene_model
-from motrix_env_motrixsim.runtime import MotrixSimModelCompiler
 from motrix_env_motrixsim.sim_data import compile_read_program
+from motrix_env_motrixsim_common.model import MotrixSimModelCompiler
 
 
 @pytest.fixture

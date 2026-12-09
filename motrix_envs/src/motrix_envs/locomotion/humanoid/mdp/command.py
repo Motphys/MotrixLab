@@ -63,10 +63,8 @@ def _resample_command(
 ) -> None:
     """Resample velocity commands only on the selected lanes."""
     ids = resample.nonzero().flatten()
-    sampled = _uniform_range(
-        ctx.rand.uniform((ids.numel(), 3), dtype=commands.dtype, device=commands.device), low, high
-    )
-    stand = ctx.rand.uniform((ids.numel(),), dtype=commands.dtype, device=commands.device) < float(stand_prob)
+    sampled = _uniform_range(ctx.rand.uniform((ids.numel(), 3), dtype=commands.dtype), low, high)
+    stand = ctx.rand.uniform((ids.numel(),), dtype=commands.dtype) < float(stand_prob)
     commands[ids] = torch.where(stand[:, None], torch.zeros_like(sampled), sampled)
 
 
@@ -200,23 +198,21 @@ class WalkCommand(CommandTerm):
         steps[:, 0] = 0.0
         width = float(self.gait_period_width)
         if width > 0.0:
-            u = ctx.rand.uniform((idx.numel(),), dtype=command.dtype, device=command.device)
+            u = ctx.rand.uniform((idx.numel(),), dtype=command.dtype)
             jitter = _uniform_range(u, -width, width)
             period = float(self.gait_period_base) + jitter.to(torch.float64)
             phase_step[:, 0] = (2.0 * math.pi * ctx.dt / period.clamp(min=0.1)).to(torch.float32)
-        first = _uniform_range(
-            ctx.rand.uniform((idx.numel(),), dtype=command.dtype, device=command.device), -math.pi, math.pi
-        )
+        first = _uniform_range(ctx.rand.uniform((idx.numel(),), dtype=command.dtype), -math.pi, math.pi)
         offsets = torch.empty_like(phase_offset)
         offsets[:, 0] = first
         offsets[:, 1] = ((first.to(torch.float64) + 2.0 * math.pi) % (2.0 * math.pi) - math.pi).to(torch.float32)
         phase_offset.copy_(offsets)
         sampled = _uniform_range(
-            ctx.rand.uniform((idx.numel(), 3), dtype=command.dtype, device=command.device),
+            ctx.rand.uniform((idx.numel(), 3), dtype=command.dtype),
             self.vel_limit_low,
             self.vel_limit_high,
         )
-        stand = ctx.rand.uniform((idx.numel(),), dtype=command.dtype, device=command.device) < float(self.stand_prob)
+        stand = ctx.rand.uniform((idx.numel(),), dtype=command.dtype) < float(self.stand_prob)
         command.copy_(torch.where(stand[:, None], torch.zeros_like(sampled), sampled))
         _phase(command, phase, sin_cos, phase_offset, steps[:, 0], phase_step[:, 0])
         self.command[idx] = command

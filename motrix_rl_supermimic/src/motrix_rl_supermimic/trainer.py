@@ -1,9 +1,9 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Async trainer: spawn the CPU collector, run the learner on this process.
+"""Async trainer: spawn the physics collector, run the learner on this process.
 
-A CPU physics collector optionally runs policy inference on the GPU. The
+The collector owns real physics and policy inference. The
 learner ingests available transition spans up to the configured block size,
 updates replay and normalizers, then spends update credit on world-model and
 imagination updates. Policy snapshots travel back through the inference-bundle weight
@@ -17,16 +17,18 @@ import logging
 import multiprocessing as mp
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 from queue import Empty
 
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.perf import Perf
+from motrix_env_core.sim.device import execution_device_context
+from motrix_rl import runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.python_logging import scoped_file_logging
@@ -57,18 +59,18 @@ class SuperMimicTrainer(TrainerBase):
     def __init__(self, *, context: TrainerContext[SuperMimicCfg]) -> None:
         self._context = context
         self._rlcfg = context.rl_cfg
-        self._env_spec = env_registry.resolve(context.env_name, sim=context.sim)
+        self._env_spec = context.resolve_env()
 
     def _device(self) -> torch.device:
-        if self._rlcfg.device:
-            return torch.device(self._rlcfg.device)
-        return resolve_default_device()
+        sim_device = torch.device(self._env_spec.sim_device)
+        return index_cuda_device(resolve_training_device(sim_device, self._rlcfg.device))
 
     def train(self) -> None:
         context = self._context
         cfg = self._rlcfg
         t, col = cfg.trainer, cfg.collector
-        device = str(self._device())
+        device_t = self._device()
+        device = str(device_t)
         with ExitStack() as resources:
             session = TrainingPanelSession.open(title=f"{context.env_name}/motrix.supermimic", screen=True)
             resources.callback(session.close)
@@ -112,16 +114,14 @@ class SuperMimicTrainer(TrainerBase):
                     "SuperMimic root seed: %d; collector/environment/exploration start fresh (warm resume)",
                     learner.root_seed,
                 )
-                # Transition and weight transport: CUDA-IPC device slots when the learner and the
-                # collector's policy share one GPU (collector env physics stays on
-                # CPU; only the slot memory moves to the device), else host memory.
-                device_t = torch.device(device)
+                sim_device = index_cuda_device(torch.device(self._env_spec.sim_device))
                 collector_dev = torch.device(col.policy_device)
                 if collector_dev.type == "cuda" and not torch.cuda.is_available():
                     raise ValueError("collector.policy_device requires CUDA, but CUDA is unavailable")
                 if collector_dev.type == "cuda" and collector_dev.index is None:
-                    collector_dev = torch.device("cuda", 0)
-                same_gpu = same_cuda_device(device_t, collector_dev)
+                    collector_dev = sim_device if sim_device.type == "cuda" else torch.device("cuda:0")
+                weight_ipc = same_cuda_device(device_t, collector_dev)
+                transition_ipc = same_cuda_device(device_t, sim_device) if sim_device.type == "cuda" else weight_ipc
                 # Place the collector's spawn-time and runtime allocations on its
                 # inference GPU's local NUMA node; None keeps the OS default.
                 collector_node = (
@@ -146,7 +146,7 @@ class SuperMimicTrainer(TrainerBase):
                     normalizers=tuple(normalizer_sections),
                 )
                 shared = WeightChannelShared(bundle_spec)
-                sender = GpuIpcWeightSender(shared, device_t) if same_gpu else HostWeightSender(shared)
+                sender = GpuIpcWeightSender(shared, device_t) if weight_ipc else HostWeightSender(shared)
                 sender.publish(modules, normalizers)
                 boot.mark_ready("learner")
 
@@ -159,8 +159,7 @@ class SuperMimicTrainer(TrainerBase):
                 resources.callback(timings_queue.join_thread)
                 resources.callback(timings_queue.close)
                 collector = CollectorWorker(
-                    env_name=context.env_name,
-                    sim=context.sim,
+                    env_spec=replace(self._env_spec, requested_sim_device=str(sim_device)),
                     num_envs=context.num_envs,
                     seed=learner.root_seed,
                     action_noise=t.action_noise,
@@ -213,6 +212,8 @@ class SuperMimicTrainer(TrainerBase):
                         worker.check()
                         raise
                     boot.mark_ready("collector")
+                    if context.run is not None:
+                        runs.annotate_run(context.run_dir, sim_device=str(sim_device))
                     schema = metadata.schema
                     observation_spec = metadata.env_observation_spec
                     action_space = metadata.action_space
@@ -230,7 +231,7 @@ class SuperMimicTrainer(TrainerBase):
                     )
                     if schema.fields != expected_schema.fields:
                         raise ValueError("Real and imagined transition schemas must match")
-                    if same_gpu:
+                    if transition_ipc:
                         cursors = RingCursors()
                         slots = torch.zeros(
                             (col.queue_blocks, context.num_envs, schema.feature_width),
@@ -407,45 +408,48 @@ class SuperMimicTrainer(TrainerBase):
         env_cfg = self._env_spec.env_cfg
         if not isinstance(env_cfg, SuperMimicEnvCfg):
             raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-        env = self._env_spec.make(num_envs=self._context.play_num_envs, mode="play")
         device = self._device()
-        if not isinstance(env, SuperMimicEnv):
-            raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
-        env.initialize()
-        observation_spec = env.observation_spec
-        obs_dim = observation_spec.policy.frame_space.shape[0]
-        action_dim = env.action_space.shape[0]
-        goal_dim = observation_spec["goal"].space.shape[0]
-        checkpoint = torch.load(policy, map_location=device, weights_only=False)
-        if checkpoint["goal_frames"] != env.cfg.goal_frames:
-            raise ValueError(
-                f"Checkpoint goal_frames={checkpoint['goal_frames']} "
-                f"does not match task goal_frames={env.cfg.goal_frames}"
-            )
-        root_seed = checkpoint["root_seed"] if "root_seed" in checkpoint else resolve_seed(self._context.seed)
-        with model_initialization(derive_seed(root_seed, "model/policy")):
-            reference_action = env.cfg.reference_action() if cfg.agent.pi_ref_skip else None
-            pi = build_policy(
-                cfg.agent,
-                obs_dim,
-                goal_dim,
-                action_dim,
-                "cpu",
-                observation_spec=observation_spec.policy,
-                reference_action=reference_action,
-                amp_dtype=resolve_amp_dtype(cfg.trainer.amp),
-            )
-        pi = pi.to(device)
-        pi.load_state_dict(checkpoint["pi"])
-        pi.eval()
-        result = env.state
-        with torch.inference_mode():
-            while True:
-                obs = (
-                    result.obs["policy"]
-                    .to(device)
-                    .reshape(env.num_envs, observation_spec.policy.history_length, obs_dim)
+        env = self._env_spec.make(num_envs=self._context.play_num_envs, mode="play")
+        with env.device_context():
+            if not isinstance(env, SuperMimicEnv):
+                raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
+            env.initialize()
+            observation_spec = env.observation_spec
+            obs_dim = observation_spec.policy.frame_space.shape[0]
+            action_dim = env.action_space.shape[0]
+            goal_dim = observation_spec["goal"].space.shape[0]
+            checkpoint = torch.load(policy, map_location=device, weights_only=False)
+            if checkpoint["goal_frames"] != env.cfg.goal_frames:
+                raise ValueError(
+                    f"Checkpoint goal_frames={checkpoint['goal_frames']} "
+                    f"does not match task goal_frames={env.cfg.goal_frames}"
                 )
-                goal = result.obs["goal"].to(device)
-                result = env.step(pi(obs, goal).to(env.device))
-                time.sleep(0.02)
+            root_seed = checkpoint["root_seed"] if "root_seed" in checkpoint else resolve_seed(self._context.seed)
+            with torch.device("cpu"), model_initialization(derive_seed(root_seed, "model/policy")):
+                reference_action = env.cfg.reference_action() if cfg.agent.pi_ref_skip else None
+                pi = build_policy(
+                    cfg.agent,
+                    obs_dim,
+                    goal_dim,
+                    action_dim,
+                    "cpu",
+                    observation_spec=observation_spec.policy,
+                    reference_action=reference_action,
+                    amp_dtype=resolve_amp_dtype(cfg.trainer.amp),
+                )
+            pi = pi.to(device)
+            pi.load_state_dict(checkpoint["pi"])
+            pi.eval()
+            result = env.state
+            with torch.inference_mode():
+                while True:
+                    obs = (
+                        result.obs["policy"]
+                        .to(device)
+                        .reshape(env.num_envs, observation_spec.policy.history_length, obs_dim)
+                    )
+                    goal = result.obs["goal"].to(device)
+                    with execution_device_context(device):
+                        actions = pi(obs, goal)
+                    result = env.step(actions.to(env.device))
+                    time.sleep(0.02)

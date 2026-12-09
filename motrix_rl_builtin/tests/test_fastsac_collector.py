@@ -35,6 +35,8 @@ _ACT_DIM = 3
 class _CpuEnv:
     """Wrapper stand-in: the collector reads the original env via ``.env``."""
 
+    device = torch.device("cpu")
+
     def __init__(self):
         self.perf = Perf()
         self.num_envs = _NUM_ENVS
@@ -404,7 +406,14 @@ def test_cuda_collector_uses_flat_weight_copy_and_reuses_staging() -> None:
         *(buffer.data_ptr() for buffer in collector.weights._norm_staging),
         collector._flat_params.data_ptr(),
     )
-    first = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
+
+    def check_policy_placement(module, inputs):
+        assert torch.empty(0).device == collector.device
+        assert torch.cuda.current_stream().device == collector.device
+
+    with collector.actor.net.register_forward_pre_hook(check_policy_placement):
+        first = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
+    assert torch.empty(0).device.type == "cpu"
     second = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
     assert first.data_ptr() == second.data_ptr() == collector._actions_host.data_ptr()
     assert pointers == (
@@ -445,8 +454,8 @@ def test_compiled_cuda_stochastic_actions_change_and_stay_in_bounds() -> None:
     assert torch.isfinite(first).all()
     assert torch.isfinite(second).all()
     assert not torch.equal(first, second)
-    low = collector._action_bias_cpu - collector._action_scale_cpu
-    high = collector._action_bias_cpu + collector._action_scale_cpu
+    low = collector._action_bias - collector._action_scale
+    high = collector._action_bias + collector._action_scale
     assert torch.all(first >= low)
     assert torch.all(first <= high)
     assert torch.all(second >= low)

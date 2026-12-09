@@ -21,6 +21,7 @@ from motrix_rl_supermimic.networks import NormStatsView, build_policy
 from motrix_rl_supermimic.randomness import derive_seed
 from motrix_rl_supermimic.replay import transition_schema
 
+from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
@@ -300,11 +301,10 @@ def test_policy_bundle_and_transition_snapshots(
         torch.testing.assert_close(torch.get_rng_state(), expected_rng.get_state())
         return manager
 
-    monkeypatch.setattr(collector.env_registry.EnvBuildSpec, "make", lambda self, **kwargs: make(**kwargs))
+    monkeypatch.setattr(registry.EnvBuildSpec, "make", lambda self, **kwargs: make(**kwargs))
     timings = _TimingQueue()
     collector.CollectorWorker(
-        env_name="supermimic-toy",
-        sim=None,
+        env_spec=registry.resolve("supermimic-toy"),
         num_envs=2,
         seed=0,
         action_noise=0.1,
@@ -387,7 +387,7 @@ def test_policy_bundle_and_transition_snapshots(
     torch.testing.assert_close(output.cpu(), torch.full((2, action_dim), 0.25))
 
 
-def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
+def test_collector_run_propagates_failure_and_closes_owned_resources(monkeypatch) -> None:
     register_toy()
     env = make_toy(num_envs=1)
     env.initialize()
@@ -395,9 +395,13 @@ def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
     shared = WeightChannelShared(InferenceBundleSpec(modules=(ModuleSection("policy", 0),)))
     timings = _TimingQueue()
     closed = []
+
+    def fail_build(self, **kwargs):
+        raise ValueError("test environment build failed")
+
+    monkeypatch.setattr(registry.EnvBuildSpec, "make", fail_build)
     worker = collector.CollectorWorker(
-        env_name="supermimic-missing-collector-task",
-        sim=None,
+        env_spec=registry.resolve("supermimic-toy"),
         num_envs=1,
         seed=0,
         action_noise=0.0,
@@ -413,7 +417,7 @@ def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
         timings=timings,
     )
 
-    with pytest.raises(ValueError, match="supermimic-missing-collector-task.*not registered"):
+    with pytest.raises(ValueError, match="test environment build failed"):
         worker.run(WorkerContext())
 
     assert closed == [True]
@@ -528,11 +532,10 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     monkeypatch.setattr(collector, "connect_producer", connect_producer)
     monkeypatch.setattr(manager, "initialize", lambda: (reinits.append(True), original_init())[1])
     monkeypatch.setattr(manager.sim, "step", sim_step)
-    monkeypatch.setattr(collector.env_registry.EnvBuildSpec, "make", lambda self, **kw: manager)
+    monkeypatch.setattr(registry.EnvBuildSpec, "make", lambda self, **kw: manager)
     timings = _TimingQueue()
     collector.CollectorWorker(
-        env_name="supermimic-toy",
-        sim=None,
+        env_spec=registry.resolve("supermimic-toy"),
         num_envs=2,
         seed=0,
         action_noise=0.0,

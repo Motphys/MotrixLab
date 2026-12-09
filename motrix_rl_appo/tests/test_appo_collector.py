@@ -3,7 +3,7 @@
 
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import gymnasium as gym
 import numpy as np
@@ -33,6 +33,8 @@ class FakeCritic:
 
 
 class FakeEnv:
+    device = torch.device("cpu")
+    device_context = staticmethod(nullcontext)
     num_envs = 3
     action_space = gym.spaces.Box(-1000, 1000, (1,), dtype=np.float32)
     observation_spec = ObservationSpec(
@@ -106,6 +108,10 @@ def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monke
     ring = HostTransitionRing(chunk_schema(1, 1, 1, 1), 3, env.num_envs)
     connection = CollectorConnection(ring, None, [])
 
+    class FakeEnvSpec:
+        def make(self, *, num_envs: int, seed: int) -> FakeEnv:
+            return env
+
     class RuntimeContext:
         @contextmanager
         def cpu_affinity(self) -> Iterator[None]:
@@ -173,12 +179,11 @@ def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monke
         return success
 
     monkeypatch.setattr(collector_module, "ArrayEnv", FakeEnv)
-    monkeypatch.setattr(collector_module.env_registry, "make", lambda *args, **kwargs: env)
     monkeypatch.setattr(collector_module, "weight_receiver_for", lambda *args: Receiver())
     monkeypatch.setattr(ChunkCollector, "collect", tracked_collect)
     monkeypatch.setattr(collector_module, "publish_chunk", tracked_publish)
     cfg = AppoCfg(actor=NetworkCfg(hidden_dims=[4]), critic=NetworkCfg(hidden_dims=[4]), rollout_steps=1)
-    worker = CollectorWorker("fake", None, env.num_envs, 1, cfg, "cpu", stop, Startup(), Metrics())
+    worker = CollectorWorker(FakeEnvSpec(), env.num_envs, 1, cfg, "cpu", stop, Startup(), Metrics())
     if "error" in ending:
         with pytest.raises(RuntimeError, match="failed"):
             worker.run(RuntimeContext())

@@ -35,7 +35,8 @@ def symmetric_residual_action_space(
     scales = torch.as_tensor(action_scales, dtype=torch.float32)
     boundaries = torch.maximum(torch.abs(lower - default_values), torch.abs(upper - default_values)) / scales
     boundaries = torch.where(scales == 0.0, torch.zeros_like(boundaries), boundaries)
-    return gym.spaces.Box(-boundaries.numpy(), boundaries.numpy(), dtype=np.float32)
+    limit = boundaries.cpu().numpy()
+    return gym.spaces.Box(-limit, limit, dtype=np.float32)
 
 
 def asymmetric_residual_action_space(
@@ -64,8 +65,8 @@ def asymmetric_residual_action_space(
     high = (upper - default_values) / scales
     zero = torch.zeros_like(low)
     return gym.spaces.Box(
-        torch.where(scales == 0.0, zero, low).numpy(),
-        torch.where(scales == 0.0, zero, high).numpy(),
+        torch.where(scales == 0.0, zero, low).cpu().numpy(),
+        torch.where(scales == 0.0, zero, high).cpu().numpy(),
         dtype=np.float32,
     )
 
@@ -89,15 +90,11 @@ def joint_position_action_space_from_ctrl_ranges(
     Returns:
         Symmetric ``Box`` with bounds ``[-limit, +limit]`` per actuator.
     """
-    if actuator_indices is None:
-        actuator_indices = torch.arange(ctrl_ranges.shape[0], dtype=torch.int64)
-    expected_shape = (actuator_indices.numel(),)
+    if actuator_indices is not None:
+        ctrl_ranges = ctrl_ranges[actuator_indices]
+    if ctrl_ranges.ndim != 2 or ctrl_ranges.shape[1] != 2:
+        raise ValueError(f"actuator control ranges must have shape (num_actuators, 2), got {tuple(ctrl_ranges.shape)}")
+    expected_shape = (ctrl_ranges.shape[0],)
     if default_angles.shape != expected_shape:
         raise ValueError(f"default_angles must have shape {expected_shape}, got {tuple(default_angles.shape)}")
-    control_ranges = ctrl_ranges[actuator_indices].T
-    if control_ranges.shape != (2, actuator_indices.numel()):
-        raise ValueError(
-            f"actuator control ranges must have shape (2, {actuator_indices.numel()}), "
-            f"got {tuple(control_ranges.shape)}"
-        )
-    return symmetric_residual_action_space(control_ranges, default_angles, action_scales)
+    return symmetric_residual_action_space(ctrl_ranges.T, default_angles, action_scales)

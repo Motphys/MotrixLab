@@ -115,7 +115,7 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
         reset=lambda: (torch.zeros(2, 1), torch.zeros(2, 1)),
         step=env_step,
         stage_frames=lambda obs, critic_obs: SimpleNamespace(policy=obs, value_or_policy=critic_obs),
-        env=SimpleNamespace(state=SimpleNamespace(process_metrics=collect)),
+        env=SimpleNamespace(state=SimpleNamespace(process_metrics=collect), device_context=lambda: torch.device("cpu")),
     )
     agent = SimpleNamespace(
         cfg=SimpleNamespace(learning_starts=100),
@@ -130,13 +130,12 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
     context = SimpleNamespace(
         env_name="test",
         rl_cfg=None,
-        sim=None,
+        resolve_env=Mock(),
         render=None,
         resume_from=None,
         logging=SimpleNamespace(interval=2),
         checkpoint_dir=None,
     )
-    monkeypatch.setattr(sync_train.env_registry, "resolve", Mock())
     monkeypatch.setattr(sync_train.TrainingPanelSession, "open", Mock(return_value=Mock()))
     monkeypatch.setattr(sync_train, "TrainingMetrics", Mock())
 

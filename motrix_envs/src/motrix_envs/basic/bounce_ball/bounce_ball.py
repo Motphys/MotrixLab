@@ -98,6 +98,7 @@ class BounceBallEnv(DirectEnv):
 
         # Ball initial conditions
         self._ball_init_pos = torch.tensor(self._cfg.ball_init_pos, dtype=torch.float32)
+        self._ball_init_rotation = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
         self._ball_init_vel = torch.tensor(self._cfg.ball_init_vel, dtype=torch.float32)
 
         # Constants for marker poses
@@ -578,9 +579,9 @@ class BounceBallEnv(DirectEnv):
         self._arm_reset_position[env_ids] = arm_pos
         self._arm_reset_velocity[env_ids] = arm_vel
         self._ball_reset_position[env_ids] = ball_pos
-        self._ball_reset_rotation[env_ids] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
-        self._ball_reset_linear_velocity[env_ids] = 0.0
-        self._ball_reset_angular_velocity[env_ids] = 0.0
+        self._ball_reset_rotation[env_ids] = self._ball_init_rotation
+        self._ball_reset_linear_velocity.index_fill_(0, env_ids, 0.0)
+        self._ball_reset_angular_velocity.index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
 
         # Update target height marker position (thin cylinder disc)
@@ -603,8 +604,8 @@ class BounceBallEnv(DirectEnv):
         self.sim_data.execute(env_ids)
 
         # Write episode-scoped state for the reset rows
-        self._consecutive_bounces[env_ids] = 0
-        self._ball_was_upward[env_ids] = False
+        self._consecutive_bounces.index_fill_(0, env_ids, 0)
+        self._ball_was_upward.index_fill_(0, env_ids, False)
         self._target_heights[env_ids] = new_target_heights
-        self._current_actions[env_ids] = 0.0
-        self._last_actions[env_ids] = 0.0
+        self._current_actions.index_fill_(0, env_ids, 0.0)
+        self._last_actions.index_fill_(0, env_ids, 0.0)

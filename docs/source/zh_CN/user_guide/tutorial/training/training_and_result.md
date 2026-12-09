@@ -45,6 +45,10 @@ mxlab train task=cartpole/skrl.ppo task.train_backend=torch
 mxlab train task=g1-wbt-dance/motrix.fastsac sim=motrixsim
 ```
 
+CartPole 默认使用 CPU 仿真。用 `--sim-gpu` 安装 Warp 后端后，运行 `mxlab train task=cartpole/skrl.ppo sim=motrixsim-warp` 即可在 GPU 上仿真。在这个例子中，仿真默认使用当前 CUDA 设备，SKRL 默认在同一张卡上训练。如果有多张 GPU，可追加 `sim_device=cuda:1` 选择第二张卡。
+
+回放默认使用训练记录中的仿真设备。用 `mxlab play env=cartpole sim=motrixsim` 切换到 CPU 仿真，或用 `mxlab view env=cartpole sim=motrixsim-warp` 查看 GPU 环境。
+
 ### 训练规模与随机种子
 
 ```bash

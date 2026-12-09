@@ -188,7 +188,7 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
     monkeypatch.setattr(worker, "weight_receiver_for", lambda *args: Mock())
     monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
     task = worker.CollectorWorker(
-        env_spec=Mock(),
+        env_spec=Mock(sim_device="cpu"),
         cfg=SimpleNamespace(trainer=SimpleNamespace(async_options=SimpleNamespace(idle_sleep_s=0))),
         num_envs=1,
         dims=(1, 1, 1),
@@ -277,7 +277,7 @@ def test_collector_publishes_final_partial_window_without_repeating_aligned_repo
     monkeypatch.setattr(worker, "weight_receiver_for", lambda *args: Mock())
     monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
     task = worker.CollectorWorker(
-        env_spec=Mock(),
+        env_spec=Mock(sim_device="cpu"),
         cfg=SimpleNamespace(trainer=SimpleNamespace(async_options=SimpleNamespace(idle_sleep_s=0))),
         num_envs=1,
         dims=(1, 1, 1),

@@ -5,7 +5,7 @@
 
 Spawned through :class:`motrix_rl.worker.Worker`. Builds its own real
 environment and sampling runtime, without constructing an imagined TaskMDP.
-Physics runs on CPU; the policy is refreshed from the latest inference
+The policy is refreshed from the latest inference
 bundle before every block."""
 
 from __future__ import annotations
@@ -21,16 +21,16 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
+from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.collector_stats import CompletedEpisodes
 from motrix_rl.log.perf_timing import PerfTimingWindow, timing_scope_from_perf
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.common import bind_flat_params
-from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
@@ -80,8 +80,7 @@ class CollectorReport:
 class CollectorWorker(Worker):
     """Collector task: configuration and IPC objects only; runtime lives in ``run``."""
 
-    env_name: str
-    sim: str | None
+    env_spec: EnvBuildSpec
     num_envs: int
     seed: int | None
     action_noise: float
@@ -98,6 +97,10 @@ class CollectorWorker(Worker):
     amp_dtype: torch.dtype | None = None
 
     def run(self, context: WorkerContext) -> None:
+        with execution_device_context(torch.device(self.env_spec.sim_device)):
+            self._collect(context)
+
+    def _collect(self, context: WorkerContext) -> None:
         env: SuperMimicEnv | None = None
         inputs: CollectorInputs | None = None
         perf_window: PerfTimingWindow | None = None
@@ -106,10 +109,9 @@ class CollectorWorker(Worker):
             env_seed = derive_seed(root_seed, "environment", worker_id=0)
             # Manager numerical terms share the process-default Torch stream.
             torch.manual_seed(env_seed)
-            build = env_registry.resolve(self.env_name, sim=self.sim)
-            if not isinstance(build.env_cfg, SuperMimicEnvCfg):
+            if not isinstance(self.env_spec.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-            build = replace(build, env_cfg=build.env_cfg.for_collection())
+            build = replace(self.env_spec, env_cfg=self.env_spec.env_cfg.for_collection())
             env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
@@ -126,7 +128,7 @@ class CollectorWorker(Worker):
             ring = connect_producer(self.startup.recv())
             self.startup.close()
 
-            with model_initialization(derive_seed(root_seed, "model/policy")):
+            with model_initialization(derive_seed(root_seed, "model/policy")), torch.device("cpu"):
                 reference_action = env.cfg.reference_action() if self.agent.pi_ref_skip else None
                 pi = build_policy(
                     self.agent,
@@ -150,7 +152,8 @@ class CollectorWorker(Worker):
                 derive_seed(root_seed, "exploration", worker_id=0)
             )
             result = env.state
-            receiver.maybe_load(modules, norm_views, flat_params)
+            with execution_device_context(inference_dev):
+                receiver.maybe_load(modules, norm_views, flat_params)
             affinity_active = False
             with torch.inference_mode(), ExitStack() as affinity_scope:
                 history = CollectorHistory(self.num_envs, self.policy_input_spec, inference_dev)
@@ -178,12 +181,14 @@ class CollectorWorker(Worker):
                     for block_step in range(self.block_steps):
                         with perf.scope("collector"):
                             if block_step == 0:
-                                with perf.scope("weight_load"):
+                                with perf.scope("weight_load"), execution_device_context(inference_dev):
                                     receiver.maybe_load(modules, norm_views, flat_params)
                             with perf.scope("policy_inference"):
                                 if inputs is None:
                                     goal = result.obs["goal"].to(inference_dev)
-                                action = pi(history.window, goal).to(env_device)
+                                with execution_device_context(inference_dev):
+                                    action = pi(history.window, goal)
+                                action = action.to(env_device)
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
                                 )
@@ -230,13 +235,6 @@ class CollectorWorker(Worker):
                                         packed = torch.zeros_like(value)
                                         packed[: valid.numel()] = value[valid]
                                         transition[name] = packed
-                                # Host rings need host values. CUDA IPC accepts CPU H2D
-                                # staging or same-device D2D sources without a CPU detour.
-                                target = (
-                                    ring.slots.device if isinstance(ring, GpuIpcTransitionRing) else torch.device("cpu")
-                                )
-                                if env_device.type != "cpu" and env_device != target:
-                                    transition = {name: value.to(target) for name, value in transition.items()}
                                 while not ring.push(transition):
                                     if self.stop.is_set():
                                         return

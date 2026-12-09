@@ -47,7 +47,7 @@ from motrix_env_core.manager.terminations import (
     TerminationManager,
     TerminationTermCfg,
 )
-from motrix_env_core.manager.terms import validate_model_declaration_value
+from motrix_env_core.manager.terms import materialize_parameter, validate_model_declaration_value
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.sim import (
     ModelQuery,
@@ -89,7 +89,6 @@ class ManagerBasedEnvCfg(EnvCfg):
     Hydra-driven training settings belong to the separate RL task configuration.
     """
 
-    backend: str | None = None
     commands: dict[str, CommandCfg | None] = field(default_factory=dict)
     events: dict[str, EventCfg | None] = field(default_factory=dict)
     actions: dict[str, ActionCfg | None] = field(default_factory=dict)
@@ -216,14 +215,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
         # Root Torch seeding belongs to the training entry point, not env construction.
         self._random = RandomSource()
-        from motrix_env_core.sim.registry import default_sim_backend_name, get_sim_backend_type
+        from motrix_env_core.sim.registry import resolve_env_backend
 
-        factory = get_sim_backend_type(backend or cfg.backend or default_sim_backend_name())
-        if not factory.capabilities.env_creation:
-            raise ValueError(
-                f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
-                f"{factory.capabilities.env_creation_unavailable_reason}"
-            )
+        factory = resolve_env_backend(backend if backend is not None else cfg.backend)
         # Construction compiles the scene inside the backend: no compiled
         # artifact crosses the boundary.
         render = RenderConfig(headless=headless, record=record)
@@ -363,9 +357,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _bind_model_declaration(self, declaration: SimModelDeclaration, *, context: str) -> None:
         """Resolve each numerical declaration once into the environment-owned binding table."""
         if declaration not in self._resolved_sim_model_params:
-            self._resolved_sim_model_params[declaration] = validate_model_declaration_value(
-                declaration.resolve(self._model, context=context), context=context
-            )
+            value = validate_model_declaration_value(declaration.resolve(self._model, context=context), context=context)
+            self._resolved_sim_model_params[declaration] = materialize_parameter(value, self.device)
 
     def _compile_simulator_reads(self) -> None:
         self._term_query_keys: dict[SimDataQuery, str] = {}
@@ -697,14 +690,17 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         after the final reset in this boundary and record it once before the
         next step/initialization. Multiple resets append to the same outputs.
         """
-        env_ids = _validate_reset_ids(env_ids, "env_ids")
+        env_ids = _validate_reset_ids(env_ids, "env_ids").to(device=self.device, dtype=torch.long)
         if sim_reset_ids is not None:
-            sim_reset_ids = _validate_reset_ids(sim_reset_ids, "sim_reset_ids")
+            sim_reset_ids = _validate_reset_ids(sim_reset_ids, "sim_reset_ids").to(device=self.device, dtype=torch.long)
+            if env_ids.numel() and sim_reset_ids.numel():
+                # Episode reset wins when the public caller supplies overlapping sets.
+                sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
         self._final_obs = None
         self._reset_rows(env_ids, sim_reset_ids)
-        self._episode_steps[env_ids] = 0
+        self._episode_steps.index_fill_(0, env_ids, 0)
 
-    def _reset_done_envs(self) -> None:
+    def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
         """Reset done lanes and requested sim-reset lanes in one pass.
 
         Sim-reset requests (command terms setting ``ctx.sim_reset_requested``
@@ -721,9 +717,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if not env_ids.numel() and not sim_reset_ids.numel():
             return
         if env_ids.numel():
-            self._clear_engine_error_rewards()
-            with self.perf.scope("select_done"):
-                self._episode_steps[env_ids] = 0
+            self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
             self._reset_rows(
                 env_ids,
@@ -749,9 +743,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # Context remains whole-batch and never carries reset-pass scratch.
         episode_reset = torch.ones_like(env_ids, dtype=torch.bool)
         if sim_reset_ids is not None and sim_reset_ids.numel():
-            if env_ids.numel():
-                # Episode reset wins when the public caller supplies overlapping sets.
-                sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
             episode_reset = torch.cat([episode_reset, torch.zeros_like(sim_reset_ids, dtype=torch.bool)])
             env_ids = torch.cat([env_ids, sim_reset_ids])
         if env_ids.numel():
@@ -768,7 +759,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # frontend buffer so unrouted actuators do not see stale targets.
         with self.perf.scope("clear_ctrl_targets"):
             for buffer in self._action_buffers.values():
-                buffer[env_ids] = 0.0
+                buffer.index_fill_(0, env_ids, 0.0)
         with self.perf.scope("apply_sim_reset"):
             self._reset_manager.reset(env_ids, episode_reset)
         with self.perf.scope("reset_read_inputs"):

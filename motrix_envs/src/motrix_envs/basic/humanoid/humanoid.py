@@ -114,8 +114,11 @@ class Humanoid3DEnv(DirectEnv):
         )
         self._cache_derived_constants(cfg)
         self._init_joint_randomization_config(cfg)
+        self._joint_reset_ranges = self._build_joint_reset_ranges()
 
     def _build_qpos_limits(self, position_limits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # uniform_ takes host bounds. Transfer the fixed limits once, before sampling.
+        position_limits = position_limits.to(device="cpu", dtype=torch.float32)
         lower, upper = position_limits[:, 0], position_limits[:, 1]
         num_dof_pos = self.num_dof_pos
         expected_shape = (num_dof_pos,)
@@ -124,7 +127,7 @@ class Humanoid3DEnv(DirectEnv):
                 "Humanoid DOF position limits must match global DOF positions: "
                 f"lower={tuple(lower.shape)}, upper={tuple(upper.shape)}, expected={expected_shape}."
             )
-        return lower.to(torch.float32), upper.to(torch.float32)
+        return lower, upper
 
     def _cache_derived_constants(self, cfg: HumanoidWalkCfg) -> None:
         t_cfg = cfg.termination_config
@@ -446,7 +449,6 @@ class Humanoid3DEnv(DirectEnv):
         num_dof_pos = int(self.num_dof_pos)
         num_dof_vel = int(self.num_dof_vel)
         num_actuators = int(self.num_actuators)
-        low, high = self._qpos_low, self._qpos_high
 
         qpos = torch.zeros((n, num_dof_pos), dtype=torch.float32)
         qpos[:, 2] = self._reset_height
@@ -457,9 +459,8 @@ class Humanoid3DEnv(DirectEnv):
         qpos[:, 8] = torch.empty(n, dtype=torch.float32).uniform_(*self._hip_pitch_range)
         qpos[:, 9] = torch.empty(n, dtype=torch.float32).uniform_(*self._hip_roll_range)
 
-        self._randomize_symmetric_legs(qpos, n, num_dof_pos, low, high)
-        self._randomize_symmetric_arms(qpos, n, num_dof_pos, low, high)
-        self._randomize_remaining_joints(qpos, n, num_dof_pos, low, high)
+        for index, lo, hi in self._joint_reset_ranges:
+            qpos[:, index] = torch.empty(n, dtype=torch.float32).uniform_(lo, hi)
 
         qvel = (torch.rand(n, num_dof_vel, dtype=torch.float32) * 2.0 - 1.0) * self._reset_qvel_range
         actuator_ctrls = (torch.rand(n, num_actuators, dtype=torch.float32) * 2.0 - 1.0) * self._reset_actuator_range
@@ -481,33 +482,25 @@ class Humanoid3DEnv(DirectEnv):
         self._ctrl_writes.execute()
         self.sim_data.execute(env_ids)
 
-    def _randomize_symmetric_legs(
-        self, qpos: torch.Tensor, n: int, num_dof_pos: int, low: torch.Tensor, high: torch.Tensor
-    ) -> None:
+    def _build_joint_reset_ranges(self) -> list[tuple[int, float, float]]:
+        num_dof_pos = self.num_dof_pos
+        low, high = self._qpos_low.numpy(), self._qpos_high.numpy()
+        ranges = []
         for left_idx, right_idx, (min_rad, max_rad) in self._symmetric_leg_pairs_rad:
-            if left_idx < num_dof_pos:
-                lo = float(torch.clamp(torch.tensor(min_rad), low[left_idx], high[left_idx]))
-                hi = float(torch.clamp(torch.tensor(max_rad), low[left_idx], high[left_idx]))
-                qpos[:, left_idx] = torch.empty(n, dtype=torch.float32).uniform_(lo, hi)
-            if right_idx < num_dof_pos:
-                right_min_rad = -max_rad
-                right_max_rad = -min_rad
-                lo = float(torch.clamp(torch.tensor(right_min_rad), low[right_idx], high[right_idx]))
-                hi = float(torch.clamp(torch.tensor(right_max_rad), low[right_idx], high[right_idx]))
-                qpos[:, right_idx] = torch.empty(n, dtype=torch.float32).uniform_(lo, hi)
+            for index, bounds in ((left_idx, (min_rad, max_rad)), (right_idx, (-max_rad, -min_rad))):
+                if index < num_dof_pos:
+                    lo, hi = np.clip(np.asarray(bounds, dtype=np.float32), low[index], high[index])
+                    ranges.append((index, float(lo), float(hi)))
 
-    def _randomize_symmetric_arms(
-        self, qpos: torch.Tensor, n: int, num_dof_pos: int, low: torch.Tensor, high: torch.Tensor
-    ) -> None:
         # Default range when model joint_limits are missing (low/high are ±inf);
         # sampling requires finite bounds.
         default_lo, default_hi = -torch.pi, torch.pi
         for left_idx, right_idx in self._symmetric_arm_pairs:
             if left_idx < num_dof_pos and right_idx < num_dof_pos:
-                lo_l = float(low[left_idx]) if torch.isfinite(low[left_idx]) else default_lo
-                hi_l = float(high[left_idx]) if torch.isfinite(high[left_idx]) else default_hi
-                lo_r = float(low[right_idx]) if torch.isfinite(low[right_idx]) else default_lo
-                hi_r = float(high[right_idx]) if torch.isfinite(high[right_idx]) else default_hi
+                lo_l = float(low[left_idx]) if np.isfinite(low[left_idx]) else default_lo
+                hi_l = float(high[left_idx]) if np.isfinite(high[left_idx]) else default_hi
+                lo_r = float(low[right_idx]) if np.isfinite(low[right_idx]) else default_lo
+                hi_r = float(high[right_idx]) if np.isfinite(high[right_idx]) else default_hi
 
                 left_range = hi_l - lo_l
                 left_margin = left_range * self._arm_margin_factor
@@ -522,27 +515,22 @@ class Humanoid3DEnv(DirectEnv):
                 right_max_clipped = min(right_max, hi_r)
 
                 if left_min < left_max:
-                    qpos[:, left_idx] = torch.empty(n, dtype=torch.float32).uniform_(left_min, left_max)
+                    ranges.append((left_idx, left_min, left_max))
                 else:
-                    qpos[:, left_idx] = torch.empty(n, dtype=torch.float32).uniform_(lo_l, hi_l)
+                    ranges.append((left_idx, lo_l, hi_l))
 
                 if right_min_clipped < right_max_clipped:
-                    qpos[:, right_idx] = torch.empty(n, dtype=torch.float32).uniform_(
-                        right_min_clipped, right_max_clipped
-                    )
+                    ranges.append((right_idx, right_min_clipped, right_max_clipped))
                 else:
-                    qpos[:, right_idx] = torch.empty(n, dtype=torch.float32).uniform_(lo_r, hi_r)
+                    ranges.append((right_idx, lo_r, hi_r))
 
-    def _randomize_remaining_joints(
-        self, qpos: torch.Tensor, n: int, num_dof_pos: int, low: torch.Tensor, high: torch.Tensor
-    ) -> None:
         used_indices = self._symmetric_arm_used_indices
-        default_lo, default_hi = -torch.pi, torch.pi
 
         # 22 = first arm joint (right_shoulder1) in humanoid.xml qpos order;
         # arms 22-27 are covered by symmetric_arm_pairs
         for i in range(22, num_dof_pos):
             if i not in used_indices:
-                lo = float(low[i]) if torch.isfinite(low[i]) else default_lo
-                hi = float(high[i]) if torch.isfinite(high[i]) else default_hi
-                qpos[:, i] = torch.empty(n, dtype=torch.float32).uniform_(lo, hi)
+                lo = float(low[i]) if np.isfinite(low[i]) else default_lo
+                hi = float(high[i]) if np.isfinite(high[i]) else default_hi
+                ranges.append((i, lo, hi))
+        return ranges

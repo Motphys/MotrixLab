@@ -53,7 +53,10 @@ def test_random_sources_share_default_torch_draws_and_preserve_layout() -> None:
     first, second = RandomSource(), RandomSource()
     assert torch.equal(before, torch.get_rng_state())
     value = torch.zeros(2, 3, dtype=torch.float64).T
-    sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
+    # Exercise a distinct default device without requiring a GPU.
+    with torch.device("meta"):
+        assert first.uniform((3, 2)).device.type == "meta"
+        sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
     interleaved = torch.rand(11)
     like = second.uniform_like(value)
     after = torch.get_rng_state().clone()

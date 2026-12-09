@@ -21,6 +21,7 @@ import torch
 
 from motrix_env_core.config import SimCfg
 from motrix_env_core.config.scene import SceneCfg
+from motrix_env_core.sim.device import execution_device_context
 from motrix_env_core.sim.effective_parameters import (
     CachedParameterReadProgram,
     CombinedReadProgram,
@@ -125,9 +126,20 @@ class SimBackend(abc.ABC):
     """
 
     name: str
+    device_type: ClassVar[str] = "cpu"
+    device: torch.device  #: Device of the backend's live state and program storage.
     capabilities: ClassVar[SimBackendCapabilities] = SimBackendCapabilities()
 
-    def __init__(self, scene: SceneCfg, sim: SimCfg, num_envs: int, *, render: RenderConfig | None = None) -> None:
+    def __init__(
+        self,
+        scene: SceneCfg,
+        sim: SimCfg,
+        num_envs: int,
+        *,
+        render: RenderConfig | None = None,
+        device: torch.device = torch.device("cpu"),
+        effective_parameters: EffectiveParameterCache | None = None,
+    ) -> None:
         """Compile ``scene`` and allocate ``num_envs`` batched data rows.
 
         Concrete backends own this contract: they must finish all scene
@@ -137,7 +149,8 @@ class SimBackend(abc.ABC):
         feed the model compiler both of its inputs.
         """
         self._scene = scene
-        self._effective_parameters = EffectiveParameterCache(num_envs)
+        self.device = device
+        self._effective_parameters = effective_parameters
         del sim, render
 
     def invalidate_effective_parameters(self, env_ids: torch.Tensor | None = None) -> None:
@@ -146,7 +159,8 @@ class SimBackend(abc.ABC):
         Compiled parameter writes and resets invalidate automatically. Existing
         read views change only when their own read program executes again.
         """
-        self._effective_parameters.invalidate(env_ids)
+        if self._effective_parameters is not None:
+            self._effective_parameters.invalidate(env_ids)
 
     @property
     @abc.abstractmethod
@@ -163,6 +177,11 @@ class SimBackend(abc.ABC):
     def num_actuators(self) -> int:
         """Number of actuators in the canonical actuator order."""
 
+    @property
+    def num_links(self) -> int | None:
+        """Number of model links, when available as backend metadata."""
+        return None
+
     def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         """Resolve selections and compile live state and effective parameter reads.
 
@@ -178,7 +197,7 @@ class SimBackend(abc.ABC):
                 parameters[key] = query
             else:
                 state[key] = query
-        if not parameters:
+        if not parameters or self._effective_parameters is None:
             return self._compile_reads(queries)
         cached = CachedParameterReadProgram(self._compile_reads(parameters), self._effective_parameters)
         if not state:
@@ -222,8 +241,11 @@ class SimBackend(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not provide rendering")
 
-    def sample_terrain_height(self, geom_name: str, env_ids: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+    def sample_terrain_height(self, geom_name: str, env_ids: torch.Tensor | None, xy: torch.Tensor) -> torch.Tensor:
         """Sample terrain height at ``(rows, ..., 2)`` query points for selected rows.
+
+        ``None`` selects the full batch. Explicit indices must be unique and in bounds.
+        The result follows caller row order and resides on :attr:`device`.
 
         Optional capability covering both height-field and flat ground geoms;
         backends without terrain sampling report the gap loudly.
@@ -236,7 +258,8 @@ class SimBackend(abc.ABC):
 
     def compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
         """Lower the scene surface and model-query declarations into one model."""
-        return self._compile_model(queries)
+        with execution_device_context(self.device):
+            return self._compile_model(queries)
 
     @property
     @abc.abstractmethod
@@ -257,7 +280,9 @@ class SimBackend(abc.ABC):
         """
         program = self._compile_writes(writes, reset=reset, forward_kinematics=forward_kinematics)
         invalidates = reset or any(isinstance(write, ParameterOverrideWrite) for write in writes.values())
-        return InvalidatingWriteProgram(program, self._effective_parameters) if invalidates else program
+        if not invalidates or self._effective_parameters is None:
+            return program
+        return InvalidatingWriteProgram(program, self._effective_parameters)
 
     def _compile_writes(
         self,

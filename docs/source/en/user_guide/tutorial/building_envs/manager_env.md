@@ -833,17 +833,17 @@ the model result storage. This method
 accepts, for example, a tuple of declarations. Results are keyed by the original declarations; equal
 declarations share results. Model results deduplicate by declaration value and each distinct declaration compiles once; static
 arguments such as `key_pose` are declaration fields, so different declarations do not merge.
-`KinematicTreeQuery(selection=BodySelector(...))` returns CPU tree data; use `tree.to(device)`
-to place a separate tree on the consumer's execution device without modifying the compiled tree.
+`KinematicTreeQuery(selection=BodySelector(...))` returns the tree MotrixSim compiled on the simulation device.
+Use `tree.to(device)` to work on another device without modifying the compiled tree.
 Model Query `.resolve(model, context=...)` only looks up that precompiled value. Typed compiler hooks return facts directly,
 without a string-keyed result table. An empty query tuple extracts no numerical facts and runs no FK.
 Initial world-pose Queries share a lazily computed initial FK snapshot within each compilation.
 With native defaults, selected single-DOF position and limit Queries validate only selected joints,
 not unrelated multi-DOF joints. Configured named key poses still require scalar coverage of the whole
 body joint list; use native full body coordinates rather than that pose format for multi-DOF defaults.
-`JointValuesBinding` from `sim.input` is a local configuration-value binding, not a backend fact:
-it orders the supplied local-name scalar mapping through `entity_map` into a CPU float32 `(J,)` Tensor.
-It requires no pose query or numerical compilation. Do not pass engine names back as local selector names.
+`JointValuesBinding` from `sim.input` uses `entity_map` to order locally configured scalars by the selected joints.
+It creates a float32 tensor of shape `(J,)` on the default device active at binding time.
+This requires no pose query or numerical compilation by the backend. Do not pass engine names back as local selector names.
 
 ### Static terrain height
 

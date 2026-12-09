@@ -75,16 +75,17 @@ def generate_snapshot(
     record = RecordConfig(width=width, height=height)
     render = RenderConfig(headless=True, record=record)
     env = registry.make(env_name, num_envs=num_envs, headless=True, record=record)
-    if not isinstance(env, ArrayEnv):
-        raise TypeError(f"Snapshot rendering only supports ArrayEnv environments, got {type(env).__name__}")
-    env.initialize()
+    with env.device_context():
+        if not isinstance(env, ArrayEnv):
+            raise TypeError(f"Snapshot rendering only supports ArrayEnv environments, got {type(env).__name__}")
+        env.initialize()
 
-    return _save_snapshot(
-        env,
-        output,
-        render=render,
-        warmup_seconds=warmup_seconds,
-    )
+        return _save_snapshot(
+            env,
+            output,
+            render=render,
+            warmup_seconds=warmup_seconds,
+        )
 
 
 def generate_missing_snapshots(

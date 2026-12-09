@@ -18,8 +18,8 @@ from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.trainers.torch import SequentialTrainer
 from skrl.utils import set_seed
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
+from motrix_env_core.sim.device import execution_device_context
 
 
 def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: int, device) -> Any:
@@ -79,7 +79,7 @@ class PPO(BasePPO):
         # The env owns these tensors and reuses them on the next step.
         if "episode_metrics" in infos:
             self._diagnostics.record_episodes(infos["episode_metrics"])
-        if self.training and self.cfg.time_limit_bootstrap and truncated.any() and "final_obs" in infos:
+        if self.training and self.cfg.time_limit_bootstrap and "final_obs" in infos and truncated.any():
             env_ids, final_obs, final_states = infos["final_obs"]
             next_observations = next_observations.clone()
             next_observations[env_ids] = final_obs
@@ -102,7 +102,7 @@ class PPO(BasePPO):
         values = self._diagnostics.record_step(
             reward_terms=infos.get("Reward", {}),
             gauges=infos.get("metrics", {}),
-            done=(terminated | truncated).detach().cpu(),
+            done=(terminated | truncated).detach(),
         )
         for key, value in values.items():
             self.track_data(key, value)
@@ -117,19 +117,11 @@ class Trainer(SkrlPpoTrainerBase):
 
     _trainer: SequentialTrainer
 
-    def _make_env(self, num_envs: int, mode: str = "train"):
-        return env_registry.make(
-            self._env_name,
-            num_envs=num_envs,
-            mode=mode,
-            sim=self._sim,
-            seed=self._context.seed,
-            headless=self._render.headless if self._render else False,
-            record=self._render.record if self._render else None,
-        )
-
     def _wrap_env(self, env, render: RenderConfig | None) -> Wrapper:
         return wrap_env(env, render)
+
+    def _policy_context(self, device):
+        return execution_device_context(device)
 
     def _set_seed(self, seed: int | None) -> None:
         set_seed(seed)

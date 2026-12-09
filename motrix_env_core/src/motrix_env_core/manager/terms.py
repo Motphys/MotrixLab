@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, fields
 from typing import Any
 
 import torch
@@ -18,7 +19,28 @@ from motrix_env_core.sim.write import SimWrite
 
 # Static term-argument leaves accepted as-is; anything else is a cfg-authoring
 # error caught at term construction.
-_STATIC_LEAVES = (bool, int, float, str, torch.Tensor, SimDataQuery)
+_STATIC_LEAVES = (bool, int, float, str)
+
+
+def materialize_parameter(value: Any, device: torch.device) -> Any:
+    """Place prebuilt parameter tensors once, preserving already-bound objects."""
+    if isinstance(value, torch.Tensor):
+        return value.to(device)
+    if isinstance(value, Mapping):
+        items = {key: materialize_parameter(child, device) for key, child in value.items()}
+        return items if any(items[key] is not child for key, child in value.items()) else value
+    if is_kernel_data(value):
+        placed_value = value
+        for field in fields(value):
+            child = getattr(value, field.name)
+            placed = materialize_parameter(child, device)
+            if placed is not child:
+                if placed_value is value:
+                    placed_value = copy(value)
+                # Migrate frozen fields on the copy without rerunning init=False factories.
+                object.__setattr__(placed_value, field.name, placed)
+        return placed_value
+    return value
 
 
 def validate_model_declaration_value(value: Any, *, context: str) -> Any:
@@ -61,7 +83,9 @@ def _canonicalize_parameter(value: Any, *, context: str, allow_sim_writes: bool)
             raise TypeError(f"{context}: SimWrite parameters are only supported by events.")
         return value
     if is_kernel_data(value):
-        return validate_kernel_data(value, context=context)
+        return materialize_parameter(validate_kernel_data(value, context=context), torch.get_default_device())
+    if isinstance(value, torch.Tensor):
+        return materialize_parameter(value, torch.get_default_device())
     if isinstance(value, _STATIC_LEAVES):
         return value
     if isinstance(value, tuple) and all(isinstance(item, (bool, int, float)) for item in value):

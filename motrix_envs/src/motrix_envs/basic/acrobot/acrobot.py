@@ -145,7 +145,7 @@ class AcrobotEnv(DirectEnv):
 
     def reset(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
-        self._step_count[env_ids] = 0
+        self._step_count.index_fill_(0, env_ids, 0)
 
         shoulder_angle = (torch.rand(num_reset, dtype=torch.float32) * 2.0 - 1.0) * np.pi
         elbow_angle = (torch.rand(num_reset, dtype=torch.float32) * 2.0 - 1.0) * np.pi

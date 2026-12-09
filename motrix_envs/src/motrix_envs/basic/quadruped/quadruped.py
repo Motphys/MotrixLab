@@ -120,9 +120,8 @@ def _quat_to_rotation_mats(quats: torch.Tensor) -> torch.Tensor:
     return mats
 
 
-def _rotate_z_axis(quat: torch.Tensor) -> torch.Tensor:
+def _rotate_z_axis(quat: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
     """Forward-rotate the world Z axis by (x, y, z, w) quaternions, shape (..., 4)."""
-    axis = quat.new_tensor([0.0, 0.0, 1.0])
     w = quat[..., 3:4]
     im = quat[..., :3]
     t = 2.0 * torch.cross(im, axis.expand_as(im), dim=-1)
@@ -206,17 +205,19 @@ class QuadrupedEnv(DirectEnv):
         self._dof_vel_slice = slice(6, 6 + self._body_dof_vel)
         self._ball_pos_slice = None
         self._ball_vel_slice = None
+        if cfg.fix_heading or cfg.include_ball:
+            self._identity_rotation = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
         self._floor_geom_size0 = float(geom_specs["floor"].size[0])
         if cfg.include_ball:
             self._ball_pos_slice = slice(self.num_dof_pos - 7, self.num_dof_pos)
             self._ball_vel_slice = slice(self.num_dof_vel - 6, self.num_dof_vel)
+            self._z_axis = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
             self._ball_geom_size0 = float(geom_specs["ball"].size[0])
             # Leg geoms are capsules (two-entry size) or spheres (one-entry
             # size) in every quadruped asset, so the capsule branch of the
             # legacy shape check reduces to the size tuple length.
             self._leg_geom_sizes = {
-                name: torch.as_tensor(geom_specs[name].size, dtype=torch.float32).flatten()
-                for name in self._leg_geom_names
+                name: np.asarray(geom_specs[name].size, dtype=np.float32).tolist() for name in self._leg_geom_names
             }
 
         self._init_dof_pos = _INITIAL_DOF_POSITION_QUERY.resolve(
@@ -376,11 +377,11 @@ class QuadrupedEnv(DirectEnv):
         ball_radius: float,
     ) -> torch.Tensor:
         geom_size = self._leg_geom_sizes[geom_name]
-        geom_radius = float(geom_size[0])
+        geom_radius = geom_size[0]
 
-        if geom_size.shape[0] > 1 and float(geom_size[1]) > 0.0:
-            half_length = float(geom_size[1])
-            axis = _rotate_z_axis(geom_quat)
+        if len(geom_size) > 1 and geom_size[1] > 0.0:
+            half_length = geom_size[1]
+            axis = _rotate_z_axis(geom_quat, self._z_axis)
             start = geom_pos - axis * half_length
             end = geom_pos + axis * half_length
             center_distance = self._point_to_segment_distance(ball_pos, start, end)
@@ -732,7 +733,7 @@ class QuadrupedLocomotionEnv(QuadrupedEnv):
         dof_vel = torch.zeros((num, self.num_dof_vel), dtype=torch.float32)
 
         if self._cfg.fix_heading:
-            dof_pos[:, 3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
+            dof_pos[:, 3:7] = self._identity_rotation
         else:
             dof_pos[:, 3:7] = self._random_quaternion(num)
 
@@ -971,7 +972,7 @@ class QuadrupedFetchEnv(QuadrupedEnv):
         ball_qpos = self._ball_pos_slice
         dof_pos[:, ball_qpos.start : ball_qpos.start + 2] = ball_xy
         dof_pos[:, ball_qpos.start + 2] = self._ball_geom_size0
-        dof_pos[:, ball_qpos.start + 3 : ball_qpos.stop] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
+        dof_pos[:, ball_qpos.start + 3 : ball_qpos.stop] = self._identity_rotation
 
         ball_qvel = self._ball_vel_slice
         dof_vel[:, ball_qvel.start : ball_qvel.stop] = 0.0

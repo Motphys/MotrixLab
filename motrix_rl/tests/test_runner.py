@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from motrix_env_core import registry as env_registry
+from motrix_env_core.base import EnvCfg
+from motrix_env_core.sim.backend import SimBackend
 from motrix_rl import frameworks, runner, runs, utils
 from motrix_rl.config import CheckpointConfig, LoggingConfig, TaskMeta, TrainConfig
 from motrix_rl.frameworks import RlFramework
@@ -26,9 +28,14 @@ class DemoCfg:
 
 @pytest.fixture
 def demo_framework(monkeypatch):
+    class DemoBackend(SimBackend):
+        device_type = "cuda"
+
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
     monkeypatch.setattr(env_registry, "contains", lambda env_name: env_name == "demo-env")
+    monkeypatch.setattr(env_registry, "make_env_config", lambda name: EnvCfg(backend="demo-sim"))
+    monkeypatch.setattr(env_registry, "get_sim_backend_type", lambda name: DemoBackend)
     monkeypatch.setattr(utils, "get_device_supports", lambda: utils.DeviceSupports(torch=True))
     monkeypatch.delenv("MOTRIX_METRICS_URL", raising=False)
     monkeypatch.delenv("MOTRIX_METRICS_JSONL", raising=False)
@@ -75,11 +82,13 @@ def test_runner_train_creates_run_and_returns_result(demo_framework, tmp_path):
     assert runs.task_config_path(result.run.run_dir).is_file()
 
     handle = runner.create_run_handle(
-        result.run,
+        runs.open_run_context(result.run.run_dir),
         cfg_override={"value": 2},
         play_num_envs=6,
     )
     assert handle.trainer.context.num_envs == 2
+    assert handle.trainer.context.sim == "demo-sim"
+    assert handle.trainer.context.sim_device == "cuda"
     assert handle.trainer.context.play_num_envs == 6
     assert handle.trainer.context.rl_cfg == DemoCfg(value=2)
     assert handle.trainer.context.logging == LoggingConfig(backend="tensorboard", interval=20)
@@ -126,7 +135,7 @@ def test_training_reports_live_metrics_but_play_does_not(demo_framework, monkeyp
     assert [record["data"]["state"] for record in records] == ["running", "finished"]
     running = records[0]["data"]
     expected = json.loads(RUNNING_FIXTURE.read_text())["body"]["records"][0]["data"]
-    assert set(running) == set(expected)
+    assert set(running) == set(expected) | {"sim_device"}
     assert running["config"] == runs.task_config_snapshot(_train_request(tmp_path).config)
     assert running["run_dir"] == str(result.run.run_dir)
     assert train_metrics.run_id == "demo-run"

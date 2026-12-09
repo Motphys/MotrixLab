@@ -53,9 +53,7 @@ class JointPositionActionTerm(ActionTerm):
             self._scales = torch.where(kp == 0.0, torch.zeros_like(kp), self._action_scale * effort / safe_kp)
         else:
             self._scales = torch.full_like(self._offset, self._action_scale)
-        return joint_position_action_space_from_ctrl_ranges(
-            self.sim["ctrl_range"].cpu(), self._offset.cpu(), self._scales.cpu()
-        )
+        return joint_position_action_space_from_ctrl_ranges(bounds, self._offset, self._scales)
 
     @property
     def action_offsets(self) -> torch.Tensor:

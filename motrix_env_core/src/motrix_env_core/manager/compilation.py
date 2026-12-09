@@ -20,6 +20,8 @@ def compile_options() -> dict[str, Any]:
     add throughput. Compiled graphs default to the same pool;
     ``MOTRIX_TORCH_COMPILE_THREADS`` overrides just the graphs.
     """
+    if torch.get_default_device().type == "cuda":
+        return {}
     threads = int(os.environ.get("MOTRIX_TORCH_COMPILE_THREADS", "0")) or torch.get_num_threads()
     # Inductor serializes any loop whose per-thread work would fall below
     # ``cpp.min_chunk_size`` (default 512 — with a capped pool that means
@@ -48,7 +50,7 @@ def apply_default_thread_cap(num_envs: int) -> None:
     shallow, so the heuristic stays within ~4% of the best fixed value across
     the 2048–8192 range.
     """
-    if os.environ.get("OMP_NUM_THREADS"):
+    if torch.get_default_device().type != "cpu" or os.environ.get("OMP_NUM_THREADS"):
         return
     # Torch may default to physical cores while os.cpu_count() reports
     # logical CPUs. A smaller pool is not evidence of a caller override.
