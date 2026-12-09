@@ -1,6 +1,5 @@
 # @package _global_
 
-
 defaults:
   - /task/go2-walk-flat/rslrl.ppo@_global_
   - _self_
