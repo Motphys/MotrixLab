@@ -72,6 +72,7 @@ def prepare(config: EnvStepConfig) -> PreparedCase:
 
 def _run_batch(batch_config: EnvStepConfig, num_envs: int) -> BenchmarkResult:
     case = prepare(batch_config)
+    started_wall = time.perf_counter()
     started_cpu = time.process_time()
     result = run_case(
         case,
@@ -81,18 +82,29 @@ def _run_batch(batch_config: EnvStepConfig, num_envs: int) -> BenchmarkResult:
         config=asdict(batch_config),
     )
     elapsed_cpu = time.process_time() - started_cpu
-    cpu_util_percent = float(elapsed_cpu / result.elapsed_seconds * 100.0)
+    cpu_util_percent = float(elapsed_cpu / (time.perf_counter() - started_wall) * 100.0)
     result = replace(result, metadata={"requested_num_envs": num_envs, "cpu_util_percent": cpu_util_percent})
     if batch_config.breakdown:
         profile_env, profile_case = workload.prepare_case(batch_config, num_envs)
         try:
-            profile = runner._profile_calls(profile_env.perf, profile_case.step, batch_config.steps, "step")
+            for _ in range(batch_config.warmup):
+                profile_case.step()
+                profile_case.synchronize_step()
+            profile = runner._profile_calls(
+                profile_env.perf, profile_case.step, batch_config.steps, "step", synchronize=profile_case.synchronize
+            )
         finally:
             profile_case.close_once()
         print(
             f"env.step, num_envs={num_envs} step breakdown ({profile.elapsed_seconds:.3f}s wall time)",
             file=sys.stderr,
         )
+        if profile_env.device.type == "cuda":
+            print(
+                "Breakdown shows host wall time for Python scopes. "
+                f"Post-step CUDA waits took {profile.synchronize_seconds * 1000 / batch_config.steps:.3f} ms/step.",
+                file=sys.stderr,
+            )
         with redirect_stdout(sys.stderr):
             runner.print_profile_tree(profile.root)
     return result

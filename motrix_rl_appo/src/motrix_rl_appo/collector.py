@@ -15,8 +15,9 @@ from multiprocessing.synchronize import Event
 import gymnasium as gym
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
+from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.sim.device import sim_device_context
 from motrix_rl.log.collector_stats import EpisodeStatsTracker
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.tensor_window import TensorMetricWindow
@@ -227,8 +228,7 @@ class ChunkCollector:
 
 @dataclass(frozen=True)
 class CollectorWorker(Worker):
-    env_name: str
-    sim: str | None
+    env_spec: EnvBuildSpec
     num_envs: int
     seed: int
     cfg: AppoCfg
@@ -238,25 +238,36 @@ class CollectorWorker(Worker):
     metrics: Queue
 
     def run(self) -> None:
+        policy_device = torch.device(self.policy_device)
+        with (
+            torch.cuda.device(policy_device if policy_device.type == "cuda" else -1),
+            sim_device_context(torch.device(self.env_spec.sim_device)),
+        ):
+            self._collect()
+
+    def _collect(self) -> None:
         try:
-            env = env_registry.make(self.env_name, sim=self.sim, num_envs=self.num_envs, mode="train", seed=self.seed)
+            env = self.env_spec.make(
+                num_envs=self.num_envs,
+                mode="train",
+                seed=self.seed,
+            )
             if not isinstance(env, ArrayEnv):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
             env.initialize()
             dims = collector_metadata(env)
-            self.startup.send(dims)
+            self.startup.send((dims, str(env.device)))
             if not self.startup.poll(self.cfg.worker_timeout):
                 raise TimeoutError("APPO learner did not complete collector handshake")
             connection: CollectorConnection = self.startup.recv()
             self.startup.close()
             device = torch.device(self.policy_device)
-            if device.type == "cuda":
-                torch.cuda.set_device(device)
             ring = connection.ring.endpoint() if isinstance(connection.ring, GpuRingConnection) else connection.ring
-            actor = build_actor(self.cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
-            critic = build_critic(self.cfg.critic, dims.critic_dim).to(device).eval()
+            with torch.device("cpu"):
+                actor = build_actor(self.cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
+                critic = build_critic(self.cfg.critic, dims.critic_dim).to(device).eval()
             modules = {"actor": actor, "critic": critic}
             norms = {"actor_norm": actor.obs_normalizer, "critic_norm": critic.obs_normalizer}
             flat = (

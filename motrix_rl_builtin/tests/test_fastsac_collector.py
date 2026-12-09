@@ -34,6 +34,8 @@ _ACT_DIM = 3
 class _CpuEnv:
     """Wrapper stand-in: the collector reads the original env via ``.env``."""
 
+    device = torch.device("cpu")
+
     def __init__(self):
         self.perf = Perf()
         self.num_envs = _NUM_ENVS
@@ -254,7 +256,7 @@ def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -
     collector.episode_stats.add_episodes([2.0, 6.0] * 50, [3.0, 7.0] * 50)
     collector._reward_terms.record("alive", torch.tensor(2.0))
     collector._reward_terms.record("alive", torch.tensor(4.0))
-    collector._env_metrics = {"error": 0.25}
+    collector._env_metrics = {"error": torch.tensor(0.25)}
     weight_tx.publish({"actor": collector.actor}, {"obs": collector.obs_normalizer})
 
     stats = collector.snapshot_stats()
@@ -263,6 +265,7 @@ def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -
     assert stats.mean_episode_length == 5.0
     assert stats.reward_terms == {"alive": 3.0}
     assert stats.env_metrics == {"error": 0.25}
+    assert isinstance(stats.env_metrics["error"], float)
     assert stats.diagnostics == {"policy_lag": 1.0}
 
     collector._env_metrics["error"] = 0.5
@@ -421,8 +424,8 @@ def test_compiled_cuda_stochastic_actions_change_and_stay_in_bounds() -> None:
     assert torch.isfinite(first).all()
     assert torch.isfinite(second).all()
     assert not torch.equal(first, second)
-    low = collector._action_bias_cpu - collector._action_scale_cpu
-    high = collector._action_bias_cpu + collector._action_scale_cpu
+    low = collector._action_bias - collector._action_scale
+    high = collector._action_bias + collector._action_scale
     assert torch.all(first >= low)
     assert torch.all(first <= high)
     assert torch.all(second >= low)

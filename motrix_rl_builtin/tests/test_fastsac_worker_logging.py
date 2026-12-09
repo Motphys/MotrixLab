@@ -150,14 +150,23 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
         collector.close.side_effect = RuntimeError("collector_close failed")
     control = Mock()
     control.stop = True
-    monkeypatch.setattr(worker, "build_env", lambda *args, **kwargs: env)
+
+    def build_env(*args, **kwargs):
+        assert torch.empty(0).device.type == "cpu"
+        return env
+
+    def reset_on_sim(*args):
+        assert torch.empty(0).device.type == "cpu"
+
+    collector.reset.side_effect = reset_on_sim
+    monkeypatch.setattr(worker, "build_env", build_env)
     monkeypatch.setattr(worker, "Collector", lambda *args, **kwargs: collector)
     monkeypatch.setattr(worker, "weight_receiver_for", lambda *args: Mock())
     monkeypatch.setattr(worker, "pin_worker_cpus", lambda *args: None)
     monkeypatch.setattr(worker, "resolve_worker_cpus", lambda *args: set())
     monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
     task = worker.CollectorWorker(
-        env_spec=Mock(),
+        env_spec=Mock(sim_device="cpu"),
         cfg=SimpleNamespace(trainer=SimpleNamespace(async_options=SimpleNamespace(collector_cpu_cores=None))),
         num_envs=1,
         dims=(1, 1, 1),
@@ -175,8 +184,10 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
         collector_device=torch.device("cpu"),
     )
 
-    with pytest.raises(RuntimeError, match=failure_point):
-        task.run()
+    with torch.device("meta"):
+        with pytest.raises(RuntimeError, match=failure_point):
+            task.run()
+        assert torch.empty(0).device.type == "meta"
 
     control.set_stop.assert_called_once_with()
     collector.close.assert_called_once_with()

@@ -13,7 +13,9 @@ import numpy as np
 import torch
 
 from motrix_env_core.perf import active_perf_scope
-from motrix_env_core.sim import ReadProgram, SimDataQuery, SimDataQueryCompiler
+from motrix_env_core.sim import ReadProgram, SimDataQuery
+from motrix_env_motrixsim_common.read_targets import HostReadCompiler
+from motrix_env_motrixsim_common.rows import checked_host_rows
 
 FloatArray: TypeAlias = np.ndarray
 
@@ -66,15 +68,13 @@ class _ResolvedHostQuery:
     trailing_shape: tuple[int, ...]
 
 
-class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
+class _MotrixSimDataQueryCompiler(HostReadCompiler):
     """Compile semantic queries into one MotrixSim physical read program."""
 
     def __init__(
         self,
         model: mtx.SceneModel,
         source: mtx.SceneData,
-        declared: Mapping[str, SimDataQuery],
-        canonical_keys: Mapping[str, str],
     ) -> None:
         self._cameras = {
             name: model.sensors[index]
@@ -83,10 +83,8 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         }
         self._camera_sources: dict[str, str] = {}
         self._image_views: dict[str, tuple[str, int, int, int, int, int]] = {}
-        self._model = model
+        super().__init__(model)
         self._source = source
-        self._declared = declared
-        self._canonical_keys = canonical_keys
         self._resolved: dict[str, _ResolvedQuery] = {}
 
     def _begin_compile(self) -> None:
@@ -105,8 +103,8 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         return _MotrixSimReadProgram(
             read,
             self._source,
-            declared=self._declared,
-            canonical_keys=self._canonical_keys,
+            declared=self.queries,
+            canonical_keys=self.aliases,
             image_views=self._image_views,
             host=self._host,
         )
@@ -352,98 +350,8 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         indices = self._link_indices(key, names)
         self._record(key, source_type(indices), (len(indices), width))
 
-    def _link_indices(self, key: str, names: tuple[str, ...]) -> tuple[int, ...]:
-        link_names = self._validate_names(names, key, "links")
-        return tuple(self._get_link_index(name, key) for name in link_names)
-
-    @staticmethod
-    def _validate_name(name: str, key: str) -> str:
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"Simulator query {key!r} names must be non-empty strings.")
-        return name
-
-    @classmethod
-    def _validate_names(
-        cls,
-        names: tuple[str, ...],
-        key: str,
-        kind: str,
-        *,
-        allow_empty: bool = False,
-    ) -> tuple[str, ...]:
-        if not isinstance(names, tuple):
-            raise TypeError(f"Simulator query {key!r} {kind} must be tuple[str, ...].")
-        if not names and not allow_empty:
-            raise ValueError(f"Simulator query {key!r} must contain at least one {kind} entry.")
-        for name in names:
-            cls._validate_name(name, key)
-        if len(set(names)) != len(names):
-            raise ValueError(f"Simulator query {key!r} contains duplicate {kind}: {names}.")
-        return names
-
-    @staticmethod
-    def _validate_name_pairs(pairs: tuple[tuple[str, str], ...], key: str) -> tuple[tuple[str, str], ...]:
-        if not isinstance(pairs, tuple):
-            raise TypeError(f"Simulator query {key!r} geom pairs must be tuple[tuple[str, str], ...].")
-        if not pairs:
-            raise ValueError(f"Simulator query {key!r} must contain at least one geom pair entry.")
-        for pair in pairs:
-            if not isinstance(pair, tuple) or len(pair) != 2:
-                raise TypeError(f"Simulator query {key!r} geom pairs must contain two-name tuples.")
-            if any(not isinstance(name, str) or not name for name in pair):
-                raise TypeError(f"Simulator query {key!r} geom pairs must contain non-empty string names.")
-        if len(set(pairs)) != len(pairs):
-            raise ValueError(f"Simulator query {key!r} contains duplicate geom pairs: {pairs}.")
-        return pairs
-
-    def _one_dof_joints(self, key: str, names: tuple[str, ...], *, position: bool) -> tuple[mtx.Joint, ...]:
-        joint_names = self._validate_names(names, key, "joints")
-        joints = []
-        for name in joint_names:
-            joint = self._model.get_joint(name)
-            if joint is None:
-                raise KeyError(f"Simulator query {key!r} references unknown joint {name!r}.")
-            width = joint.num_dof_pos if position else joint.num_dof_vel
-            if width != 1:
-                quantity = "position" if position else "velocity"
-                raise ValueError(
-                    f"Simulator query {key!r} joint {name!r} has {width} {quantity} DOFs; exactly one is required."
-                )
-            joints.append(joint)
-        return tuple(joints)
-
-    def _get_joint(self, name: str, key: str) -> mtx.Joint:
-        joint = self._model.get_joint(name)
-        if joint is None:
-            raise KeyError(f"Simulator query {key!r} references unknown joint {name!r}.")
-        return joint
-
     def _get_link(self, name: str, key: str) -> mtx.Link:
         return self._model.links[self._get_link_index(name, key)]
-
-    def _get_body(self, name: str, key: str) -> mtx.Body:
-        body = self._model.get_body(name)
-        if body is None:
-            raise KeyError(f"Simulator query {key!r} references unknown body {name!r}.")
-        return body
-
-    def _get_site(self, name: str, key: str) -> mtx.Site:
-        site = self._model.get_site(name)
-        if site is None:
-            raise KeyError(f"Simulator query {key!r} references unknown site {name!r}.")
-        return site
-
-    def _get_geom(self, name: str, key: str) -> mtx.Geom:
-        geom = self._model.get_geom(name)
-        if geom is None:
-            raise KeyError(f"Simulator query {key!r} references unknown geom {name!r}.")
-        return geom
-
-    def _get_link_index(self, name: str, key: str) -> int:
-        link = self._model.get_link(name)
-        if link is None:
-            raise KeyError(f"Simulator query {key!r} references unknown link {name!r}.")
-        return link.index
 
 
 @dataclass(frozen=True)
@@ -564,9 +472,8 @@ class _MotrixSimReadProgram(ReadProgram):
         return self._tensors[key]
 
     def execute(self, env_ids: torch.Tensor | None = None) -> None:
-        if env_ids is not None and (env_ids.dtype not in (torch.int32, torch.int64) or env_ids.ndim != 1):
-            raise TypeError("Partial simulator read env_ids must be a one-dimensional integer tensor.")
-        ids = None if env_ids is None else env_ids.detach().cpu().contiguous().to(torch.int64).numpy()
+        # The CPU native read accepts repeated rows as idempotent.
+        ids = None if env_ids is None else checked_host_rows(env_ids, self._source.shape[0], unique=False)
         # One native call writes the authoritative arena — the full batch, or
         # only the rows selected by env_ids. The perf scope nests under the
         # caller's stage (e.g. transition/reset in the console timing tree).
@@ -600,14 +507,4 @@ def compile_read_program(
     queries: Mapping[str, SimDataQuery],
 ) -> ReadProgram:
     """Compile live native reads; cache coordination belongs to core."""
-    # Memory planning is backend-owned: collapse equal declarations onto
-    # one region, then serve every declared key as an alias of it.
-    canonical_queries: dict[str, SimDataQuery] = {}
-    canonical_keys: dict[str, str] = {}
-    for key, query in queries.items():
-        duplicate = next((c for c, q in canonical_queries.items() if q == query), None)
-        canonical_keys[key] = key if duplicate is None else duplicate
-        if duplicate is None:
-            canonical_queries[key] = query
-    compiler = _MotrixSimDataQueryCompiler(model, source, queries, canonical_keys)
-    return compiler.compile(canonical_queries)
+    return _MotrixSimDataQueryCompiler(model, source).compile(queries)

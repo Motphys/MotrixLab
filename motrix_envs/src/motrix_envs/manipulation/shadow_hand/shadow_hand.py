@@ -390,7 +390,7 @@ class ShadowHandReposeEnv(DirectEnv):
         viz_pos = self._goal_pos + torch.tensor(cfg.viz_target_offset, dtype=torch.float32)
 
         # Update mocap body pose
-        all_ids = torch.arange(self._num_envs, dtype=torch.int64)
+        all_ids = self.env_ids
         self._target_writes.buffer("target_pos")[all_ids, 0] = viz_pos
         self._target_writes.buffer("target_rot")[all_ids, 0] = self._goal_rot
         self._target_writes.execute(all_ids)

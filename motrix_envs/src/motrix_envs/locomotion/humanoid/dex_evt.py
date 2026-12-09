@@ -117,7 +117,9 @@ def make_dex_evt_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 ground_geom="floor",
             )
         ),
-        sim=SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=0.0001),
+        sim=SimCfg(
+            dt=0.005, solver_iterations=6, solver_tolerance=0.0001, max_contacts=1024, max_contact_constraints=4096
+        ),
     )
 
 
@@ -127,8 +129,9 @@ def make_dex_evt_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
 
     zh_CN: 控制 Dex-EVT 人形机器人在起伏地形上行走。
     """
+    flat = make_dex_evt_walk_flat_cfg()
     return replace(
-        make_dex_evt_walk_flat_cfg(),
+        flat,
         scene=humanoid_cfg.HumanoidWalkSceneCfg(
             assets=humanoid_cfg.TerrainSceneAssetsCfg(),
             objs=StandardSceneObjsCfg(
@@ -139,6 +142,7 @@ def make_dex_evt_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 robot=_make_dex_evt_robot(),
             ),
         ),
+        sim=replace(flat.sim, max_contacts=1536, max_contact_constraints=6144),
         events=WalkEventsCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
         render_spacing=0.0,
     )

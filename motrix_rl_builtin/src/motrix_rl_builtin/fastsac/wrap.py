@@ -38,9 +38,9 @@ class FastSacEnvWrap:
     Wraps a Motrix environment (``ArrayEnv`` frontends) as the torch-tensor
     vectorized environment consumed by FastSAC. The frontend already exposes
     torch state and consumes torch actions; state passes through with only a
-    device move to the trainer device. Environments simulate on CPU, so the
+    device move to the trainer device. The
     actor maps its tanh output to the action range declared by the
-    environment and the wrapper clips on CPU before stepping. Done
+    environment and the wrapper clips on the simulation device before stepping. Done
     environments are auto-reset by the environment; the returned observation
     is therefore the post-reset observation for those environments.
     """
@@ -53,9 +53,9 @@ class FastSacEnvWrap:
         self._env = env
         self.device = device
         self.num_envs = env.num_envs
-        # Bounds live on CPU alongside the env-bound actions clamped in step.
-        self._low_t = torch.as_tensor(action_space.low, dtype=torch.float32)
-        self._high_t = torch.as_tensor(action_space.high, dtype=torch.float32)
+        # Clamp actions alongside the simulator.
+        self._low_t = torch.as_tensor(action_space.low, dtype=torch.float32, device=env.device)
+        self._high_t = torch.as_tensor(action_space.high, dtype=torch.float32, device=env.device)
         self._renderer = create_renderer(env, render)
 
     @property
@@ -91,15 +91,21 @@ class FastSacEnvWrap:
 
     def final_frames(self, result: FastSacStepResult) -> FinalObs | None:
         final = result.final_obs
-        if result.truncated.any() and final is None:
+        if final is None and result.truncated.any():
             raise RuntimeError("FastSAC truncation bootstrap requires pre-reset final observations")
         if final is None:
             return None
         return FinalObs(final.env_ids, self.stage_frames(final.obs.policy, final.obs.value_or_policy))
 
     def step(self, actions: torch.Tensor) -> FastSacStepResult:
-        env_actions = torch.clamp(actions.detach().cpu(), self._low_t, self._high_t)
+        env_actions = torch.clamp(actions.detach().to(self._low_t.device), self._low_t, self._high_t)
         state = self._env.step(env_actions)
+        final = state.final_obs
+        if final is not None and final.env_ids.device != self.device:
+            final = FinalObs(
+                final.env_ids.to(self.device),
+                EnvObs({key: value.to(self.device) for key, value in final.obs.groups.items()}),
+            )
         return FastSacStepResult(
             obs=state.obs.policy.to(self.device),
             critic_obs=state.obs.value_or_policy.to(self.device),
@@ -108,15 +114,14 @@ class FastSacEnvWrap:
             truncated=state.truncated.to(device=self.device, dtype=torch.bool),
             # None when no row truncated or the implementation does not
             # capture finals.
-            final_obs=state.final_obs,
+            final_obs=final,
             info=env_infos(state),
         )
 
     @property
     def max_episode_steps(self) -> int | None:
         """The environment's time-limit in control steps, or ``None``."""
-        resolver = getattr(self._env, "_max_episode_steps", None)
-        return resolver() if resolver is not None else None
+        return self._env._max_episode_steps()
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:

@@ -109,6 +109,8 @@ members = [
     "motrix-deploy-unitree",
     "motrix-env-core",
     "motrix-env-motrixsim",
+    "motrix-env-motrixsim-common",
+    "motrix-env-motrixsim-warp",
     "motrix-env-mujoco",
     "motrix-envs",
     "motrix-lab",
@@ -1479,6 +1481,7 @@ version = "0.5.0"
 source = { editable = "motrix_env_motrixsim" }
 dependencies = [
     { name = "motrix-env-core" },
+    { name = "motrix-env-motrixsim-common" },
     { name = "motrixsim-core" },
     { name = "numpy" },
 ]
@@ -1486,8 +1489,53 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
+    { name = "motrix-env-motrixsim-common", editable = "motrix_env_motrixsim_common" },
     { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
     { name = "numpy", specifier = ">=1.26" },
+]
+
+[[package]]
+name = "motrix-env-motrixsim-common"
+version = "0.5.0"
+source = { editable = "motrix_env_motrixsim_common" }
+dependencies = [
+    { name = "motrix-env-core" },
+    { name = "motrixsim-core" },
+    { name = "numpy" },
+    { name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (extra != 'extra-9-motrix-rl-cuda' and extra != 'extra-9-motrix-rl-rocm')" },
+    { name = "torch", version = "2.12.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda') or (sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda') or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "torch", version = "2.12.0+rocm7.2", source = { registry = "https://download.pytorch.org/whl/rocm7.2" }, marker = "(sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-rocm') or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "motrix-env-core", editable = "motrix_env_core" },
+    { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "torch", specifier = ">=2.12,<3" },
+]
+
+[[package]]
+name = "motrix-env-motrixsim-warp"
+version = "0.5.0"
+source = { editable = "motrix_env_motrixsim_warp" }
+dependencies = [
+    { name = "motrix-env-core" },
+    { name = "motrix-env-motrixsim-common" },
+    { name = "motrixsim-core", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'linux' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'linux' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'win32' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "motrixsim-gpu", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'linux' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'linux' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'win32' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "numpy" },
+    { name = "warp-lang", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'linux' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'linux' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'win32' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "motrix-env-core", editable = "motrix_env_core" },
+    { name = "motrix-env-motrixsim-common", editable = "motrix_env_motrixsim_common" },
+    { name = "motrixsim-core", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "motrixsim-gpu", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "warp-lang", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.17.0" },
 ]
 
 [[package]]
@@ -1579,6 +1627,9 @@ rocm = [
 rslrl = [
     { name = "motrix-rl-rslrl" },
 ]
+sim-gpu = [
+    { name = "motrix-env-motrixsim-warp", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'linux' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'linux' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (sys_platform == 'win32' and extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (sys_platform == 'win32' and extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+]
 skrl-jax = [
     { name = "motrix-rl-skrl", extra = ["jax"] },
 ]
@@ -1613,6 +1664,7 @@ requires-dist = [
     { name = "motrix-deploy-tasks", editable = "motrix_deploy_tasks" },
     { name = "motrix-deploy-unitree", extras = ["native"], marker = "extra == 'unitree'", editable = "motrix_deploy_unitree" },
     { name = "motrix-env-motrixsim", editable = "motrix_env_motrixsim" },
+    { name = "motrix-env-motrixsim-warp", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'sim-gpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'sim-gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'sim-gpu')", editable = "motrix_env_motrixsim_warp" },
     { name = "motrix-env-mujoco", editable = "motrix_env_mujoco" },
     { name = "motrix-envs", editable = "motrix_envs" },
     { name = "motrix-rl", editable = "motrix_rl" },
@@ -1633,7 +1685,7 @@ requires-dist = [
     { name = "sphinxcontrib-video", marker = "extra == 'docs'" },
     { name = "tensorboard", marker = "extra == 'docs'", specifier = "==2.20.0" },
 ]
-provides-extras = ["rslrl", "skrl-jax", "unitree", "docs", "cuda", "rocm"]
+provides-extras = ["rslrl", "skrl-jax", "unitree", "docs", "cuda", "rocm", "sim-gpu"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1897,6 +1949,29 @@ wheels = [
     { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c2c6bcc77a3a3679db64e20c30391c640508e4cb9540df5708fe9442df33f656", size = 96306109, upload-time = "2026-12-07T10:31:59.943Z" },
     { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:3f7b4ce92b025f18878f40c87211aa4b3b6a16c18b8c81dc34401ec1c7b33cb4", size = 84606732, upload-time = "2026-12-07T10:10:01.723Z" },
     { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-win_amd64.whl", hash = "sha256:ba5ef089645a521b3cd6680d4557b72bcbfd756419cd636810b04da7ed56208e", size = 66770968, upload-time = "2026-12-07T10:25:22.104Z" },
+]
+
+[[package]]
+name = "motrixsim-gpu"
+version = "1.0.1.dev143439+nightly"
+source = { registry = "https://pypi.motphys.com/simple" }
+dependencies = [
+    { name = "motrixsim-core", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "warp-lang", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+]
+wheels = [
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:62ed9e78ae13fa8cb702ebaac0e44f9459b7e9d535f2b20e0e8402212b508ee7", size = 140227000, upload-time = "2026-12-07T13:09:57.214Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:545bb269a6a00b6107986c58b4dd029d100dba1cfd8ba0c9f57a574ed94be4cc", size = 141270220, upload-time = "2026-12-07T13:21:16.658Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-win_amd64.whl", hash = "sha256:27c1df04c899868eb2ac889f6f3382bdcfe775483e2808ec251fd24db7eafaaf", size = 137301459, upload-time = "2026-12-07T12:50:56.658Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b4372dd4a234ef655356d91508b4be3bf69af54a34076f870f70d4f328a89276", size = 140018676, upload-time = "2026-12-07T13:06:14.126Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4d963426da19c961f4f6e16f8e41c96aae2971638e64b823fb36d16050c9f35b", size = 139591368, upload-time = "2026-12-07T12:58:35.759Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-win_amd64.whl", hash = "sha256:f27e2015403ed5161aca4dd947dedfdae87a05ab771bcd2172868e845d137bc6", size = 137179792, upload-time = "2026-12-07T13:02:26.969Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:777135656444a0c20adb624bd671b597756469fdcb2a4c1e6fb454b971a0d307", size = 139376878, upload-time = "2026-12-07T13:17:17.2Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9926d072656b1d4d85f38d8ad72a7bbe9a3814690e1692f3a6ab8f587343fb4d", size = 140678230, upload-time = "2026-12-07T12:47:09.401Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-win_amd64.whl", hash = "sha256:ce6aa5d20a78d4963e1f2f978e197df335d892178c258eba979ee66f122e9ca7", size = 136687479, upload-time = "2026-12-07T13:13:32.562Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:60549007a11d3477ad7d8a534e440e331ce8f93086f5ed4aac20846e5ce26e30", size = 138989455, upload-time = "2026-12-07T12:44:37.282Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f69c9e15a1da3f3c63fae754931697cab27ce8d012189c66d1577184641f3f10", size = 140256689, upload-time = "2026-12-07T12:54:49.816Z" },
+    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-win_amd64.whl", hash = "sha256:12a3d4033a547efeb8ab2074b05deb50376f848e937bb74cca8937cbeef357ea", size = 136401092, upload-time = "2026-12-07T12:39:24.784Z" },
 ]
 
 [[package]]
@@ -4044,6 +4119,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/15/22/9ee70a2574a4f4599c47dd506532914ce044817c7752a79b6a51286319bc/urllib3-2.5.0.tar.gz", hash = "sha256:3fc47733c7e419d4bc3f6b3dc2b4f890bb743906a30d56ba4a5bfa4bbff92760", size = 393185, upload-time = "2025-06-18T14:07:41.644Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/c2/fe1e52489ae3122415c51f387e221dd0773709bad6c6cdaa599e8a2c5185/urllib3-2.5.0-py3-none-any.whl", hash = "sha256:e6b01673c0fa6a13e374b50871808eb3bf7046c4b125b216f6bf1cc604cff0dc", size = 129795, upload-time = "2025-06-18T14:07:40.39Z" },
+]
+
+[[package]]
+name = "warp-lang"
+version = "1.17.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/b0/9b1de407fa10b380f5ca4ed1c3e5b129be55ea26a927c7a49e45cdde14b0/warp_lang-1.17.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:f2fec43afb81caa2190c0b7fa3aaf4d869f3599839f0c40b9ead84331f91e993", size = 27544218, upload-time = "2026-08-31T05:52:29.177Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/a1/e11aa6898e8bbb6910e89fe31a3338fb2566f038912010875c072e6dafd1/warp_lang-1.17.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:47cd93636828dd16e55eeb4e77a0e3547b5fb0f383000a3d228629df68f28fd8", size = 164347636, upload-time = "2026-08-31T05:53:14.441Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/4f/a17b1f0ebfeabe37326f01afb6109961f20a0165c1258242f46d10a554f5/warp_lang-1.17.0-py3-none-manylinux_2_34_aarch64.whl", hash = "sha256:5051271048da956a8b94e2db9771ce60ce9591a3ac5bb49037f3d6812d1eea00", size = 172665443, upload-time = "2026-08-31T05:53:52.47Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/7a/36306a503085cbfc79c35a28e441c59dd1d8070d2dd65152345ebf2dfec2/warp_lang-1.17.0-py3-none-win_amd64.whl", hash = "sha256:ca35c82242a7553046f09023bbe56750b5c3d9af72625bd1a905a56d3189771d", size = 151236515, upload-time = "2026-08-31T05:54:27.944Z" },
 ]
 
 [[package]]

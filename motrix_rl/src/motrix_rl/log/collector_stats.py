@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 
 from motrix_rl.console.data import EpisodeWindow
+from motrix_rl.log.tensor_window import DeviceEpisodeHistory
 from motrix_rl.log.timing import TimingReport
 
 
@@ -79,6 +80,11 @@ class EpisodeStatsTracker:
         self._episodes = EpisodeWindow(max_episodes=recent_episodes)
         self._pending_episodes: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self._defer_episodes = device.type != "cpu" and collect_episode_deltas
+        self._device_history = (
+            DeviceEpisodeHistory(num_envs, device, recent_episodes)
+            if device.type == "cuda" and not collect_episode_deltas
+            else None
+        )
 
     @torch.no_grad()
     def record_step(
@@ -89,7 +95,12 @@ class EpisodeStatsTracker:
         """Accumulate original rewards and settle completed episode returns/lengths."""
         self._returns.add_(rewards)
         self._lengths.add_(1)
-        if self._defer_episodes:
+        if self._device_history is not None:
+            done = episode_done.bool()
+            self._device_history.append(self._returns, self._lengths, done)
+            self._returns.masked_fill_(done, 0.0)
+            self._lengths.masked_fill_(done, 0)
+        elif self._defer_episodes:
             # Dense copies avoid nonzero/boolean indexing, whose dynamic output
             # size synchronizes CUDA. Own the borrowed mask before the next step.
             self._pending_episodes.append((self._returns.clone(), self._lengths.clone(), episode_done.clone()))
@@ -127,7 +138,13 @@ class EpisodeStatsTracker:
 
     def _add_episodes(self, returns: Iterable[float], lengths: Iterable[float]) -> None:
         return_values, length_values = list(returns), list(lengths)
-        self._episodes.add(return_values, length_values)
+        if self._device_history is None:
+            self._episodes.add(return_values, length_values)
+        else:
+            if len(return_values) != len(length_values):
+                raise ValueError("returns and lengths must have the same number of values")
+            newest = self._returns.new_tensor([return_values, length_values], dtype=torch.float64).flip((1,))
+            self._device_history.add(newest)
         if self._collect_episode_deltas:
             self._completed_returns.extend(return_values)
             self._completed_lengths.extend(int(value) for value in length_values)
@@ -143,5 +160,8 @@ class EpisodeStatsTracker:
     def snapshot(self) -> EpisodeStats:
         """Read recent episode observations without consuming delta samples."""
         self._drain_episodes()
+        if self._device_history is not None:
+            ret, length, count = self._device_history.summary()
+            return EpisodeStats(count, ret if count else None, length if count else None)
         episodes = self._episodes.snapshot()
         return EpisodeStats(episodes.episodes, episodes.mean_return, episodes.mean_length)

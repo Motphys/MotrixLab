@@ -19,14 +19,13 @@ from queue import Empty
 import numpy as np
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import create_renderer
-from motrix_rl import checkpoints
+from motrix_rl import checkpoints, runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.log.python_logging import scoped_file_logging
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -122,9 +121,8 @@ class AppoTrainer(TrainerBase):
     def __init__(self, *, context: TrainerContext[AppoCfg]) -> None:
         self.context = context
 
-    def _device(self) -> torch.device:
-        device = torch.device(self.context.rl_cfg.device) if self.context.rl_cfg.device else resolve_default_device()
-        return torch.device("cuda:0") if device.type == "cuda" and device.index is None else device
+    def _device(self, sim_device: torch.device) -> torch.device:
+        return index_cuda_device(resolve_training_device(sim_device, self.context.rl_cfg.device), 0)
 
     def _save(self, learner: APPOLearner, seed: int, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,11 +151,12 @@ class AppoTrainer(TrainerBase):
             raise ValueError("APPO asynchronous training does not support render; use play instead")
         if context.logging.backend != "tensorboard":
             raise ValueError("APPO supports logging.backend=tensorboard only")
-        device = self._device()
+        env_spec = context.resolve_env()
+        device = self._device(torch.device(env_spec.sim_device))
         cfg = resolve_execution_config(cfg, device)
         collector_device = torch.device(cfg.collector_device or str(device))
         if collector_device.type == "cuda" and collector_device.index is None:
-            collector_device = torch.device("cuda:0")
+            collector_device = device if device.type == "cuda" else torch.device("cuda:0")
         transport = resolve_transport(cfg.transition_transport, device, collector_device)
         weight_transport = resolve_transport(cfg.weight_transport, device, collector_device)
         chunk_device = collector_device if transport == "cuda_ipc" else torch.device("cpu")
@@ -217,8 +216,7 @@ class AppoTrainer(TrainerBase):
                 )
                 boot.message("starting collector")
                 worker = CollectorWorker(
-                    context.env_name,
-                    context.sim,
+                    env_spec,
                     context.num_envs,
                     seed,
                     cfg,
@@ -241,7 +239,9 @@ class AppoTrainer(TrainerBase):
                     cfg.worker_timeout,
                     on_wait=boot.refresh,
                 )
-                dims = startup_rx.recv()
+                dims, sim_device = startup_rx.recv()
+                if context.run is not None:
+                    runs.annotate_run(context.run_dir, sim_device=sim_device)
                 boot.mark_ready("collector")
                 boot.message("building learner")
                 learner = APPOLearner(cfg, dims.obs_dim, dims.critic_dim, dims.action_dim, device)
@@ -367,10 +367,7 @@ class AppoTrainer(TrainerBase):
 
     def play(self, policy: str) -> None:
         context = self.context
-        device = self._device()
-        env = env_registry.make(
-            context.env_name,
-            sim=context.sim,
+        env = context.resolve_env().make(
             num_envs=context.play_num_envs,
             mode="play",
             seed=context.seed,
@@ -380,6 +377,7 @@ class AppoTrainer(TrainerBase):
         if not isinstance(env, ArrayEnv):
             raise TypeError("APPO requires a Torch ArrayEnv frontend")
         state = env.initialize()
+        device = self._device(env.device)
         dims = collector_metadata(env)
         actor = build_actor(context.rl_cfg.actor, dims.obs_dim, dims.action_dim).to(device)
         checkpoint = torch.load(policy, map_location=device, weights_only=False)
@@ -388,10 +386,10 @@ class AppoTrainer(TrainerBase):
         renderer = create_renderer(env, context.render)
         try:
             with torch.no_grad():
-                while True:
+                while renderer is None or not renderer.is_closed:
                     state = env.step(actor.mean(state.obs.policy.to(device)).to(state.obs.policy.device))
-                    if renderer is not None and renderer.render() is False:
-                        break
+                    if renderer is not None:
+                        renderer.render()
                     if context.render is None or context.render.record is None:
                         time.sleep(float(env.cfg.ctrl_dt))
         except KeyboardInterrupt:

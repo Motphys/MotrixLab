@@ -55,7 +55,7 @@ class ManagerContext:
     # Reset hooks run after the full evaluate and read the final value,
     # backing episode-boundary statistics.
     terminated: torch.Tensor
-    # Stateless capability, not tensor kernel data. All consumers on a device
+    # Runtime capability, not tensor kernel data. All consumers on a device
     # share Torch's default stream; separate contexts do not imply RNG isolation.
     rand: RandomSource
     # Read-only mirror of the latest transition's weighted reward total,

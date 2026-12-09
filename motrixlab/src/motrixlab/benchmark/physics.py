@@ -37,10 +37,12 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import motrixsim as mtx
 import numpy as np
+import torch
 
 from motrix_bench import (
     BenchmarkConfig,
@@ -52,7 +54,7 @@ from motrix_bench import (
 )
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
-from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
+from motrix_env_core.sim.registry import create_sim_backend
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
 
 
@@ -68,6 +70,7 @@ class PhysicsStepConfig(BenchmarkConfig):
     solver_iterations: int = 3
     nstep: int = 1
     out_json: str = ""
+    sim_backend: str = "motrixsim"
 
     def __post_init__(self) -> None:
         # Direct call: zero-arg super() resolves to the pre-slots class.
@@ -86,6 +89,7 @@ class PhysicsStepConfig(BenchmarkConfig):
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--robot", required=True, help="Registered robot name.")
+    parser.add_argument("--sim-backend", choices=("motrixsim", "motrixsim-warp"), default="motrixsim")
     parser.add_argument("--num-envs", type=int, nargs="+", default=[2048])
     parser.add_argument("--numa", choices=("single", "node", "shard", "_worker"), default="single")
     parser.add_argument("--node", type=int, default=0)
@@ -109,6 +113,7 @@ def build_config(args: argparse.Namespace) -> PhysicsStepConfig:
         solver_iterations=args.solver_iterations,
         nstep=args.nstep,
         out_json=args.out_json,
+        sim_backend=args.sim_backend,
     )
 
 
@@ -158,6 +163,38 @@ def _prepare_with_info(config: PhysicsStepConfig) -> tuple[PreparedCase, dict]:
     robot_cfg = registry.make_robot_config(config.robot)
     scene = StandardSceneCfg(objs=StandardSceneObjsCfg(robot=robot_cfg))
     sim = SimCfg(dt=config.dt, solver_iterations=config.solver_iterations)
+    sim.validate()
+    backend_type = create_sim_backend(config.sim_backend)
+    device = torch.device(backend_type.device_type)
+    if device.type == "cuda":
+        with device:
+            backend = backend_type(scene, sim, num_envs)
+        reset = backend.compile_writes({}, reset=True)
+        status = torch.zeros(num_envs, dtype=torch.int32, device=backend.device)
+        failures = torch.zeros_like(status)
+        caller_stream = torch.cuda.current_stream(backend.device)
+
+        def reset_backend() -> None:
+            failures.bitwise_or_(status)
+            reset.execute()
+            caller_stream.synchronize()
+
+        def check_status() -> None:
+            failures.bitwise_or_(status)
+            if failures.any().item():
+                raise RuntimeError("MotrixSim Warp benchmark encountered an invalid state or contact overflow")
+
+        case = PreparedCase(
+            step=partial(backend.step, config.nstep, result=status),
+            before_step=reset_backend,
+            synchronize=caller_stream.synchronize,
+            close=check_status,
+            items_per_step=float(num_envs * config.nstep),
+            unit="env steps",
+        )
+        return case, _metadata(config, backend.num_actuators, backend.num_links)
+    from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
+
     model = MotrixSimSceneCompiler().compile(scene, sim)
 
     data = mtx.SceneData(model, batch=[num_envs])
@@ -182,7 +219,11 @@ def _prepare_with_info(config: PhysicsStepConfig) -> tuple[PreparedCase, dict]:
         items_per_step=float(num_envs * config.nstep),
         unit="env steps",
     )
-    metadata = {
+    return case, _metadata(config, num_actuators, num_links)
+
+
+def _metadata(config: PhysicsStepConfig, num_actuators: int, num_links: int | None) -> dict:
+    return {
         "robot": config.robot,
         "dt": config.dt,
         "solver_iterations": config.solver_iterations,
@@ -191,7 +232,6 @@ def _prepare_with_info(config: PhysicsStepConfig) -> tuple[PreparedCase, dict]:
         "links": num_links,
         "device": _device_context(),
     }
-    return case, metadata
 
 
 def prepare(config: PhysicsStepConfig) -> PreparedCase:
@@ -222,6 +262,8 @@ def _worker_command(config: PhysicsStepConfig, node: int, num_envs: int, out_jso
         str(num_envs),
         "--robot",
         config.robot,
+        "--sim-backend",
+        config.sim_backend,
         "--dt",
         str(config.dt),
         "--solver-iterations",

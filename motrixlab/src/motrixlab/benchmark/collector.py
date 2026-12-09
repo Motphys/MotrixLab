@@ -113,7 +113,7 @@ def prepare(config: CollectorConfig) -> PreparedCase:
         seed=config.seed,
         headless=True,
     )
-    wrapped = FastSacEnvWrap(env, torch.device("cpu"))
+    wrapped = FastSacEnvWrap(env, env.device)
     obs, critic_obs = wrapped.reset()
     spec = wrapped.observation_spec
     obs_dim = spec.policy.space.shape[-1]

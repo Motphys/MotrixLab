@@ -377,7 +377,7 @@ class QuadrupedWalkEnvCfg(DirectEnvCfg):
     # Training fall detection by base tilt. Deployment keeps the tilt
     # threshold, so contact-only recipes disable it for training only.
     termination_use_up_z: bool = True
-    sim: SimCfg = SimCfg(dt=0.01, solver_iterations=1)
+    sim: SimCfg = SimCfg(dt=0.01, solver_iterations=1, max_contacts=128, max_contact_constraints=384)
     ctrl_dt: float = 0.02
 
     def validate(self) -> None:

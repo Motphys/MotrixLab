@@ -719,9 +719,10 @@ class ReadProgram(abc.ABC):
     def view(self, key: str) -> torch.Tensor:
         """Return the stable read-only logical view for one declared query key.
 
-        The view aliases the arena with the query's declared trailing shape and
-        leading batch dimension, is a float32 torch tensor, and stays valid for
-        the program's lifetime.
+        The float32 tensor has a leading batch dimension and the query's
+        declared trailing shape. It aliases the program's published snapshot
+        and stays valid for the program's lifetime. Only :meth:`execute`
+        refreshes this snapshot.
         """
 
     def __getitem__(self, key: str) -> torch.Tensor:
@@ -735,5 +736,7 @@ class ReadProgram(abc.ABC):
         """Refresh the authoritative arena — the full batch, or selected rows.
 
         ``env_ids`` is either ``None`` (full batch) or a one-dimensional
-        integer row-index tensor.
+        integer tensor of unique, in-bounds row indices. The caller validates
+        device-resident indices so backends need not transfer them to the host.
+        Unselected rows keep their last published values.
         """

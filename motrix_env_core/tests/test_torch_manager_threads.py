@@ -26,7 +26,7 @@ def test_default_cap_does_not_mistake_physical_cores_for_a_caller_override(
     assert updates == ([expected] if expected < current else [])
     monkeypatch.setattr(runtime.torch, "get_num_threads", lambda: updates[-1] if updates else current)
     monkeypatch.delenv("MOTRIX_TORCH_COMPILE_THREADS", raising=False)
-    assert runtime._compile_options()["cpp.threads"] == expected
+    assert runtime._compile_options(runtime.torch.device("cpu"))["cpp.threads"] == expected
 
 
 def test_explicit_omp_threads_bypasses_the_default_cap(monkeypatch: pytest.MonkeyPatch) -> None:

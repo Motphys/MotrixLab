@@ -10,6 +10,7 @@ from typing import cast
 import gymnasium as gym
 import hydra
 import motrixsim as mtx
+import torch
 from hydra.core.config_store import ConfigStore
 from motrixsim.render import RenderApp, RenderClosedError, RenderSettings
 from omegaconf import DictConfig, OmegaConf
@@ -35,17 +36,16 @@ class ViewConfig:
     robot: str | None = None
     sim: str | None = None
     num_envs: int = 1
+    sim_device: str | None = None
 
 
 def _run_env(env: ArrayEnv) -> None:
-    import torch
-
     action_space = env.action_space
     if not isinstance(action_space, gym.spaces.Box):
         raise NotImplementedError("Only Box action space is supported")
     shape = (env.num_envs, *action_space.shape)
-    low = torch.as_tensor(action_space.low, device=env.engine_error_mask.device)
-    high = torch.as_tensor(action_space.high, device=low.device)
+    low = torch.as_tensor(action_space.low)
+    high = torch.as_tensor(action_space.high)
     low = torch.where(torch.isneginf(low), -1e6, low)
     high = torch.where(torch.isposinf(high), 1e6, high)
     span = high.to(torch.float64) - low
@@ -56,7 +56,7 @@ def _run_env(env: ArrayEnv) -> None:
     env_dt = env.cfg.ctrl_dt
     while True:
         t0 = time.monotonic()
-        actions = torch.rand(shape, generator=generator, device=low.device, dtype=torch.float64) * span + low
+        actions = torch.rand(shape, generator=generator, dtype=torch.float64) * span + low
         actions = actions.to(dtype=low.dtype)
         env.step(actions)
         renderer.render()
@@ -177,6 +177,8 @@ def run(cfg: ViewConfig) -> None:
     if cfg.robot is not None:
         if cfg.num_envs != 1:
             raise ValueError("num_envs must be 1 when viewing a robot")
+        if cfg.sim_device is not None and torch.device(cfg.sim_device).type != "cpu":
+            raise ValueError(f"Robot viewing requires CPU simulation, got sim_device={cfg.sim_device!r}")
         _run_robot(registry.make_robot_config(cfg.robot), cfg.sim)
         return
 
@@ -184,7 +186,7 @@ def run(cfg: ViewConfig) -> None:
     try:
         # The play variant carries the visualization-only configuration
         # (e.g. navigation heading arrows) and deterministic evaluation setup.
-        env = registry.make(env_name, num_envs=cfg.num_envs, mode="play")
+        env = registry.make(env_name, num_envs=cfg.num_envs, mode="play", sim=cfg.sim, sim_device=cfg.sim_device)
     except ModuleNotFoundError as exc:
         # Torch-frontend environments import torch when their factory resolves the env class.
         if exc.name == "torch":
@@ -192,7 +194,8 @@ def run(cfg: ViewConfig) -> None:
         raise
 
     if isinstance(env, ArrayEnv):
-        _run_env(env)
+        with env.device_context():
+            _run_env(env)
         return
 
     raise TypeError(f"Unsupported environment type '{type(env).__name__}'.")

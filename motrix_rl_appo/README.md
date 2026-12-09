@@ -22,8 +22,11 @@ learner on the same CUDA device use a CUDA-IPC ring; other combinations use host
 shared memory. Set `algo.transition_transport=host` or `cuda_ipc` for explicit comparisons.
 The chunk storage follows the transition path: IPC keeps the rollout on the
 inference GPU and publishes it by D2D copies; host transport uses CPU chunks.
-CPU simulator observations/rewards still need upload and actions still return to
-CPU; this is not an entirely transfer-free simulator.
+For Warp-compatible tasks, use `sim=motrixsim-warp sim_device=cuda:0` in train or play. The learner
+defaults to the CUDA simulation device, and collector inference defaults to the
+learner device. Set `algo.device` and `algo.collector_device` to override them.
+With CPU simulation and CUDA inference, observations and actions cross the host
+boundary each step.
 
 `algo.weight_transport=auto` independently selects CUDA-IPC parameter slots for
 same-GPU learner/collector inference, otherwise host slots. Force `host` or

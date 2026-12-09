@@ -615,9 +615,9 @@ def _train_async(
     monkeypatch.setattr(torch.utils.tensorboard, "SummaryWriter", lambda **kwargs: writer)
     monkeypatch.setattr(async_train, "time", _FastTime(10.0))
     monkeypatch.setattr(async_train, "mp", SimpleNamespace(get_context=lambda method: workers.ctx))
-    monkeypatch.setattr(async_train, "resolve_fastsac_topology", lambda *args, **kwargs: topology)
+    monkeypatch.setattr(async_train, "resolve_async_trainer_topology", lambda *args, **kwargs: topology)
+    monkeypatch.setattr(async_train, "with_fastsac_transports", lambda layout, *_: layout)
     monkeypatch.setattr(async_train, "actor_param_numel", lambda *args: 0)
-    monkeypatch.setattr(async_train, "capture_system_info", lambda **kwargs: {})
     monkeypatch.setattr(
         async_train.CollectorWorker,
         "start",

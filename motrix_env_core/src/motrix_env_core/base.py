@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import abc
+from dataclasses import field
 
 import gymnasium as gym
 
@@ -23,6 +24,7 @@ class EnvCfg:
     max_episode_seconds: float = None
     ctrl_dt: float = 0.01
     render_spacing: float = 1.0
+    backend: str | None = field(default=None, kw_only=True)
 
     @property
     def max_episode_steps(self) -> int | None:

@@ -17,18 +17,31 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class ProfileResult:
     elapsed_seconds: float
+    synchronize_seconds: float
     root: PerfNode
 
 
-def _profile_calls(perf: Perf, function: Callable[[], object], count: int, root_name: str) -> ProfileResult:
+def _profile_calls(
+    perf: Perf,
+    function: Callable[[], object],
+    count: int,
+    root_name: str,
+    *,
+    synchronize: Callable[[], object] | None = None,
+) -> ProfileResult:
     was_enabled = perf.enabled
     perf.reset()
     if not was_enabled:
         perf.enable()
     started = time.perf_counter()
+    synchronize_seconds = 0.0
     try:
         for _ in range(count):
             function()
+            if synchronize is not None:
+                tick = time.perf_counter()
+                synchronize()
+                synchronize_seconds += time.perf_counter() - tick
     finally:
         elapsed_seconds = time.perf_counter() - started
         if not was_enabled:
@@ -38,7 +51,7 @@ def _profile_calls(perf: Perf, function: Callable[[], object], count: int, root_
         root = roots[root_name]
     except KeyError as error:
         raise RuntimeError(f"Perf did not record expected root scope {root_name!r}.") from error
-    return ProfileResult(elapsed_seconds=elapsed_seconds, root=root)
+    return ProfileResult(elapsed_seconds=elapsed_seconds, synchronize_seconds=synchronize_seconds, root=root)
 
 
 def print_profile_tree(root: PerfNode, *, min_share: float = 0.5) -> None:

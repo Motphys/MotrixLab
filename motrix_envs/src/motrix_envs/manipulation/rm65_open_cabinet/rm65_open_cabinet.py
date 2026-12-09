@@ -357,7 +357,7 @@ class RM65OpenCabinetEnv(DirectEnv):
         buffer = torch.roll(self._action_delay_buffer, 1, dims=1)
         buffer[:, 0, :] = actions
         self._action_delay_buffer = buffer
-        return buffer[torch.arange(num_envs), delay_steps, :]
+        return buffer[self.env_ids[:num_envs], delay_steps, :]
 
     def _update_action_history(self, raw_actions: torch.Tensor) -> None:
         if self._action_history_len <= 0:
@@ -548,7 +548,8 @@ class RM65OpenCabinetEnv(DirectEnv):
             obs = torch.cat([obs, self._action_history.reshape(num_envs, -1)], dim=-1)
 
         assert obs.shape == (num_envs, self._obs_dim)
-        assert not obs.isnan().any(), "obs contain nan"
+        if obs.device.type == "cpu":
+            assert not obs.isnan().any(), "obs contain nan"
         # Publish the computed policy observation on the state. The field
         # name is applied via setattr so static audits can tell this
         # sanctioned observation-stage write apart from the forbidden

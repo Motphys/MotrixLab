@@ -27,7 +27,7 @@ from motrix_env_core.sim import (
     LinkQuaternionQuery,
 )
 from motrix_env_core.sim.registry import create_sim_backend
-from motrix_env_motrixsim.kinematics import kinematic_tree
+from motrix_env_motrixsim_common.kinematics import kinematic_tree
 
 
 @pytest.fixture(scope="module")

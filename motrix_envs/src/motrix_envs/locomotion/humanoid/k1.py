@@ -115,7 +115,9 @@ def make_k1_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
         ),
         rewards=_make_k1_rewards(),
         terminations=_make_k1_terminations(),
-        sim=SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=1e-4),
+        sim=SimCfg(
+            dt=0.005, solver_iterations=6, solver_tolerance=1e-4, max_contacts=1024, max_contact_constraints=4096
+        ),
     )
 
 
@@ -125,8 +127,9 @@ def make_k1_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
 
     zh_CN: 控制 Booster K1 在起伏地形上跟踪行走指令。
     """
+    flat = make_k1_walk_flat_cfg()
     return replace(
-        make_k1_walk_flat_cfg(),
+        flat,
         scene=humanoid_cfg.HumanoidWalkSceneCfg(
             assets=humanoid_cfg.TerrainSceneAssetsCfg(),
             objs=StandardSceneObjsCfg(
@@ -137,6 +140,7 @@ def make_k1_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 robot=_make_k1_robot(),
             ),
         ),
+        sim=replace(flat.sim, max_contacts=1536, max_contact_constraints=6144),
         events=WalkEventsCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
         render_spacing=0.0,
     )

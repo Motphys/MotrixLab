@@ -162,7 +162,10 @@ class AddBodyLinearVelocityWrite(SimWrite):
 
 @dataclass(frozen=True)
 class BodyAngularVelocityWrite(SimWrite):
-    """Floating-base world angular velocities in body order: ``(N, B, 3)``."""
+    """Floating-base world angular velocities in body order, shape ``(N, B, 3)``.
+
+    Conversion to local DOFs uses the base orientation after all preceding writes in the program.
+    """
 
     bodies: tuple[str, ...]
 
@@ -523,6 +526,7 @@ class WriteProgram(abc.ABC):
     def execute(self, env_ids: torch.Tensor | None = None) -> None:
         """Write every op's buffer to the backend.
 
-        ``env_ids`` selects rows; ``None`` means every row. Reset-before-write
-        and derived-state refresh behavior are fixed when the program is compiled.
+        ``None`` selects every row. Explicit indices must be unique and in bounds.
+        The caller validates device-resident indices. Reset-before-write and
+        derived-state refresh behavior are fixed when the program is compiled.
         """

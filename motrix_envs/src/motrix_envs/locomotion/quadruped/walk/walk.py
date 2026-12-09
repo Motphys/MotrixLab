@@ -103,12 +103,6 @@ def _sim_model_queries(cfg: QuadrupedWalkEnvCfg):
     }
 
 
-_FOOTPRINT = torch.tensor(
-    [[dx, dy] for dx in (-0.25, 0.0, 0.25) for dy in (-0.15, 0.0, 0.15)],
-    dtype=torch.float32,
-)
-
-
 def _resolve_key_pose(
     robot: QuadrupedRobotCfg,
     actuators,
@@ -189,6 +183,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             raise ValueError("Quadruped walk foot position sensor names must be unique")
 
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
+        self._footprint = torch.tensor(
+            [[dx, dy] for dx in (-0.25, 0.0, 0.25) for dy in (-0.15, 0.0, 0.15)], dtype=torch.float32
+        )
         self.model = self.sim.compile_model(_sim_model_queries(cfg))
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
         self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
@@ -224,9 +221,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         # the global torch RNG (training frameworks seed torch, so runs stay
         # reproducible under their seeding).
         root_seed = int(torch.randint(0, 2**32 - 1, (1,)).item())
-        self._command_rng = torch.Generator()
+        self._command_rng = torch.Generator(device=self.device)
         self._command_rng.manual_seed(root_seed)
-        self._randomization_rng = torch.Generator()
+        self._randomization_rng = torch.Generator(device=self.device)
         self._randomization_rng.manual_seed(root_seed + 1)
         # Episode-level standing sampling already zeroes the command for the
         # whole episode in reset(); keep the per-command standing draw disabled
@@ -269,6 +266,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         )
         if cfg.randomization.enabled and has_non_position_actuator:
             raise TypeError("Quadruped PD randomization requires position actuators")
+        self._base_lin_vel_noise = torch.as_tensor(cfg.randomization.base_lin_vel_noise, dtype=torch.float32)
+        self._base_ang_vel_noise = torch.as_tensor(cfg.randomization.base_ang_vel_noise, dtype=torch.float32)
+        self._base_com_offset_noise = torch.as_tensor(cfg.randomization.base_com_offset_noise, dtype=torch.float32)
         self._randomize_action_delay = cfg.randomization.enabled and any(cfg.randomization.action_delay_steps)
         # Declare the enabled override writes once and batch every reset's
         # randomization into a single program execution.
@@ -517,14 +517,17 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
     # ---- env loop ---------------------------------------------------------
 
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
-        actions = torch.as_tensor(actions, dtype=torch.float32)
         self._last_actions.copy_(self._current_actions)
+        if not isinstance(actions, torch.Tensor):
+            actions = self._current_actions.new_tensor(actions)
         self._current_actions.copy_(actions)
         if self._randomize_action_delay:
             use_last = self._action_delay_steps == 1
-            exec_actions = torch.where(use_last[:, None], self._last_actions, actions)
+            exec_actions = torch.where(use_last[:, None], self._last_actions, self._current_actions)
         else:
-            exec_actions = self._last_actions if self.cfg.control_config.simulate_action_latency else actions
+            exec_actions = (
+                self._last_actions if self.cfg.control_config.simulate_action_latency else self._current_actions
+            )
         targets = exec_actions * self.cfg.control_config.action_scale + self.default_angles
         self._applied_targets.copy_(targets)
         self._ctrl_writes.buffer("ctrl").copy_(targets)
@@ -689,6 +692,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         return reward * self.cfg.ctrl_dt
 
     def reset(self, env_ids: torch.Tensor) -> None:
+        env_ids = env_ids.to(self.env_ids)
         num_reset = env_ids.numel()
         if self._default_feet_width is None and (
             self.cfg.reward_config.scales.feet_spacing != 0.0 or self.cfg.reward_config.scales.base_com_position != 0.0
@@ -706,7 +710,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         if spawn_range > 0.0:
             xy = (torch.rand(num_reset, 2, dtype=torch.float32) * 2.0 - 1.0) * spawn_range
             ground_height = (
-                self.sim.sample_terrain_height(self.cfg.ground_geom_name, env_ids, xy[:, None, :] + _FOOTPRINT)
+                self.sim.sample_terrain_height(self.cfg.ground_geom_name, env_ids, xy[:, None, :] + self._footprint)
                 .max(dim=1)
                 .values
             )
@@ -724,9 +728,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         self._randomize_params(env_ids)
 
         self.sim_data.execute(env_ids)
-        self._last_feet_contact[env_ids] = False
-        self.feet_contact[env_ids] = False
-        self._static_anchor_valid[env_ids] = False
+        self._last_feet_contact.index_fill_(0, env_ids, False)
+        self.feet_contact.index_fill_(0, env_ids, False)
+        self._static_anchor_valid.index_fill_(0, env_ids, False)
         self._update_feet_buffers(env_ids)
         self._last_feet_pos[env_ids] = self.feet_pos[env_ids]
         self._last_feet_world_pos[env_ids] = self.feet_world_pos[env_ids]
@@ -737,21 +741,21 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             self._standing_episode[env_ids] = (
                 torch.rand(num_reset, generator=self._command_rng) < velocity_cfg.standing_probability
             )
-        self._commands[env_ids] = torch.as_tensor(self.resample_commands(num_reset), dtype=torch.float32)
+        self._resample_command_rows(env_ids, num_reset)
         if velocity_cfg.standing_episode:
             self._commands[env_ids[self._standing_episode[env_ids]]] = 0.0
         self._command_resampling_time[env_ids] = self._sample_command_resampling_time(num_reset)
-        self._phase[env_ids] = 0.0
-        self._feet_phase[env_ids] = 0.0
-        self._gait_schedule_alpha[env_ids] = 0.0
+        self._phase.index_fill_(0, env_ids, 0.0)
+        self._feet_phase.index_fill_(0, env_ids, 0.0)
+        self._gait_schedule_alpha.index_fill_(0, env_ids, 0.0)
         if self.cfg.gait_schedule_enabled:
             self._gait_frequency[env_ids] = float(self.cfg.gait_schedule_frequency_low)
             self._swing_fraction[env_ids] = float(self.cfg.gait_schedule_swing_fraction_low)
         else:
             self._gait_frequency[env_ids] = float(self.cfg.gait_frequency)
             self._swing_fraction[env_ids] = float(self.cfg.reward_config.swing_fraction)
-        self._current_actions[env_ids] = 0.0
-        self._last_actions[env_ids] = 0.0
+        self._current_actions.index_fill_(0, env_ids, 0.0)
+        self._last_actions.index_fill_(0, env_ids, 0.0)
 
     def _set_hard_case_probability(self, iteration: int) -> None:
         """Apply the configured command curriculum for the current train step."""
@@ -779,19 +783,18 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         num_reset = env_ids.numel()
         base_pose = self._init_base_pose.repeat(num_reset, 1)
         joint_position = self._init_joint_position.repeat(num_reset, 1)
-        joint_velocity = torch.zeros((num_reset, self._reset_joint_velocity.shape[1]), dtype=torch.float32)
 
         self._reset_position[env_ids] = base_pose[:, :3]
         self._reset_rotation[env_ids] = base_pose[:, 3:7]
-        self._reset_linear_velocity[env_ids] = 0.0
-        self._reset_angular_velocity[env_ids] = 0.0
+        self._reset_linear_velocity.index_fill_(0, env_ids, 0.0)
+        self._reset_angular_velocity.index_fill_(0, env_ids, 0.0)
         self._reset_joint_position[env_ids] = joint_position
-        self._reset_joint_velocity[env_ids] = joint_velocity
+        self._reset_joint_velocity.index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
-        self._last_feet_contact[env_ids] = False
-        self.feet_contact[env_ids] = False
-        self._static_anchor_valid[env_ids] = False
+        self._last_feet_contact.index_fill_(0, env_ids, False)
+        self.feet_contact.index_fill_(0, env_ids, False)
+        self._static_anchor_valid.index_fill_(0, env_ids, False)
         self._update_feet_buffers(env_ids)
         self._last_feet_world_pos[env_ids] = self.feet_world_pos[env_ids]
 
@@ -805,6 +808,10 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
 
     def resample_commands(self, num_envs: int) -> torch.Tensor:
         return self._velocity_command_binding.read_command(batch_size=num_envs).values
+
+    def _resample_command_rows(self, rows: torch.Tensor, count: int) -> None:
+        commands = self.resample_commands(count)
+        self._commands[rows] = torch.as_tensor(commands, dtype=self._commands.dtype, device=self._commands.device)
 
     def _sample_command_resampling_time(self, num_envs: int) -> torch.Tensor:
         interval = self.cfg.commands.velocity.resampling_seconds_range
@@ -821,7 +828,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         due = remaining <= 0.0
         num_due = int(due.sum())
         if num_due:
-            self._commands[due] = torch.as_tensor(self.resample_commands(num_due), dtype=torch.float32)
+            self._resample_command_rows(due, num_due)
             if self.cfg.commands.velocity.standing_episode:
                 self._commands[due & self._standing_episode] = 0.0
             remaining[due] = self._sample_command_resampling_time(num_due)
@@ -859,10 +866,10 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             )
 
         if any(randomization.base_lin_vel_noise):
-            noise = torch.as_tensor(randomization.base_lin_vel_noise, dtype=torch.float32)
+            noise = self._base_lin_vel_noise
             base_linear_velocity += _torch_uniform(rng, -noise, noise, (num_reset, 3))
         if any(randomization.base_ang_vel_noise):
-            noise = torch.as_tensor(randomization.base_ang_vel_noise, dtype=torch.float32)
+            noise = self._base_ang_vel_noise
             base_angular_velocity += _torch_uniform(rng, -noise, noise, (num_reset, 3))
 
     def _randomize_params(self, env_ids: torch.Tensor) -> None:
@@ -876,7 +883,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         if self._randomize_action_delay:
             delay_low, delay_high = randomization.action_delay_steps
             if delay_low == delay_high:
-                self._action_delay_steps[env_ids] = delay_low
+                self._action_delay_steps.index_fill_(0, env_ids, delay_low)
             else:
                 self._action_delay_steps[env_ids] = torch.randint(
                     delay_low, delay_high + 1, (num_reset,), generator=rng
@@ -913,7 +920,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             mass_offset = _torch_uniform(rng, *randomization.base_mass_offset_range, (num_reset,))
             program.buffer("mass")[env_ids, 0] = self.model.others["base_mass"] * mass_scale + mass_offset
         if self._randomize_base_com:
-            noise = torch.as_tensor(self.cfg.randomization.base_com_offset_noise, dtype=torch.float32)
+            noise = self._base_com_offset_noise
             base_com_offset = _torch_uniform(rng, -noise, noise, (num_reset, 3))
             program.buffer("com")[env_ids, 0] = self.model.others["base_com"] + base_com_offset
         program.execute(env_ids)
@@ -959,8 +966,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
     def _reward_base_height(self, linvel, gyro, dof_pos) -> torch.Tensor:
         del linvel, gyro, dof_pos
         base_pos = self.sim_data["base_pos"]
-        env_ids = torch.arange(self._num_envs, dtype=torch.int64)
-        ground_height = self.sim.sample_terrain_height(self.cfg.ground_geom_name, env_ids, base_pos[:, None, :2])[:, 0]
+        ground_height = self.sim.sample_terrain_height(self.cfg.ground_geom_name, None, base_pos[:, None, :2])[:, 0]
         base_height = base_pos[:, 2].to(torch.float32) - ground_height
         return torch.square(base_height - self.cfg.reward_config.base_height_target)
 
@@ -1174,7 +1180,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
 
     def _reward_hip_position(self, linvel, gyro, dof_pos) -> torch.Tensor:
         del linvel, gyro
-        if self._hip_indices.size == 0:
+        if self._hip_indices.numel() == 0:
             return torch.zeros((self._num_envs,), dtype=torch.float32)
 
         reward_cfg = self.cfg.reward_config
@@ -1226,7 +1232,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
     def _reward_hip_pos(self, linvel, gyro, dof_pos) -> torch.Tensor:
         """Squared hip offset, relaxed for lateral commands."""
         del linvel, gyro
-        if self._hip_indices.size == 0:
+        if self._hip_indices.numel() == 0:
             return torch.zeros((self._num_envs,), dtype=torch.float32)
         hip_error = dof_pos[:, self._hip_indices] - self.default_angles[self._hip_indices]
         lateral_gate = 0.8 - torch.abs(self._commands[:, 1])

@@ -53,7 +53,7 @@ def _target_from_policy(env_name: str, policy: Path, sim: str | None) -> PlayTar
     if metadata.env_name != env_name:
         raise ValueError(f"Environment {env_name!r} does not match policy metadata {metadata.env_name!r}.")
     if sim is not None:
-        metadata = replace(metadata, sim=sim)
+        metadata = replace(metadata, sim=sim, sim_device=None)
     policy_path = checkpoints.resolve_checkpoint_path(policy, metadata=metadata)
     return PlayTarget(runs.open_run_context(run_dir, metadata), policy_path)
 
@@ -72,7 +72,7 @@ def _latest_playable_target(env_name: str, sim: str | None) -> PlayTarget:
         if not runs.task_config_path(run_dir).is_file():
             continue
         if sim is not None:
-            metadata = replace(metadata, sim=sim)
+            metadata = replace(metadata, sim=sim, sim_device=None)
         return PlayTarget(runs.open_run_context(run_dir, metadata), policy_path)
 
     raise PolicyUnavailableError(f"No playable policy was found for environment {env_name!r}.")
@@ -158,7 +158,7 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_NUM_ENVS,
         help="number of environments to play (default: 16, rendered as a 4x4 grid)",
     )
-    parser.add_argument("--sim", help="override the simulator name stored in run metadata (manager envs)")
+    parser.add_argument("--sim", help="override the simulator name stored in run metadata")
     parser.add_argument("--seed", type=int, help="override the seed stored in run metadata")
     parser.add_argument("--randomize-seed", action="store_true", help="ignore the run seed")
     parser.add_argument(

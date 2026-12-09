@@ -6,7 +6,7 @@
 from motrix_robots.unitree import UnitreeG129Dof
 
 from motrix_env_core import registry
-from motrix_env_core.base import EnvCfg, SimCfg
+from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.manager import ManagerEnv
@@ -104,7 +104,7 @@ class G1BackflipWbtEnvCfg(G1WbtEnvCfg):
     # ground contact; a coarser timestep loses it to the contact solve and
     # the flip stops being learnable, despite the higher collector
     # throughput.
-    sim: SimCfg = SimCfg(dt=0.005, solver_iterations=3)
+
     render_spacing: float = 1.5
 
     commands: CommandsCfg = CommandsCfg(

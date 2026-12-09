@@ -189,6 +189,7 @@ sh install.sh --docs
 | `--rslrl` | 添加 RSL-RL provider |
 | `--skrl-jax` | 添加 SKRL JAX runtime，仅 Linux |
 | `--skrl-torch` | 兼容性参数；SKRL Torch 已是仓库必需依赖 |
+| `--sim-gpu` | 安装独立的 MotrixSim Warp 后端及其 GPU SDK。在受支持的 NVIDIA 主机上运行 `sh install.sh --gpu cuda --sim-gpu`，然后用 `sim=motrixsim-warp` 选择 Warp 后端。需要支持 CUDA 12.9 或更新版本的 NVIDIA 驱动。 |
 | `--docs` | 添加文档工具链 |
 | `--all` | 完整开发环境，仅 Python 3.10 |
 | `--help` | 查看脚本的完整参数说明 |

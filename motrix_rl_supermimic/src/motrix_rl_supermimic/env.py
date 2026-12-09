@@ -160,11 +160,6 @@ class SuperMimicEnv(ManagerEnv):
     def world_context(self) -> WorldContext:
         return self._world_context
 
-    @property
-    def device(self) -> torch.device:
-        """Device of the initialized Manager runtime and its action tensors."""
-        return self._compiled_manager_program.context.env_id.device
-
     def _finalize_initial_state(self) -> None:
         super()._finalize_initial_state()
         goal = self.observation_spec["goal"]

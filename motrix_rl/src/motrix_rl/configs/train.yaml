@@ -21,10 +21,9 @@ hydra:
 
 # Framework-neutral training runtime defaults shared by all task recipes.
 # `sim` names the registered SimBackend (see motrix_env_core.sim.registry).
-# It is accepted by direct and manager environments; unset resolves to the
-# registered default (motrixsim). Torch-fronted environments reject an
-# explicitly provided simulator here because they construct their own backend.
+# Select Warp with sim=motrixsim-warp. sim_device optionally pins worker placement.
 sim: null
+sim_device: null
 logging:
   backend: tensorboard
   interval: 100

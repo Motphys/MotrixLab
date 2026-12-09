@@ -142,7 +142,7 @@ class ResetManager:
                 call.invoke(ctx, env_ids, sim_writes)
 
         if self.compile_enabled:
-            kernel = torch.compile(kernel, dynamic=True, options=_compile_options())
+            kernel = torch.compile(kernel, dynamic=True, options=_compile_options(self.ctx.env_id.device))
 
         last_count: int | None = None
         writes_by_term: tuple[dict[str, torch.Tensor], ...] = ()

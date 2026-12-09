@@ -14,9 +14,11 @@ native simulator.
 from collections.abc import Callable
 from importlib.metadata import entry_points
 
+import torch
+
 from motrix_env_core.sim.backend import SimBackend
 
-SimBackendFactory = Callable[[], SimBackend]
+SimBackendFactory = Callable[[], type[SimBackend]]
 
 SIM_BACKEND_ENTRY_POINT_GROUP = "motrix_env.sim_backends"
 
@@ -75,6 +77,22 @@ def create_sim_backend(name: str) -> type[SimBackend]:
     factory = _lookup(name)()
     if not (isinstance(factory, type) and issubclass(factory, SimBackend)):
         raise TypeError(f"Sim backend factory for {name!r} returned {type(factory).__name__}")
+    return factory
+
+
+def resolve_env_backend(name: str | None) -> type[SimBackend]:
+    """Load an environment-capable backend for the active construction device."""
+    factory = create_sim_backend(default_sim_backend_name() if name is None else name)
+    if not factory.capabilities.env_creation:
+        raise ValueError(
+            f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
+            f"{factory.capabilities.env_creation_unavailable_reason}"
+        )
+    device = torch.get_default_device()
+    if device.type != factory.device_type:
+        raise ValueError(
+            f"Sim backend {factory.name!r} requires a {factory.device_type} construction context, got {device}"
+        )
     return factory
 
 

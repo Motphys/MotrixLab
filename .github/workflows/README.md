@@ -199,9 +199,7 @@ docker run --rm --gpus all motphys/motrixlab:test-cuda --version
 
 ### File: `pypi-publish.yml`
 
-Publishes six distributions to a Python package index: `motrix-env-core`,
-`motrix-deploy`, `motrix-rl`, `motrix-rl-builtin`, `motrix-env-motrixsim`, and
-`motrixlab`. The `motrixlab` workspace member is an integration package with a
+Publishes `motrixlab` and its workspace dependencies to a Python package index. The `motrixlab` workspace member is an integration package with a
 thin, lazy `mxlab` CLI, distinct from the development-only root project `motrix-lab`.
 Its five commands are `train`, `play`, `export-onnx`, `export-deploy`, and `deploy`.
 Command implementations remain in `motrix_rl.commands` and `motrix_deploy.cli`.
@@ -210,7 +208,7 @@ It does not include the full development workspace, built-in tasks/robot assets,
 SKRL/RSLRL providers, or deployment backend plugins.
 
 - **Release trigger**: publishing a GitHub Release whose `v`-prefixed tag matches the
-  workspace package version uploads all six packages to pypi.org.
+  workspace package version uploads the release wheels to pypi.org.
 - **Manual trigger**: `workflow_dispatch` uploads to TestPyPI by default, or to
   pypi.org with `index=pypi`. Use a TestPyPI run to verify the full install
   closure before creating the production release. A manual formal-PyPI run has
@@ -223,11 +221,11 @@ package must carry the same version before any distribution is built. A dedicate
 build job uploads one wheel per package as a workflow artifact, and one publishing
 job per package then uploads them in dependency order:
 
-```text
-env-core → deploy → rl → [rl-builtin, env-motrixsim] → motrixlab
-```
+The core release precedes both the RL chain and the shared MotrixSim wheel.
+The CPU backend waits for RL and the shared MotrixSim wheel. The integration
+package waits for the CPU backend and `motrix-rl-builtin`, and the builtin
+package waits for both RL and APPO.
 
-The two bracketed jobs can run in parallel; the integration package waits for both.
 Existing immutable distributions are skipped with `skip-existing: true` during
 recovery, so a partial failure can be retried without replacing an
 already-published package. Publishing is restricted to `Motphys/MotrixLab`,
@@ -244,7 +242,9 @@ filename `pypi-publish.yml` (pending publishers for new projects):
 | `motrix-env-core` | `pypi-env-core` |
 | `motrix-deploy` | `pypi-deploy` |
 | `motrix-rl` | `pypi-rl` |
+| `motrix-rl-appo` | `pypi-rl-appo` |
 | `motrix-rl-builtin` | `pypi-rl-builtin` |
+| `motrix-env-motrixsim-common` | `pypi-env-motrixsim-common` |
 | `motrix-env-motrixsim` | `pypi-env-motrixsim` |
 | `motrixlab` | `pypi-motrixlab` |
 
@@ -252,7 +252,7 @@ The distinct environments are required because PyPI binds at most one project
 to a repository/workflow/environment combination. These external registrations
 and environment protections are not configured or verified by this repository
 change. See the [release guide's clean installation verification](RELEASE.md#clean-installation-verification)
-for testing all six TestPyPI wheels in fresh Python 3.10–3.13 environments,
+for testing the TestPyPI wheels in fresh Python 3.10–3.13 environments,
 resolving third-party dependencies from public PyPI without mixing indexes.
 
 # Release Pipeline

@@ -1,6 +1,8 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
+
 import pytest
 
 from motrix_bench import BenchmarkConfig, PreparedCase, render_results, run_case
@@ -28,16 +30,29 @@ def test_run_case_closes_when_step_fails():
     assert closed == [True]
 
 
-def test_before_step_runs_outside_timed_region_for_warmup_and_samples():
+def test_before_step_runs_outside_timed_region_for_warmup_and_samples(monkeypatch):
     events = []
-    run_case(
+    now = 0
+
+    def advance(name, nanoseconds):
+        nonlocal now
+        events.append(name)
+        now += nanoseconds
+
+    clock = SimpleNamespace(perf_counter_ns=lambda: now, perf_counter=lambda: now / 1e9)
+    monkeypatch.setattr("motrix_bench.runner.time", clock)
+    result = run_case(
         PreparedCase(
-            step=lambda: events.append("step"),
-            before_step=lambda: events.append("before"),
+            step=lambda: advance("step", 25_000_000),
+            before_step=lambda: advance("before", 80_000_000),
+            items_per_step=10,
         ),
         BenchmarkConfig(steps=2, warmup=1),
     )
     assert events == ["before", "step", "before", "step", "before", "step"]
+    assert result.samples_ms == pytest.approx((25.0, 25.0))
+    assert result.elapsed_seconds == pytest.approx(0.05)
+    assert result.sustained_items_per_second == pytest.approx(400.0)
 
 
 def test_synchronize_hook_runs_for_warmup_and_samples():

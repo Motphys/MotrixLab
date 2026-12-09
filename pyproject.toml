@@ -40,6 +40,7 @@ docs = [
 # installation entry points without duplicating versions or index routing.
 cuda = ["motrix-rl[cuda]==0.5.0"]
 rocm = ["motrix-rl[rocm]==0.5.0"]
+sim-gpu = ["motrix-env-motrixsim-warp==0.5.0; (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')"]
 
 [dependency-groups]
 dev = [
@@ -68,6 +69,8 @@ members = [
     "motrix_deploy_tasks",
     "motrix_env_core",
     "motrix_env_motrixsim",
+    "motrix_env_motrixsim_common",
+    "motrix_env_motrixsim_warp",
     "motrix_env_mujoco",
     "motrix_envs",
     "motrix_rl",
@@ -100,6 +103,7 @@ explicit = true
 
 [tool.uv.sources]
 motrixsim-core = { index = "motphys" }
+motrixsim-gpu = { index = "motphys" }
 motrixlab = { workspace = true }
 motrix-robots = { workspace = true }
 motrix-env-core = { workspace = true }
@@ -110,6 +114,8 @@ motrix-deploy-unitree = { workspace = true }
 motrix-unitree-native = { workspace = true }
 motrix-deploy-tasks = { workspace = true }
 motrix-env-motrixsim = { workspace = true }
+motrix-env-motrixsim-common = { workspace = true }
+motrix-env-motrixsim-warp = { workspace = true }
 motrix-env-mujoco = { workspace = true }
 motrix-envs = { workspace = true }
 motrix-rl = { workspace = true }

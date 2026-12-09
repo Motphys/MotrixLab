@@ -103,7 +103,7 @@ def test_trainer_sets_seed_before_creating_environment(entrypoint, args, num_env
     calls = []
     trainer = object.__new__(SkrlPpoTrainerBase)
     trainer._rlcfg = object()
-    trainer._context = SimpleNamespace(seed=17, num_envs=2, play_num_envs=3)
+    trainer._context = SimpleNamespace(run=None, sim_device=None, seed=17, num_envs=2, play_num_envs=3)
     trainer._set_seed = lambda seed: calls.append(("seed", seed))
 
     def make_env(*, num_envs, mode):
@@ -129,7 +129,7 @@ def test_trainer_resets_before_building_models(entrypoint: str) -> None:
     env.reset.return_value = ("initial-observation", {})
     trainer = object.__new__(SkrlPpoTrainerBase)
     trainer._rlcfg = object()
-    trainer._context = SimpleNamespace(seed=17, num_envs=2, play_num_envs=3)
+    trainer._context = SimpleNamespace(run=None, seed=17, num_envs=2, play_num_envs=3)
     trainer._render = None
     trainer._set_seed = Mock()
     trainer._make_env = Mock(return_value=env)
@@ -212,6 +212,7 @@ def test_skrl_torch_wrap_forwards_final_obs():
     wrap = object.__new__(SkrlTorchEnvWrap)
     wrap._env = SimpleNamespace(step=lambda actions: step_state)
     wrap._device = torch.device("cpu")
+    wrap._sim_device = wrap.device
 
     _, _, _, _, infos = wrap.step(torch.zeros(4, 1))
     assert "final_obs" in infos

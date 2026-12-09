@@ -126,7 +126,7 @@ def test_training_reports_live_metrics_but_play_does_not(demo_framework, monkeyp
     assert [record["data"]["state"] for record in records] == ["running", "finished"]
     running = records[0]["data"]
     expected = json.loads(RUNNING_FIXTURE.read_text())["body"]["records"][0]["data"]
-    assert set(running) == set(expected)
+    assert set(running) == set(expected) | {"sim_device"}
     assert running["config"] == runs.task_config_snapshot(_train_request(tmp_path).config)
     assert running["run_dir"] == str(result.run.run_dir)
     assert train_metrics.run_id == "demo-run"

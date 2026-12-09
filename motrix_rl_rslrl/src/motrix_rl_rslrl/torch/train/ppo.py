@@ -15,7 +15,7 @@ from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import resolve_training_device
 from motrix_rl_rslrl.cfg import RslrlCfg
 from motrix_rl_rslrl.torch import wrap_env
 
@@ -62,9 +62,6 @@ class Trainer(TrainerBase):
         if self._rlcfg.warm_start and self._context.resume_from is None:
             raise ValueError("RSLRL PPO warm start requires a checkpoint passed with resume=.")
 
-        # Determine device for training
-        device = resolve_default_device()
-
         # Set random seed
         self._set_seed(self._context.seed)
 
@@ -72,6 +69,7 @@ class Trainer(TrainerBase):
         env = env_registry.make(
             self._env_name,
             sim=self._sim,
+            sim_device=self._context.sim_device,
             num_envs=self._context.num_envs,
             mode="train",
             seed=self._context.seed,
@@ -79,8 +77,14 @@ class Trainer(TrainerBase):
             record=self._render.record if self._render else None,
         )
 
+        # Determine device for training
+        device = resolve_training_device(env.device)
         logger.info(f"Using device: {device}")
 
+        if self._context.run is not None:
+            from motrix_rl.runs import annotate_run
+
+            annotate_run(self._context.run_dir, sim_device=str(env.device))
         # Wrap environment for RSLRL
         vec_env = wrap_env(env, device, render=self._render)
 
@@ -147,9 +151,6 @@ class Trainer(TrainerBase):
         """
         import time
 
-        # Determine device for evaluation
-        device = resolve_default_device()
-
         # Set random seed
         self._set_seed(self._context.seed)
 
@@ -157,12 +158,16 @@ class Trainer(TrainerBase):
         env = env_registry.make(
             self._env_name,
             sim=self._sim,
+            sim_device=self._context.sim_device,
             num_envs=self._context.play_num_envs,
             mode="play",
             seed=self._context.seed,
             headless=self._render.headless if self._render else False,
             record=self._render.record if self._render else None,
         )
+
+        # Determine device for evaluation
+        device = resolve_training_device(env.device)
 
         # Wrap environment for RSLRL
         vec_env = wrap_env(env, device, render=self._render)
@@ -175,7 +180,7 @@ class Trainer(TrainerBase):
 
         # Load policy
         logger.info(f"Loading policy from {policy_path}")
-        runner.load(policy_path)
+        runner.load(policy_path, map_location=device)
 
         # Run evaluation loop
         logger.info("Starting evaluation loop...")

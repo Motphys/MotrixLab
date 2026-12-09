@@ -161,7 +161,9 @@ class FingerEnv(DirectEnv):
         if self._target_reset is None:
             return
         self._target_reset.buffer("target_position")[env_ids, 0] = positions
-        self._target_reset.buffer("target_rotation")[env_ids, 0] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+        self._target_reset.buffer("target_rotation")[env_ids, 0] = torch.tensor(
+            [0.0, 0.0, 0.0, 1.0], dtype=torch.float32
+        )
         self._target_reset.buffer("target_linear_velocity")[env_ids, 0] = 0.0
         self._target_reset.buffer("target_angular_velocity")[env_ids, 0] = 0.0
         self._target_reset.execute(env_ids)
@@ -191,7 +193,7 @@ class FingerEnv(DirectEnv):
 
             self._joint_resets.execute(env_ids)
             if self._target_reset is not None:
-                self._reset_target(env_ids, torch.tile(torch.tensor([0.0, 0.0, 0.4]), (num, 1)))
+                self._reset_target(env_ids, torch.tile(torch.tensor([0.0, 0.0, 0.4], dtype=torch.float32), (num, 1)))
             self.sim_data.execute(env_ids)
             # Contact iff any declared collidable geom pair is colliding; this
             # reproduces the legacy global ``num_contacts > 0`` check exactly.

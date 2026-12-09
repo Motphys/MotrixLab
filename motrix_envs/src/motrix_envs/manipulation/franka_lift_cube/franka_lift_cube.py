@@ -159,7 +159,8 @@ class FrankaLiftCubeEnv(DirectEnv):
         obs = torch.cat([dof_pos_rel, dof_vel_rel, object_pick_pose, object_lift_pos, last_actions], dim=-1)
 
         assert obs.shape == (dof_pos.shape[0], self._obs_dim)
-        assert not obs.isnan().any(), "obs contain nan"
+        if obs.device.type == "cpu":
+            assert not obs.isnan().any(), "obs contain nan"
         # Publish the computed policy observation on the state. The field
         # name is applied via setattr so static audits can tell this
         # sanctioned observation-stage write apart from the forbidden
@@ -203,8 +204,8 @@ class FrankaLiftCubeEnv(DirectEnv):
 
         self._reset_program.buffer("robot_position")[env_ids] = robot_dof_pos
         self._reset_program.buffer("robot_velocity")[env_ids] = self._init_dof_vel
-        self._reset_program.buffer("cube_position")[env_ids, 0] = torch.tensor(
-            [pos_x, pos_y, 0.05], dtype=torch.float32
+        self._reset_program.buffer("cube_position")[env_ids, 0] = torch.stack(
+            (pos_x, pos_y, torch.full_like(pos_x, 0.05))
         )
         self._reset_program.buffer("cube_rotation")[env_ids, 0] = torch.tensor(
             [1.0, 0.0, 0.0, 0.0], dtype=torch.float32

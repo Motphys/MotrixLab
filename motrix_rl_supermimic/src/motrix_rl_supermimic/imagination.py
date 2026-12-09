@@ -171,7 +171,7 @@ class ImaginationContextFactory:
             # imagined reward is returned by the task heads, not written
             # into the context.
             reward=torch.zeros(n, dtype=torch.float32, device=device),
-            rand=RandomSource(),
+            rand=RandomSource(device),
         )
 
 

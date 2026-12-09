@@ -263,6 +263,7 @@ class StewartEnv(DirectEnv):
         self._disturb_rot_limit_scale = torch.ones((num_envs, 2), dtype=torch.float32)
         self._disturb_rot_noise_scale = torch.zeros((num_envs, 2), dtype=torch.float32)
         self._disturb_rot_jitter_scale = torch.zeros((num_envs, 2), dtype=torch.float32)
+        self._substep_error_codes = torch.zeros(num_envs, dtype=torch.int32)
 
     @property
     def observation_spec(self) -> ObservationSpec:
@@ -285,17 +286,18 @@ class StewartEnv(DirectEnv):
     def _write_body_state(
         self,
         body_name: str,
-        env_ids: torch.Tensor,
+        env_ids: torch.Tensor | None,
         pos: torch.Tensor,
         quat: torch.Tensor,
         lin_vel: torch.Tensor,
         ang_vel: torch.Tensor,
     ) -> None:
         program = self._body_state_writes[body_name]
-        program.buffer(f"{body_name}_position")[env_ids, 0] = pos.to(torch.float32)
-        program.buffer(f"{body_name}_rotation")[env_ids, 0] = _normalize_quat(quat)
-        program.buffer(f"{body_name}_linear_velocity")[env_ids, 0] = lin_vel.to(torch.float32)
-        program.buffer(f"{body_name}_angular_velocity")[env_ids, 0] = ang_vel.to(torch.float32)
+        rows = slice(None) if env_ids is None else env_ids
+        program.buffer(f"{body_name}_position")[rows, 0] = pos.to(torch.float32)
+        program.buffer(f"{body_name}_rotation")[rows, 0] = _normalize_quat(quat)
+        program.buffer(f"{body_name}_linear_velocity")[rows, 0] = lin_vel.to(torch.float32)
+        program.buffer(f"{body_name}_angular_velocity")[rows, 0] = ang_vel.to(torch.float32)
         program.execute(env_ids)
 
     def _compute_rel_xy(self, rows) -> torch.Tensor:
@@ -439,10 +441,21 @@ class StewartEnv(DirectEnv):
         self._disturb_lin_vel[:] = (disturb_pos - prev_pos) / max(self._cfg.ctrl_dt, 1e-8)
         self._disturb_ang_vel_deg[:] = (disturb_rot_deg - prev_rot) / max(self._cfg.ctrl_dt, 1e-8)
 
-    def _apply_disturbance_to_stage(self, env_ids: torch.Tensor) -> None:
-        num = env_ids.numel()
+    def _apply_disturbance_to_stage(self, env_ids: torch.Tensor | None = None) -> None:
+        rows = slice(None) if env_ids is None else env_ids
+        num = self._num_envs if env_ids is None else env_ids.numel()
+        if env_ids is None and (not self._cfg.disturbance_enabled or self._cfg.disturbance_scale <= 0.0):
+            program = self._body_state_writes["disturb_stage"]
+            program.buffer("disturb_stage_position")[:, 0] = self._stage_pos_init
+            program.buffer("disturb_stage_rotation")[:, 0] = self._stage_quat_init
+            program.buffer("disturb_stage_linear_velocity")[:, 0] = 0.0
+            program.buffer("disturb_stage_angular_velocity")[:, 0] = 0.0
+            program.execute()
+            return
+
+        zeros = torch.zeros((num, 1), dtype=torch.float32)
         disturb_rot_deg = torch.cat(
-            [self._disturb_rot_deg[env_ids], torch.zeros((num, 1), dtype=torch.float32)],
+            [self._disturb_rot_deg[rows], zeros],
             dim=-1,
         )
         disturb_rot_rad = disturb_rot_deg * torch.pi / 180.0
@@ -457,10 +470,10 @@ class StewartEnv(DirectEnv):
         stage_euler_deg = torch.stack([roll_deg, pitch_deg, yaw_deg], dim=-1)
         stage_euler_rad = stage_euler_deg * torch.pi / 180.0
         stage_quat = _from_euler(stage_euler_rad[..., 0], stage_euler_rad[..., 1], stage_euler_rad[..., 2])
-        stage_pos = self._stage_pos_init[None, :] + self._disturb_pos[env_ids]
+        stage_pos = self._stage_pos_init[None, :] + self._disturb_pos[rows]
         stage_ang_vel = (
             torch.cat(
-                [self._disturb_ang_vel_deg[env_ids], torch.zeros((num, 1), dtype=torch.float32)],
+                [self._disturb_ang_vel_deg[rows], zeros],
                 dim=-1,
             )
             * torch.pi
@@ -471,7 +484,7 @@ class StewartEnv(DirectEnv):
             env_ids,
             stage_pos,
             stage_quat,
-            self._disturb_lin_vel[env_ids],
+            self._disturb_lin_vel[rows],
             stage_ang_vel,
         )
 
@@ -533,20 +546,22 @@ class StewartEnv(DirectEnv):
         self._smooth_actions(self._policy_action)
         self._apply_pose_delta(self._action_exec)
         self._update_disturbance_state(advance=True)
-        all_ids = torch.arange(self._num_envs, dtype=torch.int64)
-        self._apply_disturbance_to_stage(all_ids)
-        self.sim_data.execute(all_ids)
+        self._apply_disturbance_to_stage()
+        self.sim_data.execute()
         ctrl = self._ctrl_writes.buffer("ctrl")
         ctrl.copy_(self._compute_leg_ctrls(slice(None), self._target_pos, self._target_quat))
         self._ctrl_writes.execute()
 
     def _simulate_control_step(self) -> None:
-        all_ids = torch.arange(self._num_envs, dtype=torch.int64)
+        stage_program = self._body_state_writes["disturb_stage"]
+        codes = self.engine_error_codes
+        codes.zero_()
         for _ in range(self._cfg.sim_substeps):
-            self._apply_disturbance_to_stage(all_ids)
-            self.sim.step(1)
+            stage_program.execute()
+            self.sim.step(1, result=self._substep_error_codes)
+            torch.where(codes == 0, self._substep_error_codes, codes, out=codes)
 
-        self._apply_disturbance_to_stage(all_ids)
+        stage_program.execute()
 
     def physics_step(self) -> None:
         # Stewart interleaves floating-base disturbance writes with per-substep

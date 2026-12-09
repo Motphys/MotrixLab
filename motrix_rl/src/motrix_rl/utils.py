@@ -90,4 +90,10 @@ def env_infos(state) -> dict:
     ``infos["Reward"]`` and reduced batch-level scalar metrics under
     ``infos["metrics"]``.
     """
-    return {"Reward": state.reward_terms, "metrics": state.process_metrics()}
+    if state.reward.is_cuda:
+        import torch
+
+        metrics = {k: v.float().mean() if isinstance(v, torch.Tensor) else float(v) for k, v in state.metrics.items()}
+    else:
+        metrics = state.process_metrics()
+    return {"Reward": state.reward_terms, "metrics": metrics}

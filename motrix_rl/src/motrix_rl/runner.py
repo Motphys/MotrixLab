@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from motrix_env_core import registry
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import backend_runtime, checkpoints, frameworks, runs, utils
 from motrix_rl.config import TaskConfig, TrainConfig
@@ -43,12 +44,20 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
     method = RlMethod(rllib=task.rllib, algo=task.algo)
     logger.info("Training startup: resolving train backend for %s/%s", method.rllib, method.algo)
     step_started = time.perf_counter()
-    device_supports = utils.get_device_supports()
+    candidates = (
+        (task.train_backend,) if task.train_backend else frameworks.supported_train_backends(method.rllib, method.algo)
+    )
+    # Torch is a required dependency. Probe accelerators only when JAX participates in selection.
+    device_supports = utils.get_device_supports() if "jax" in candidates else utils.DeviceSupports(torch=True)
+    sim_device = config.sim_device
+    if task.train_backend is None and sim_device is None:
+        sim_device = registry.resolve(task.env, sim=config.sim).sim_device
     train_backend = backend_runtime.resolve_train_backend(
         task.env,
         method,
         task.train_backend,
         device_supports,
+        sim_device=sim_device,
     )
     logger.info(
         "Training startup: resolved train backend '%s' in %.3fs (env=%s, num_envs=%d)",
@@ -72,6 +81,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
         train_backend=provider.train_backend,
         algo=method.algo,
         sim=config.sim,
+        sim_device=sim_device,
         seed=config.seed,
         checkpoint_format=provider.checkpoint_format,
         runs_root=request.runs_root,
@@ -195,6 +205,7 @@ def _running_fields(run: runs.RunContext, provider: frameworks.AgentProvider, co
         "algo": metadata.algo,
         "seed": metadata.seed,
         "sim": metadata.sim,
+        "sim_device": metadata.sim_device,
         "checkpoint_format": metadata.checkpoint_format,
         "family": _METRICS_FAMILIES.get(metadata.algo),
         "job_type": "train",

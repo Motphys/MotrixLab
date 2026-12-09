@@ -294,7 +294,9 @@ class WeightReceiver(ABC):
         if self._norm_staging is None:
             dim = self.shared.spec.normalizer_dim
             pinned = any(next(m.parameters()).is_cuda for m in modules.values())
-            self._norm_staging = tuple(torch.empty((1, dim), dtype=torch.float32, pin_memory=pinned) for _ in range(3))
+            self._norm_staging = tuple(
+                torch.empty((1, dim), dtype=torch.float32, device="cpu", pin_memory=pinned) for _ in range(3)
+            )
         return self._norm_staging
 
     @abstractmethod
@@ -442,7 +444,9 @@ class HostWeightReceiver(WeightReceiver):
     def _ensure_param_staging(self, modules: Mapping[str, nn.Module]) -> torch.Tensor:
         if self._param_staging is None or self._param_staging.numel() != self.params[0].numel():
             pinned = any(next(m.parameters()).is_cuda for m in modules.values())
-            self._param_staging = torch.empty(self.params[0].numel(), dtype=torch.float32, pin_memory=pinned)
+            self._param_staging = torch.empty(
+                self.params[0].numel(), dtype=torch.float32, device="cpu", pin_memory=pinned
+            )
         return self._param_staging
 
     def _snapshot(self, slot: int, flat_params: Mapping[str, torch.Tensor] | None, modules) -> None:
