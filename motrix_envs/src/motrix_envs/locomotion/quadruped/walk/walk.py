@@ -235,9 +235,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             torch.as_tensor(velocity_cfg.lower, dtype=torch.float32),
             torch.as_tensor(velocity_cfg.upper, dtype=torch.float32),
             rng=self._command_rng,
-            standing_probability=(
-                0.0 if velocity_cfg.standing_episode else velocity_cfg.standing_probability
-            ),
+            standing_probability=(0.0 if velocity_cfg.standing_episode else velocity_cfg.standing_probability),
             hard_case_probability=velocity_cfg.hard_case_probability,
             hard_cases=velocity_cfg.hard_cases,
         )
@@ -629,8 +627,9 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         self.engine_error_codes.zero_()
         for _ in range(self.cfg.sim_substeps):
             self._pd_reads.execute()
-            torque = self._kp * (self._applied_targets - self._pd_reads["position"]) - self._kd * (
-                self._pd_reads["velocity"]
+            torque = (
+                self._kp * (self._applied_targets - self._pd_reads["position"])
+                - self._kd * (self._pd_reads["velocity"])
             )
             self.torques.copy_(torch.clamp(torque, self._torque_lower, self._torque_upper))
             self.sim.step(1, result=self._substep_error_codes)
