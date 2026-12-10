@@ -241,7 +241,7 @@ class Sbto005MassComEnvCfg(G1WbtEnvCfg):
         return cfg
 
 
-@registry.envcfg("g1-29dof-wbt-largebox-sbto005-joint-pos-no-delay-mass-com")
+@registry.envcfg("g1-29dof-wbt-sbto005")
 def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     """Track a robot-only carrying motion with randomized G1 dynamics.
 
@@ -250,4 +250,4 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     return Sbto005MassComEnvCfg(motion_files=(str(MOTION_DIR / "sub3_realbox_dummy_hands_robot_only_sbto.npz"),))
 
 
-registry.env("g1-29dof-wbt-largebox-sbto005-joint-pos-no-delay-mass-com")(ManagerEnv)
+registry.env("g1-29dof-wbt-sbto005")(ManagerEnv)

@@ -4,7 +4,7 @@ defaults:
   - /algo_base@algo: motrix.fastsac
   - _self_
 task:
-  env: g1-29dof-wbt-largebox-sbto005-joint-pos-no-delay-mass-com
+  env: g1-29dof-wbt-sbto005
   rllib: motrix
   algo: fastsac
 num_envs: 2048
