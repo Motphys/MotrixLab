@@ -43,14 +43,14 @@ class KeyboardPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
     ) -> None:
         self._device = device
         self._command_lower = _finite_vec3("command_lower", command_lower)
-        self._command_upper = _finite_vec3("command_upper", command_upper)
+        self._command_upper = _finite_vec3("command_upper", command_upper).to(self._command_lower.device)
         if bool((self._command_lower > 0.0).any()) or bool((self._command_upper < 0.0).any()):
             raise ValueError("keyboard command range must contain zero on every axis")
 
     def read_command(self, *, batch_size: int = 1) -> PlanarVelocityCommand:
         _validate_batch_size(batch_size)
         self._device.poll()
-        direction = torch.tensor(
+        direction = self._command_lower.new_tensor(
             (
                 int(self._device.is_pressing("w")) - int(self._device.is_pressing("s")),
                 int(self._device.is_pressing("a")) - int(self._device.is_pressing("d")),
@@ -58,7 +58,7 @@ class KeyboardPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
             ),
             dtype=torch.int8,
         )
-        zero = torch.zeros(3, dtype=torch.float32)
+        zero = torch.zeros_like(self._command_lower)
         value = torch.where(
             direction > 0,
             self._command_upper,
@@ -106,7 +106,7 @@ class GamePadPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
     def read_command(self, *, batch_size: int = 1) -> PlanarVelocityCommand:
         _validate_batch_size(batch_size)
         self._device.poll()
-        axes = torch.tensor(tuple(self._device.axis_value(axis) for axis in self._axes), dtype=torch.float32)
+        axes = self._direction.new_tensor(tuple(self._device.axis_value(axis) for axis in self._axes))
         axes = torch.where(axes.abs() < self._deadzone, torch.zeros_like(axes), axes)
         value = axes * self._direction * self._scale
         return PlanarVelocityCommand(value[None, :].repeat(batch_size, 1))
@@ -137,8 +137,8 @@ class BoundedGamePadPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand])
         self._device = device
         self._axes = axes
         self._command_lower = _finite_vec3("command_lower", command_lower)
-        self._command_upper = _finite_vec3("command_upper", command_upper)
-        self._range_scale = _finite_vec3("range_scale", range_scale)
+        self._command_upper = _finite_vec3("command_upper", command_upper).to(self._command_lower.device)
+        self._range_scale = _finite_vec3("range_scale", range_scale).to(self._command_lower.device)
         if bool((self._command_lower > 0.0).any()) or bool((self._command_upper < 0.0).any()):
             raise ValueError("gamepad command range must contain zero on every axis")
         if bool((self._command_lower > self._command_upper).any()):
@@ -153,7 +153,7 @@ class BoundedGamePadPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand])
         inversions = (invert_linear_x, invert_linear_y, invert_yaw)
         if any(not isinstance(value, bool) for value in inversions):
             raise ValueError("axis inversion flags must be bool values")
-        self._direction = torch.tensor(tuple(-1.0 if value else 1.0 for value in inversions), dtype=torch.float32)
+        self._direction = self._command_lower.new_tensor(tuple(-1.0 if value else 1.0 for value in inversions))
         if deadman_button is not None and (not isinstance(deadman_button, str) or not deadman_button):
             raise ValueError("deadman_button must be null or a non-empty string")
         self._deadman_button = deadman_button
@@ -162,9 +162,9 @@ class BoundedGamePadPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand])
         _validate_batch_size(batch_size)
         self._device.poll()
         if self._deadman_button is not None and not self._device.is_button_pressing(self._deadman_button):
-            value = torch.zeros(3, dtype=torch.float32)
+            value = torch.zeros_like(self._command_lower)
         else:
-            axes = torch.tensor(tuple(self._device.axis_value(axis) for axis in self._axes), dtype=torch.float32)
+            axes = self._direction.new_tensor(tuple(self._device.axis_value(axis) for axis in self._axes))
             axes = torch.clamp(axes * self._direction, -1.0, 1.0)
             magnitude = (axes.abs() - self._deadzone).clamp(min=0.0) / (1.0 - self._deadzone)
             normalized = torch.copysign(magnitude, axes)

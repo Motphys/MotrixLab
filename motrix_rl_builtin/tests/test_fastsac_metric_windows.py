@@ -78,7 +78,7 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
             reward=torch.ones(2),
             terminated=torch.full((2,), step == 5, dtype=torch.bool),
             truncated=torch.zeros(2, dtype=torch.bool),
-            info={"Reward": {"alive": term}, "metrics": {"height": float(step)}},
+            info={"Reward": {"alive": term}, "metrics": {"height": torch.tensor(float(step))}},
         )
 
     env = SimpleNamespace(
@@ -99,13 +99,12 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
     context = SimpleNamespace(
         env_name="test",
         rl_cfg=None,
-        sim=None,
+        resolve_env=Mock(),
         render=None,
         resume_from=None,
         logging=SimpleNamespace(interval=2),
         checkpoint_dir=None,
     )
-    monkeypatch.setattr(sync_train.env_registry, "resolve", Mock())
     monkeypatch.setattr(sync_train.TrainingPanelSession, "open", Mock(return_value=Mock()))
     monkeypatch.setattr(sync_train, "TrainingMetrics", Mock())
 
@@ -130,6 +129,7 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
     assert [index for index, _ in snapshots] == [2, 4, 5]
     assert [stats.reward_terms["alive"] for _, stats in snapshots] == pytest.approx([1.5, 3.5, 5.0])
     assert [stats.env_metrics["height"] for _, stats in snapshots] == [2.0, 4.0, 5.0]
+    assert all(isinstance(stats.env_metrics["height"], float) for _, stats in snapshots)
     assert [stats.episodes for _, stats in snapshots] == [0, 0, 2]
     assert snapshots[-1][1].mean_return == 5.0
     assert snapshots[-1][1].mean_episode_length == 5.0

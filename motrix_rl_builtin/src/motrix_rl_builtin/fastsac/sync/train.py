@@ -8,15 +8,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import resolve_training_device
 from motrix_rl.log.collector_stats import CollectorStats, EpisodeStatsTracker
 from motrix_rl.log.schedule import IterationLogSchedule
-from motrix_rl.log.tensor_window import TensorMetricWindow
+from motrix_rl.log.tensor_window import TensorMetricWindow, scalar_metrics_to_host
 from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -40,16 +39,14 @@ class Trainer(TrainerBase):
         env_name = context.env_name
         self._rlcfg = context.rl_cfg
         self._env_name = env_name
-        self._env_spec = env_registry.resolve(env_name, sim=context.sim)
+        self._env_spec = context.resolve_env()
         self._render = context.render
         self._resume_from = context.resume_from
         self._context = context
 
     # ------------------------------------------------------------------ setup
-    def _device(self) -> torch.device:
-        if self._rlcfg.device:
-            return torch.device(self._rlcfg.device)
-        return resolve_default_device()
+    def _device(self, sim_device: torch.device) -> torch.device:
+        return resolve_training_device(sim_device, self._rlcfg.device)
 
     def _make_env(
         self,
@@ -64,14 +61,14 @@ class Trainer(TrainerBase):
             headless=render.headless if render else False,
             record=render.record if render else None,
         )
-        return FastSacEnvWrap(env, self._device(), render=render)
+        return FastSacEnvWrap(env, self._device(env.device), render=render)
 
     def _make_agent(self, env: FastSacEnvWrap) -> FastSacAgent:
         inner = env.env
         obs_dim = inner.observation_spec.policy.space.shape[-1]
         critic_obs_dim = inner.observation_spec.value_or_policy.space.shape[-1]
         act_dim = inner.action_space.shape[-1]
-        device = self._device()
+        device = env.device
         low = env.action_low
         high = env.action_high
         action_scale = (high - low) / 2.0
@@ -108,6 +105,10 @@ class Trainer(TrainerBase):
         run_dir = self._context.run_dir
         env = self._make_env(self._context.num_envs, render=self._render)
         obs, critic_obs = env.reset()
+        if self._context.run is not None:
+            from motrix_rl.runs import annotate_run
+
+            annotate_run(run_dir, sim_device=str(env.env.device))
         agent = self._make_agent(env)
         num_iterations = self._rlcfg.trainer.num_learning_iterations
         if self._resume_from:
@@ -221,7 +222,7 @@ class Trainer(TrainerBase):
 
         episode_stats = EpisodeStatsTracker(num_envs=agent.num_envs, device=device)
         reward_terms = TensorMetricWindow({}, default_reduction="mean")
-        env_metrics: dict[str, float] = {}
+        env_metrics: dict[str, float | torch.Tensor] = {}
         # Reuse the logging interval as the default observation publication cadence.
         # This schedule only drains device observations; sinks own output cadence.
         observation_schedule = IterationLogSchedule(self._context.logging.interval, initial_iteration=agent.global_step)
@@ -314,7 +315,7 @@ class Trainer(TrainerBase):
                         mean_return=episodes.mean_return,
                         mean_episode_length=episodes.mean_episode_length,
                         reward_terms=reward_terms.stats_and_reset(),
-                        env_metrics=dict(env_metrics),
+                        env_metrics=scalar_metrics_to_host(env_metrics),
                         diagnostics={},
                         timings=timings,
                     )

@@ -105,7 +105,8 @@ class CollectorCfg:
     snapshot_every: int = 10
     worker_timeout: float = 180.0
     # Device for collector-side policy inference ("cpu" or "cuda[:i]").
-    policy_device: str = "cuda:0"
+    # Unindexed CUDA follows CUDA simulation, or cuda:0 with CPU simulation.
+    policy_device: str = "cuda"
 
 
 @dataclass

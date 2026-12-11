@@ -119,7 +119,9 @@ class GpuIpcTransitionRing:
         # Consumer-side: events of committed-but-not-yet-advanced reads.
         self._read_events: deque[_PendingEvent] = deque()
         # Single pinned staging reused by every push; guarded by _staging_event.
-        self._staging = torch.empty((num_envs, schema.feature_width), dtype=torch.float32, pin_memory=True)
+        self._staging = torch.empty(
+            (num_envs, schema.feature_width), dtype=torch.float32, device="cpu", pin_memory=True
+        )
         self._staging_event = torch.cuda.Event()
         self._staging_used = False
 

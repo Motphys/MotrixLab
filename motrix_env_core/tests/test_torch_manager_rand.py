@@ -48,13 +48,19 @@ def test_uniform_observation_noise_is_seeded_bounded_and_advances(compiled: bool
     torch.testing.assert_close(first, reproduced, rtol=0, atol=0)
 
 
-def test_random_sources_share_default_torch_draws_and_preserve_layout() -> None:
+@pytest.mark.parametrize("bind_device", [False, True])
+def test_random_sources_share_default_torch_draws_and_preserve_layout(bind_device: bool) -> None:
     torch.manual_seed(7)
     before = torch.get_rng_state().clone()
-    first, second = RandomSource(), RandomSource()
+    first = RandomSource(torch.device("cpu")) if bind_device else RandomSource()
+    second = RandomSource()
     assert torch.equal(before, torch.get_rng_state())
     value = torch.zeros(2, 3, dtype=torch.float64).T
-    sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
+    if bind_device:
+        with torch.device("meta"):
+            sample = first.uniform((3, 2), dtype=torch.float64)
+    else:
+        sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
     interleaved = torch.rand(11)
     like = second.uniform_like(value)
     after = torch.get_rng_state().clone()

@@ -5,7 +5,7 @@
 
 Spawned through :class:`motrix_rl.worker.Worker`. Builds its own real
 environment and sampling runtime, without constructing an imagined TaskMDP.
-Physics runs on CPU; the policy is refreshed from the latest inference
+The policy is refreshed from the latest inference
 bundle before every block."""
 
 from __future__ import annotations
@@ -20,11 +20,13 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
+from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.sim.device import sim_device_context
 from motrix_rl.log.collector_stats import CompletedEpisodes, EpisodeStatsTracker
 from motrix_rl.log.perf_timing import PerfTimingWindow, timing_scope_from_perf
+from motrix_rl.log.tensor_window import scalar_metrics_to_host
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
@@ -60,6 +62,7 @@ class CollectorStartup:
     schema: TransitionSchema
     env_observation_spec: ObservationSpec
     action_space: gym.spaces.Box
+    sim_device: str
 
 
 @dataclass(frozen=True)
@@ -77,8 +80,7 @@ class CollectorReport:
 class CollectorWorker(Worker):
     """Collector task: configuration and IPC objects only; runtime lives in ``run``."""
 
-    env_name: str
-    sim: str | None
+    env_spec: EnvBuildSpec
     num_envs: int
     seed: int | None
     action_noise: float
@@ -95,6 +97,10 @@ class CollectorWorker(Worker):
     amp_dtype: torch.dtype | None = None
 
     def run(self) -> None:
+        with sim_device_context(torch.device(self.env_spec.sim_device)):
+            self._collect()
+
+    def _collect(self) -> None:
         env: SuperMimicEnv | None = None
         inputs: CollectorInputs | None = None
         perf_window: PerfTimingWindow | None = None
@@ -103,7 +109,7 @@ class CollectorWorker(Worker):
             env_seed = derive_seed(root_seed, "environment", worker_id=0)
             # Manager numerical terms share the process-default Torch stream.
             torch.manual_seed(env_seed)
-            build = env_registry.resolve(self.env_name, sim=self.sim)
+            build = self.env_spec
             if not isinstance(build.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
             build = replace(build, env_cfg=build.env_cfg.for_collection())
@@ -119,11 +125,11 @@ class CollectorWorker(Worker):
             schema = transition_schema(
                 state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=action_dim
             )
-            self.startup.send(CollectorStartup(schema, observation_spec, env.action_space))
+            self.startup.send(CollectorStartup(schema, observation_spec, env.action_space, str(env.device)))
             ring = connect_producer(self.startup.recv())
             self.startup.close()
 
-            with model_initialization(derive_seed(root_seed, "model/policy")):
+            with model_initialization(derive_seed(root_seed, "model/policy")), torch.device("cpu"):
                 reference_action = env.cfg.reference_action() if self.agent.pi_ref_skip else None
                 pi = build_policy(
                     self.agent,
@@ -255,9 +261,9 @@ class CollectorWorker(Worker):
                             env_metrics = result.process_metrics()
                             last_metric_sample = published
                         # Consume borrowed rewards at the per-step host report boundary.
-                        reward_terms = {
-                            name: value.detach().float().mean().item() for name, value in result.reward_terms.items()
-                        }
+                        reward_terms = scalar_metrics_to_host(
+                            {name: value.detach().float().mean() for name, value in result.reward_terms.items()}
+                        )
                         self.timings.put(
                             CollectorReport(
                                 timings=TimingReport((root,)),

@@ -388,7 +388,7 @@ class ObservationManager:
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Invalidate only episode-reset histories, not simulator-only resets."""
-        self._history_reset[env_ids] = True
+        self._history_reset.index_fill_(0, env_ids, True)
 
     def publish_reset(self, env_ids: torch.Tensor) -> None:
         """Repeat-fill explicit episode-reset lanes, leaving other rows untouched."""
@@ -407,7 +407,7 @@ class ObservationManager:
                     self._history[name, term.name][reset] = window
                 parts.append(self._term_output(term, window))
             output[name][reset] = torch.cat(parts, dim=-1)
-        self._history_reset[env_ids] = False
+        self._history_reset.index_fill_(0, env_ids, False)
 
     @staticmethod
     def _term_output(term: ObservationTermEntry, window: torch.Tensor) -> torch.Tensor:

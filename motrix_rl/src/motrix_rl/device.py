@@ -20,3 +20,17 @@ def resolve_default_device() -> torch.device:
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def resolve_training_device(sim_device: torch.device, requested: str | torch.device | None = None) -> torch.device:
+    """Respect explicit placement and otherwise colocate a CUDA simulator and learner."""
+    if requested:
+        return torch.device(requested)
+    return sim_device if sim_device.type == "cuda" else resolve_default_device()
+
+
+def index_cuda_device(device: torch.device, default_index: int) -> torch.device:
+    """Pin an unindexed CUDA placement to the index chosen by its owning process."""
+    if device.type == "cuda" and device.index is None:
+        return torch.device("cuda", default_index)
+    return device

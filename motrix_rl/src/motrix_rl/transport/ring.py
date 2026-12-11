@@ -171,7 +171,7 @@ class HostTransitionRing:
     def push(self, batch: Mapping[str, torch.Tensor], payload=None) -> bool:
         """Copy one env-step batch into the next slot. Returns False if full.
 
-        ``batch`` maps every schema field name to a CPU tensor of shape
+        ``batch`` maps every schema field name to a tensor of shape
         ``(num_envs,) + per_env_shape``; the key set must match the schema
         exactly. ``payload`` (optional) is handed to the payload store
         unchanged.

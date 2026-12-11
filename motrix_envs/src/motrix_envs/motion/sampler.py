@@ -248,14 +248,14 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         probabilities = self.failed_count + self.uniform_ratio / num_bins
         kernel_size = max(self.kernel_size, 1)
         if kernel_size > 1:
-            kernel = torch.tensor([self.kernel_lambda**i for i in range(kernel_size)], dtype=torch.float32)
+            kernel = probabilities.new_tensor([self.kernel_lambda**i for i in range(kernel_size)])
             kernel /= kernel.sum()
-            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="rep")
+            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="replicate")
             probability = (padded.unfold(2, kernel_size, 1) @ kernel)[0, 0]
         else:
             probability = probabilities
         total = probability.sum()
-        uniform = torch.full((num_bins,), 1.0 / num_bins, dtype=torch.float32)
+        uniform = torch.full_like(probability, 1.0 / num_bins)
         positive = total > 0.0
         probabilities = torch.where(
             positive, probability / torch.where(positive, total, torch.ones_like(total)), uniform
@@ -448,14 +448,15 @@ class ReturnTimestepsSampler(MotionStartSampler):
             self.lane_gamma[idx] * (undiscounted / lengths.clamp(min=1.0)) / (1.0 - self.sampling_gamma),
             torch.zeros_like(returns),
         )
-        values = (returns + bootstrap) * episode
+        values = torch.where(reset_episode, returns + bootstrap, 0.0)
         by_bin = torch.zeros_like(self.bin_return)
         counts = torch.zeros_like(self.bin_return)
         by_bin.index_add_(0, self.lane_start_bin[idx], values)
         counts.index_add_(0, self.lane_start_bin[idx], episode)
         touched = counts > 0
-        means = torch.where(touched, by_bin / counts.clamp(min=1.0), self.bin_return)
-        self.bin_return.copy_((1.0 - self.return_ema) * self.bin_return + self.return_ema * means)
+        means = by_bin / counts.clamp(min=1.0)
+        updated = (1.0 - self.return_ema) * self.bin_return + self.return_ema * means
+        self.bin_return.copy_(torch.where(touched, updated, self.bin_return))
 
     def rebuild(self) -> None:
         """Advance the history once per rebuild, then construct the sampling CDF.

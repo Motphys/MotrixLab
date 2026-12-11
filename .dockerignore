@@ -30,6 +30,10 @@
 !/motrix_env_core/**
 !/motrix_env_motrixsim/
 !/motrix_env_motrixsim/**
+!/motrix_env_motrixsim_common/
+!/motrix_env_motrixsim_common/**
+!/motrix_env_motrixsim_warp/
+!/motrix_env_motrixsim_warp/**
 !/motrix_env_mujoco/
 !/motrix_env_mujoco/**
 !/motrix_envs/
@@ -42,6 +46,12 @@
 !/motrix_rl_skrl/**
 !/motrix_rl_rslrl/
 !/motrix_rl_rslrl/**
+!/motrix_rl_appo/
+!/motrix_rl_appo/**
+!/motrix_bench/
+!/motrix_bench/**
+!/motrix_rl_supermimic/
+!/motrix_rl_supermimic/**
 
 # Package tests and local build artifacts are not part of runtime installs.
 **/.cache/

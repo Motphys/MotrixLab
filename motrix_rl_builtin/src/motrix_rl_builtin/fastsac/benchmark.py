@@ -29,6 +29,7 @@ class FastSacCollectorConfig(BenchmarkConfig):
     ring_capacity: int = 8
     seed: int = 20260808
     sim_backend: str | None = None
+    sim_device: str | None = None
 
     def __post_init__(self) -> None:
         # Direct call: zero-arg super() resolves to the pre-slots class.
@@ -72,6 +73,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ring-capacity", type=int, default=8, help="Host transition ring capacity.")
     parser.add_argument("--seed", type=int, default=20260808)
     parser.add_argument("--sim-backend", help="Optional simulator backend override.")
+    parser.add_argument("--sim-device", help="Simulation device, e.g. cpu or cuda:0.")
 
 
 def build_config(args: argparse.Namespace) -> FastSacCollectorConfig:
@@ -83,6 +85,7 @@ def build_config(args: argparse.Namespace) -> FastSacCollectorConfig:
         ring_capacity=args.ring_capacity,
         seed=args.seed,
         sim_backend=args.sim_backend,
+        sim_device=args.sim_device,
     )
 
 
@@ -114,13 +117,14 @@ def prepare(config: FastSacCollectorConfig) -> PreparedCase:
                 mode="train",
                 num_envs=num_envs,
                 sim=config.sim_backend,
+                sim_device=config.sim_device,
                 seed=config.seed,
                 headless=True,
             ),
             cleanup=lambda env: getattr(env, "close", lambda: None)(),
         )
     )
-    wrapped = stack.enter_context(worker_execution(lambda: FastSacEnvWrap(env, torch.device("cpu"))))
+    wrapped = stack.enter_context(worker_execution(lambda: FastSacEnvWrap(env, env.device)))
     obs, critic_obs = wrapped.reset()
     spec = wrapped.observation_spec
     obs_dim = spec.policy.space.shape[-1]

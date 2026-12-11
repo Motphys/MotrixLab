@@ -15,6 +15,7 @@ from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.renderer import RecordConfig, RenderConfig
+from motrix_rl import device as device_policy
 
 _NUM_ENVS = 2
 
@@ -40,6 +41,7 @@ def _make_env(history_length: int = 1, value_dim: int | None = None) -> Mock:
         observations["value"] = torch.zeros((_NUM_ENVS, value_dim * history_length), dtype=torch.float32)
     observation_spec = ObservationSpec(groups)
     env = Mock(spec=DirectEnv)
+    env.device = torch.device("cpu")
     state = ArrayEnvState(
         obs=EnvObs(observations),
         reward=torch.ones(_NUM_ENVS, dtype=torch.float32),
@@ -92,8 +94,8 @@ def test_rl_trainer_supports_sim_backend(monkeypatch, history_length: int, value
     renderer.close.assert_called_once_with()
 
 
-@pytest.mark.parametrize("mode", ["train", "play"])
-def test_provider_applies_render_init_kwargs_before_wrapping(monkeypatch, mode):
+@pytest.mark.parametrize(("mode", "sim_device"), [("train", None), ("play", None), ("play", "cuda:1")])
+def test_provider_applies_render_init_kwargs_before_wrapping(monkeypatch, mode, sim_device):
     pytest.importorskip("rsl_rl")
     module = importlib.import_module("motrix_rl_rslrl.torch.train.ppo")
     recording = RenderConfig(
@@ -104,14 +106,17 @@ def test_provider_applies_render_init_kwargs_before_wrapping(monkeypatch, mode):
         _env_name="cartpole",
         _sim="test-sim",
         _render=recording,
-        _context=SimpleNamespace(seed=7, num_envs=4, play_num_envs=2, resume_from=None),
+        _context=SimpleNamespace(
+            run=None, sim_device=sim_device, seed=7, num_envs=4, play_num_envs=2, resume_from=None
+        ),
         _rlcfg=SimpleNamespace(warm_start=False),
         _set_seed=Mock(),
     )
-    make = Mock()
+    device = torch.device(sim_device or "cpu")
+    make = Mock(return_value=SimpleNamespace(device=device))
     wrapper = Mock(side_effect=RuntimeError("stop before runner creation"))
     monkeypatch.setattr(module.env_registry, "make", make)
-    monkeypatch.setattr(module, "resolve_default_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(device_policy, "resolve_default_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(module, "wrap_env", wrapper)
 
     with pytest.raises(RuntimeError, match="stop before runner creation"):
@@ -128,5 +133,6 @@ def test_provider_applies_render_init_kwargs_before_wrapping(monkeypatch, mode):
         seed=7,
         headless=True,
         record=recording.record,
+        sim_device=sim_device,
     )
-    wrapper.assert_called_once_with(make.return_value, torch.device("cpu"), render=recording)
+    wrapper.assert_called_once_with(make.return_value, device, render=recording)

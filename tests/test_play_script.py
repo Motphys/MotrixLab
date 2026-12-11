@@ -11,14 +11,14 @@ from motrix_rl.commands import play
 from motrix_rl.config import PlayConfig
 
 
-def _metadata_run(tmp_path: Path, env_name: str = "go2", sim: str | None = None) -> Path:
+def _metadata_run(tmp_path: Path, env_name: str = "go2", sim: str | None = None, sim_device: str | None = None) -> Path:
     run_dir = tmp_path / "run"
     policy_path = run_dir / "checkpoints" / "best.pt"
     policy_path.parent.mkdir(parents=True)
     policy_path.write_text("checkpoint", encoding="utf-8")
     runs.write_metadata(
         run_dir,
-        runs.make_metadata(env_name, "rslrl", "torch", "ppo", 1, "pt", sim=sim),
+        runs.make_metadata(env_name, "rslrl", "torch", "ppo", 1, "pt", sim=sim, sim_device=sim_device),
     )
     return policy_path
 
@@ -33,13 +33,14 @@ def test_policy_target_uses_metadata_when_optional_overrides_are_unset(tmp_path)
 
 
 def test_policy_target_validates_explicit_env_and_overrides_sim(tmp_path):
-    policy_path = _metadata_run(tmp_path)
+    policy_path = _metadata_run(tmp_path, sim="motrixsim-warp", sim_device="cuda:1")
 
     with pytest.raises(ValueError, match="does not match policy metadata"):
         play._policy_play_target(policy_path, "cartpole")
 
     target = play._policy_play_target(policy_path, "go2", sim="motrixsim")
     assert target.run.metadata.sim == "motrixsim"
+    assert target.run.metadata.sim_device is None
 
 
 def test_default_play_target_uses_cartpole(monkeypatch, tmp_path):
@@ -82,3 +83,19 @@ def test_play_without_recording_uses_interactive_render_config(tmp_path):
 
     assert isinstance(render, RenderConfig)
     assert not render.headless
+
+
+@pytest.mark.parametrize("saved_sim", ["motrixsim-warp", None])
+def test_play_device_override_preserves_saved_simulator(monkeypatch, tmp_path, saved_sim):
+    policy = _metadata_run(tmp_path, sim=saved_sim, sim_device="cuda:1")
+    saved = play._policy_play_target(policy, None)
+    monkeypatch.setattr(play, "_latest_play_target", lambda *_args, **_kwargs: saved)
+
+    for cfg in (PlayConfig(policy=str(policy), sim_device="cpu"), PlayConfig(env="go2", sim_device="cpu")):
+        target = play._resolve_play_target(cfg)
+        assert target.run.metadata.sim == saved_sim
+        assert target.run.metadata.sim_device == "cpu"
+
+    explicit = play._resolve_play_target(PlayConfig(policy=str(policy), sim="motrixsim-warp", sim_device="cpu"))
+    assert explicit.run.metadata.sim == "motrixsim-warp"
+    assert explicit.run.metadata.sim_device == "cpu"

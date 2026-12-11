@@ -15,6 +15,7 @@ def _args(**overrides) -> argparse.Namespace:
         "ring_capacity": 8,
         "seed": 20260808,
         "sim_backend": None,
+        "sim_device": None,
     }
     values.update(overrides)
     return argparse.Namespace(**values)

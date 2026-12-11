@@ -95,7 +95,7 @@ class ActionTerm(abc.ABC):
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Clear raw history and reset action-specific state for selected rows."""
-        self.state.action_queue[env_ids] = 0.0
+        self.state.action_queue.index_fill_(0, env_ids, 0.0)
         self._reset(env_ids)
 
     @abc.abstractmethod

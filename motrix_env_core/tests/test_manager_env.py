@@ -860,6 +860,8 @@ def test_reset_keeps_command_metric_alias_for_direct_context() -> None:
     env._reset_done_envs()
 
     assert command.double.data_ptr() == env.metrics["double"].data_ptr()
+    assert env.device == state.episode_steps.device
+    assert command.double.device == state.episode_steps.device
     np.testing.assert_allclose(command.command[:, 0], [-1.0, 3.0])
     np.testing.assert_allclose(state.metrics["double"], [0.0, 0.0])
 
@@ -937,7 +939,8 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     @dataclass(frozen=True)
     class EpisodeCommand(_CounterCommand):
         def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
-            self.command[env_ids, 0] = torch.where(episode_reset, -1.0, -2.0)
+            first = torch.ones(env_ids.numel())
+            self.command[env_ids, 0] = torch.where(episode_reset, -first, -2.0 * first)
 
     @configclass
     class EpisodeCommandCfg(CommandCfg):
@@ -955,7 +958,9 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     command[:, 0] = torch.tensor([10.0, 20.0, 30.0, 40.0])
     env.state.episode_steps[:] = torch.tensor([3, 4, 5, 6])
 
-    env.reset(torch.tensor([3, 0]), sim_reset_ids=torch.tensor([2]))
+    episode_ids, sim_ids = torch.tensor([3, 0]), torch.tensor([2])
+    with torch.device("meta"):
+        env.reset(episode_ids, sim_reset_ids=sim_ids)
     torch.testing.assert_close(command[:, 0], torch.tensor([-1.0, 20.0, -2.0, -1.0]))
     torch.testing.assert_close(env.state.episode_steps, torch.tensor([0, 4, 5, 0]))
 
@@ -966,6 +971,12 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     # Overlapping public inputs reset the shared lane once as an episode.
     env.reset(torch.tensor([1]), sim_reset_ids=torch.tensor([1, 3]))
     torch.testing.assert_close(command[:, 0], torch.tensor([-2.0, -1.0, -1.0, -2.0]))
+
+    # Automatic sim-only resets bypass the public reset method.
+    env._sim_reset_requested[2] = True
+    with torch.device("meta"):
+        env._reset_done_envs()
+    torch.testing.assert_close(command[:, 0], torch.tensor([-2.0, -1.0, -2.0, -2.0]))
 
 
 def test_done_envs_reset_before_observation_and_preserve_transition_outputs() -> None:

@@ -45,8 +45,6 @@ _SIM_DATA_QUERIES = {
 
 _SIM_MODEL_QUERIES = {}
 
-_Z_AXIS = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
-
 
 def _rotate_vector(quats: torch.Tensor, vector: torch.Tensor) -> torch.Tensor:
     """Rotate vectors by unit (x, y, z, w) quaternions: v + 2*im×(im×v − w·v)."""
@@ -87,6 +85,7 @@ class PegInsertEnv(DirectEnv):
         self._peg_reset_translation = self._reset_program.buffer("peg_translation")
         self._peg_reset_orientation = self._reset_program.buffer("peg_orientation")[:, 0]
         self.default_joint_pos = torch.as_tensor(self._cfg.init_state.default_joint_pos, dtype=torch.float32)
+        self._z_axis = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
 
         self._action_dim = 7
         self._num_dof_pos = 8
@@ -210,7 +209,7 @@ class PegInsertEnv(DirectEnv):
 
         midpoint_z_offset = finger_midpoint[:, 2] - peg_pos[:, 2]
 
-        peg_axis = _rotate_vector(peg_quat, _Z_AXIS)
+        peg_axis = _rotate_vector(peg_quat, self._z_axis)
 
         peg_uprightness = peg_axis[:, 2].clamp(-1.0, 1.0)
 
@@ -272,7 +271,7 @@ class PegInsertEnv(DirectEnv):
 
         inputs = self.sim_data
         peg_pos = inputs["peg_pos"][rows]
-        peg_axis = _rotate_vector(inputs["peg_quat"][rows], _Z_AXIS)
+        peg_axis = _rotate_vector(inputs["peg_quat"][rows], self._z_axis)
 
         socket_pos = self._socket_pos[rows]
 
@@ -330,8 +329,7 @@ class PegInsertEnv(DirectEnv):
             dim=-1,
         )
 
-        if bool(obs.isnan().any()):
-            obs = torch.nan_to_num(obs, nan=0.0, posinf=1.0, neginf=-1.0)
+        obs = torch.where(obs.isnan().any(), torch.nan_to_num(obs, nan=0.0, posinf=1.0, neginf=-1.0), obs)
 
         assert obs.shape == (peg_pos.shape[0], self._obs_dim), f"Expected {self._obs_dim}, got {obs.shape}"
         return obs
@@ -443,11 +441,10 @@ class PegInsertEnv(DirectEnv):
         terminated = peg_pos[:, 2] < -0.15
 
         prev_grasp = self._grasp_success
-        if bool(prev_grasp.any()):
-            hand_pos = inputs["hand_pos"]
-            hand_to_peg_dist = torch.linalg.norm(peg_pos - hand_pos, dim=-1)
-            dropped_after_grasp = prev_grasp & (hand_to_peg_dist > 0.12) & (peg_pos[:, 2] < 0.09)
-            terminated = terminated | dropped_after_grasp
+        hand_pos = inputs["hand_pos"]
+        hand_to_peg_dist = torch.linalg.norm(peg_pos - hand_pos, dim=-1)
+        dropped_after_grasp = prev_grasp & (hand_to_peg_dist > 0.12) & (peg_pos[:, 2] < 0.09)
+        terminated = terminated | dropped_after_grasp
 
         joint_vel = self.get_dof_vel(slice(None))
         terminated = terminated | (joint_vel.abs().amax(dim=-1) > 30)
@@ -515,7 +512,7 @@ class PegInsertEnv(DirectEnv):
         lift_height = torch.clamp(peg_pos[:, 2] - initial_peg_pos[:, 2], min=0.0)
         peg_xy_shift = torch.linalg.norm(peg_pos[:, :2] - initial_peg_pos[:, :2], dim=-1)
         peg_drop_height = torch.clamp(initial_peg_pos[:, 2] - peg_pos[:, 2], min=0.0)
-        peg_axis = _rotate_vector(peg_quat, _Z_AXIS)
+        peg_axis = _rotate_vector(peg_quat, self._z_axis)
         peg_uprightness = peg_axis[:, 2].clamp(-1.0, 1.0)
         peg_linear_vel = inputs["peg_lin_vel"]
         peg_speed = torch.linalg.norm(peg_linear_vel, dim=-1)
@@ -729,66 +726,81 @@ class PegInsertEnv(DirectEnv):
             & features["is_gripper_command_open"]
             & (~tracking["ever_grasped"])
         )
-        pregrasp_open_reward[pregrasp_open_mask] = 0.0
 
-        pregrasp_stall_penalty = torch.zeros(num_envs, dtype=torch.float32)
         pregrasp_stall_mask = pregrasp_open_mask & (tracking["consecutive_pregrasp_open"] > 4)
-        pregrasp_stall_penalty[pregrasp_stall_mask] = (
+        pregrasp_stall_penalty = torch.where(
+            pregrasp_stall_mask,
             -4.0
-            - 10.0 * torch.tanh(tracking["consecutive_pregrasp_open"][pregrasp_stall_mask].to(torch.float32) / 6.0)
-            - reward_cfg.hand_approach_bonus * 0.8 * features["close_quality"][pregrasp_stall_mask]
+            - 10.0 * torch.tanh(tracking["consecutive_pregrasp_open"].to(torch.float32) / 6.0)
+            - reward_cfg.hand_approach_bonus * 0.8 * features["close_quality"],
+            0.0,
         )
 
-        ready_but_open_penalty = torch.zeros(num_envs, dtype=torch.float32)
         ready_but_open_mask = (
             tracking["grasp_channel_ready"] & features["is_gripper_command_open"] & (~tracking["ever_grasped"])
         )
-        ready_but_open_penalty[ready_but_open_mask] = (
-            -24.0 - reward_cfg.gripper_close_bonus * 6.0 * features["close_quality"][ready_but_open_mask]
+        ready_but_open_penalty = torch.where(
+            ready_but_open_mask, -24.0 - reward_cfg.gripper_close_bonus * 6.0 * features["close_quality"], 0.0
         )
 
-        close_in_grasp_zone_reward = torch.zeros(num_envs, dtype=torch.float32)
         close_zone_mask = (
             tracking["pregrasp_ready"] & features["is_gripper_command_closed"] & (~tracking["ever_grasped"])
         )
-        close_in_grasp_zone_reward[close_zone_mask] = 42.0 + reward_cfg.gripper_close_bonus * 14.0 * features[
-            "close_quality"
-        ][close_zone_mask] * (0.3 + 0.7 * features["close_commitment"][close_zone_mask])
+        close_in_grasp_zone_reward = torch.where(
+            close_zone_mask,
+            42.0
+            + reward_cfg.gripper_close_bonus
+            * 14.0
+            * features["close_quality"]
+            * (0.3 + 0.7 * features["close_commitment"]),
+            0.0,
+        )
 
-        premature_close_penalty = torch.zeros(num_envs, dtype=torch.float32)
         premature_close_mask = (
             features["is_gripper_command_closed"] & (~tracking["pregrasp_ready"]) & (~tracking["ever_grasped"])
         )
-        premature_close_penalty[premature_close_mask] = (
+        premature_close_penalty = torch.where(
+            premature_close_mask,
             -20.0
-            - 10.0 * torch.tanh(features["midpoint_xy_dist"][premature_close_mask] / 0.04)
-            - 8.0 * torch.tanh(torch.clamp(features["midpoint_z_offset"][premature_close_mask] - 0.045, min=0.0) / 0.02)
+            - 10.0 * torch.tanh(features["midpoint_xy_dist"] / 0.04)
+            - 8.0 * torch.tanh(torch.clamp(features["midpoint_z_offset"] - 0.045, min=0.0) / 0.02),
+            0.0,
         )
 
-        gripper_close_progress_reward = torch.zeros(num_envs, dtype=torch.float32)
         close_progress_mask = (
             features["is_gripper_command_closed"] & tracking["pregrasp_ready"] & (~tracking["ever_grasped"])
         )
-        gripper_close_progress_reward[close_progress_mask] = reward_cfg.gripper_close_bonus * (
-            4.0 * features["close_commitment"][close_progress_mask]
-            + 9.0 * torch.tanh(progress["gripper_closure_progress"][close_progress_mask].clamp(0.0, 0.12) / 0.03)
+        gripper_close_progress_reward = torch.where(
+            close_progress_mask,
+            reward_cfg.gripper_close_bonus
+            * (
+                4.0 * features["close_commitment"]
+                + 9.0 * torch.tanh(progress["gripper_closure_progress"].clamp(0.0, 0.12) / 0.03)
+            ),
+            0.0,
         )
 
-        grasp_channel_reward = torch.zeros(num_envs, dtype=torch.float32)
         grasp_channel_mask = features["is_gripper_command_closed"] & tracking["grasp_channel_ready"]
-        grasp_channel_reward[grasp_channel_mask] = 40.0 + reward_cfg.gripper_close_bonus * 12.0 * features[
-            "close_quality"
-        ][grasp_channel_mask] * (0.2 + 0.8 * features["close_commitment"][grasp_channel_mask])
+        grasp_channel_reward = torch.where(
+            grasp_channel_mask,
+            40.0
+            + reward_cfg.gripper_close_bonus
+            * 12.0
+            * features["close_quality"]
+            * (0.2 + 0.8 * features["close_commitment"]),
+            0.0,
+        )
 
-        stable_close_reward = torch.zeros(num_envs, dtype=torch.float32)
         stable_close_mask = grasp_channel_mask & (~tracking["ever_grasped"])
-        stable_close_reward[stable_close_mask] = (
+        stable_close_reward = torch.where(
+            stable_close_mask,
             reward_cfg.grasp_weight
             * 2.4
-            * features["close_quality"][stable_close_mask]
-            * features["close_commitment"][stable_close_mask]
-            * features["peg_uprightness"][stable_close_mask].clamp(0.0, 1.0)
-            * (1 - torch.tanh(features["peg_xy_shift"][stable_close_mask] / 0.01))
+            * features["close_quality"]
+            * features["close_commitment"]
+            * features["peg_uprightness"].clamp(0.0, 1.0)
+            * (1 - torch.tanh(features["peg_xy_shift"] / 0.01)),
+            0.0,
         )
 
         return {
@@ -808,113 +820,123 @@ class PegInsertEnv(DirectEnv):
         """Reward successful capture, lifting, and transporting the peg toward the socket."""
         num_envs = features["xy_dist"].shape[0]
 
-        capture_reward = torch.zeros(num_envs, dtype=torch.float32)
         capture_mask = tracking["grasp_candidate"] & (~tracking["ever_grasped"])
-        capture_reward[capture_mask] = reward_cfg.grasp_weight * (
-            1.2 * features["close_quality"][capture_mask] * (0.35 + 0.65 * features["close_commitment"][capture_mask])
-            + 0.8 * torch.tanh(tracking["consecutive_capture"][capture_mask].to(torch.float32) / 2.0)
+        capture_reward = torch.where(
+            capture_mask,
+            reward_cfg.grasp_weight
+            * (
+                1.2 * features["close_quality"] * (0.35 + 0.65 * features["close_commitment"])
+                + 0.8 * torch.tanh(tracking["consecutive_capture"].to(torch.float32) / 2.0)
+            ),
+            0.0,
         )
 
-        lift_intent_reward = torch.zeros(num_envs, dtype=torch.float32)
-        lift_intent_reward[capture_mask] = (
-            reward_cfg.lift_weight
-            * 2.2
-            * torch.tanh(progress["peg_height_progress"][capture_mask].clamp(0.0, 0.008) / 0.003)
+        lift_intent_reward = torch.where(
+            capture_mask,
+            reward_cfg.lift_weight * 2.2 * torch.tanh(progress["peg_height_progress"].clamp(0.0, 0.008) / 0.003),
+            0.0,
         )
 
-        grasp_reward = torch.zeros(num_envs, dtype=torch.float32)
-        grasp_reward[tracking["ever_grasped"]] = reward_cfg.grasp_weight * 0.4 * features["close_commitment"][
-            tracking["ever_grasped"]
-        ] + reward_cfg.lift_weight * 0.7 * torch.tanh(
-            torch.clamp(features["lift_height"][tracking["ever_grasped"]], max=0.03) / 0.02
+        grasp_reward = torch.where(
+            tracking["ever_grasped"],
+            reward_cfg.grasp_weight * 0.4 * features["close_commitment"]
+            + reward_cfg.lift_weight * 0.7 * torch.tanh(torch.clamp(features["lift_height"], max=0.03) / 0.02),
+            0.0,
         )
-        grasp_reward[tracking["first_grasp"]] += reward_cfg.grasp_success_bonus
+        grasp_reward = torch.where(tracking["first_grasp"], grasp_reward + reward_cfg.grasp_success_bonus, grasp_reward)
 
         stable_grasp_mask = tracking["ever_grasped"] & (tracking["consecutive_grasp"] > 5)
-        grasp_reward[stable_grasp_mask] += 10.0
+        grasp_reward = torch.where(stable_grasp_mask, grasp_reward + 10.0, grasp_reward)
 
-        grip_hold_reward = torch.zeros(num_envs, dtype=torch.float32)
         hold_mask = tracking["ever_grasped"] & features["is_gripper_command_closed"]
-        grip_hold_reward[hold_mask] = reward_cfg.gripper_close_bonus * 1.2 * features["close_commitment"][
-            hold_mask
-        ] + reward_cfg.grasp_weight * 0.2 * (1 - torch.tanh(features["midpoint_to_peg_dist"][hold_mask] / 0.025))
+        grip_hold_reward = torch.where(
+            hold_mask,
+            reward_cfg.gripper_close_bonus * 1.2 * features["close_commitment"]
+            + reward_cfg.grasp_weight * 0.2 * (1 - torch.tanh(features["midpoint_to_peg_dist"] / 0.025)),
+            0.0,
+        )
 
-        release_after_grasp_penalty = torch.zeros(num_envs, dtype=torch.float32)
         release_mask = tracking["ever_grasped"] & (
             (~features["is_gripper_command_closed"]) | (features["close_commitment"] < 0.35)
         )
-        release_after_grasp_penalty[release_mask] = -80.0 - reward_cfg.grasp_weight * 2.0 * torch.tanh(
-            torch.clamp(0.35 - features["close_commitment"][release_mask], min=0.0) / 0.15
+        release_after_grasp_penalty = torch.where(
+            release_mask,
+            -80.0
+            - reward_cfg.grasp_weight
+            * 2.0
+            * torch.tanh(torch.clamp(0.35 - features["close_commitment"], min=0.0) / 0.15),
+            0.0,
         )
 
-        carry_upright_reward = torch.zeros(num_envs, dtype=torch.float32)
-        carry_upright_reward[tracking["ever_grasped"]] = (
-            reward_cfg.orientation_weight
-            * 2.5
-            * ((features["peg_uprightness"][tracking["ever_grasped"]] - 0.9) / 0.1).clamp(0.0, 1.0)
+        carry_upright_reward = torch.where(
+            tracking["ever_grasped"],
+            reward_cfg.orientation_weight * 2.5 * ((features["peg_uprightness"] - 0.9) / 0.1).clamp(0.0, 1.0),
+            0.0,
         )
 
-        carry_tilt_penalty = torch.zeros(num_envs, dtype=torch.float32)
-        carry_tilt_penalty[tracking["ever_grasped"]] = (
+        carry_tilt_penalty = torch.where(
+            tracking["ever_grasped"],
             -reward_cfg.orientation_weight
             * 3.0
-            * torch.tanh(torch.clamp(0.9 - features["peg_uprightness"][tracking["ever_grasped"]], min=0.0) / 0.08)
+            * torch.tanh(torch.clamp(0.9 - features["peg_uprightness"], min=0.0) / 0.08),
+            0.0,
         )
 
         carry_target_z = features["socket_top_z"] + self._cfg.peg_config.peg_length * 0.5 + 0.01
         carry_height_error = torch.abs(features["peg_pos"][:, 2] - carry_target_z)
-        carry_height_reward = torch.zeros(num_envs, dtype=torch.float32)
         carry_height_mask = tracking["ever_grasped"] & (features["xy_dist"] > 0.045)
 
-        carry_height_reward[carry_height_mask] = (
-            reward_cfg.lift_weight * 1.4 * (1 - torch.tanh(carry_height_error[carry_height_mask] / 0.03))
+        carry_height_reward = torch.where(
+            carry_height_mask, reward_cfg.lift_weight * 1.4 * (1 - torch.tanh(carry_height_error / 0.03)), 0.0
         )
 
-        move_to_socket_reward = torch.zeros(num_envs, dtype=torch.float32)
-        move_to_socket_reward[tracking["ever_grasped"]] = (
-            reward_cfg.peg_to_socket_approach_weight
-            * 2.2
-            * (1 - torch.tanh(features["xy_dist"][tracking["ever_grasped"]] / 0.03))
+        move_to_socket_reward = torch.where(
+            tracking["ever_grasped"],
+            reward_cfg.peg_to_socket_approach_weight * 2.2 * (1 - torch.tanh(features["xy_dist"] / 0.03)),
+            0.0,
         )
-        move_to_socket_reward[tracking["ever_grasped"]] += (
-            reward_cfg.peg_to_socket_approach_weight
-            * 3.2
-            * torch.tanh(progress["xy_socket_progress"][tracking["ever_grasped"]].clamp(-0.02, 0.02) / 0.006)
+        move_to_socket_reward = torch.where(
+            tracking["ever_grasped"],
+            move_to_socket_reward
+            + (
+                reward_cfg.peg_to_socket_approach_weight
+                * 3.2
+                * torch.tanh(progress["xy_socket_progress"].clamp(-0.02, 0.02) / 0.006)
+            ),
+            move_to_socket_reward,
         )
 
-        transport_stall_penalty = torch.zeros(num_envs, dtype=torch.float32)
         transport_stall_mask = (
             tracking["ever_grasped"] & (features["xy_dist"] > 0.04) & (progress["xy_socket_progress"] < 0.0015)
         )
-        transport_stall_penalty[transport_stall_mask] = (
-            -reward_cfg.peg_to_socket_approach_weight
-            * 1.4
-            * torch.tanh((features["xy_dist"][transport_stall_mask] - 0.04) / 0.03)
+        transport_stall_penalty = torch.where(
+            transport_stall_mask,
+            -reward_cfg.peg_to_socket_approach_weight * 1.4 * torch.tanh((features["xy_dist"] - 0.04) / 0.03),
+            0.0,
         )
 
-        lift_reward = torch.zeros(num_envs, dtype=torch.float32)
         lift_stage_mask = (
             features["is_gripper_command_closed"]
             & (tracking["pregrasp_ready"] | tracking["grasp_channel_ready"])
             & (~tracking["ever_grasped"])
         )
-        lift_reward[lift_stage_mask] = (
-            reward_cfg.lift_weight * 4.5 * torch.tanh(features["lift_height"][lift_stage_mask] / 0.03)
+        lift_reward = torch.where(
+            lift_stage_mask, reward_cfg.lift_weight * 4.5 * torch.tanh(features["lift_height"] / 0.03), 0.0
         )
 
-        carry_lift_reward = torch.zeros(num_envs, dtype=torch.float32)
         carry_lift_mask = tracking["ever_grasped"] & (features["lift_height"] < 0.035)
-        carry_lift_reward[carry_lift_mask] = (
+        carry_lift_reward = torch.where(
+            carry_lift_mask,
             reward_cfg.lift_weight
             * 2.2
-            * (1 - torch.tanh(torch.clamp(0.035 - features["lift_height"][carry_lift_mask], min=0.0) / 0.02))
+            * (1 - torch.tanh(torch.clamp(0.035 - features["lift_height"], min=0.0) / 0.02)),
+            0.0,
         )
 
-        lift_progress_reward = torch.zeros(num_envs, dtype=torch.float32)
-        lift_progress_reward[lift_stage_mask] = (
-            reward_cfg.lift_weight
-            * 5.0
-            * torch.tanh(progress["peg_height_progress"][lift_stage_mask].clamp(-0.01, 0.01) / 0.004)
+        lift_progress_reward = torch.where(
+            lift_stage_mask,
+            reward_cfg.lift_weight * 5.0 * torch.tanh(progress["peg_height_progress"].clamp(-0.01, 0.01) / 0.004),
+            0.0,
         )
 
         move_away_penalty = torch.where(
@@ -943,75 +965,67 @@ class PegInsertEnv(DirectEnv):
 
     def _compute_insert_rewards(self, reward_cfg, features: dict, tracking: dict) -> dict:
         """Reward precise socket approach and insertion once the peg is grasped."""
-        num_envs = features["xy_dist"].shape[0]
         aligned_for_insert = (
             tracking["ever_grasped"] & (features["xy_dist"] < 0.01) & (features["peg_uprightness"] > 0.96)
         )
 
-        insert_progress_reward = torch.zeros(num_envs, dtype=torch.float32)
-        insert_progress_reward[aligned_for_insert] = (
-            reward_cfg.insert_weight
-            * 2.2
-            * torch.tanh(tracking["insert_depth_progress"][aligned_for_insert].clamp(-0.01, 0.01) / 0.003)
+        insert_progress_reward = torch.where(
+            aligned_for_insert,
+            reward_cfg.insert_weight * 2.2 * torch.tanh(tracking["insert_depth_progress"].clamp(-0.01, 0.01) / 0.003),
+            0.0,
         )
 
-        preinsert_descend_reward = torch.zeros(num_envs, dtype=torch.float32)
-        preinsert_descend_reward[aligned_for_insert] = (
-            reward_cfg.insert_weight * 0.15 * (1 - torch.tanh(tracking["socket_entry_gap"][aligned_for_insert] / 0.015))
+        preinsert_descend_reward = torch.where(
+            aligned_for_insert,
+            reward_cfg.insert_weight * 0.15 * (1 - torch.tanh(tracking["socket_entry_gap"] / 0.015)),
+            0.0,
         )
 
-        descend_progress_reward = torch.zeros(num_envs, dtype=torch.float32)
-        descend_progress_reward[aligned_for_insert] = (
+        descend_progress_reward = torch.where(
+            aligned_for_insert,
             reward_cfg.insert_weight
             * 2.4
-            * torch.tanh(tracking["socket_entry_gap_progress"][aligned_for_insert].clamp(-0.02, 0.02) / 0.004)
+            * torch.tanh(tracking["socket_entry_gap_progress"].clamp(-0.02, 0.02) / 0.004),
+            0.0,
         )
 
-        hover_near_socket_penalty = torch.zeros(num_envs, dtype=torch.float32)
         hover_near_socket_mask = (
             tracking["ever_grasped"] & (features["xy_dist"] < 0.05) & (tracking["socket_entry_gap"] > 0.03)
         )
-        hover_near_socket_penalty[hover_near_socket_mask] = (
-            -reward_cfg.insert_weight
-            * 0.7
-            * torch.tanh((tracking["socket_entry_gap"][hover_near_socket_mask] - 0.03) / 0.03)
+        hover_near_socket_penalty = torch.where(
+            hover_near_socket_mask,
+            -reward_cfg.insert_weight * 0.7 * torch.tanh((tracking["socket_entry_gap"] - 0.03) / 0.03),
+            0.0,
         )
 
-        high_hold_near_socket_penalty = torch.zeros(num_envs, dtype=torch.float32)
         high_hold_mask = (
             tracking["ever_grasped"]
             & (features["xy_dist"] < 0.06)
             & (features["peg_pos"][:, 2] > features["socket_top_z"] + 0.09)
         )
-        high_hold_near_socket_penalty[high_hold_mask] = (
+        high_hold_near_socket_penalty = torch.where(
+            high_hold_mask,
             -reward_cfg.lift_weight
             * 2.0
-            * torch.tanh(
-                (features["peg_pos"][high_hold_mask, 2] - (features["socket_top_z"][high_hold_mask] + 0.09)) / 0.025
-            )
+            * torch.tanh((features["peg_pos"][:, 2] - (features["socket_top_z"] + 0.09)) / 0.025),
+            0.0,
         )
 
-        premature_descend_penalty = torch.zeros(num_envs, dtype=torch.float32)
         premature_descend_mask = (
             tracking["ever_grasped"]
             & (features["xy_dist"] > 0.028)
             & (features["peg_bottom_z"] < features["socket_top_z"] + 0.015)
         )
-        premature_descend_penalty[premature_descend_mask] = (
+        premature_descend_penalty = torch.where(
+            premature_descend_mask,
             -reward_cfg.align_weight
             * 1.2
-            * torch.tanh(
-                (
-                    features["socket_top_z"][premature_descend_mask]
-                    + 0.015
-                    - features["peg_bottom_z"][premature_descend_mask]
-                )
-                / 0.02
-            )
+            * torch.tanh((features["socket_top_z"] + 0.015 - features["peg_bottom_z"]) / 0.02),
+            0.0,
         )
 
-        touch_reward = torch.zeros(num_envs, dtype=torch.float32)
-        touch_reward[tracking["touch_socket"]] = 120.0
+        touch_reward = torch.zeros_like(tracking["touch_socket"], dtype=torch.float32)
+        touch_reward.masked_fill_(tracking["touch_socket"], 120.0)
 
         insert_reward = tracking["insert_depth"] * reward_cfg.insert_weight * 6.0
         depth_insert_bonus = reward_cfg.depth_insert_bonus * torch.tanh(tracking["insert_depth"] / 0.01)
@@ -1021,9 +1035,8 @@ class PegInsertEnv(DirectEnv):
             torch.float32
         )
 
-        precision_reward = torch.zeros(num_envs, dtype=torch.float32)
-        precision_reward[tracking["touch_socket"]] = reward_cfg.precision_weight * (
-            1 - torch.tanh(features["xy_dist"][tracking["touch_socket"]] / 0.008)
+        precision_reward = torch.where(
+            tracking["touch_socket"], reward_cfg.precision_weight * (1 - torch.tanh(features["xy_dist"] / 0.008)), 0.0
         )
 
         return {
@@ -1043,29 +1056,27 @@ class PegInsertEnv(DirectEnv):
 
     def _compute_safety_penalties(self, reward_cfg, features: dict, tracking: dict) -> dict:
         """Penalize unstable contacts, drops, and excessive shaking throughout the task."""
-        num_envs = features["xy_dist"].shape[0]
 
         peg_tilt_excess = torch.clamp(0.93 - features["peg_uprightness"], min=0.0)
         peg_shift_excess = torch.clamp(features["peg_xy_shift"] - 0.006, min=0.0)
         peg_drop_excess = torch.clamp(features["peg_drop_height"] - 0.002, min=0.0)
         peg_speed_excess = torch.clamp(features["peg_speed"] - 0.18, min=0.0)
 
-        pregrasp_knock_penalty = torch.zeros(num_envs, dtype=torch.float32)
         pregrasp_knock_mask = (~tracking["ever_grasped"]) & (
             (features["midpoint_xy_dist"] < 0.05) | tracking["pregrasp_ready"] | tracking["grasp_channel_ready"]
         )
-        pregrasp_knock_penalty[pregrasp_knock_mask] = (
-            -reward_cfg.orientation_weight * 1.8 * torch.tanh(peg_tilt_excess[pregrasp_knock_mask] / 0.05)
-            - reward_cfg.precision_weight * 0.8 * torch.tanh(peg_shift_excess[pregrasp_knock_mask] / 0.015)
-            - reward_cfg.lift_weight * 1.0 * torch.tanh(peg_drop_excess[pregrasp_knock_mask] / 0.01)
-            - reward_cfg.anti_shake_weight * 1800.0 * torch.tanh(peg_speed_excess[pregrasp_knock_mask] / 0.25)
+        pregrasp_knock_penalty = torch.where(
+            pregrasp_knock_mask,
+            -reward_cfg.orientation_weight * 1.8 * torch.tanh(peg_tilt_excess / 0.05)
+            - reward_cfg.precision_weight * 0.8 * torch.tanh(peg_shift_excess / 0.015)
+            - reward_cfg.lift_weight * 1.0 * torch.tanh(peg_drop_excess / 0.01)
+            - reward_cfg.anti_shake_weight * 1800.0 * torch.tanh(peg_speed_excess / 0.25),
+            0.0,
         )
 
-        drop_penalty = torch.zeros(num_envs, dtype=torch.float32)
         peg_dropped = tracking["ever_grasped"] & (~tracking["is_grasping"])
-        drop_penalty[peg_dropped] = -100.0
-
-        carry_shake_penalty = torch.zeros(num_envs, dtype=torch.float32)
+        drop_penalty = torch.zeros_like(peg_dropped, dtype=torch.float32)
+        drop_penalty.masked_fill_(peg_dropped, -100.0)
 
         carry_mask = tracking["ever_grasped"] & (~tracking["success"])
 
@@ -1077,7 +1088,7 @@ class PegInsertEnv(DirectEnv):
 
         carry_speed_excess = torch.clamp(features["peg_speed"] - carry_speed_limit, min=0.0)
 
-        carry_shake_penalty[carry_mask] = -35.0 * torch.tanh(carry_speed_excess[carry_mask] / 0.12)
+        carry_shake_penalty = torch.where(carry_mask, -35.0 * torch.tanh(carry_speed_excess / 0.12), 0.0)
 
         return {
             "pregrasp_knock_penalty": pregrasp_knock_penalty,

@@ -4,6 +4,7 @@
 import multiprocessing as mp
 import random
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -20,7 +21,7 @@ from motrix_rl_appo.trainer import (
     wait_ready,
 )
 
-from motrix_rl import checkpoints
+from motrix_rl import checkpoints, runs
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerContext
 
@@ -141,8 +142,12 @@ def test_periodic_and_final_checkpoint_manifest_and_warm_state(tmp_path) -> None
 
 
 @pytest.mark.integration
-def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch) -> None:
-    """Protect real spawn/transport/environment/checkpoint integration on CPU."""
+@pytest.mark.parametrize(
+    "sim_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch, sim_device) -> None:
+    """Exercise spawn, transport, checkpointing and playback on the selected simulator."""
     from motrix_rl_appo.networks import build_actor
 
     from motrix_env_core.renderer import RenderConfig
@@ -151,9 +156,11 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
     forced_updates = []
     queue_depths = []
     record_metrics = trainer_module.TrainingMetrics.record
+    from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
     from motrix_rl.transport.ring import HostTransitionRing
 
-    has_next = HostTransitionRing.has_next
+    ring_type = HostTransitionRing if sim_device == "cpu" else GpuIpcTransitionRing
+    has_next = ring_type.has_next
     first_poll = [True]
 
     def initially_empty(ring):
@@ -167,7 +174,7 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
             queue_depths.append(values["collector/queue_depth"])
         record_metrics(self, values)
 
-    monkeypatch.setattr(HostTransitionRing, "has_next", initially_empty)
+    monkeypatch.setattr(ring_type, "has_next", initially_empty)
     monkeypatch.setattr(trainer_module.TrainingMetrics, "record", capture_metrics)
     refresh = trainer_module.TrainingMetrics.flush
 
@@ -202,18 +209,23 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         # A single slot exercises publication-before-sideband ordering under
         # backpressure: the learner must release its chunk before waiting.
         queue_chunks=1,
-        device="cpu",
-        collector_device="cpu",
+        device="cpu" if sim_device == "cpu" else None,
+        collector_device="cpu" if sim_device == "cpu" else None,
         worker_timeout=30,
     )
     cfg.algorithm.num_learning_epochs = 1
     cfg.algorithm.num_mini_batches = 1
+    sim = None
+    if torch.device(sim_device).type == "cuda":
+        pytest.importorskip("motrix_env_motrixsim_warp")
+        sim = "motrixsim-warp"
+    runs.write_metadata(tmp_path, runs.make_metadata("cartpole", "motrix", "torch", "appo", 4, "pt", sim=sim))
     context = TrainerContext(
-        None,
+        runs.open_run_context(tmp_path),
         "cartpole",
         tmp_path,
         tmp_path / "checkpoints",
-        None,
+        sim,
         "pt",
         2,
         1,
@@ -221,8 +233,10 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         cfg,
         LoggingConfig("tensorboard", 1),
         CheckpointConfig(1),
+        sim_device=sim_device,
     )
     AppoTrainer(context=context).train()
+    assert runs.read_metadata(tmp_path).sim_device == sim_device
     assert queue_depths[0] == 0.0
     assert any(depth == 1 for depth in queue_depths)
     final = checkpoints.resume_checkpoint(tmp_path)
@@ -245,9 +259,12 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
             self.closed = False
             self.calls = 0
 
-        def render(self) -> bool:
+        @property
+        def is_closed(self) -> bool:
+            return self.calls > 0
+
+        def render(self) -> None:
             self.calls += 1
-            return False
 
         def close(self) -> None:
             self.closed = True
@@ -262,6 +279,7 @@ def test_real_cartpole_spawn_resume_and_deterministic_play(tmp_path, monkeypatch
         mean = actor.mean
 
         def tracked_mean(obs: torch.Tensor) -> torch.Tensor:
+            assert obs.device == torch.device(sim_device)
             result = mean(obs)
             observed.append(result.detach().clone())
             torch.testing.assert_close(result, mean(obs))
@@ -363,6 +381,8 @@ def test_cleanup_failure_still_closes_logging_and_panel(tmp_path, monkeypatch) -
     monkeypatch.setattr(trainer_module.CollectorWorker, "start", lambda *args, **kwargs: FakeWorker())
     monkeypatch.setattr(trainer_module, "wait_ready", fail_startup)
     monkeypatch.setattr(trainer_module, "stop_worker", fail_cleanup)
+    env_spec = SimpleNamespace(sim_device="cpu")
+    monkeypatch.setattr(TrainerContext, "resolve_env", lambda _context: env_spec)
     namespace = logging.getLogger("motrix_rl_appo")
     original = (namespace.handlers[:], namespace.level, namespace.propagate)
     cfg = AppoCfg(device="cpu", collector_device="cpu")

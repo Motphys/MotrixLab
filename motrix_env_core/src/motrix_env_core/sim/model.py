@@ -199,10 +199,11 @@ class KinematicTreeQuery(ModelQuery):
     (the backend's own joint order, like every other body-scoped query —
     resolve joints by name). The resolved value is backend-neutral torch
     data, so consumers such as MBRL task models never touch a simulator.
+    If ``device`` is omitted, the tree is allocated on the simulator's device.
     """
 
     body: str
-    device: str = "cpu"
+    device: str | None = None
 
     def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
         compiler.compile_kinematic_tree(key, self.body, self.device)
@@ -445,7 +446,7 @@ class SimModelCompiler(abc.ABC):
         """
 
     @abc.abstractmethod
-    def compile_kinematic_tree(self, key: str, body: str, device: str) -> None:
+    def compile_kinematic_tree(self, key: str, body: str, device: str | None) -> None:
         """Compile the differentiable kinematic tree of one body tree.
 
         Args:

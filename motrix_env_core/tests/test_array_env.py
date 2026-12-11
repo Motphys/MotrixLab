@@ -118,6 +118,45 @@ def _step(env: _CounterEnv) -> ArrayEnvState:
     return env.step(torch.zeros((env.num_envs, 1), dtype=torch.float32))
 
 
+def test_reset_uses_environment_device_at_every_entry_point() -> None:
+    class TaskReset:
+        def reset(self, env_ids: torch.Tensor) -> None:
+            assert torch.zeros(env_ids.numel()).device == self.device
+            super().reset(env_ids)
+
+    class Task(TaskReset, _CounterEnv):
+        def compute_observation(self, state: ArrayEnvState) -> None:
+            assert torch.zeros(1).device == self.device
+            super().compute_observation(state)
+
+        def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
+            assert torch.zeros(1).device == self.device
+
+    env = Task()
+    actions = torch.zeros((env.num_envs, 1))
+    with torch.device("meta"):
+        env.initialize()
+        with env.device_context():
+            env.reset(env.env_ids[1:2])
+        env.next_terminated[2] = True
+        env.step(actions)
+        assert torch.zeros(1).device.type == "meta"
+    assert [ids.tolist() for ids in env.reset_rows] == [[0, 1, 2, 3], [1], [2]]
+
+
+def test_failed_reset_restores_callers_device() -> None:
+    class Task(_CounterEnv):
+        def reset(self, env_ids: torch.Tensor) -> None:
+            assert torch.zeros(1).device == self.device
+            raise ValueError("reset failed")
+
+    env = Task()
+    with torch.device("meta"):
+        with pytest.raises(ValueError, match="reset failed"):
+            env.initialize()
+        assert torch.zeros(1).device.type == "meta"
+
+
 def test_observation_preparation_is_step_only_and_receives_post_reset_state() -> None:
     class PreparingEnv(_CounterEnv):
         def __init__(self):

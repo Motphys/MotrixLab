@@ -23,7 +23,7 @@ from motrix_env_core.sim import ModelQuery
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
 from motrix_env_core.sim.model import SimModel
 from motrix_env_core.sim.read import ReadProgram
-from motrix_env_core.sim.registry import register_sim_backend
+from motrix_env_core.sim.registry import create_sim_backend, register_sim_backend
 
 
 class _EmptyReadProgram(ReadProgram):
@@ -88,6 +88,24 @@ class _FakeRegistryBackend(SimBackend):
 
 
 register_sim_backend("fake-registry", lambda: _FakeRegistryBackend)
+
+
+def test_simulator_name_and_worker_placement(monkeypatch):
+    from motrix_env_core.sim import registry as sim_registry
+
+    class AcceleratedBackend(_FakeRegistryBackend):
+        device_type = "cuda"
+
+    monkeypatch.setattr(sim_registry, "_sim_backends", {})
+    monkeypatch.setattr(sim_registry, "_default_sim_backend", None)
+    monkeypatch.setattr(sim_registry, "_discovered", True)
+    register_sim_backend("fake-cpu", lambda: _FakeRegistryBackend, default=True)
+    register_sim_backend("fake-gpu", lambda: AcceleratedBackend)
+    assert create_sim_backend("fake-cpu") is _FakeRegistryBackend
+    assert sim_registry.list_sim_backends() == ("fake-cpu", "fake-gpu")
+    assert registry.resolve_sim_placement("fake-gpu", "cuda:2") == ("fake-gpu", torch.device("cuda:2"))
+    with pytest.raises(ValueError, match="sim_device"):
+        registry.resolve_sim_placement(None, "cuda:0")
 
 
 @pytest.fixture(autouse=True)
@@ -330,6 +348,15 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
 
     @registry.env(env_name)
     class CustomEnv(DirectEnv[CustomEnvCfg]):
+        def __init__(self, cfg, num_envs=1, backend=None):
+            self.constructor_tensor = torch.empty(1)
+            super().__init__(cfg, num_envs, backend)
+            self.task_tensor = torch.empty(self.num_envs)
+
+        def _init_owned_state(self):
+            super()._init_owned_state()
+            self.initialization_tensor = torch.empty(1)
+
         @property
         def observation_spec(self) -> ObservationSpec:
             return ObservationSpec(
@@ -349,7 +376,16 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
         def reset(self, env_ids: torch.Tensor) -> None:
             pass
 
-    env = registry.make(env_name, num_envs=2, sim="fake-registry")
+    with torch.device("meta"):
+        env = registry.make(env_name, num_envs=2, sim="fake-registry")
+        env.initialize()
+        assert env.constructor_tensor.device.type == "cpu"
+        assert env.initialization_tensor.device.type == "cpu"
+        assert env.task_tensor.device.type == "cpu"
+        bare_env = registry.EnvBuildSpec(CustomEnv, env.cfg, sim="fake-registry").make(num_envs=2)
+        assert bare_env.task_tensor.device.type == "cpu"
+        torch.testing.assert_close(bare_env.env_ids, torch.arange(2, device="cpu"))
+        assert torch.empty(1).device.type == "meta"
 
     assert isinstance(env, CustomEnv)
     assert env.num_envs == 2
@@ -443,6 +479,22 @@ class _PluginEnv(DirectEnv[_PluginEnvCfg]):
 def _register_plugin_env(name):
     registry.envcfg(name)(_PluginEnvCfg)
     registry.env(name)(_PluginEnv)
+
+
+def test_resolve_validates_device_override_and_preserves_input(monkeypatch):
+    from motrix_env_core.sim import registry as sim_registry
+
+    monkeypatch.setattr(sim_registry, "_sim_backends", {})
+    monkeypatch.setattr(sim_registry, "_default_sim_backend", None)
+    monkeypatch.setattr(sim_registry, "_discovered", True)
+    register_sim_backend("fake-cpu", lambda: _FakeRegistryBackend, default=True)
+
+    _register_plugin_env("device-override")
+    cfg = registry.make_env_config("device-override")
+    with pytest.raises(ValueError, match="sim_device"):
+        registry.resolve("device-override", cfg, sim_device="meta")
+    assert registry.resolve("device-override", cfg, sim_device="cpu").sim_device == "cpu"
+    assert cfg.backend is None
 
 
 @pytest.mark.parametrize("query", ["contains", "config", "resolve", "make", "list"])

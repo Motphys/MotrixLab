@@ -28,8 +28,6 @@ from motrix_env_core.sim import (
 from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
 from motrix_envs.locomotion.go1.cfg import Go1WalkDirectStairsEnvCfg
 
-_GRAVITY = torch.tensor([0, 0, -1], dtype=torch.float32)
-
 
 def _sim_data_queries(cfg: Go1WalkDirectStairsEnvCfg):
     return {
@@ -60,6 +58,7 @@ class Go1WalkStairsTask(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
+        self._gravity = torch.tensor([0, 0, -1], dtype=torch.float32)
         self.model = self.sim.compile_model({})
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
         self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
@@ -199,14 +198,15 @@ class Go1WalkStairsTask(DirectEnv):
         self.offsets = torch.tensor(offsets, dtype=torch.float32)
 
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState):
-        actions = torch.as_tensor(actions, dtype=torch.float32)
         # Copy values: the read buffer is a view that the upcoming physics-step
         # read overwrites in place.
         self._last_dof_vel.copy_(self.get_dof_vel())
         self._last_actions.copy_(self._current_actions)
+        if not isinstance(actions, torch.Tensor):
+            actions = self._current_actions.new_tensor(actions)
         self._current_actions.copy_(actions)
         ctrl = self._ctrl_writes.buffer("ctrl")
-        ctrl.copy_(self._compute_torques(actions))
+        ctrl.copy_(self._compute_torques(self._current_actions))
         self._ctrl_writes.execute()
         return None
 
@@ -229,7 +229,7 @@ class Go1WalkStairsTask(DirectEnv):
         linear_vel = inputs["local_linvel"]
         gyro = inputs["gyro"]
         base_quat = inputs["root_quat"]
-        local_gravity = rotate_inverse(base_quat, _GRAVITY)
+        local_gravity = rotate_inverse(base_quat, self._gravity)
         diff = inputs["robot_joint_pos"] - self.default_angles
         noisy_linvel = linear_vel * self.cfg.normalization.lin_vel
         noisy_gyro = gyro * self.cfg.normalization.ang_vel
@@ -303,7 +303,7 @@ class Go1WalkStairsTask(DirectEnv):
             termination = self._reward_termination(terminated) * self.cfg.reward_config.scales["termination"]
             rwd = rwd + termination
 
-        rwd = torch.where(terminated, torch.zeros((), dtype=torch.float32), rwd)
+        rwd = rwd.masked_fill(terminated, 0.0)
 
         state.reward.copy_(rwd)
 
@@ -366,7 +366,7 @@ class Go1WalkStairsTask(DirectEnv):
     def _reward_orientation(self):
         # Penalize non flat base orientation
         base_quat = self.sim_data["root_quat"]
-        gravity = rotate_inverse(base_quat, _GRAVITY)
+        gravity = rotate_inverse(base_quat, self._gravity)
         return torch.sum(torch.square(gravity[:, :2]), dim=1)
 
     def _reward_torques(self):

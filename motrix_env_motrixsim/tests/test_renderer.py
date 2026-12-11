@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 import torch
 
-import motrix_env_motrixsim.compiler as motrixsim_compiler
-import motrix_env_motrixsim.renderer as motrixsim_renderer
+import motrix_env_motrixsim_common.renderer as motrixsim_renderer
+import motrix_env_motrixsim_common.scene as motrixsim_compiler
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimRenderer

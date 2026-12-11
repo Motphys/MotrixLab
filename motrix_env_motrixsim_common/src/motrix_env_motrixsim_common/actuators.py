@@ -6,7 +6,7 @@ from typing import Any
 import motrixsim as mtx
 
 from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
-from motrix_env_motrixsim.urdf import _iter_links
+from motrix_env_motrixsim_common.urdf import _iter_links
 
 
 def _build_actuator(name: str, cfg: ActuatorCfg) -> Any:

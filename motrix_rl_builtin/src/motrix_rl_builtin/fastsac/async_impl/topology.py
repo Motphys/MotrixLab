@@ -20,9 +20,6 @@ from motrix_rl.topology import (
     same_cuda_device,
     split_num_envs,
 )
-from motrix_rl.topology import (
-    resolve_async_trainer_topology as resolve_generic_async_trainer_topology,
-)
 from motrix_rl_builtin.fastsac.config import FastSacAsyncOptionsCfg
 
 logger = logging.getLogger(__name__)
@@ -36,7 +33,7 @@ __all__ = [
     "ChannelSpec",
     "resolve_collector_inference_devices",
     "resolve_learner_devices",
-    "resolve_fastsac_topology",
+    "with_fastsac_transports",
     "same_cuda_device",
     "split_num_envs",
     "use_ipc_transition_ring",
@@ -52,7 +49,7 @@ def use_ipc_transition_ring(
     Args:
         opts: FastSAC asynchronous transport options.
         learner_device: Device used by the owning learner.
-        collector_device: Collector inference device.
+        collector_device: Device supplying transition data.
 
     Returns:
         ``True`` when both workers use the same CUDA GPU and the configured
@@ -68,14 +65,14 @@ def use_ipc_transition_ring(
         return False
     if mode == "on" and not same_gpu:
         reason = (
-            "collector inference device is not CUDA"
+            "collector transition source is not CUDA"
             if collector_device.type != "cuda"
             else f"learner device {learner_device} and collector device {collector_device} are different GPUs"
             if learner_device.type == "cuda"
             else "learner device is not CUDA"
         )
         logger.warning(
-            "async_options.transition_ipc=on requires learner and collector inference on the same GPU, "
+            "async_options.transition_ipc=on requires learner and collector transition source on the same GPU, "
             "but %s; falling back to the host shared-memory transition ring",
             reason,
         )
@@ -110,56 +107,20 @@ def use_ipc_weight_channel(
     return mode == "on" or actor_param_numel * 4 >= getattr(opts, "weight_ipc_min_bytes", 16 * 1024 * 1024)
 
 
-def resolve_fastsac_topology(
-    num_envs: int,
-    num_collectors: int,
-    num_learners: int,
-    learner_device_specs: list[str] | None,
-    collector_inference_device: str,
-    default_device: torch.device,
-    async_options: FastSacAsyncOptionsCfg,
-    actor_param_numel: int,
-    cpus_per_collector: int | None = None,
+def with_fastsac_transports(
+    topology: AsyncTrainerTopology, async_options: FastSacAsyncOptionsCfg, actor_param_numel: int
 ) -> AsyncTrainerTopology:
-    """Resolve the complete FastSAC worker topology in one pass.
-
-    Args:
-        num_envs: Total number of environments.
-        num_collectors: Number of collector workers.
-        num_learners: Number of learner workers.
-        learner_device_specs: Explicit learner device strings, or ``None``.
-        collector_inference_device: Collector inference device specification.
-        default_device: Device used by a single learner.
-        async_options: FastSAC asynchronous transport options.
-        actor_param_numel: Number of actor parameters.
-        cpus_per_collector: Optional CPUs per collector slice.
-
-    Returns:
-        A generic topology populated with FastSAC transport decisions.
-    """
-    if num_learners < 1 or num_collectors < 1:
-        raise ValueError(f"invalid worker counts: {num_collectors=} {num_learners=}")
-    if num_collectors % num_learners != 0:
-        raise ValueError(f"num_collectors={num_collectors} must divide evenly across num_learners={num_learners}")
-    topology = resolve_generic_async_trainer_topology(
-        num_envs,
-        num_collectors,
-        num_learners,
-        learner_device_specs,
-        collector_inference_device,
-        default_device,
-        cpus_per_collector=cpus_per_collector,
-    )
+    """Apply the FastSAC transport policy to an already resolved worker layout."""
     channels = tuple(
         replace(
             channel,
             use_cuda_ipc=use_ipc_transition_ring(
                 async_options,
                 topology.learners[channel.consumer_id].device,
-                topology.collectors[index].infer_device,
+                collector.sim_device if collector.sim_device.type == "cuda" else collector.infer_device,
             ),
         )
-        for index, channel in enumerate(topology.transition_channels)
+        for channel, collector in zip(topology.transition_channels, topology.collectors)
     )
     weight_channels = tuple(
         replace(

@@ -189,6 +189,7 @@ When reinstalling, include any other options you still need in the same invocati
 | `--rslrl` | Add the RSL-RL provider |
 | `--skrl-jax` | Add the SKRL JAX runtime, Linux-only |
 | `--skrl-torch` | Compatibility option; SKRL Torch is already a required repository dependency |
+| `--sim-gpu` | Install the independent MotrixSim Warp backend and its GPU SDK. On a supported NVIDIA host, run `sh install.sh --gpu cuda --sim-gpu`, then select Warp with `sim=motrixsim-warp`. Requires an NVIDIA driver that supports CUDA 12.9 or newer. |
 | `--docs` | Add documentation tools |
 | `--all` | Full development environment, Python 3.10 only |
 | `--help` | Show the full installer option reference |

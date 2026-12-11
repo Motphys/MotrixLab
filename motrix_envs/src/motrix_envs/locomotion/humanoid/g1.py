@@ -151,7 +151,7 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 )
             ),
         ),
-        sim=SimCfg(dt=0.01, solver_iterations=3, solver_tolerance=1e-4),
+        sim=SimCfg(dt=0.01, solver_iterations=3, solver_tolerance=1e-4, max_contacts=512, max_contact_constraints=1536),
     )
 
 

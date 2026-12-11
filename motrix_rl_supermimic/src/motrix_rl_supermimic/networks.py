@@ -278,7 +278,7 @@ class NormStatsView:
         self._norm = norm
         # Receiver writes derived stats through this throwaway slot; inference
         # recomputes std from var, so its content is never read.
-        self._std_slot = torch.empty(1, norm.mean.shape[-1])
+        self._std_slot = torch.empty(1, norm.mean.shape[-1], device="cpu")
 
     @property
     def _mean(self) -> torch.Tensor:

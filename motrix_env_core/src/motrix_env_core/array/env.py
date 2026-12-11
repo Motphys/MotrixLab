@@ -3,6 +3,7 @@
 
 import abc
 import dataclasses
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -13,6 +14,7 @@ from motrix_env_core.base import ABEnv, EnvCfg
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.perf import Perf, perf_root
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
+from motrix_env_core.sim.device import sim_device_context
 
 EnvCfgType = TypeVar("EnvCfgType", bound=EnvCfg)
 
@@ -156,6 +158,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self.engine_error_mask = torch.zeros(num_envs, dtype=torch.bool)
         self._truncated = torch.zeros(num_envs, dtype=torch.bool)
         self._episode_steps = torch.zeros(num_envs, dtype=torch.long)
+        self._env_ids = torch.arange(num_envs)
         self._initialized = False
         self._final_obs: FinalObs | None = None
         self._metrics: dict[str, float | torch.Tensor] = {}
@@ -184,6 +187,19 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self._render_spacing
 
     @property
+    def device(self) -> torch.device:
+        return self._episode_steps.device
+
+    def device_context(self) -> AbstractContextManager[object]:
+        """Run task callbacks with tensor factories and CUDA streams on the simulation device."""
+        return sim_device_context(self.device)
+
+    @property
+    def env_ids(self) -> torch.Tensor:
+        """Borrow the read-only range of environment rows on the simulation device."""
+        return self._env_ids
+
+    @property
     def num_envs(self) -> int:
         """Get the number of parallel environment rows."""
         return self._num_envs
@@ -195,20 +211,21 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         and every lane is reset explicitly (no done-mask seeding trick).
         The returned state is the live state also exposed through ``self.state``.
         """
-        self.engine_error_codes.zero_()
-        self.engine_error_mask.zero_()
-        self._final_obs = None
-        self._truncated.zero_()
-        self._episode_steps.zero_()
-        self._init_owned_state()
-        self.reset(torch.arange(self._num_envs))
-        self._finalize_initial_state()
-        state = self.state
-        with self.perf.scope("observation"):
-            self.compute_observation(state)
-        state.validate()
-        self._initialized = True
-        return state
+        with self.device_context():
+            self.engine_error_codes.zero_()
+            self.engine_error_mask.zero_()
+            self._final_obs = None
+            self._truncated.zero_()
+            self._episode_steps.zero_()
+            self._init_owned_state()
+            self.reset(self.env_ids.clone())
+            self._finalize_initial_state()
+            state = self.state
+            with self.perf.scope("observation"):
+                self.compute_observation(state)
+            state.validate()
+            self._initialized = True
+            return state
 
     def _init_owned_state(self) -> None:
         """Initialize frontend-owned runtime state before the first reset.
@@ -237,33 +254,45 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         for name, destination in dst.groups.items():
             destination[mask] = src[name]
 
-    def _reset_done_envs(self) -> None:
-        """Reset all environment rows marked terminated or truncated."""
-        with self.perf.scope("done_mask"):
-            done = self.state.terminated | self._truncated
-            has_done = bool(done.any())
-        if not has_done:
-            return
+    def _step_reset_mask(self, done: torch.Tensor) -> torch.Tensor:
+        """Return the mask of rows requiring any reset work in this step."""
+        return done
 
+    def _reset_done_ids(self, done: torch.Tensor, env_ids: torch.Tensor) -> None:
+        """Reset pre-selected environment rows marked terminated or truncated."""
+        del done
         self._clear_engine_error_rewards()
         with self.perf.scope("select_done"):
-            self._episode_steps[done] = 0
-            env_ids = torch.nonzero(done, as_tuple=False).flatten()
+            self._episode_steps.index_fill_(0, env_ids, 0)
         with self.perf.scope("reset_envs"):
             self.reset(env_ids)
 
+    def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
+        """Reset all environment rows marked terminated or truncated."""
+        with self.perf.scope("done_mask"):
+            done = self.state.terminated | self._truncated
+            env_ids = torch.nonzero(self._step_reset_mask(done), as_tuple=False).flatten()
+        if not env_ids.numel():
+            return
+        if capture_final_obs:
+            trunc_ids = env_ids[self._truncated[env_ids]]
+            if trunc_ids.numel():
+                with self.perf.scope("final_obs"):
+                    self._final_obs = self._capture_final_obs(trunc_ids)
+        self._reset_done_ids(done, env_ids)
+
     def _clear_engine_error_rewards(self) -> None:
         """Publish a finite failure reward, only from the done/reset slow path."""
-        if bool(self.engine_error_mask.any()):
-            self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
+        self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
 
     @abc.abstractmethod
     def reset(self, env_ids: torch.Tensor) -> None:
         """Write reset rows for the selected environments.
 
-        Subclasses address their simulator's rows themselves. Observation
-        generation is deferred until :meth:`compute_observation`, after reset
-        writes have completed.
+        Initialization and stepping invoke this task hook in the environment
+        device context. Standalone callers use ``with env.device_context():``
+        when their current default device differs from the environment device.
+        Observation publication follows the reset writes.
         """
 
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs | None:
@@ -282,7 +311,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """Mark rows that reached the configured episode limit."""
         max_episode_steps = self._max_episode_steps()
         if max_episode_steps:
-            self._truncated[:] = self._episode_steps >= max_episode_steps
+            torch.ge(self._episode_steps, max_episode_steps, out=self._truncated)
 
     @abc.abstractmethod
     def create_renderer(self, config: RenderConfig) -> SimRenderer:
@@ -389,42 +418,38 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             tensors (and copy dictionary contents) that must outlive the
             borrowed-buffer lifetime; finish asynchronous copies before reuse.
         """
-        if not self.is_initialized:
-            with self.perf.scope("initialize"):
-                self.initialize()
+        with self.device_context():
+            if not self.is_initialized:
+                with self.perf.scope("initialize"):
+                    self.initialize()
 
-        self._prev_physics_step()
-        # Cache the projection for the transition phases: its tensor fields
-        # are views over the owner tensors, so in-place writes pass through.
-        state = self.state
-        with self.perf.scope("apply_action"):
-            self.apply_action(actions, state)
-        with self.perf.scope("physics"):
-            self.physics_step()
-            self.engine_error_mask.copy_(self.engine_error_codes != 0)
-        # TODO: Failed physics rows still participate in the batch transition.
-        # Consider excluding them if needed, without a separate reset path.
-        with self.perf.scope("transition"):
-            self.compute_transition(state)
-        state.terminated.logical_or_(self.engine_error_mask)
-        self._episode_steps += 1
-        self._update_truncate()
-        if capture_final_obs:
-            trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
-            if trunc_ids.numel():
-                with self.perf.scope("final_obs"):
-                    self._final_obs = self._capture_final_obs(trunc_ids)
-        with self.perf.scope("reset"):
-            self._reset_done_envs()
-        with self.perf.scope("observation"):
-            self._pre_compute_observation()
-            # The hook may have selected another observation buffer; do not
-            # pass the cached starting projection as the endpoint write target.
-            self.compute_observation(self.state)
-        # Publish a fresh projection: step bookkeeping above rebound owner
-        # fields (the final-observation snapshot, the reward-term breakdown)
-        # that the cached view still holds stale.
-        return self.state
+            self._prev_physics_step()
+            # Cache the projection for the transition phases: its tensor fields
+            # are views over the owner tensors, so in-place writes pass through.
+            state = self.state
+            with self.perf.scope("apply_action"):
+                self.apply_action(actions, state)
+            with self.perf.scope("physics"):
+                self.physics_step()
+                torch.ne(self.engine_error_codes, 0, out=self.engine_error_mask)
+            # TODO: Failed physics rows still participate in the batch transition.
+            # Consider excluding them if needed, without a separate reset path.
+            with self.perf.scope("transition"):
+                self.compute_transition(state)
+            state.terminated.logical_or_(self.engine_error_mask)
+            self._episode_steps += 1
+            self._update_truncate()
+            with self.perf.scope("reset"):
+                self._reset_done_envs(capture_final_obs=capture_final_obs)
+            with self.perf.scope("observation"):
+                self._pre_compute_observation()
+                # The hook may have selected another observation buffer; do not
+                # pass the cached starting projection as the endpoint write target.
+                self.compute_observation(self.state)
+            # Publish a fresh projection: step bookkeeping above rebound owner
+            # fields (the final-observation snapshot, the reward-term breakdown)
+            # that the cached view still holds stale.
+            return self.state
 
 
 __all__ = ["ArrayEnv", "ArrayEnvState", "EnvCfgType", "EnvObs", "FinalObs"]

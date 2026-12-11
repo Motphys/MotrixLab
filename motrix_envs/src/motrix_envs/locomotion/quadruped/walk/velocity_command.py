@@ -27,7 +27,7 @@ class RandomPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
         self._upper = upper
         self._standing_probability = standing_probability
         self._hard_case_probability = hard_case_probability
-        self._hard_cases = torch.as_tensor(hard_cases, dtype=torch.float32)
+        self._hard_cases = self._lower.new_tensor(hard_cases, dtype=torch.float32)
         self._rng = rng
 
         if hard_case_probability > 0.0 and not hard_cases:
@@ -36,6 +36,12 @@ class RandomPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
             raise ValueError("hard-case commands must lie inside the configured velocity bounds")
 
     def read_command(self, *, batch_size: int = 1) -> PlanarVelocityCommand:
+        if torch.get_default_device() == self._lower.device:
+            return self._sample(batch_size)
+        with self._lower.device:
+            return self._sample(batch_size)
+
+    def _sample(self, batch_size: int) -> PlanarVelocityCommand:
         u = torch.rand((batch_size, 3), generator=self._rng)
         values = self._lower + (self._upper - self._lower) * u
         if self._hard_case_probability > 0.0:

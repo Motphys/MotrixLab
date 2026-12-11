@@ -31,10 +31,10 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
         low=np.array([-1.0, -1.0], dtype=np.float32),
         high=np.array([1.0, 1.0], dtype=np.float32),
     )
-    reference = SimpleNamespace(action_space=space, num_envs=3, step=Mock(), close=Mock())
+    reference = SimpleNamespace(action_space=space, num_envs=3, device=torch.device("cpu"), step=Mock(), close=Mock())
 
-    def make(name, *, mode, num_envs, sim=None):
-        assert (name, mode, num_envs, sim) == ("reference", "train", 3, "test-backend")
+    def make(name, *, mode, num_envs, seed, sim=None, sim_device=None):
+        assert (name, mode, num_envs, seed, sim) == ("reference", "train", 3, 123, "test-backend")
         return reference
 
     registry = SimpleNamespace(make=make)

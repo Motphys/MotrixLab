@@ -18,6 +18,7 @@ from motrix_rl_supermimic.config import AgentCfg, CollectorCfg, SuperMimicCfg, T
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from rich.console import Console
 
+from motrix_rl import runs
 from motrix_rl.config import LoggingConfig
 from motrix_rl.console.panel import TimingNode, TrainingPanelSession, TrainingPanelStats, render_training_panel
 from motrix_rl.log.timing import TimingReport
@@ -272,11 +273,15 @@ def test_trainer_preserves_spawned_collector_failure_detail(tmp_path: Path, monk
     start = CollectorWorker.start
 
     def start_missing_task(worker: CollectorWorker, *args: Any, **kwargs: Any) -> WorkerHandle:
-        return start(replace(worker, env_name="supermimic-missing-collector-task"), *args, **kwargs)
+        return start(
+            replace(worker, env_spec=replace(worker.env_spec, sim="supermimic-missing-collector-task")),
+            *args,
+            **kwargs,
+        )
 
     monkeypatch.setattr(_ToyCollectorWorker, "start", start_missing_task)
 
-    with pytest.raises(WorkerError, match="supermimic-missing-collector-task.*not registered"):
+    with pytest.raises(WorkerError, match="supermimic-missing-collector-task"):
         _run_trainer(tmp_path, monkeypatch, pi_ema=0.995)
 
     assert session._closed
@@ -377,8 +382,9 @@ def _run_trainer(
         cfg.trainer.overlap_wm = True
         cfg.trainer.utd = 1.0
         cfg.trainer.ckpt_every = 4
+    runs.write_metadata(tmp_path, runs.make_metadata(env_name, "motrix", "torch", "supermimic", 0, "pt"))
     context = TrainerContext(
-        run=None,
+        run=runs.open_run_context(tmp_path),
         env_name=env_name,
         run_dir=Path(tmp_path),
         checkpoint_dir=Path(tmp_path) / "ckpt",
@@ -488,6 +494,7 @@ def _run_trainer(
     )
     trainer = SuperMimicProvider().create_trainer(context)
     trainer.train()
+    assert runs.read_metadata(tmp_path).sim_device == "cpu"
     assert len(senders) == 1
     assert senders[0].params[0].is_cuda == cuda_ipc
     assert senders[0].version == (

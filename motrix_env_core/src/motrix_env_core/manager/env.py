@@ -196,20 +196,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         """
         if not isinstance(cfg, ManagerBasedEnvCfg):
             raise TypeError(f"{type(cfg).__name__} must inherit ManagerBasedEnvCfg.")
-        super().__init__(cfg, num_envs)
         self._build_seed = 1 if seed is None else seed
         from motrix_env_core.manager.random import RandomSource
+        from motrix_env_core.sim.registry import resolve_env_backend
 
-        # Root Torch seeding belongs to the training entry point, not env construction.
-        self._random = RandomSource()
-        from motrix_env_core.sim.registry import create_sim_backend, default_sim_backend_name
-
-        factory = create_sim_backend(backend or cfg.backend or default_sim_backend_name())
-        if not factory.capabilities.env_creation:
-            raise ValueError(
-                f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
-                f"{factory.capabilities.env_creation_unavailable_reason}"
-            )
+        factory = resolve_env_backend(backend if backend is not None else cfg.backend)
+        super().__init__(cfg, num_envs)
+        self._random = RandomSource(self.device)
         # Construction compiles the scene inside the backend: no compiled
         # artifact crosses the boundary.
         render = RenderConfig(headless=headless, record=record)
@@ -222,6 +215,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # commands -> actions -> events -> rewards -> terminations -> observations.
         # Action factories see all commands but no actions; event and numerical
         # term factories see both complete collections.
+        # Manager term factories allocate their persistent tensors during construction.
         self._initialize_manager_state()
         self._build_managers(cfg)
         self._compile_simulator_reads(cfg)
@@ -520,37 +514,30 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # frontend buffer so unrouted actuators do not see stale targets.
         with self.perf.scope("clear_ctrl_targets"):
             for buffer in self._action_buffers.values():
-                buffer[env_ids] = 0.0
+                buffer.index_fill_(0, env_ids, 0.0)
         with self.perf.scope("apply_sim_reset"):
             self._reset_manager.reset(env_ids, episode_reset)
         with self.perf.scope("reset_read_inputs"):
             self.sim_data.execute(env_ids)
 
-    def _reset_done_envs(self) -> None:
-        """Reset done lanes and requested sim-reset lanes in one pass.
+    def _step_reset_mask(self, done: torch.Tensor) -> torch.Tensor:
+        return done | self._sim_reset_requested[:, 0]
 
-        Sim-reset requests (command terms setting ``ctx.sim_reset_requested``
-        mid-transition) join the episode resets in a single reset-kernel run.
-        They are not episode boundaries: lanes that also finished their episode
-        take the full reset path only, and episode bookkeeping stays untouched
-        for sim-reset-only lanes.
-        """
+    def _reset_done_ids(self, done: torch.Tensor, reset_ids: torch.Tensor) -> None:
+        """Reset done lanes and requested sim-reset lanes in one pass."""
         with self.perf.scope("done_mask"):
-            done = self.state.terminated | self._truncated
-            sim_reset_mask = self._sim_reset_requested[:, 0]
-            sim_reset_ids = torch.nonzero(sim_reset_mask & ~done, as_tuple=False).flatten()
-            env_ids = torch.nonzero(done, as_tuple=False).flatten()
-        if not env_ids.numel() and not sim_reset_ids.numel():
-            return
+            episode_reset = done[reset_ids]
+            env_ids = reset_ids[episode_reset]
         if env_ids.numel():
             self._clear_engine_error_rewards()
             with self.perf.scope("select_done"):
-                self._episode_steps[env_ids] = 0
-        with self.perf.scope("reset_envs"):
-            self._reset_rows(
-                env_ids,
-                None if not sim_reset_ids.numel() else sim_reset_ids,
-            )
+                self._episode_steps.index_fill_(0, env_ids, 0)
+            if env_ids.numel() < reset_ids.numel():
+                # Keep seeded reset draws in episode-first, then sim-only row order.
+                episode_reset, order = episode_reset.sort(descending=True, stable=True)
+                reset_ids = reset_ids[order]
+        with self.perf.scope("reset_envs"), self.device_context():
+            self._reset_compiled_rows(env_ids, reset_ids, episode_reset)
 
     def reset(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
         """Reset episode lanes fully and sim-reset the rest in one pass.
@@ -570,16 +557,24 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         appends its endpoint. Episode-reset lanes instead publish a first frame
         on the next compute call.
         """
-        env_ids = _validate_reset_ids(env_ids, "env_ids")
-        if sim_reset_ids is not None:
-            sim_reset_ids = _validate_reset_ids(sim_reset_ids, "sim_reset_ids")
-        self._final_obs = None
-        self._reset_rows(env_ids, sim_reset_ids)
-        self._episode_steps[env_ids] = 0
+        with self.device_context():
+            device = self._episode_steps.device
+            env_ids = _validate_reset_ids(env_ids, "env_ids").to(device=device, dtype=torch.long)
+            if sim_reset_ids is not None:
+                sim_reset_ids = _validate_reset_ids(sim_reset_ids, "sim_reset_ids").to(device=device, dtype=torch.long)
+            self._final_obs = None
+            if sim_reset_ids is not None and env_ids.numel():
+                # Explicit callers can supply overlapping sets. Episode reset takes precedence.
+                sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
+            self._reset_rows(env_ids, sim_reset_ids)
+            self._episode_steps.index_fill_(0, env_ids, 0)
 
-    def _reset_rows(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
-        """Torch-control-plane reset shared by the public wrapper and the
-        internal auto-reset flow."""
+    def _reset_compiled_rows(
+        self,
+        env_ids: torch.Tensor,
+        all_ids: torch.Tensor,
+        episode_reset: torch.Tensor,
+    ) -> None:
         if env_ids.numel():
             if self._event_manager is not None:
                 self._event_manager.reset(env_ids)
@@ -589,25 +584,28 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                 self.observation_manager.reset(env_ids)
             with self.perf.scope("action_reset"):
                 self._action_manager.reset(env_ids)
+        if all_ids.numel():
+            self._reset_sim_rows(all_ids, episode_reset)
+
+    def _reset_rows(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
+        """Torch-control-plane reset shared by the public wrapper and the
+        internal auto-reset flow."""
         # Bool (K,) flags align with the merged env_ids: True for full episode
         # resets (also initialization/explicit restarts), False for sim-only
         # resets that continue the episode. They do not encode termination.
         # Context remains whole-batch and never carries reset-pass scratch.
         episode_reset = torch.ones_like(env_ids, dtype=torch.bool)
+        all_ids = env_ids
         if sim_reset_ids is not None and sim_reset_ids.numel():
-            if env_ids.numel():
-                # Episode reset wins when the public caller supplies overlapping sets.
-                sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
             episode_reset = torch.cat([episode_reset, torch.zeros_like(sim_reset_ids, dtype=torch.bool)])
-            env_ids = torch.cat([env_ids, sim_reset_ids])
-        if env_ids.numel():
-            self._reset_sim_rows(env_ids, episode_reset)
+            all_ids = torch.cat([env_ids, sim_reset_ids])
+        self._reset_compiled_rows(env_ids, all_ids, episode_reset)
 
     def _make_metrics_view(self) -> dict[str, Any]:
         """Assemble the persistent live metrics view for the current state.
 
         Values are views into the kernel reward/termination buffers and the
-        term-owned CPU tensor arrays, so kernels write them in place every
+        term-owned tensors, so kernels write them in place every
         step and nothing needs rebuilding per transition. Host-side writers
         may add batch-level scalar entries (e.g. sampler statistics at reset
         time). Consumers retain values across steps through

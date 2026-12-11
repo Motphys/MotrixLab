@@ -129,6 +129,7 @@ def make_microduck_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
                 robot=_make_microduck_robot(),
             ),
         ),
+        sim=replace(flat.sim, max_contacts=None, max_contact_constraints=None),
         events=WalkEventsCfg(humanoid_state=WalkStateResetCfg(spawn_xy_range=4.0)),
         render_spacing=0.0,
     )

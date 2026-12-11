@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import pickle
 
 import pytest
@@ -158,3 +159,26 @@ def test_snapshot_only_tracker_does_not_accumulate_delta_history() -> None:
     stats.add_episodes([2.0], [3])
     assert stats.snapshot().episodes == 1
     assert stats.take_episodes().returns == ()
+
+
+@pytest.mark.parametrize("num_envs", [3, 110])
+def test_device_episode_history_matches_host_across_snapshots(num_envs):
+    from motrix_rl.console.data import EpisodeWindow
+    from motrix_rl.log.tensor_window import DeviceEpisodeHistory
+
+    ids = torch.arange(num_envs)
+    device_history = DeviceEpisodeHistory(num_envs, ids.device)
+    host = EpisodeWindow()
+    for step, done in enumerate((ids < 0, ids % 2 == 0, ids >= 0, ids % 3 == 1, ids < 0)):
+        returns = (ids + step * num_envs).float()
+        lengths = (ids % 7 + step + 1).float()
+        device_history.append(returns, lengths, done)
+        host.add(returns[done].tolist(), lengths[done].tolist())
+        mean_return, mean_length, episodes = device_history.summary()
+        expected = host.snapshot()
+        assert episodes == expected.episodes
+        if episodes:
+            assert mean_return == pytest.approx(expected.mean_return)
+            assert mean_length == pytest.approx(expected.mean_length)
+        else:
+            assert math.isnan(mean_return) and math.isnan(mean_length)

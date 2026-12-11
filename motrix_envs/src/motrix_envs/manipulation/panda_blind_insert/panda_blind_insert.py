@@ -91,7 +91,7 @@ class PandaBlindInsertEnv(DirectEnv):
         record: RecordConfig | None = None,
     ) -> None:
         super().__init__(cfg, num_envs=num_envs, backend=backend, headless=headless, record=record)
-        self._rng = torch.Generator()
+        self._rng = torch.Generator(device=self.device)
         if cfg.seed is None:
             self._rng.seed()
         else:

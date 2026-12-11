@@ -21,6 +21,7 @@ usage() {
     echo "Options:"
     echo "  --all                  Install the full development environment (all packages, groups and extras;"
     echo "                         ROCm hosts skip CUDA-only extras such as skrl-jax)"
+    echo "  --sim-gpu              Install the NVIDIA MotrixSim Warp backend plugin"
     echo "  --docs                 Include the docs toolchain (sphinx) for building the documentation"
     echo "  --gpu cuda|rocm|hygon  GPU profile (default: auto-detected from the kernel driver)"
     echo "                         Hygon skips accelerator packages; install DTK-compatible Torch yourself."
@@ -37,6 +38,7 @@ PYTHON=""
 SKRL_JAX=""
 RSLRL=""
 DOCS=""
+SIM_GPU=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -58,6 +60,9 @@ while [ $# -gt 0 ]; do
                 *) echo "error: invalid --python value: $2 (expected 3.10, 3.11, 3.12 or 3.13)" >&2; exit 1 ;;
             esac
             shift
+            ;;
+        --sim-gpu)
+            SIM_GPU=1
             ;;
         --skrl-torch)
             # SKRL Torch is already included in the required root dependencies.
@@ -109,6 +114,11 @@ if [ -z "$GPU" ]; then
     else
         GPU=cuda
     fi
+fi
+
+if [ -n "$SIM_GPU" ] && [ "$GPU" != cuda ]; then
+    echo "error: --sim-gpu requires the NVIDIA CUDA profile" >&2
+    exit 1
 fi
 
 if [ "$GPU" = hygon ] && [ -n "$SKRL_JAX" ]; then
@@ -221,9 +231,11 @@ if [ "$GPU" = hygon ]; then
     fi
     REQUIREMENTS=$(mktemp)
     trap 'rm -f "$REQUIREMENTS"' EXIT HUP INT TERM
-    set -- --frozen --no-hashes --no-header --no-annotate
+    set -- --frozen --no-hashes --no-header --no-annotate --emit-index-url
     if [ -n "$ALL" ]; then
-        set -- "$@" --all-packages --all-groups --extra rslrl --extra unitree --extra docs
+        # uv export cannot combine --all-packages with --prune. The workspace
+        # root and the standalone benchmark cover the Hygon development install.
+        set -- "$@" --package motrix-lab --package motrix-bench --all-groups --extra rslrl --extra unitree --extra docs
     else
         set -- "$@" --no-default-groups
         [ -n "$RSLRL" ] && set -- "$@" --extra rslrl
@@ -240,13 +252,15 @@ if [ "$GPU" = hygon ]; then
 elif [ -n "$ALL" ]; then
     if [ "$GPU" = rocm ]; then
         set -x
-        uv sync "$@" --all-packages --all-groups --extra rocm --extra rslrl --extra unitree --extra docs
+        uv sync "$@" --all-packages --all-groups --extra rocm --extra rslrl --extra unitree --extra docs \
+            --no-install-package motrix-env-motrixsim-warp --no-install-package motrixsim-gpu --no-install-package warp-lang
     else
         set -x
         uv sync "$@" --all-packages --all-groups --all-extras --no-extra rocm
     fi
 else
     EXTRAS=""
+    [ -n "$SIM_GPU" ] && EXTRAS="$EXTRAS --extra sim-gpu"
     [ -n "$SKRL_JAX" ] && EXTRAS="$EXTRAS --extra skrl-jax"
     [ -n "$RSLRL" ] && EXTRAS="$EXTRAS --extra rslrl"
     [ -n "$DOCS" ] && EXTRAS="$EXTRAS --extra docs"

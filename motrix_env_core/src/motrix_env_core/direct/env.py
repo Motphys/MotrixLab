@@ -54,15 +54,10 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         headless: bool = False,
         record: RecordConfig | None = None,
     ):
-        super().__init__(cfg, num_envs)
-        from motrix_env_core.sim.registry import create_sim_backend, default_sim_backend_name
+        from motrix_env_core.sim.registry import resolve_env_backend
 
-        factory = create_sim_backend(backend or default_sim_backend_name())
-        if not factory.capabilities.env_creation:
-            raise ValueError(
-                f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
-                f"{factory.capabilities.env_creation_unavailable_reason}"
-            )
+        factory = resolve_env_backend(backend if backend is not None else cfg.backend)
+        super().__init__(cfg, num_envs)
         # Construction compiles the scene inside the backend: no compiled
         # artifact crosses the boundary.
         render = RenderConfig(headless=headless, record=record)

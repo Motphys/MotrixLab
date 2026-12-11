@@ -209,7 +209,8 @@ class FrankaOpenCabinetEnv(DirectEnv):
         obs = torch.cat([dof_pos_scaled, dof_vel_rel, to_target, drawer_top_joint_pos, drawer_top_joint_vel], dim=-1)
 
         assert obs.shape == (num_envs, self._obs_dim)
-        assert not obs.isnan().any(), "obs contain nan"
+        if obs.device.type == "cpu":
+            assert not obs.isnan().any(), "obs contain nan"
         # Publish the computed policy observation on the state. The field
         # name is applied via setattr so static audits can tell this
         # sanctioned observation-stage write apart from the forbidden

@@ -130,8 +130,9 @@ def collect_metrics(
         tensor = child
         if not isinstance(tensor, torch.Tensor):
             raise TypeError(f"{context} metric field {data_field.name!r} must hold a torch.Tensor.")
-        if tensor.device.type != "cpu":
-            raise TypeError(f"{context} metric field {data_field.name!r} must be CPU-backed.")
+        device = torch.get_default_device()
+        if tensor.device.type != device.type or (tensor.is_cuda and tensor.device != device):
+            raise TypeError(f"{context} metric field {data_field.name!r} must be on {device}.")
         if spec.scalar:
             if tensor.ndim != 0:
                 raise ValueError(

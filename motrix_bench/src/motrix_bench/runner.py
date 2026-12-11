@@ -104,7 +104,7 @@ class BenchmarkResult:
 
     ``equivalent_items_per_second`` is the median-latency reciprocal
     (``items_per_step / median``); ``sustained_items_per_second`` divides total
-    produced items by the total timed window. The two differ under jitter and
+    produced items by the sum of timed samples. The two differ under jitter and
     are reported separately so consumers never mistake one for the other.
     """
 
@@ -163,7 +163,6 @@ def run_case(
             case.step()
             case.synchronize_step()
         samples: list[float] = []
-        started = time.perf_counter()
         for _ in range(request.steps):
             if case.before_step is not None:
                 case.before_step()
@@ -171,7 +170,7 @@ def run_case(
             case.step()
             case.synchronize_step()
             samples.append((time.perf_counter_ns() - tick) / 1e9)
-        elapsed = time.perf_counter() - started
+        elapsed = sum(samples)
         items = case.measured_items_per_step
         samples_ms = tuple(sample * 1000.0 for sample in samples)
         p10, median, p90 = percentiles(samples_ms, 0.10, 0.50, 0.90)

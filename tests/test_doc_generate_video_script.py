@@ -49,12 +49,14 @@ def test_latest_playable_target_skips_newer_incomplete_run(monkeypatch, tmp_path
 
 
 def test_sim_override_replaces_metadata_sim_field(monkeypatch, tmp_path):
-    _metadata_run(tmp_path, "playable", playable=True)
+    run_dir = _metadata_run(tmp_path, "playable", playable=True)
+    runs.annotate_run(run_dir, sim="motrixsim-warp", sim_device="cuda:1")
     monkeypatch.setattr(generate_video, "RUNS_ROOT", tmp_path)
 
     target = generate_video._latest_playable_target("cartpole", "motrixsim")
 
     assert target.run.metadata.sim == "motrixsim"
+    assert target.run.metadata.sim_device is None
 
 
 def test_missing_policy_prints_train_command(monkeypatch, tmp_path, capsys):

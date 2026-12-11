@@ -10,7 +10,7 @@ from skrl.envs.wrappers.torch import Wrapper as SkrlWrapper
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.utils import env_infos
 
 
@@ -27,14 +27,13 @@ class SkrlTorchEnvWrap(SkrlWrapper):
     _renderer: SimRenderer | VideoRecorder | None = None
 
     def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
+        self._sim_device = env.device
         super().__init__(env)
-        # skrl's fallback for device-less envs is cuda-else-cpu; resolve with
-        # the shared cuda -> mps -> cpu policy so Apple Silicon trains on MPS.
-        # CUDA is normalized to an explicit index: skrl realizes tensors on
-        # cuda:<current>, and torch.device("cuda") != torch.device("cuda:0").
-        if not hasattr(env, "device"):
-            device = resolve_default_device()
-            self._device = torch.device("cuda", torch.cuda.current_device()) if device.type == "cuda" else device
+        # Keep CUDA rollouts on the simulator GPU. CPU simulation uses the
+        # project's default learning device (CUDA, MPS, or CPU).
+        if self._sim_device.type == "cpu":
+            device = resolve_training_device(self._sim_device)
+            self._device = index_cuda_device(device, torch.cuda.current_device()) if device.type == "cuda" else device
         self._renderer = create_renderer(env, render)
 
     def reset(self) -> tuple[torch.Tensor, Any]:
@@ -50,7 +49,7 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         torch.Tensor,
         Any,
     ]:
-        state = self._env.step(torch.as_tensor(actions, dtype=torch.float32).detach().cpu())
+        state = self._env.step(torch.as_tensor(actions, dtype=torch.float32, device=self._sim_device).detach())
         infos = env_infos(state)
         if state.final_obs is not None:
             infos["final_obs"] = (

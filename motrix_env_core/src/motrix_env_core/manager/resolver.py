@@ -627,7 +627,7 @@ class ManagerProgramResolver:
         metrics = dict(self._env.metrics)
         commands = dict(self._env.command_terms)
         value = ManagerContext(
-            env_id=torch.arange(self._env.num_envs, dtype=torch.int64),
+            env_id=self._env.env_ids,
             actions=actions,
             commands=commands,
             metrics=metrics,
@@ -760,6 +760,8 @@ class ManagerProgramResolver:
         contract. Nothing is stored: terms hold the live host objects.
         """
         for leaf_path, annotation, leaf_value in iter_leaves(value):
+            if leaf_path == ("rand",):
+                continue  # The RNG capability owns no numerical term data.
             value_type = leaf_value_type(annotation)
             if value_type is None:
                 raise TypeError(

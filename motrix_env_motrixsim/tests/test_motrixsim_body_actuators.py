@@ -12,8 +12,8 @@ from motrix_env_core.config.scene.urdf import JointCfg, SiteCfg, UrdfFileCfg
 
 mtx = pytest.importorskip("motrixsim")
 
-from motrix_env_motrixsim.actuators import apply_actuator_cfgs  # noqa: E402
 from motrix_env_motrixsim.compiler import build_scene_world  # noqa: E402
+from motrix_env_motrixsim_common.actuators import apply_actuator_cfgs  # noqa: E402
 
 
 @pytest.fixture(params=["mjcf", "urdf"])
