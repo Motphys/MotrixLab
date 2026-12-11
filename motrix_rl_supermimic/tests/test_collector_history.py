@@ -12,12 +12,13 @@ import torch
 from motrix_rl_supermimic.collector import same_observation_group
 from motrix_rl_supermimic.collector_history import CollectorHistory
 
+from motrix_env_core.array.env import EnvObs
 from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
-    ObsTerm,
 )
+from motrix_env_core.manager.resolver import ObservationTermCall
 from motrix_env_core.observations import ObservationGroupSpec
 
 
@@ -34,17 +35,23 @@ from motrix_env_core.observations import ObservationGroupSpec
 )
 def test_online_history_matches_manager_and_independent_frame_sequence(history_length: int, device: str) -> None:
     n, d = 4, 5
-    term = ObsTerm(lambda ctx: torch.zeros(n, d))
+    call = ObservationTermCall(lambda ctx: torch.zeros(n, d), (), group="policy", name="frame")
     manager = ObservationManager(
         {
             "policy": ObservationGroupEntry(
-                "policy", (ObservationTermEntry("frame", term, d, history_length, False),), d
+                "policy", (ObservationTermEntry("frame", call, d, history_length, False),), d
             )
         },
         n,
     )
     frame = torch.zeros(n, d)
-    manager.bind_observe_kernel(lambda out: out.policy.copy_(frame))
+    publisher = manager.group_publisher("policy")
+
+    def publish(output: EnvObs, reset_mask: torch.Tensor) -> None:
+        publisher((frame,), output.policy, reset_mask)
+        reset_mask.fill_(False)
+
+    manager.bind_observe_kernel(lambda out: out.policy.copy_(frame), publish_kernel=publish)
     history = CollectorHistory(n, manager.spec.policy, torch.device(device))
     window_ptr, scratch_ptr = history.window.data_ptr(), history._scratch.data_ptr()
     sequence: list[list[torch.Tensor]] = [[] for _ in range(n)]

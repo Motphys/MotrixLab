@@ -15,6 +15,9 @@ from motrix_env_core.sim import (
     JointPositionWrite,
     SitePositionQuery,
 )
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 
@@ -23,10 +26,9 @@ from .cfg import AcrobotEnvCfg
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "tip_pos": SitePositionQuery(site="tip"),
-    "target_pos": SitePositionQuery(site="target"),
+    "tip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("tip",))),
+    "target_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("target",))),
 }
-_SIM_MODEL_QUERIES = {}
 
 
 @registry.env("acrobot")
@@ -41,13 +43,13 @@ class AcrobotEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self.model = self.sim.compile_model(())
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(("shoulder", "elbow")),
-                "arm_velocity": JointVelocityWrite(("shoulder", "elbow")),
+                "arm_position": JointPositionWrite(selection=JointSelector(entity=None, names=("shoulder", "elbow"))),
+                "arm_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("shoulder", "elbow"))),
             },
             reset=True,
         )
@@ -106,8 +108,8 @@ class AcrobotEnv(DirectEnv):
         inputs = self.sim_data
         dof_pos = inputs["dof_pos"]
         dof_vel = inputs["dof_vel"]
-        tip_pos = inputs["tip_pos"]
-        target_pos = inputs["target_pos"]
+        tip_pos = inputs["tip_pos"][:, 0]
+        target_pos = inputs["target_pos"][:, 0]
         dist_to_target = torch.linalg.norm(tip_pos - target_pos, dim=-1)
 
         base_rwd = torch.as_tensor(

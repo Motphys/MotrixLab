@@ -86,6 +86,11 @@ def test_basic_env_step_and_auto_reset(env_name: str) -> None:
         _assert_finite_state(state, num_envs, env.observation_spec.policy.space.shape)
 
     assert state is not None
+    if env_name == "dm-manipulator-bring-ball":
+        assert env.sim_data["grasp_pos"].shape == (num_envs, 1, 3)
+        assert env.sim_data["grasp_quat"].shape == (num_envs, 1, 4)
+    elif env_name == "dm-quadruped-fetch":
+        assert env.sim_data["ball_geom_pos"].shape == (num_envs, 1, 3)
     # All rows may legitimately terminate together; the contract is the finite
     # post-step state and the observation refresh, not a particular termination pattern.
 
@@ -146,6 +151,70 @@ def test_compute_observation_reads_cache_without_executing(env_name: str) -> Non
     for key, value in reward_terms_before.items():
         assert key in observed.reward_terms
         torch.testing.assert_close(observed.reward_terms[key], value, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("env_name", ["dm-finger-spin", "dm-finger-turn-easy", "dm-manipulator-bring-ball"])
+def test_joint_observations_preserve_declared_named_order(env_name: str) -> None:
+    """Named reset channels and observations agree despite different tree orders."""
+    from motrix_env_core.sim.selection.joint import JointSelector
+    from motrix_env_core.sim.write import JointPositionWrite, JointVelocityWrite
+
+    env = registry.make(env_name, num_envs=2, headless=True)
+    env.initialize()
+    if env_name == "dm-manipulator-bring-ball":
+        names = ("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "finger", "fingertip", "thumb", "thumbtip")
+    else:
+        names = ("proximal", "distal", "hinge")
+    positions = torch.linspace(-0.2, 0.2, len(names)).expand(2, -1)
+    velocities = torch.linspace(0.3, 0.9, len(names)).expand(2, -1)
+    writes = env.sim.compile_writes(
+        {
+            "pos": JointPositionWrite(selection=JointSelector(entity=None, names=names)),
+            "vel": JointVelocityWrite(selection=JointSelector(entity=None, names=names)),
+        }
+    )
+    writes.buffer("pos").copy_(positions)
+    writes.buffer("vel").copy_(velocities)
+    writes.execute()
+    env.sim_data.execute()
+    env.compute_observation(env.state)
+    obs = env.state.obs.policy
+    if env_name == "dm-manipulator-bring-ball":
+        expected_pos = torch.stack((positions.sin(), positions.cos()), dim=-1).flatten(1)
+        torch.testing.assert_close(obs[:, :16], expected_pos)
+        torch.testing.assert_close(obs[:, 16:24], velocities)
+    else:
+        torch.testing.assert_close(obs[:, :2], positions[:, :2])
+        torch.testing.assert_close(obs[:, 4:7], velocities)
+
+
+@pytest.mark.parametrize("env_name", ["franka-open-cabinet", "rm65-open-cabinet"])
+def test_cabinet_drawer_channels_follow_joint_names(env_name: str) -> None:
+    from motrix_env_core.sim.selection.joint import JointSelector
+    from motrix_env_core.sim.write import JointPositionWrite, JointVelocityWrite
+
+    env = registry.make(env_name, num_envs=2, headless=True)
+    env.initialize()
+    names = ("drawer_bottom_joint", "door_left_joint", "drawer_top_joint", "door_right_joint")
+    positions = torch.tensor([[0.12, 0.24, 0.36, 0.48]]).expand(2, -1)
+    velocities = torch.tensor([[0.15, 0.25, 0.35, 0.45]]).expand(2, -1)
+    writes = env.sim.compile_writes(
+        {
+            "pos": JointPositionWrite(selection=JointSelector(entity=None, names=names)),
+            "vel": JointVelocityWrite(selection=JointSelector(entity=None, names=names)),
+        }
+    )
+    writes.buffer("pos").copy_(positions)
+    writes.buffer("vel").copy_(velocities)
+    writes.execute()
+    env.sim_data.execute()
+    if env_name == "franka-open-cabinet":
+        env.compute_observation(env.state)
+        torch.testing.assert_close(env.state.obs.policy[:, -2], positions[:, names.index("drawer_top_joint")])
+        torch.testing.assert_close(env.state.obs.policy[:, -1], velocities[:, names.index("drawer_top_joint")])
+    else:
+        terms = env._compute_open_reward_terms(env._cfg.reward, torch.zeros(2))
+        torch.testing.assert_close(terms["open_dist"], positions[:, names.index("drawer_bottom_joint")])
 
 
 def test_acrobot_reset_restarts_only_selected_episode_counters() -> None:

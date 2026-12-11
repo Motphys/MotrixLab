@@ -11,7 +11,8 @@ terms consume that state through ``ctx.commands`` or self-declared queries.
 No environment subclass is needed — presets register ``ManagerEnv`` directly.
 """
 
-from dataclasses import replace
+import math
+from dataclasses import field, replace
 from pathlib import Path
 
 from motrix_robots.quadruped import QuadrupedRobotCfg
@@ -26,52 +27,50 @@ from motrix_env_core.manager import (
     ManagerBasedEnvCfg,
     ManagerCommandsCfg,
     ManagerObservationGroupCfg,
-    ManagerObservationsCfg,
-    ManagerRewardsCfg,
-    ManagerTerminationsCfg,
-    SimQueriesCfg,
 )
-from motrix_env_core.manager.events import ManagerEventsCfg
-from motrix_env_core.manager.observations import UniformNoiseCfg
+from motrix_env_core.manager.events import FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
-    ActionsObsCfg,
-    BodyAngularVelocityObsCfg,
-    BodyJointPosRelObsCfg,
-    BodyJointVelObsCfg,
-    BodyLinearVelocityObsCfg,
-    BodyProjectedGravityObsCfg,
-    CommandObsCfg,
+    actions_obs,
+    body_angular_velocity_obs,
+    body_joint_pos_rel_obs,
+    body_joint_vel_obs,
+    body_linear_velocity_obs,
+    body_projected_gravity_obs,
+    command_obs,
 )
-from motrix_env_core.mdp.rewards import TrackingAngVelZRewardCfg, TrackingLinVelXyRewardCfg, action_rate_reward
-from motrix_env_core.mdp.terminations import CollidingTerminationCfg
+from motrix_env_core.mdp.rewards import action_rate_reward, tracking_ang_vel_z_reward, tracking_lin_vel_xy_reward
+from motrix_env_core.mdp.terminations import colliding_termination
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
-    ActuatorKpQuery,
-    BodyJointPositionLimitsQuery,
-    LinkLinearVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
+    GeomPairCollidingQuery,
 )
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomCartesianSelector, GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import RootLinkSelector
+from motrix_env_core.sim.write import KinematicBodyPositionWrite, KinematicBodyRotationWrite
 from motrix_envs.config.scene.standard import StandardSceneCfg, StandardSceneObjsCfg
-
-from .command import NavigationCommandCfg
-from .observations import NavigationStateObsCfg
-from .reset import NavigationStateResetCfg
-from .rewards import (
-    NavigationStopRewardCfg,
-    PenaltyAngVelXyRewardCfg,
-    PenaltyLinVelZRewardCfg,
-    PenaltyOrientationRewardCfg,
+from motrix_envs.locomotion.quadruped.navigation.mdp.commands import NavigationCommandCfg
+from motrix_envs.locomotion.quadruped.navigation.mdp.events import reset_navigation_state
+from motrix_envs.locomotion.quadruped.navigation.mdp.observations import navigation_state_obs
+from motrix_envs.locomotion.quadruped.navigation.mdp.rewards import (
     navigation_approach_reward,
     navigation_arrival_reward,
     navigation_distance_reward,
+    navigation_stop_reward,
+    penalty_ang_vel_xy_reward,
     penalty_ctrl_reward,
+    penalty_lin_vel_z_reward,
+    penalty_orientation_reward,
     penalty_termination_reward,
 )
-from .terminations import TiltedTerminationCfg
-from .visualization import NavigationHeadingArrowsCfg
+from motrix_envs.locomotion.quadruped.navigation.mdp.terminations import tilted_termination
+from motrix_envs.locomotion.quadruped.navigation.mdp.visualization import navigation_heading_arrows
 
 
 @configclass
@@ -119,80 +118,176 @@ class NavigationCommandsCfg(ManagerCommandsCfg):
     navigation: NavigationCommandCfg = NavigationCommandCfg()
 
 
-@configclass
-class NavigationRewardsCfg(ManagerRewardsCfg):
-    """Reward terms of the quadruped navigation task.
+def make_navigation_rewards_cfg() -> dict[str, FuncRewardCfg]:
+    """Assemble navigation rewards using one shared base selector.
 
-    ``approach`` carries the dense early-training gradient toward the target:
-    its full-scale rate matches the converged ``tracking_lin_vel`` rate, so
-    the policy keeps receiving progress signal before velocity tracking
-    can succeed. ``tracking_lin_vel`` widens sigma to 0.5 so the exponential
-    reward still gradients while locomotion is inaccurate.
+    The approach term supplies early progress signal before velocity tracking
+    succeeds; the distance and termination penalties discourage hovering and
+    escaping persistent penalties by falling.
     """
+    base = RootLinkSelector(entity="robot")
+    return {
+        "tracking_lin_vel": FuncRewardCfg(
+            func=tracking_lin_vel_xy_reward,
+            params={
+                "command_name": "navigation",
+                "sigma": 0.5,
+                "base_quat": base.quaternion,
+                "base_lin_vel": base.linear_velocity,
+            },
+            weight=1.5,
+        ),
+        "tracking_ang_vel": FuncRewardCfg(
+            func=tracking_ang_vel_z_reward,
+            params={
+                "command_name": "navigation",
+                "sigma": 0.25,
+                "base_quat": base.quaternion,
+                "base_ang_vel": base.angular_velocity,
+            },
+            weight=0.3,
+        ),
+        "approach": FuncRewardCfg(func=navigation_approach_reward, params={"command_name": "navigation"}, weight=16.0),
+        # Small potential-style distance term (hover gradient) plus a failure
+        # termination penalty: without the penalty, falling early escapes any
+        # persistent negative reward and 'terminate early' becomes optimal.
+        "distance": FuncRewardCfg(func=navigation_distance_reward, params={"command_name": "navigation"}, weight=-0.2),
+        "termination": FuncRewardCfg(func=penalty_termination_reward, weight=-20.0),
+        "arrival": FuncRewardCfg(func=navigation_arrival_reward, params={"command_name": "navigation"}, weight=10.0),
+        "stop": FuncRewardCfg(
+            func=navigation_stop_reward,
+            params={
+                "command_name": "navigation",
+                "base_lin_vel": base.linear_velocity,
+                "base_ang_vel": base.angular_velocity,
+            },
+            weight=2.5,
+        ),
+        "penalty_lin_vel_z": FuncRewardCfg(
+            func=penalty_lin_vel_z_reward,
+            params={"base_lin_vel": base.linear_velocity},
+            weight=-2.0,
+        ),
+        "penalty_ang_vel_xy": FuncRewardCfg(
+            func=penalty_ang_vel_xy_reward,
+            params={"base_ang_vel": base.angular_velocity},
+            weight=-0.05,
+        ),
+        "penalty_orientation": FuncRewardCfg(
+            func=penalty_orientation_reward,
+            params={"base_quat": base.quaternion},
+            weight=-0.2,
+        ),
+        "penalty_ctrl": FuncRewardCfg(
+            func=penalty_ctrl_reward,
+            params={"ctrl_targets": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None))},
+            weight=-0.00001,
+        ),
+        "penalty_action_rate": FuncRewardCfg(
+            func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.001
+        ),
+    }
 
-    tracking_lin_vel: TrackingLinVelXyRewardCfg = TrackingLinVelXyRewardCfg(
-        command_name="navigation", weight=1.5, sigma=0.5
+
+def make_navigation_terminations_cfg(
+    robot_geoms: GeomSelector,
+) -> dict[str, FuncTerminationCfg]:
+    """Terminate on selected robot-ground collisions or excessive root tilt."""
+    root = RootLinkSelector(entity=robot_geoms.entity)
+    return {
+        "colliding": FuncTerminationCfg(
+            func=colliding_termination,
+            params={
+                "colliding": GeomPairCollidingQuery(
+                    selection=GeomCartesianSelector(first=robot_geoms, second=GeomSelector(entity="floor"))
+                )
+            },
+        ),
+        "tilted": FuncTerminationCfg(
+            func=tilted_termination,
+            params={"base_quat": root.quaternion, "tilt_limit_rad": math.radians(75.0)},
+        ),
+    }
+
+
+def make_navigation_policy_cfg() -> ManagerObservationGroupCfg:
+    """Assemble policy observations using shared base and joint selectors."""
+    base = RootLinkSelector(entity="robot")
+    joints = JointSelector(entity="robot")
+    return ManagerObservationGroupCfg(
+        enable_corruption=True,
+        terms={
+            "base_lin_vel": FuncObservationCfg(
+                func=body_linear_velocity_obs,
+                params={
+                    "base_quat": base.quaternion,
+                    "linear_velocity": base.linear_velocity,
+                },
+                scale=2.0,
+            ),
+            "base_ang_vel": FuncObservationCfg(
+                func=body_angular_velocity_obs,
+                params={
+                    "base_quat": base.quaternion,
+                    "angular_velocity": base.angular_velocity,
+                },
+                scale=0.25,
+            ),
+            "projected_gravity": FuncObservationCfg(
+                func=body_projected_gravity_obs,
+                params={"base_quat": base.quaternion},
+            ),
+            "command": FuncObservationCfg(func=command_obs, params={"command_name": "navigation"}),
+            "navigation_state": FuncObservationCfg(
+                func=navigation_state_obs,
+                params={"command_name": "navigation"},
+            ),
+            "joint_pos": FuncObservationCfg(
+                func=body_joint_pos_rel_obs,
+                params={
+                    "joint_pos": joints.position,
+                    "defaults": joints.default_position,
+                },
+                scale=1.0,
+                noise=UniformNoiseCfg(amplitude=0.01),
+            ),
+            "joint_vel": FuncObservationCfg(
+                func=body_joint_vel_obs,
+                params={"dof_vel": joints.velocity},
+                scale=0.05,
+                noise=UniformNoiseCfg(amplitude=2.0),
+            ),
+            "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
+        },
     )
-    tracking_ang_vel: TrackingAngVelZRewardCfg = TrackingAngVelZRewardCfg(command_name="navigation", weight=0.3)
-    approach: FuncRewardCfg = FuncRewardCfg(
-        func=navigation_approach_reward, params={"command_name": "navigation"}, weight=16.0
-    )
-    # Small potential-style distance term (hover gradient) plus a failure
-    # termination penalty: without the penalty, falling early escapes any
-    # persistent negative reward and 'terminate early' becomes optimal.
-    distance: FuncRewardCfg = FuncRewardCfg(
-        func=navigation_distance_reward, params={"command_name": "navigation"}, weight=-0.2
-    )
-    termination: FuncRewardCfg = FuncRewardCfg(func=penalty_termination_reward, weight=-20.0)
-    arrival: FuncRewardCfg = FuncRewardCfg(
-        func=navigation_arrival_reward, params={"command_name": "navigation"}, weight=10.0
-    )
-    stop: NavigationStopRewardCfg = NavigationStopRewardCfg(weight=2.5)
-    penalty_lin_vel_z: PenaltyLinVelZRewardCfg = PenaltyLinVelZRewardCfg(weight=-2.0)
-    penalty_ang_vel_xy: PenaltyAngVelXyRewardCfg = PenaltyAngVelXyRewardCfg(weight=-0.05)
-    penalty_orientation: PenaltyOrientationRewardCfg = PenaltyOrientationRewardCfg(weight=-0.2)
-    penalty_ctrl: FuncRewardCfg = FuncRewardCfg(
-        func=penalty_ctrl_reward, params={"ctrl_targets": ActuatorCtrlQuery()}, weight=-0.00001
-    )
-    penalty_action_rate: FuncRewardCfg = FuncRewardCfg(
-        func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.001
-    )
-
-
-@configclass
-class NavigationTerminationsCfg(ManagerTerminationsCfg):
-    """Termination terms of the quadruped navigation task."""
-
-    colliding: CollidingTerminationCfg = CollidingTerminationCfg()
-    tilted: TiltedTerminationCfg = TiltedTerminationCfg()
-
-
-@configclass
-class NavigationObservationsCfg(ManagerObservationsCfg):
-    """Policy observation layout of the quadruped navigation task."""
-
-    @configclass
-    class PolicyCfg(ManagerObservationGroupCfg):
-        enable_corruption: bool = True
-
-        base_lin_vel: BodyLinearVelocityObsCfg = BodyLinearVelocityObsCfg(scale=2.0)
-        base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg(scale=0.25)
-        projected_gravity: BodyProjectedGravityObsCfg = BodyProjectedGravityObsCfg()
-        command: CommandObsCfg = CommandObsCfg(command_name="navigation")
-        navigation_state: NavigationStateObsCfg = NavigationStateObsCfg(command_name="navigation")
-        joint_pos: BodyJointPosRelObsCfg = BodyJointPosRelObsCfg(scale=1.0, noise=UniformNoiseCfg(amplitude=0.01))
-        joint_vel: BodyJointVelObsCfg = BodyJointVelObsCfg(scale=0.05, noise=UniformNoiseCfg(amplitude=2.0))
-        actions: ActionsObsCfg = ActionsObsCfg()
-
-    policy: PolicyCfg = PolicyCfg()
 
 
 @configclass
 class NavigationEventsCfg(ManagerEventsCfg):
     """Reset and optional visualization events for quadruped navigation."""
 
-    robot_state: NavigationStateResetCfg = NavigationStateResetCfg()
-    heading_arrows: NavigationHeadingArrowsCfg | None = None
+    robot_state: FuncEventCfg = FuncEventCfg(
+        func=reset_navigation_state,
+        mode="reset",
+        params={
+            "defaults": {
+                "default_joint_angles": JointSelector(entity="robot").default_position,
+                "initial_position": BodySelector(entity="robot").default_position,
+                "initial_quaternion": BodySelector(entity="robot").default_quaternion,
+            },
+            "writes": {
+                "position": BodySelector(entity="robot").write.position,
+                "rotation": BodySelector(entity="robot").write.quaternion,
+                "linear_velocity": BodySelector(entity="robot").write.linear_velocity,
+                "angular_velocity": BodySelector(entity="robot").write.angular_velocity,
+                "joints_position": JointSelector(entity="robot").write.position,
+                "joints_velocity": JointSelector(entity="robot").write.velocity,
+                "target_pos": BodySelector(entity="target_marker").write.kinematic_position,
+                "target_rot": BodySelector(entity="target_marker").write.kinematic_quaternion,
+            },
+        },
+    )
+    heading_arrows: FuncEventCfg | None = None
 
 
 @configclass
@@ -201,51 +296,31 @@ class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
 
     Term cfgs own their parameters directly: target sampling ranges on
     ``commands.navigation``, reward weights on the reward terms, collision
-    geoms on ``terminations.colliding``. ``__post_init__`` validates the
-    robot, propagates the scene-level base link and floor geom into the
-    terms, and declares the root-pose snapshot the command hook consumes.
+    geoms in the collision query on ``terminations["colliding"]``. Presets
+    select robot collision geoms explicitly. ``__post_init__`` validates the
+    robot type; consuming terms declare their own model inputs.
     """
 
     scene: NavigationSceneCfg = NavigationSceneCfg()
     max_episode_seconds: float = 7.0
     sim: SimCfg = SimCfg(dt=0.01, solver_iterations=5)
     ctrl_dt: float = 0.02
-    ground_geom: str = "floor"
 
-    queries: SimQueriesCfg = SimQueriesCfg()
     events: NavigationEventsCfg = NavigationEventsCfg()
     actions: NavigationActionsCfg = NavigationActionsCfg()
     commands: NavigationCommandsCfg = NavigationCommandsCfg()
-    observations: NavigationObservationsCfg = NavigationObservationsCfg()
-    rewards: NavigationRewardsCfg = NavigationRewardsCfg()
-    terminations: NavigationTerminationsCfg = NavigationTerminationsCfg()
+    observations: dict[str, ManagerObservationGroupCfg] = field(
+        default_factory=lambda: {"policy": make_navigation_policy_cfg()}
+    )
+    rewards: dict[str, FuncRewardCfg] = field(default_factory=make_navigation_rewards_cfg)
+    terminations: dict[str, FuncTerminationCfg] = field(
+        default_factory=lambda: make_navigation_terminations_cfg(GeomSelector(entity="robot", names=("base",)))
+    )
 
     def __post_init__(self) -> None:
         robot = self.scene.objs.robot
         if not isinstance(robot, QuadrupedRobotCfg):
             raise TypeError(f"quadruped navigation scene robot must be QuadrupedRobotCfg, got {type(robot).__name__}")
-        base_link = robot.resolved_base_link_name
-        if not self.ground_geom:
-            raise ValueError("QuadrupedNavigationEnvCfg requires a non-empty ground_geom")
-
-        # The navigation command derives its state from the root-pose snapshot;
-        # the play-only heading-arrow event also reads the live base velocity.
-        # Every other term self-declares its queries.
-        self.queries.data = {
-            "root_pos": LinkPositionQuery(link=base_link),
-            "root_quat": LinkQuaternionQuery(link=base_link),
-        }
-        if self.events.heading_arrows is not None:
-            self.queries.data["base_linvel"] = LinkLinearVelocityQuery(link=base_link)
-        self.queries.model = {
-            "actuator_kp": ActuatorKpQuery(),
-            "robot_joint_position_limits": BodyJointPositionLimitsQuery(body=base_link),
-        }
-
-        colliding = self.terminations.colliding
-        if not colliding.termination_geoms:
-            colliding.termination_geoms = (base_link,)
-        colliding.ground_geom = self.ground_geom
 
     def for_play(self) -> "QuadrupedNavigationEnvCfg":
         """Enable the visualization-only heading arrows for play/evaluation.
@@ -253,16 +328,38 @@ class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
         Training omits heading-arrow events: their mocap writes would run every
         control step without affecting the learned behavior.
         """
-        return replace(self, events=replace(self.events, heading_arrows=NavigationHeadingArrowsCfg()))
+        root = RootLinkSelector(entity="robot")
+        heading_arrows = FuncEventCfg(
+            func=navigation_heading_arrows,
+            mode="step",
+            params={
+                "arrow_height": 0.76,
+                "root_pos": root.position,
+                "root_quat": root.quaternion,
+                "base_lin_vel": root.linear_velocity,
+                "writes": {
+                    "robot_pos": KinematicBodyPositionWrite(
+                        selection=BodySelector(entity=None, names=("robot_heading_arrow",))
+                    ),
+                    "robot_rot": KinematicBodyRotationWrite(
+                        selection=BodySelector(entity=None, names=("robot_heading_arrow",))
+                    ),
+                    "desired_pos": KinematicBodyPositionWrite(
+                        selection=BodySelector(entity=None, names=("desired_heading_arrow",))
+                    ),
+                    "desired_rot": KinematicBodyRotationWrite(
+                        selection=BodySelector(entity=None, names=("desired_heading_arrow",))
+                    ),
+                },
+            },
+        )
+        return replace(self, events=replace(self.events, heading_arrows=heading_arrows))
 
 
 __all__ = [
     "NavigationActionsCfg",
     "NavigationCommandsCfg",
-    "NavigationObservationsCfg",
     "NavigationEventsCfg",
-    "NavigationRewardsCfg",
     "NavigationSceneCfg",
-    "NavigationTerminationsCfg",
     "QuadrupedNavigationEnvCfg",
 ]

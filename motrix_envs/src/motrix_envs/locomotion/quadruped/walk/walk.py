@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+
 """Generic quadruped walk task with joystick velocity tracking."""
 
 import math
@@ -16,11 +17,8 @@ from motrix_env_core.mdp.action_space import asymmetric_residual_action_space
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
-    ActuatorKdQuery,
-    ActuatorKpQuery,
     BodyAngularVelocityWrite,
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
     BodyLinearVelocityWrite,
     BodyPositionWrite,
@@ -36,13 +34,29 @@ from motrix_env_core.sim import (
     LinkPositionQuery,
     SensorValuesQuery,
 )
-from motrix_env_core.sim.model import ActuatorType
+from motrix_env_core.sim.model import (
+    ActuatorControlRangeQuery,
+    ActuatorDampingQuery,
+    ActuatorForceRangeQuery,
+    ActuatorKpQuery,
+    ActuatorType,
+    ActuatorTypeQuery,
+    InitialBasePositionQuery,
+    InitialBaseQuaternionQuery,
+)
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.write import (
     ActuatorDampingWrite,
     ActuatorKpWrite,
-    BodyJointVelocityWrite,
     CtrlTargetsWrite,
     GeomFrictionWrite,
+    JointPositionWrite,
+    JointVelocityWrite,
     LinkComWrite,
     LinkMassWrite,
 )
@@ -59,48 +73,55 @@ def _torch_uniform(rng: torch.Generator, low, high, size) -> torch.Tensor:
 
 def _sim_data_queries(cfg: QuadrupedWalkEnvCfg):
     robot = cfg.scene.objs.robot
-    base_link_name = robot.resolved_base_link_name
     scene_sensor_names = {name for name, _ in cfg.scene.iter_sensors()}
 
     def resolve_sensor_name(name: str) -> str:
         return name if name in scene_sensor_names else robot.resolve_name(name)
 
     queries = {
-        "joint_dof_pos": BodyJointPositionQuery(body=base_link_name),
-        "joint_dof_vel": BodyJointVelocityQuery(body=base_link_name),
+        "joint_dof_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+        "joint_dof_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
         "dof_vel": DofVelocityQuery(),
-        "actuator_ctrls": ActuatorCtrlQuery(),
-        "local_linvel": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.local_linvel),)),
-        "gyro": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.gyro),)),
-        "upvector": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.upvector),)),
-        "base_pos": LinkPositionQuery(link=base_link_name),
-        "front_left_contact": SensorValuesQuery(sensors=("front_left_contact",)),
-        "front_right_contact": SensorValuesQuery(sensors=("front_right_contact",)),
-        "rear_left_contact": SensorValuesQuery(sensors=("rear_left_contact",)),
-        "rear_right_contact": SensorValuesQuery(sensors=("rear_right_contact",)),
-        "FL_pos": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.foot_positions[0]),)),
-        "FR_pos": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.foot_positions[1]),)),
-        "RL_pos": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.foot_positions[2]),)),
-        "RR_pos": SensorValuesQuery(sensors=(resolve_sensor_name(cfg.sensor.foot_positions[3]),)),
+        "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
+        "local_linvel": SensorValuesQuery(
+            selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.local_linvel),))
+        ),
+        "gyro": SensorValuesQuery(selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.gyro),))),
+        "upvector": SensorValuesQuery(selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.upvector),))),
+        "base_pos": LinkPositionQuery(selection=RootLinkSelector("robot")),
+        "front_left_contact": SensorValuesQuery(selection=SensorSelector(names=("front_left_contact",))),
+        "front_right_contact": SensorValuesQuery(selection=SensorSelector(names=("front_right_contact",))),
+        "rear_left_contact": SensorValuesQuery(selection=SensorSelector(names=("rear_left_contact",))),
+        "rear_right_contact": SensorValuesQuery(selection=SensorSelector(names=("rear_right_contact",))),
+        "FL_pos": SensorValuesQuery(
+            selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.foot_positions[0]),))
+        ),
+        "FR_pos": SensorValuesQuery(
+            selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.foot_positions[1]),))
+        ),
+        "RL_pos": SensorValuesQuery(
+            selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.foot_positions[2]),))
+        ),
+        "RR_pos": SensorValuesQuery(
+            selection=SensorSelector(names=(resolve_sensor_name(cfg.sensor.foot_positions[3]),))
+        ),
     }
     if isinstance(robot, QuadrupedRobotCfg):
         foot_geom_names = robot.foot_contact_geom_names
         for key, geom_name in zip(("FL_world_pos", "FR_world_pos", "RL_world_pos", "RR_world_pos"), foot_geom_names):
             if geom_name is None:
                 raise ValueError("Quadruped walk requires a resolved foot contact geom name")
-            queries[key] = GeomPositionQuery(geom=geom_name)
+            queries[key] = GeomPositionQuery(selection=GeomSelector(entity=None, names=(geom_name,)))
     return queries
 
 
-def _sim_model_queries(cfg: QuadrupedWalkEnvCfg):
-    base_link_name = cfg.scene.objs.robot.resolved_base_link_name
-    return {
-        "actuator_kp": ActuatorKpQuery(),
-        "actuator_kd": ActuatorKdQuery(),
-        "base_mass": LinkMassQuery(name=base_link_name),
-        "base_com": LinkCenterOfMassQuery(name=base_link_name),
-        "ground_friction": GeomFrictionQuery(name=cfg.ground_geom_name),
-    }
+_CONTROL_RANGE = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_FORCE_RANGE = ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_TYPES = ActuatorTypeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_KP = ActuatorKpQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_DAMPING = ActuatorDampingQuery(selection=ActuatorSelector(entity=None))
+_INITIAL_BASE_POSITION = InitialBasePositionQuery(selection=BodySelector("robot"))
+_INITIAL_BASE_QUATERNION = InitialBaseQuaternionQuery(selection=BodySelector("robot"))
 
 
 _FOOTPRINT = torch.tensor(
@@ -111,13 +132,9 @@ _FOOTPRINT = torch.tensor(
 
 def _resolve_key_pose(
     robot: QuadrupedRobotCfg,
-    actuators,
+    actuator_joint_names: tuple[str, ...],
     pose_name: str,
 ) -> torch.Tensor:
-    actuator_joint_names: list[str] = []
-    for spec in actuators:
-        actuator_joint_names.append(spec.target_name)
-
     if pose_name not in robot.key_pose.poses:
         raise ValueError(f"Quadruped robot does not define key pose {pose_name!r}")
     positions = {
@@ -189,18 +206,51 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             raise ValueError("Quadruped walk foot position sensor names must be unique")
 
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model(_sim_model_queries(cfg))
+        base_mass = LinkMassQuery(selection=LinkSelector(entity=None, names=robot.resolved_base_link_name))
+        base_com = LinkCenterOfMassQuery(selection=LinkSelector(entity=None, names=robot.resolved_base_link_name))
+        ground_friction = GeomFrictionQuery(selection=GeomSelector(entity=None, names=cfg.ground_geom_name))
+        self.model = self.sim.compile_model(
+            (
+                _CONTROL_RANGE,
+                _FORCE_RANGE,
+                _ACTUATOR_TYPES,
+                _ACTUATOR_KP,
+                _ACTUATOR_DAMPING,
+                _INITIAL_BASE_POSITION,
+                _INITIAL_BASE_QUATERNION,
+                base_mass,
+                base_com,
+                ground_friction,
+            )
+        )
+        self._actuator_ctrl_range = _CONTROL_RANGE.resolve(self.model, context=type(self).__name__)
+        self._actuator_types = _ACTUATOR_TYPES.resolve(self.model, context=type(self).__name__)
+        self._actuator_kp = _ACTUATOR_KP.resolve(self.model, context=type(self).__name__)
+        self._actuator_damping = _ACTUATOR_DAMPING.resolve(self.model, context=type(self).__name__)
+        self._base_mass = base_mass.resolve(self.model, context=type(self).__name__)
+        self._base_com = base_com.resolve(self.model, context=type(self).__name__)
+        self._ground_friction = ground_friction.resolve(self.model, context=type(self).__name__)
+        self._init_base_pose = torch.cat(
+            (
+                _INITIAL_BASE_POSITION.resolve(self.model, context=type(self).__name__),
+                _INITIAL_BASE_QUATERNION.resolve(self.model, context=type(self).__name__),
+            )
+        )
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
         self._base_link_name = robot.resolved_base_link_name
         self._reset_program = self.sim.compile_writes(
             {
-                "base_position": BodyPositionWrite((self._base_link_name,)),
-                "base_rotation": BodyRotationWrite((self._base_link_name,)),
-                "base_linear_velocity": BodyLinearVelocityWrite((self._base_link_name,)),
-                "base_angular_velocity": BodyAngularVelocityWrite((self._base_link_name,)),
-                "joints_position": BodyJointPositionWrite(self._base_link_name),
-                "joints_velocity": BodyJointVelocityWrite(self._base_link_name),
+                "base_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(self._base_link_name,))),
+                "base_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(self._base_link_name,))),
+                "base_linear_velocity": BodyLinearVelocityWrite(
+                    selection=BodySelector(entity=None, names=(self._base_link_name,))
+                ),
+                "base_angular_velocity": BodyAngularVelocityWrite(
+                    selection=BodySelector(entity=None, names=(self._base_link_name,))
+                ),
+                "joints_position": JointPositionWrite(selection=JointSelector("robot")),
+                "joints_velocity": JointVelocityWrite(selection=JointSelector("robot")),
             },
             reset=True,
         )
@@ -244,28 +294,30 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
                 f"standing_threshold must be finite and non-negative, got {velocity_cfg.standing_threshold}"
             )
 
-        self.default_angles = _resolve_key_pose(robot, self.model.actuators, cfg.key_pose_name)
+        actuator_names = self.model.entity_map.actuator_names
+        actuator_joint_targets = self.model.entity_map.actuator_joint_targets
+        actuator_joint_names = tuple(actuator_joint_targets[name] for name in actuator_names)
+        self.default_angles = _resolve_key_pose(robot, actuator_joint_names, cfg.key_pose_name)
         if self.default_angles.shape != (self._num_action,):
             raise ValueError(
                 "Quadruped default joint positions must match actuator count: "
                 f"got {tuple(self.default_angles.shape)}, expected {(self._num_action,)}"
             )
-        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
+        ctrl_ranges = self._actuator_ctrl_range
         self._joint_position_lower = ctrl_ranges[:, 0]
         self._joint_position_upper = ctrl_ranges[:, 1]
         self._init_action_space()
         self._init_observation_spec()
 
-        self._init_base_pose = self.model.init_dof_pos[:7].clone()
         self._init_base_pose[:3] = torch.tensor(cfg.initial_base_position, dtype=torch.float32)
         self._init_joint_position = self.default_angles.clone()
         self._hip_indices = torch.tensor(
-            [index for index, actuator in enumerate(self.model.actuators) if "hip" in actuator.target_name],
+            [index for index, name in enumerate(actuator_joint_names) if "hip" in name],
             dtype=torch.int64,
         )
 
         has_non_position_actuator = any(
-            spec.actuator_type is not ActuatorType.POSITION for spec in self.model.actuators
+            actuator_type is not ActuatorType.POSITION for actuator_type in self._actuator_types
         )
         if cfg.randomization.enabled and has_non_position_actuator:
             raise TypeError("Quadruped PD randomization requires position actuators")
@@ -280,17 +332,20 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             cfg.randomization.base_mass_scale_range != (1.0, 1.0) or any(cfg.randomization.base_mass_offset_range)
         )
         self._randomize_base_com = cfg.randomization.enabled and any(cfg.randomization.base_com_offset_noise)
-        actuator_names = tuple(spec.name for spec in self.model.actuators)
         if self._randomize_kp:
-            randomize_writes["kp"] = ActuatorKpWrite(actuator_names)
+            randomize_writes["kp"] = ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=actuator_names))
         if self._randomize_damping:
-            randomize_writes["damping"] = ActuatorDampingWrite(actuator_names)
+            randomize_writes["damping"] = ActuatorDampingWrite(
+                selection=ActuatorSelector(entity=None, names=actuator_names)
+            )
         if self._randomize_friction:
-            randomize_writes["friction"] = GeomFrictionWrite((cfg.ground_geom_name,))
+            randomize_writes["friction"] = GeomFrictionWrite(
+                selection=GeomSelector(entity=None, names=(cfg.ground_geom_name,))
+            )
         if self._randomize_base_mass:
-            randomize_writes["mass"] = LinkMassWrite((self._base_link_name,))
+            randomize_writes["mass"] = LinkMassWrite(selection=LinkSelector(entity=None, names=(self._base_link_name,)))
         if self._randomize_base_com:
-            randomize_writes["com"] = LinkComWrite((self._base_link_name,))
+            randomize_writes["com"] = LinkComWrite(selection=LinkSelector(entity=None, names=(self._base_link_name,)))
         self._randomize_writes = self.sim.compile_writes(randomize_writes) if randomize_writes else None
 
         self.feet_contact = torch.zeros((num_envs, self._num_feet), dtype=torch.bool)
@@ -329,25 +384,20 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         # Applied joint targets and PD gains are kept as tensors so the torque
         # penalty uses the same values the position servos actually received.
         self._applied_targets = self.default_angles.expand(num_envs, -1).clone()
-        self._kp = self.model.others["actuator_kp"].expand(num_envs, -1).clone()
-        self._kd = self.model.others["actuator_kd"].expand(num_envs, -1).clone()
-        self._torque_lower = torch.tensor(
-            [spec.force_range[0] if spec.force_range else -np.inf for spec in self.model.actuators],
-            dtype=torch.float32,
-        )
-        self._torque_upper = torch.tensor(
-            [spec.force_range[1] if spec.force_range else np.inf for spec in self.model.actuators],
-            dtype=torch.float32,
-        )
+        self._kp = self._actuator_kp.expand(num_envs, -1).clone()
+        self._kd = self._actuator_damping.expand(num_envs, -1).clone()
+        force_range = _FORCE_RANGE.resolve(self.model, context=type(self).__name__)
+        self._torque_lower = force_range[:, 0]
+        self._torque_upper = force_range[:, 1]
         self.torques = torch.zeros((num_envs, self._num_action), dtype=torch.float32)
         self._pd_reads = None
         self._substep_error_codes = None
         if cfg.reward_config.scales.torques != 0.0:
-            joint_names = tuple(spec.target_name for spec in self.model.actuators)
+            joint_selection = JointSelector(entity=None, names=actuator_joint_names)
             self._pd_reads = self.sim.compile_reads(
                 {
-                    "position": JointPositionQuery(joints=joint_names),
-                    "velocity": JointVelocityQuery(joints=joint_names),
+                    "position": JointPositionQuery(selection=joint_selection),
+                    "velocity": JointVelocityQuery(selection=joint_selection),
                 }
             )
             self._substep_error_codes = torch.zeros_like(self.engine_error_codes)
@@ -358,8 +408,10 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             self._termination_reads = self.sim.compile_reads(
                 {
                     "contact": GeomPairCollidingQuery(
-                        pairs=tuple(
-                            (robot.resolve_name(name), cfg.ground_geom_name) for name in cfg.termination_geom_names
+                        selection=GeomPairSelector(
+                            pairs=tuple(
+                                (robot.resolve_name(name), cfg.ground_geom_name) for name in cfg.termination_geom_names
+                            )
                         )
                     )
                 }
@@ -372,7 +424,12 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
             and randomization_cfg.push_velocity_xy > 0.0
         ):
             self._push_writes = self.sim.compile_writes(
-                {"velocity": BodyLinearVelocityWrite((self._base_link_name,))}, forward_kinematics=False
+                {
+                    "velocity": BodyLinearVelocityWrite(
+                        selection=BodySelector(entity=None, names=(self._base_link_name,))
+                    )
+                },
+                forward_kinematics=False,
             )
 
     # ---- obs/action space plumbing ----------------------------------------
@@ -460,7 +517,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         for i, name in enumerate(self._feet_position_sensors):
             self.feet_pos[rows, i, :] = self.sim_data[name][rows]
         for i, name in enumerate(("FL_world_pos", "FR_world_pos", "RL_world_pos", "RR_world_pos")):
-            self.feet_world_pos[rows, i, :] = self.sim_data[name][rows]
+            self.feet_world_pos[rows, i, :] = self.sim_data[name][:, 0][rows]
 
     def _advance_phase(self):
         commands = self._commands
@@ -798,7 +855,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         front_width = self.feet_pos[env_ids, 0, 1] - self.feet_pos[env_ids, 1, 1]
         rear_width = self.feet_pos[env_ids, 2, 1] - self.feet_pos[env_ids, 3, 1]
         self._default_feet_width = torch.stack([front_width, rear_width], dim=1).mean(dim=0)
-        base_com_x = float(self.model.others["base_com"][0])
+        base_com_x = float(self._base_com[0])
         self._default_base_com_forward_offset = float(
             torch.mean(base_com_x - torch.mean(self.feet_pos[env_ids, :, 0], dim=1))
         )
@@ -889,14 +946,14 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
 
         if self._randomize_kp:
             kp_scale = _torch_uniform(rng, *randomization.kp_scale_range, (num_reset, num_action))
-            self._kp[env_ids] = self.model.others["actuator_kp"] * kp_scale
+            self._kp[env_ids] = self._actuator_kp * kp_scale
             program.buffer("kp")[env_ids] = self._kp[env_ids]
         if self._randomize_damping:
             damping_scale = _torch_uniform(rng, *randomization.damping_scale_range, (num_reset, num_action))
-            self._kd[env_ids] = self.model.others["actuator_kd"] * damping_scale
+            self._kd[env_ids] = self._actuator_damping * damping_scale
             program.buffer("damping")[env_ids] = self._kd[env_ids]
         if self._randomize_friction:
-            friction = self.model.others["ground_friction"].repeat(num_reset, 1)
+            friction = self._ground_friction.repeat(num_reset, 1)
             friction_low, friction_high = self.cfg.randomization.sliding_friction_range
             # Keep the configured range unchanged while exposing the policy to
             # the high-traction end more often.  The square-root transform
@@ -911,11 +968,11 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         if self._randomize_base_mass:
             mass_scale = _torch_uniform(rng, *randomization.base_mass_scale_range, (num_reset,))
             mass_offset = _torch_uniform(rng, *randomization.base_mass_offset_range, (num_reset,))
-            program.buffer("mass")[env_ids, 0] = self.model.others["base_mass"] * mass_scale + mass_offset
+            program.buffer("mass")[env_ids, 0] = self._base_mass * mass_scale + mass_offset
         if self._randomize_base_com:
             noise = torch.as_tensor(self.cfg.randomization.base_com_offset_noise, dtype=torch.float32)
             base_com_offset = _torch_uniform(rng, -noise, noise, (num_reset, 3))
-            program.buffer("com")[env_ids, 0] = self.model.others["base_com"] + base_com_offset
+            program.buffer("com")[env_ids, 0] = self._base_com + base_com_offset
         program.execute(env_ids)
 
     # ---- reward functions -------------------------------------------------
@@ -1195,7 +1252,7 @@ class QuadrupedWalkTask(DirectEnv[QuadrupedWalkEnvCfg]):
         if self._default_base_com_forward_offset is None:
             return torch.zeros((self._num_envs,), dtype=torch.float32)
 
-        base_com_x = float(self.model.others["base_com"][0])
+        base_com_x = float(self._base_com[0])
         # Keep the training reference identical to the audit metric:
         # COM x relative to the mean x of all four feet.  Using only the
         # currently contacting feet makes the reference jump every half gait

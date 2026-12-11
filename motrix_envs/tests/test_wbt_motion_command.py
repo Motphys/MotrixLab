@@ -15,9 +15,15 @@ import dataclasses
 import pytest
 import torch
 
-from motrix_env_core.manager.context import ManagerContext
+import motrix_envs.locomotion.wbt.mdp.command as command_module
+from motrix_env_core.config import configclass
+from motrix_env_core.config.scene import KeyPoseCfg, ModelFileCfg, RobotCfg, SceneCfg, SceneObjsCfg
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.random import RandomSource
-from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommand
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
+from motrix_env_core.sim.model import SimModel
+from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommand, WbtMotionCommandCfg
 from motrix_envs.motion import WbtMotionClip
 from motrix_envs.motion.sampler import (
     AdaptiveTimestepsSampler,
@@ -98,12 +104,105 @@ def _ctx(
         commands={},
         metrics={},
         rand=RandomSource(),
-        sim={},
         dt=0.02,
         sim_reset_requested=torch.zeros((num_envs, 1), dtype=torch.bool),
         terminated=torch.zeros(num_envs, dtype=torch.bool) if terminated is None else terminated,
         reward=torch.zeros(num_envs, dtype=torch.float32) if reward is None else reward,
     )
+
+
+def test_update_anchors_targets_to_explicit_tracked_reference_body():
+    command, state = _command(2, 5)
+    command = dataclasses.replace(command, reference_index=1)
+    command.clip.reference_body_quat_w[:, 3] = 1.0
+    command.clip.tracked_bodies_quat_w[..., 3] = 1.0
+    position = torch.tensor([[[100.0, 100.0, 100.0], [1.0, 2.0, 3.0]], [[200.0, 200.0, 200.0], [4.0, 5.0, 6.0]]])
+    orientation = torch.zeros((2, 2, 4))
+    orientation[..., 3] = 1.0
+
+    command.sim.update(tracked_body_pos=position, tracked_body_quat=orientation)
+    command.update(_ctx(state))
+
+    torch.testing.assert_close(
+        command.target_body_position_relative[:, 0], torch.tensor([[1.0, 2.0, 0.0], [4.0, 5.0, 0.0]])
+    )
+    torch.testing.assert_close(command.target_body_orientation_relative[:, 0], orientation[:, 1])
+
+
+@configclass
+class _MotionSceneObjsCfg(SceneObjsCfg):
+    robot: RobotCfg = RobotCfg(
+        model=ModelFileCfg(file="unused.xml"),
+        base_link_name="base",
+        prefix="robot_",
+        suffix="_end",
+        key_pose=KeyPoseCfg(joint_names=["second", "first"], poses={"default": [0.0, 0.0]}),
+    )
+
+
+def _motion_factory_context() -> BuildContext:
+    return BuildContext(
+        cfg=ManagerBasedEnvCfg(scene=SceneCfg(objs=_MotionSceneObjsCfg())),
+        actions={},
+        commands={},
+        num_envs=2,
+        seed=1,
+        # The engine joint axis deliberately differs from the motion/config axis.
+        model=SimModel(
+            query_values={},
+            entity_map=SceneEntityMap(
+                entities={
+                    "robot": EntityNames(joints={"first": "robot_first_end", "second": "robot_second_end"}),
+                    "other": EntityNames(joints={"joint": "other_joint"}),
+                }
+            ),
+        ),
+    )
+
+
+def _motion_cfg() -> WbtMotionCommandCfg:
+    return WbtMotionCommandCfg(
+        motion_files=("unused.npz",),
+        joint_names=("robot_second_end", "robot_first_end"),
+        tracked_body_names=("base",),
+        reference_body_name="base",
+        sampling_mode="adaptive",
+    )
+
+
+def test_motion_factory_preserves_config_axis_and_owns_runtime_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = dataclasses.replace(_clip(5), joint_pos=torch.zeros(5, 2), joint_vel=torch.zeros(5, 2))
+    loaded_joint_names: list[list[str]] = []
+
+    class MotionLibrary:
+        def __init__(self, *args, joint_names: list[str], **kwargs) -> None:
+            loaded_joint_names.append(joint_names)
+
+        def assemble(self) -> WbtMotionClip:
+            return source
+
+    monkeypatch.setattr(command_module, "MotionLibrary", MotionLibrary)
+    ctx = _motion_factory_context()
+    cfg = _motion_cfg()
+    first = cfg(ctx)
+    second = cfg(ctx)
+
+    assert isinstance(first, WbtMotionCommand)
+    assert loaded_joint_names == [["second", "first"], ["second", "first"]]
+    assert first.command.shape == (ctx.num_envs, 2 * source.joint_pos.shape[1])
+    assert first.clip is source
+    assert first.sampler is not second.sampler
+    assert first.command.data_ptr() != second.command.data_ptr()
+    assert first.steps.data_ptr() != second.steps.data_ptr()
+    assert first.sampler.failed_count.data_ptr() != second.sampler.failed_count.data_ptr()
+
+
+def test_motion_factory_rejects_config_joint_axis_mismatch() -> None:
+    cfg = _motion_cfg()
+    cfg.joint_names = tuple(reversed(cfg.joint_names))
+
+    with pytest.raises(ValueError, match="key-pose joint order"):
+        cfg(_motion_factory_context())
 
 
 # -- sampler.sample ------------------------------------------------------------

@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 import pytest
 import torch
-from omegaconf import OmegaConf
 from test_functional_terms import _context
 from test_manager_env import _ManagerEnvCfg
 
@@ -15,7 +14,9 @@ from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.observations import (
+    FuncObservationCfg,
     ManagerObservationGroupCfg,
     ObservationTermCfg,
     ObsTerm,
@@ -23,8 +24,8 @@ from motrix_env_core.manager.observations import (
     assemble_observation_terms,
     create_observation_groups,
 )
-from motrix_env_core.mdp.observations import ActionsObsCfg
-from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
+from motrix_env_core.manager.resolver import resolve_observation_calls
+from motrix_env_core.mdp.observations import actions_obs
 
 
 def _copy_source(ctx: ManagerContext, source: torch.Tensor) -> torch.Tensor:
@@ -39,12 +40,7 @@ class _SourceCfg(ObservationTermCfg):
         return ObsTerm(_copy_source, self.source)
 
 
-@configclass(kw_only=True)
-class _GroupCfg(ManagerObservationGroupCfg):
-    state: _SourceCfg
-
-
-def _env(groups: dict[str, _GroupCfg]) -> ManagerEnv:
+def _env(groups: dict[str, ManagerObservationGroupCfg]) -> ManagerEnv:
     # Reuse the existing physics-less action/command fixture, not a second backend.
     env = ManagerEnv(_ManagerEnvCfg(observations=groups, rewards={}, terminations={}), num_envs=2)
     env.physics_step = lambda: None
@@ -71,7 +67,8 @@ def test_noise_then_clip_then_scale_without_mutating_source(cheap_compile: None)
     source = torch.tensor([[-0.4, 0.4, 1.0], [-1.0, 0.0, 0.25]])
     original = source.clone()
     term = _SourceCfg(source=source, noise=UniformNoiseCfg(amplitude=0.8), clip=(-0.5, 0.5), scale=-3.0)
-    env = _env({"policy": _GroupCfg(state=term, enable_corruption=True)})
+    group = ManagerObservationGroupCfg(terms={"state": term}, enable_corruption=True)
+    env = _env({"policy": group})
     seed = 42
     torch.manual_seed(seed)
     # Independent seeded draws distinguish clipping before noise and scaling before clipping.
@@ -93,8 +90,10 @@ def test_group_noise_switch_retains_clip_scale_and_does_not_draw(
 ) -> None:
     source = torch.tensor([[-3.0, 0.25], [2.0, -0.25]])
     original = source.clone()
-    group = _GroupCfg(
-        state=_SourceCfg(source=source, noise=UniformNoiseCfg(amplitude=amplitude), clip=(-1.0, 1.0), scale=2.0)
+    group = ManagerObservationGroupCfg(
+        terms={
+            "state": _SourceCfg(source=source, noise=UniformNoiseCfg(amplitude=amplitude), clip=(-1.0, 1.0), scale=2.0)
+        }
     )
     if enabled is not None:
         group.enable_corruption = enabled
@@ -112,8 +111,8 @@ def test_noise_switch_is_local_to_each_group(cheap_compile: None) -> None:
     term = _SourceCfg(source=source, noise=UniformNoiseCfg(amplitude=0.5), scale=2.0)
     env = _env(
         {
-            "policy": _GroupCfg(state=term, enable_corruption=True),
-            "value": _GroupCfg(state=term, enable_corruption=False),
+            "policy": ManagerObservationGroupCfg(terms={"state": term}, enable_corruption=True),
+            "value": ManagerObservationGroupCfg(terms={"state": term}, enable_corruption=False),
         }
     )
     torch.testing.assert_close(env.state.obs["value"], original * 2.0)
@@ -127,8 +126,8 @@ def test_groups_transform_independently_and_history_preview_partial_reset(cheap_
     term = _SourceCfg(source=source, clip=(-1.0, 1.0), scale=-3.0)
     env = _env(
         {
-            "policy": _GroupCfg(state=term, history_length=3, flatten_history_dim=False),
-            "value": _GroupCfg(state=_SourceCfg(source=source, scale=-1.0)),
+            "policy": ManagerObservationGroupCfg(terms={"state": term}, history_length=3, flatten_history_dim=False),
+            "value": ManagerObservationGroupCfg(terms={"state": _SourceCfg(source=source, scale=-1.0)}),
         }
     )
     first = torch.tensor([[3.0, -0.75], [-1.5, -3.0]])
@@ -137,7 +136,7 @@ def test_groups_transform_independently_and_history_preview_partial_reset(cheap_
     torch.testing.assert_close(env.state.obs["value"], -source)
     source.copy_(torch.tensor([[0.25, -0.5], [-0.25, 0.5]]))
     second = torch.tensor([[-0.75, 1.5], [0.75, -1.5]])
-    preview = env.observation_manager.preview(torch.tensor([1]))
+    preview = env._observation_manager.preview(torch.tensor([1]))
     torch.testing.assert_close(preview.obs.policy, torch.stack((first[1], first[1], second[1]))[None])
     torch.testing.assert_close(env.state.obs.policy, expected)
     state = env.step(torch.zeros(2, 1))
@@ -180,33 +179,114 @@ def test_groups_transform_independently_and_history_preview_partial_reset(cheap_
     ],
 )
 def test_invalid_postprocessing_rejected_at_build(options: dict, error: type[Exception], match: str) -> None:
-    cfg = ManagerBasedEnvCfg(observations={"policy": _GroupCfg(state=_SourceCfg(source=torch.zeros(2, 2), **options))})
+    cfg = ManagerBasedEnvCfg(
+        observations={
+            "policy": ManagerObservationGroupCfg(terms={"state": _SourceCfg(source=torch.zeros(2, 2), **options)})
+        }
+    )
     ctx = BuildContext(cfg=cfg, actions={}, commands={}, num_envs=2, seed=0)
     with pytest.raises(error, match=match):
-        create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))
+        create_observation_groups(cfg, _context(), resolve_observation_calls(assemble_observation_terms(cfg, ctx)))
 
 
 def test_invalid_group_switch_rejected_at_build() -> None:
     cfg = ManagerBasedEnvCfg(
-        observations={"policy": _GroupCfg(state=_SourceCfg(source=torch.zeros(2, 2)), enable_corruption=1)}
+        observations={
+            "policy": ManagerObservationGroupCfg(
+                terms={"state": _SourceCfg(source=torch.zeros(2, 2))}, enable_corruption=1
+            )
+        }
     )
     ctx = BuildContext(cfg=cfg, actions={}, commands={}, num_envs=2, seed=0)
     with pytest.raises(TypeError, match="enable_corruption must be a bool"):
-        create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))
+        create_observation_groups(cfg, _context(), resolve_observation_calls(assemble_observation_terms(cfg, ctx)))
 
 
-def test_structured_config_roundtrip_executes_postprocessing(cheap_compile: None) -> None:
-    # Tensor-free public configs must survive the Hydra/OmegaConf boundary.
-    term = OmegaConf.to_object(
-        OmegaConf.structured(
-            ActionsObsCfg(action_name="test", noise=UniformNoiseCfg(amplitude=0.0), clip=(-0.2, 0.2), scale=-2.0)
-        )
+def test_action_config_executes_postprocessing(cheap_compile: None) -> None:
+    term = FuncObservationCfg(
+        func=actions_obs,
+        params={"action_name": "test"},
+        noise=UniformNoiseCfg(amplitude=0.0),
+        clip=(-0.2, 0.2),
+        scale=-2.0,
     )
     env = ManagerEnv(_ManagerEnvCfg(observations={"policy": {"action": term}}, rewards={}, terminations={}), num_envs=2)
     env.physics_step = lambda: None
     env.initialize()
     state = env.step(torch.tensor([[0.5], [-0.1]]))
     torch.testing.assert_close(state.obs.policy, torch.tensor([[-0.4], [0.2]]))
+
+
+@pytest.mark.parametrize("flatten", [True, False])
+@pytest.mark.parametrize("backend", ["eager", pytest.param("inductor", marks=pytest.mark.slow)])
+def test_fused_history_publication_reuses_fullgraph_across_slots_and_resets(
+    flatten: bool, backend: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Publication stays in each group's graph across borrowed slots and masks."""
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    groups = {
+        name: ManagerObservationGroupCfg(
+            terms={
+                "long": _SourceCfg(source=source, history_length=3, flatten_history_dim=flatten),
+                "short": _SourceCfg(
+                    source=source[:, :1], history_length=1 if flatten else 3, flatten_history_dim=flatten
+                ),
+            }
+        )
+        for name in ("policy", "value")
+    }
+    env = _env(groups)
+    manager = env._observation_manager
+    from torch._dynamo.backends.registry import lookup_backend
+
+    compiled_graphs = []
+    compile_backend = lookup_backend(backend)
+
+    def counted_backend(graph: torch.fx.GraphModule, inputs: list[torch.Tensor]) -> Callable:
+        compiled_graphs.append(graph)
+        return compile_backend(graph, inputs)
+
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=counted_backend, fullgraph=True, dynamic=False)
+    )
+    runtime = TorchManagerExecutor(
+        env._compiled_manager_program,
+        reward_weights=env._torch_executor.reward_weights,
+        action_manager=env._action_manager,
+        event_manager=env._event_manager,
+        observation_manager=env._observation_manager,
+    )
+    manager.bind_observe_kernel(runtime.observe, publish_kernel=runtime.publish_observation)
+    long = source[:, None].expand(-1, 3, -1).clone()
+    short = source[:, None, :1].expand(-1, 1 if flatten else 3, -1).clone()
+    for step in range(4):
+        held = manager.observation
+        saved = {name: held[name].clone() for name in groups}
+        source.add_(10)
+        manager.begin_step()
+        reset_ids = torch.tensor([step % 2])
+        manager.reset(reset_ids)
+        manager.commit()
+        long = torch.cat((long[:, 1:], source[:, None]), dim=1)
+        short = torch.cat((short[:, 1:], source[:, None, :1]), dim=1)
+        long[reset_ids] = source[reset_ids, None]
+        short[reset_ids] = source[reset_ids, None, :1]
+        expected = (
+            torch.cat((long.flatten(1), short.flatten(1)), dim=-1) if flatten else torch.cat((long, short), dim=-1)
+        )
+        for name in groups:
+            torch.testing.assert_close(manager.observation[name], expected)
+            torch.testing.assert_close(held[name], saved[name])
+        assert not manager._history_reset.any()
+    assert len(compiled_graphs) == 2
+    # Both history append/reset selection and publication must be traced, not
+    # silently run after a graph break in an eager manager post-pass.
+    for graph in compiled_graphs:
+        assert any(node.target is torch.where for node in graph.graph.nodes)
 
 
 @pytest.mark.slow
@@ -223,8 +303,12 @@ def test_inductor_fullgraph_group_reuses_graph_for_inplace_source_updates(
     source = torch.tensor([[-2.0, 0.0], [0.5, 2.0]])
     env = _env(
         {
-            "policy": _GroupCfg(
-                state=_SourceCfg(source=source, noise=UniformNoiseCfg(amplitude=0.25), clip=(-1.0, 1.0), scale=-3.0),
+            "policy": ManagerObservationGroupCfg(
+                terms={
+                    "state": _SourceCfg(
+                        source=source, noise=UniformNoiseCfg(amplitude=0.25), clip=(-1.0, 1.0), scale=-3.0
+                    )
+                },
                 enable_corruption=True,
             )
         }
@@ -240,7 +324,13 @@ def test_inductor_fullgraph_group_reuses_graph_for_inplace_source_updates(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=counted_backend, fullgraph=True, dynamic=False)
     )
-    runtime = TorchManagerRuntime(env, env._compiled_manager_program)
+    runtime = TorchManagerExecutor(
+        env._compiled_manager_program,
+        reward_weights=env._torch_executor.reward_weights,
+        action_manager=env._action_manager,
+        event_manager=env._event_manager,
+        observation_manager=env._observation_manager,
+    )
     output = EnvObs({"policy": torch.empty_like(source)})
     pointer = source.data_ptr()
     for shift in (0.0, 0.1, -0.3, 0.4):

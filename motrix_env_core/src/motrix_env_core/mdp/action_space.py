@@ -11,8 +11,6 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core.sim.model import ActuatorType
-
 
 def symmetric_residual_action_space(
     control_ranges: torch.Tensor,
@@ -69,50 +67,6 @@ def asymmetric_residual_action_space(
         torch.where(scales == 0.0, zero, low).numpy(),
         torch.where(scales == 0.0, zero, high).numpy(),
         dtype=np.float32,
-    )
-
-
-def joint_position_action_space(
-    actuators: tuple,
-    default_angles: torch.Tensor,
-    action_scales: float | torch.Tensor,
-    actuator_indices: torch.Tensor | None = None,
-) -> gym.spaces.Box:
-    """Build symmetric bounds for joint-position actions.
-
-    Each actuator's bound is the furthest distance from its default angle to
-    either position-control limit, divided by the per-actuator scale applied by
-    the environment. Pass a scalar for uniform scales. Position actuators
-    must declare ``ctrl_range`` directly or inherit it from their target joint
-    during model construction.
-
-    Args:
-        actuators: Actuator specs in canonical model order.
-        default_angles: Default angles for the selected actuators.
-        action_scales: Per-actuator scales or one scalar for all.
-        actuator_indices: Indices of the actuators to include; ``None``
-            selects every actuator.
-
-    Returns:
-        Symmetric ``Box`` with bounds ``[-limit, +limit]`` per actuator.
-    """
-    if actuator_indices is None:
-        actuator_indices = torch.arange(len(actuators), dtype=torch.int64)
-    control_ranges = []
-    for actuator_index in actuator_indices.tolist():
-        actuator = actuators[actuator_index]
-        if actuator.actuator_type is not ActuatorType.POSITION:
-            raise ValueError(f"actuator {actuator.name!r} must be a position actuator, got {actuator.actuator_type!r}")
-        if actuator.ctrl_range is None:
-            raise ValueError(f"position actuator {actuator.name!r} must define or inherit ctrl_range")
-        control_ranges.append(actuator.ctrl_range)
-    return joint_position_action_space_from_ctrl_ranges(
-        torch.tensor(control_ranges, dtype=torch.float32),
-        default_angles,
-        action_scales,
-        # The loop above already selected rows in ``actuator_indices`` order;
-        # passing the indices again would re-index (and permute) the rows.
-        None,
     )
 
 

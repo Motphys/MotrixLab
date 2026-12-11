@@ -1,12 +1,14 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+
 """Fake-backend tests for the manager SimBackend boundary (issue #222)."""
 
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from unittest.mock import Mock
 
 import gymnasium as gym
 import numpy as np
@@ -15,10 +17,17 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm, ManagerActionsCfg
+from motrix_env_core.manager.actions import (
+    ActionCfg,
+    ActionTerm,
+    FuncActionTerm,
+    ManagerActionsCfg,
+)
+from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.manager.metrics import metric
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -36,36 +45,40 @@ from motrix_env_core.sim import (
     BodyJointPositionQuery,
     ModelQuery,
     ReadProgram,
-    SimQueriesCfg,
 )
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, SimModel
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
+from motrix_env_core.sim.model import ActuatorKpQuery, SimModel, SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.registry import register_sim_backend
-from motrix_env_core.sim.write import BodyJointPositionWrite, CtrlTargetsWrite, WriteProgram
-
-_ACTUATORS = (
-    ActuatorSpec(
-        name="unrouted",
-        actuator_type=ActuatorType.POSITION,
-        target_name="unrouted",
-        ctrl_range=None,
-        force_range=None,
-    ),
-    ActuatorSpec(
-        name="routed",
-        actuator_type=ActuatorType.POSITION,
-        target_name="routed",
-        ctrl_range=None,
-        force_range=None,
-    ),
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.write import (
+    CtrlTargetsWrite,
+    JointPositionWrite,
+    JointVelocityWrite,
+    SimWrite,
+    SimWriteCompiler,
+    WriteProgram,
 )
+
+_ACTUATORS = ("unrouted", "routed")
 
 
 def _core_model() -> SimModel:
-    """The required core layout every backend must surface as ``env.model``."""
+    """The required core layout every backend must compile for ManagerEnv."""
     return SimModel(
-        actuators=_ACTUATORS,
-        init_dof_pos=torch.tensor([0.5, -0.5], dtype=torch.float32),
+        entity_map=SceneEntityMap(
+            entities={
+                "robot": EntityNames(
+                    joints={name: name for name in ("left", "right")}, actuators={name: name for name in _ACTUATORS}
+                )
+            },
+            root_links={"robot": "robot"},
+            actuator_names=_ACTUATORS,
+        ),
+        query_values={},
     )
 
 
@@ -73,19 +86,34 @@ class _FakeWriteProgram(WriteProgram):
     def __init__(self, backend: "_FakeBackend", writes, reset: bool) -> None:
         self._backend = backend
         self._reset = reset
-        all_names = tuple(spec.name for spec in _ACTUATORS)
+        all_names = _ACTUATORS
         self._routes = {}
         self._buffers = {}
+        self._joint_position_writes = set()
+        self._velocity_routes = {}
         for name, write in writes.items():
             if isinstance(write, CtrlTargetsWrite):
+                compiler = Mock(spec=SimWriteCompiler)
+                compiler.entity_map = backend.entity_map
+                write.compile_with(compiler, name)
+                targets = compiler.compile_ctrl_targets.call_args.args[1]
                 route = (
                     tuple(range(len(all_names)))
-                    if write.actuators is None
-                    else tuple(all_names.index(target) for target in write.actuators)
+                    if targets is None
+                    else tuple(all_names.index(target) for target in targets)
                 )
                 self._routes[name] = route
                 self._buffers[name] = torch.zeros((backend.num_envs, len(route)), dtype=torch.float32)
-            elif isinstance(write, BodyJointPositionWrite):
+            elif isinstance(write, JointVelocityWrite):
+                compiler = Mock(spec=SimWriteCompiler)
+                compiler.entity_map = backend.entity_map
+                write.compile_with(compiler, name)
+                targets = compiler.compile_joint_velocity.call_args.args[1]
+                route = tuple(("left", "right").index(target) for target in targets)
+                self._velocity_routes[name] = route
+                self._buffers[name] = torch.zeros((backend.num_envs, len(route)), dtype=torch.float32)
+            elif isinstance(write, JointPositionWrite):
+                self._joint_position_writes.add(name)
                 self._buffers[name] = torch.zeros_like(backend.dof_pos)
 
     def buffer(self, name: str) -> torch.Tensor:
@@ -97,17 +125,22 @@ class _FakeWriteProgram(WriteProgram):
             self._backend.dof_pos[ids] = torch.tensor([0.5, -0.5], dtype=torch.float32)
             self._backend.dof_vel[ids] = 0.0
             for name, buffer in self._buffers.items():
-                if name.endswith("_position"):
+                if name in self._joint_position_writes or name.endswith("_position"):
                     self._backend.dof_pos[ids] = buffer[ids]
                 elif name.endswith("_velocity"):
                     self._backend.dof_vel[ids] = buffer[ids]
             self._backend.reset_calls.append((ids.clone(), self._backend.dof_pos[ids].clone()))
             self._backend.ctrl_targets[ids] = 0.0
+        for name, route in self._velocity_routes.items():
+            route_index = torch.tensor(route, dtype=torch.int64)
+            self._backend.dof_vel[ids[:, None], route_index] = self.buffer(name)[ids]
         for name, route in self._routes.items():
             route_index = torch.tensor(route, dtype=torch.int64)
             self._backend.ctrl_targets[ids[:, None], route_index] = self.buffer(name)[ids]
         if self._routes:
             self._backend.ctrl_write_count += 1
+        if self._buffers and not self._reset:
+            self._backend.write_count += 1
 
 
 class _FakeWriteCompiler:
@@ -169,8 +202,13 @@ class _FakeBackend(SimBackend):
         self.status_codes = torch.zeros(num_envs, dtype=torch.int32)
         self.reset_calls: list[tuple[torch.Tensor, torch.Tensor | None]] = []
         self.ctrl_write_count = 0
+        self.write_count = 0
         self._write_compiler = _FakeWriteCompiler(self)
         _FakeBackend.last = self
+
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return _core_model().entity_map
 
     @property
     def num_dof_pos(self) -> int:
@@ -190,72 +228,51 @@ class _FakeBackend(SimBackend):
         if result is not None:
             result.copy_(self.status_codes)
 
-    @property
-    def model_compiler(self):
-        return self
-
-    def compile(self, scene, queries: Mapping[str, ModelQuery]) -> SimModel:
-        del scene, queries
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        del queries
         return _core_model()
 
     def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
-    @property
-    def write_compiler(self):
-        return self._write_compiler
-
-
-@dataclass(frozen=True, slots=True)
-class _CtrlActionState(ActionState):
-    source: torch.Tensor
+    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+        return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 
 class _CtrlActionTerm(ActionTerm):
-    def __init__(self, action_space: gym.spaces.Box, state: _CtrlActionState) -> None:
-        super().__init__(action_space, state)
+    def __init__(self) -> None:
+        super().__init__()
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
 
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        self.state.source.copy_(actions)
-        return actions * 2.0
-
-    def _reset(self, env_ids: np.ndarray) -> None:
-        self.state.source[env_ids] = 0.0
-
-
-def _ctrl_action_space(ctx, actuator_indices) -> gym.spaces.Box:
-    del ctx, actuator_indices
-    return gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
+    def _process(self, actions: torch.Tensor) -> None:
+        self.sim["ctrl"].copy_(actions * 2.0)
 
 
 @configclass(kw_only=True)
 class _CtrlActionCfg(ActionCfg):
-    actuator_names: tuple[str, ...] | None = ("routed",)
+    actuators: ActuatorSelector | None = ActuatorSelector("robot", names=("routed",))
 
-    def __call__(self, ctx, actuator_indices):
-        return _CtrlActionTerm(
-            _ctrl_action_space(ctx, actuator_indices),
-            _CtrlActionState(
-                torch.from_numpy(np.zeros((ctx.num_envs, 2, 1), dtype=np.float32)),
-                torch.from_numpy(np.zeros(1, dtype=np.int64)),
-                torch.from_numpy(np.zeros((ctx.num_envs, 1), dtype=np.float32)),
-            ),
-        )
+    @property
+    def simbinding(self) -> dict[str, SimWrite]:
+        return {} if self.actuators is None else {"ctrl": CtrlTargetsWrite(selection=self.actuators)}
+
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        return _CtrlActionTerm()
 
 
-def _sim_reading_observation(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["dof_pos"]
+def _sim_reading_observation(ctx: ManagerContext, dof_pos: torch.Tensor) -> torch.Tensor:
+    return dof_pos
 
 
 @configclass(kw_only=True)
 class _SimReadingObservationCfg(ObservationTermCfg):
     def __call__(self, env):
-        return ObsTerm(_sim_reading_observation)
+        return ObsTerm(_sim_reading_observation, BodyJointPositionQuery(selection=BodySelector("robot")))
 
 
 @configclass
 class _FakePolicyObsCfg(ManagerObservationGroupCfg):
-    sim_read: _SimReadingObservationCfg = _SimReadingObservationCfg()
+    terms: dict[str, ObservationTermCfg | None] = {"sim_read": _SimReadingObservationCfg()}
 
 
 @configclass
@@ -310,11 +327,152 @@ class _FakeManagerCfg(ManagerBasedEnvCfg):
     observations: ManagerObservationsCfg = _FakeObservationsCfg()
     rewards: ManagerRewardsCfg = _FakeRewardsCfg()
     terminations: ManagerTerminationsCfg = _FakeTerminationsCfg()
-    queries: SimQueriesCfg = SimQueriesCfg(data={"dof_pos": BodyJointPositionQuery(body="robot")})
 
 
 def _make_env(num_envs: int = 3) -> ManagerEnv:
     return ManagerEnv(_FakeManagerCfg(), num_envs=num_envs, backend="fake-manager")
+
+
+def test_native_model_input_binds_constant_without_compile_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    position = torch.tensor([0.5, -0.5])
+
+    @dataclass(frozen=True)
+    class ConstantPositionInput(SimModelDeclaration[torch.Tensor]):
+        def resolve(self, model: SimModel, *, context: str) -> torch.Tensor:
+            return position
+
+    def score(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+        return position.square().sum().expand(ctx.env_id.shape[0])
+
+    class NativeRewardCfg(RewardTermCfg):
+        def __call__(self, ctx: BuildContext) -> RewardTerm:
+            assert ctx.model is not None
+            return RewardTerm(score, ConstantPositionInput())
+
+    def compile_metadata(self: _FakeBackend, queries: Iterable[ModelQuery]) -> SimModel:
+        assert queries == ()
+        return _core_model()
+
+    monkeypatch.setattr(_FakeBackend, "_compile_model", compile_metadata)
+    env = ManagerEnv(
+        _FakeManagerCfg(rewards={"metadata": NativeRewardCfg(weight=1.0)}), num_envs=2, backend="fake-manager"
+    )
+    env.initialize()
+    state = env.step(torch.zeros(2, 1))
+    torch.testing.assert_close(state.reward, torch.full((2,), 0.5 * env.cfg.ctrl_dt))
+
+
+def test_action_config_snapshot_precedes_compile_and_runtime_construction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stages: list[str] = []
+    built: list[ActionTerm] = []
+    declarations = {"ctrl": CtrlTargetsWrite(selection=_CtrlActionCfg().actuators), "gain": ActuatorKpQuery()}
+    compile_model = _FakeBackend._compile_model
+    borrowed_metrics: list[torch.Tensor] = []
+
+    @dataclass(frozen=True)
+    class MeasuredCommand(CommandTerm):
+        distance: torch.Tensor = metric()
+
+        def update(self, ctx: ManagerContext) -> None:
+            pass
+
+        def advance(self, ctx: ManagerContext) -> None:
+            pass
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+            pass
+
+    class MeasuredCommandCfg(CommandCfg):
+        def __call__(self, ctx: BuildContext) -> CommandTerm:
+            return MeasuredCommand(torch.zeros(ctx.num_envs, 1))
+
+    class SnapshotActionCfg(_CtrlActionCfg):
+        @property
+        def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+            stages.append("declare")
+            return declarations
+
+        def __call__(self, ctx: BuildContext) -> ActionTerm:
+            stages.append("construct")
+            assert ctx.model is not None
+            assert ctx.actions == {}
+            command = ctx.commands["measured"]
+            assert isinstance(command, MeasuredCommand)
+            assert command.distance.shape == (ctx.num_envs,)
+            assert command.distance.dtype == torch.float32
+            borrowed_metrics.append(command.distance)
+            declarations.clear()
+            term = super().__call__(ctx)
+            built.append(term)
+            return term
+
+    def compile_with_snapshot(self, queries):
+        stages.append("compile")
+        assert ActuatorKpQuery() in queries
+        # The captured declaration mapping must survive producer mutation.
+        declarations.clear()
+        model = compile_model(self, queries)
+        model.query_values[ActuatorKpQuery()] = torch.tensor([2.0])
+        return model
+
+    monkeypatch.setattr(_FakeBackend, "_compile_model", compile_with_snapshot)
+    env = ManagerEnv(
+        _FakeManagerCfg(actions={"ctrl": SnapshotActionCfg()}, commands={"measured": MeasuredCommandCfg()}),
+        num_envs=2,
+        backend="fake-manager",
+    )
+    assert stages == ["declare", "compile", "construct"]
+    assert borrowed_metrics[0] is env.command_terms["measured"].distance
+    assert built == [env.action_terms["ctrl"]]
+    assert not declarations
+    torch.testing.assert_close(built[0].sim["gain"], torch.tensor([2.0]))
+    env.apply_action(torch.full((2, 1), 0.25), None)
+    torch.testing.assert_close(built[0].sim["ctrl"], torch.full((2, 1), 0.5))
+
+
+def test_functional_config_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    built: list[ActionTerm] = []
+    seen: list[Mapping[str, torch.Tensor]] = []
+
+    def process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
+        seen.append(sim)
+        sim["ctrl"].copy_(actions * 2 + sim["position"][:, 1:2])
+
+    class FunctionalCfg(_CtrlActionCfg):
+        @property
+        def simbinding(self) -> dict[str, SimDataQuery | SimWrite]:
+            return {
+                "position": BodyJointPositionQuery(selection=BodySelector("robot")),
+                "ctrl": CtrlTargetsWrite(selection=self.actuators),
+            }
+
+        def __call__(self, ctx: BuildContext) -> ActionTerm:
+            term = FuncActionTerm(
+                action_space=gym.spaces.Box(-1.0, 1.0, (1,)),
+                process=process,
+            )
+            built.append(term)
+            return term
+
+    env = ManagerEnv(_FakeManagerCfg(actions={"ctrl": FunctionalCfg()}), num_envs=2, backend="fake-manager")
+    assert built == [env.action_terms["ctrl"]]
+    env.initialize()
+    seen.clear()
+    before = env.sim.dof_pos[:, 1:2].clone()
+    actions = torch.full((2, 1), 0.25)
+    env.step(actions)
+    torch.testing.assert_close(actions, torch.full((2, 1), 0.25))
+    torch.testing.assert_close(built[0].state.current(), actions)
+    torch.testing.assert_close(env.sim.ctrl_targets[:, 1:2], before + 0.5)
+    assert env.sim.step_calls == [env.cfg.sim_substeps]
+    assert len(seen) == 1
+    assert all(sim is built[0].sim for sim in seen)
+    assert built[0].sim["position"] is env._sim_reads.view(
+        env._term_query_keys[BodyJointPositionQuery(selection=BodySelector("robot"))]
+    )
 
 
 def test_config_backend_selection_and_explicit_override() -> None:
@@ -356,9 +514,8 @@ def test_disabled_declarations_match_omitted_terms_on_fake_backend(
     expected = omitted.step(actions)
 
     assert disabled.manager_layout == omitted.manager_layout
-    assert disabled.sim_data.keys == omitted.sim_data.keys
-    assert disabled.action_slices == omitted.action_slices
-    assert disabled.sim_reset_writes == omitted.sim_reset_writes
+    assert disabled._sim_reads.keys == omitted._sim_reads.keys
+    assert disabled._reset_manager.writes == omitted._reset_manager.writes
     torch.testing.assert_close(actual.obs.policy, expected.obs.policy)
     torch.testing.assert_close(actual.reward, expected.reward)
     torch.testing.assert_close(actual.terminated, expected.terminated)
@@ -376,7 +533,9 @@ def _position_limit(ctx: ManagerContext, *, position: torch.Tensor, limit: float
 @configclass(kw_only=True)
 class _PositionRewardCfg(RewardTermCfg):
     def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(_position_score, BodyJointPositionQuery(body="robot"), 2.0, kwargs={"bias": 1.0})
+        return RewardTerm(
+            _position_score, BodyJointPositionQuery(selection=BodySelector("robot")), 2.0, kwargs={"bias": 1.0}
+        )
 
 
 @pytest.mark.parametrize("backend", ["eager", pytest.param("inductor", marks=pytest.mark.slow)])
@@ -389,13 +548,10 @@ def test_functional_terms_share_query_and_fused_evaluate_with_native_terms(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, **kwargs, backend=backend, fullgraph=True)
     )
-    query = BodyJointPositionQuery(body="robot")
+    query = BodyJointPositionQuery(selection=BodySelector("robot"))
     cfg = _FakeManagerCfg()
-    cfg.queries = SimQueriesCfg()
     cfg.observations = {"policy": {"position": _SimReadingObservationCfg()}}
-    # The observation uses ctx.sim's task-owned key; scalar terms declare the
-    # same quantity themselves. Deduplication must retain one logical query.
-    cfg.queries.data = {"dof_pos": query}
+    # Observation and scalar terms declare the same logical input.
     cfg.rewards = {
         "native": _PositionRewardCfg(weight=0.5),
         "functional": FuncRewardCfg(
@@ -416,7 +572,8 @@ def test_functional_terms_share_query_and_fused_evaluate_with_native_terms(
     assert not state.terminated.any()
     assert tuple(term.name for term in env.manager_layout.terminations) == ("limit", "higher_limit")
     # Auto-collected declarations for equal term arguments collapse to one.
-    assert len(env.sim_data.keys) == 2
+    assert len(env._sim_reads.keys) == 1
+    assert env._sim_reads.query(env._term_query_keys[query]) == query
 
 
 def test_manager_env_steps_on_fake_backend() -> None:
@@ -496,7 +653,7 @@ def test_partial_reset_hands_canonical_rows_to_runtime_and_clears_ctrl() -> None
     env.step(torch.full((3, 1), 0.5, dtype=torch.float32))
     assert runtime.ctrl_targets[1, 1] == np.float32(1.0)
 
-    env.termination_manager.terminated[:] = torch.tensor([False, True, False])
+    env._termination_manager.terminated[:] = torch.tensor([False, True, False])
     env._reset_done_envs()
 
     assert len(runtime.reset_calls) == 1
@@ -506,7 +663,7 @@ def test_partial_reset_hands_canonical_rows_to_runtime_and_clears_ctrl() -> None
     np.testing.assert_allclose(rows, np.asarray([[0.5, -0.5]], dtype=np.float32))
     np.testing.assert_allclose(runtime.dof_pos[1], [0.5, -0.5])
     # The frontend ctrl buffer mirrors the backend's reset-time clearing.
-    np.testing.assert_allclose(env._action_buffers["ctrl"][1], np.zeros(1, dtype=np.float32))
+    np.testing.assert_allclose(env.action_terms["ctrl"].sim["ctrl"][1], np.zeros(1, dtype=np.float32))
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -526,16 +683,26 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
     )
 
     def reset_position(
-        context: ManagerContext, selected: torch.Tensor, outputs: Mapping[str, torch.Tensor], offset: float
+        context: ManagerContext,
+        selected: torch.Tensor,
+        outputs: Mapping[str, torch.Tensor],
+        offset: float,
+        dof_pos: torch.Tensor,
     ) -> None:
-        outputs["joint_position"].copy_(context.sim["dof_pos"][selected] + offset)
+        outputs["joint_position"].copy_(dof_pos[selected] + offset)
 
     @configclass
     class PositionResetCfg(EventCfg):
         mode: str = "reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
-            return EventTerm(reset_position, 10.0, sim_writes={"joint_position": CtrlTargetsWrite()}, mode="reset")
+            return EventTerm(
+                reset_position,
+                {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
+                10.0,
+                BodyJointPositionQuery(selection=BodySelector("robot")),
+                mode="reset",
+            )
 
     @configclass
     class EventsCfg(ManagerEventsCfg):
@@ -579,22 +746,26 @@ def test_functional_reset_event_kwargs_reach_resolver_and_runtime(
     def reset_position(
         ctx: ManagerContext,
         env_ids: torch.Tensor,
-        sim_writes: Mapping[str, torch.Tensor],
+        *,
+        writes: Mapping[str, torch.Tensor],
         scale: float,
         offset: float = 10.0,
-        *,
         bias: float = 1.0,
+        dof_pos: torch.Tensor,
     ) -> None:
         assert ctx.env_id.shape == (4,)
-        assert sim_writes["joint_position"].shape == (env_ids.numel(), 2)
-        sim_writes["joint_position"].copy_(ctx.sim["dof_pos"][env_ids] * scale + offset + bias)
+        assert writes["joint_position"].shape == (env_ids.numel(), 2)
+        writes["joint_position"].copy_(dof_pos[env_ids] * scale + offset + bias)
 
     cfg = _FakeManagerCfg(
         events={
             "position": FuncEventCfg(
                 func=reset_position,
-                params=params,
-                sim_writes={"joint_position": BodyJointPositionWrite(body="robot")},
+                params={
+                    **params,
+                    "dof_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+                    "writes": {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
+                },
                 mode="reset",
             )
         }
@@ -642,25 +813,26 @@ def test_reset_events_share_reset_program_and_lifecycle(
     def reset_position(
         ctx: ManagerContext,
         env_ids: torch.Tensor,
-        sim_writes: Mapping[str, torch.Tensor],
+        outputs: Mapping[str, torch.Tensor],
         order: torch.Tensor,
+        dof_pos: torch.Tensor,
     ) -> None:
         assert ctx.env_id.shape == (4,)
-        assert sim_writes["joint_position"].shape == (env_ids.numel(), 2)
+        assert outputs["joint_position"].shape == (env_ids.numel(), 2)
         order[env_ids] = 1.0
-        sim_writes["joint_position"].copy_(ctx.sim["dof_pos"][env_ids] + 10.0)
+        outputs["joint_position"].copy_(dof_pos[env_ids] + 10.0)
 
-    def reset_control(
+    def reset_velocity(
         ctx: ManagerContext,
         env_ids: torch.Tensor,
-        sim_writes: Mapping[str, torch.Tensor],
+        outputs: Mapping[str, torch.Tensor],
         order: torch.Tensor,
         digit: float,
     ) -> None:
         assert ctx.env_id.shape == (4,)
-        assert sim_writes["ctrl"].shape == (env_ids.numel(), 1)
+        assert outputs["velocity"].shape == (env_ids.numel(), 1)
         order[env_ids] = order[env_ids] * 10.0 + digit
-        sim_writes["ctrl"].copy_((order[env_ids] + ctx.env_id[env_ids])[:, None])
+        outputs["velocity"].copy_((order[env_ids] + ctx.env_id[env_ids])[:, None])
 
     @configclass
     class PositionResetCfg(EventCfg):
@@ -669,46 +841,47 @@ def test_reset_events_share_reset_program_and_lifecycle(
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
                 reset_position,
+                {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
                 progress,
-                sim_writes={"joint_position": BodyJointPositionWrite(body="robot")},
+                BodyJointPositionQuery(selection=BodySelector("robot")),
                 mode="reset",
             )
 
     @configclass(kw_only=True)
-    class ControlResetEventCfg(EventCfg):
+    class VelocityResetEventCfg(EventCfg):
         mode: str = "reset"
-        actuator: str = "unrouted"
+        joint: str = "left"
         digit: float = 2.0
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
-                reset_control,
+                reset_velocity,
+                {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=(self.joint,)))},
                 progress,
                 self.digit,
-                sim_writes={"ctrl": CtrlTargetsWrite(actuators=(self.actuator,))},
                 mode="reset",
             )
 
     cfg = _FakeManagerCfg(
         events={
             "position": PositionResetCfg(),
-            "first": ControlResetEventCfg(),
-            "second": ControlResetEventCfg(actuator="routed", digit=3.0),
+            "first": VelocityResetEventCfg(),
+            "second": VelocityResetEventCfg(joint="right", digit=3.0),
         },
     )
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
     backend = env.sim
-    assert tuple(env.sim_reset_writes) == ("position", "first", "second")
+    assert tuple(env._reset_manager.writes) == ("position", "first", "second")
     env.initialize()
     assert len(backend.reset_calls) == 1
     torch.testing.assert_close(progress, torch.full((4,), 123.0))
-    torch.testing.assert_close(backend.ctrl_targets[:, 0], torch.arange(4) + 12.0)
-    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.arange(4) + 123.0)
+    torch.testing.assert_close(backend.dof_vel[:, 0], torch.arange(4) + 12.0)
+    torch.testing.assert_close(backend.dof_vel[:, 1], torch.arange(4) + 123.0)
 
     before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
     backend.dof_pos.copy_(before)
     env._refresh_sim_reads()
-    backend.ctrl_targets.fill_(-5.0)
+    backend.dof_vel.fill_(-5.0)
     progress.zero_()
     backend.reset_calls.clear()
     env._episode_steps.copy_(torch.tensor([5, 6, 7, 8]))
@@ -719,8 +892,8 @@ def test_reset_events_share_reset_program_and_lifecycle(
     expected[[3, 0, 2]] += 10.0
     torch.testing.assert_close(backend.dof_pos, expected)
     torch.testing.assert_close(progress, torch.tensor([123.0, 0.0, 123.0, 123.0]))
-    torch.testing.assert_close(backend.ctrl_targets[:, 0], torch.tensor([12.0, -5.0, 14.0, 15.0]))
-    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.tensor([123.0, -5.0, 125.0, 126.0]))
+    torch.testing.assert_close(backend.dof_vel[:, 0], torch.tensor([12.0, -5.0, 14.0, 15.0]))
+    torch.testing.assert_close(backend.dof_vel[:, 1], torch.tensor([123.0, -5.0, 125.0, 126.0]))
     assert env._episode_steps.tolist() == [0, 6, 7, 0]
 
     # A pure sim-only reset executes events without restarting the episode.
@@ -743,20 +916,22 @@ def test_reset_events_share_reset_program_and_lifecycle(
     assert len(backend.reset_calls) == 1
     torch.testing.assert_close(backend.reset_calls[0][0], torch.tensor([2]))
     torch.testing.assert_close(progress, torch.tensor([0.0, 0.0, 123.0, 0.0]))
-    torch.testing.assert_close(backend.ctrl_targets[2], torch.tensor([14.0, 125.0]))
+    torch.testing.assert_close(backend.dof_vel[2], torch.tensor([14.0, 125.0]))
 
 
 def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatch: pytest.MonkeyPatch) -> None:
-    def reset_control(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor]) -> None:
-        sim_writes["ctrl"].zero_()
+    def reset_velocity(ctx: ManagerContext, env_ids: torch.Tensor, outputs: Mapping[str, torch.Tensor]) -> None:
+        outputs["velocity"].zero_()
 
     @configclass
-    class ControlResetCfg(EventCfg):
+    class VelocityResetCfg(EventCfg):
         mode: str = "reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
-                reset_control, sim_writes={"ctrl": CtrlTargetsWrite(actuators=("unrouted",))}, mode="reset"
+                reset_velocity,
+                {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("left",)))},
+                mode="reset",
             )
 
     compile_writes = _FakeWriteCompiler.compile
@@ -765,14 +940,20 @@ def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatc
     def reject_duplicate_routes(self, writes, *, reset: bool = False, forward_kinematics: bool = True) -> WriteProgram:
         if reset:
             checked_reset_programs.append(dict(writes))
-            routes = [write.actuators for write in writes.values() if isinstance(write, CtrlTargetsWrite)]
+            compiler = Mock(spec=SimWriteCompiler)
+            compiler.entity_map = self._backend.entity_map
+            routes = []
+            for key, write in writes.items():
+                if isinstance(write, JointVelocityWrite):
+                    write.compile_with(compiler, key)
+                    routes.append(compiler.compile_joint_velocity.call_args.args[1])
             if len(routes) != len(set(routes)):
                 raise ValueError("backend duplicate reset route")
         return compile_writes(self, writes, reset=reset, forward_kinematics=forward_kinematics)
 
     monkeypatch.setattr(_FakeWriteCompiler, "compile", reject_duplicate_routes)
     cfg = _FakeManagerCfg(
-        events={"control": ControlResetCfg(), "noise": _NoiseEventCfg(mode="reset")},
+        events={"control": VelocityResetCfg(), "noise": _NoiseEventCfg(mode="reset")},
     )
     with pytest.raises(ValueError, match="backend duplicate reset route"):
         ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -780,28 +961,17 @@ def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatc
     assert len(checked_reset_programs[0]) == 2
 
 
-def test_reset_event_dotted_flatten_collision_is_rejected() -> None:
-    @configclass
-    class ControlResetCfg(EventCfg):
-        mode: str = "reset"
-
-        def __call__(self, ctx: BuildContext) -> EventTerm:
-            # Distinct routes isolate flattened name collisions from backend
-            # route validation: neither declaration may silently disappear.
-            return EventTerm(
-                _event_controls,
-                sim_writes={"noise.ctrl": CtrlTargetsWrite(actuators=("routed",))},
-                mode="reset",
-            )
-
+def test_reset_event_names_preserve_independent_write_namespaces() -> None:
     cfg = _FakeManagerCfg(
         events={
-            "first": ControlResetCfg(),
-            "first.noise": _NoiseEventCfg(mode="reset", write_key="ctrl"),
+            "first": _NoiseEventCfg(mode="reset"),
+            "first.noise": _VelocityEventCfg(mode="reset"),
         },
     )
-    with pytest.raises(ValueError, match="Duplicate simulator reset write key"):
-        ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.initialize()
+    torch.testing.assert_close(env.sim.dof_vel, torch.full((3, 2), 3.0))
+    assert len(env.sim.reset_calls) == 1
 
 
 def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: pytest.FixtureRequest) -> None:
@@ -844,7 +1014,12 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
         mode: str = "reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
-            return EventTerm(reset_selected, state, sim_writes={"joint_position": CtrlTargetsWrite()}, mode="reset")
+            return EventTerm(
+                reset_selected,
+                {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
+                state,
+                mode="reset",
+            )
 
     @configclass
     class DynamicEventsCfg(ManagerEventsCfg):
@@ -874,41 +1049,44 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
         untouched[ids] = False
         torch.testing.assert_close(runtime.dof_pos[untouched], before[untouched])
     assert write_addresses
-    assert set(write_addresses) == {env._reset_manager.buffers[0].data_ptr()}
+    assert len(set(write_addresses)) == 1
+    assert env._reset_manager.buffers[0].data_ptr() not in write_addresses
 
 
-def _event_controls(
+def _event_velocity(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
-    sim_writes: Mapping[str, torch.Tensor],
+    outputs: Mapping[str, torch.Tensor],
 ) -> None:
-    sim_writes["ctrl"].fill_(3.0)
+    outputs["velocity"].fill_(3.0)
 
 
 @configclass(kw_only=True)
-class _ControlEventCfg(EventCfg):
+class _VelocityEventCfg(EventCfg):
     def __call__(self, ctx: BuildContext) -> EventTerm:
-        return EventTerm(_event_controls, sim_writes={"ctrl": CtrlTargetsWrite(actuators=("routed",))})
+        return EventTerm(
+            _event_velocity, {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("right",)))}
+        )
 
 
-def _event_position_reward(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["dof_pos"][:, 0]
+def _event_position_reward(ctx: ManagerContext, dof_pos: torch.Tensor) -> torch.Tensor:
+    return dof_pos[:, 0]
 
 
 @configclass(kw_only=True)
 class _EventPositionRewardCfg(RewardTermCfg):
     def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(_event_position_reward)
+        return RewardTerm(_event_position_reward, BodyJointPositionQuery(selection=BodySelector("robot")))
 
 
-def _event_position_termination(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["dof_pos"][:, 0] > 2.0
+def _event_position_termination(ctx: ManagerContext, dof_pos: torch.Tensor) -> torch.Tensor:
+    return dof_pos[:, 0] > 2.0
 
 
 @configclass(kw_only=True)
 class _EventPositionTerminationCfg(TerminationTermCfg):
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(_event_position_termination)
+        return TerminationTerm(_event_position_termination, BodyJointPositionQuery(selection=BodySelector("robot")))
 
 
 def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -916,7 +1094,7 @@ def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: p
     monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
     cfg = _FakeManagerCfg(
         ctrl_dt=0.02,
-        events={"control": _ControlEventCfg(interval_range_s=(0.04, 0.04))},
+        events={"control": _VelocityEventCfg(interval_range_s=(0.04, 0.04))},
         rewards={"position": _EventPositionRewardCfg(weight=1.0)},
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -925,17 +1103,13 @@ def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: p
     original_step = backend.step
 
     def step(substeps: int, result: torch.Tensor | None = None) -> None:
-        backend.dof_pos.add_(backend.ctrl_targets[:, 1:2])
+        backend.dof_pos.add_(backend.dof_vel[:, 1:2])
         original_step(substeps, result)
 
     monkeypatch.setattr(backend, "step", step)
     actions = torch.zeros(3, 1)
     env.step(actions)
-    manager = env._event_manager
-    deadlines = manager._events[0].deadlines.clone()
     env.reset(torch.tensor([2]), sim_reset_ids=torch.tensor([0]))
-    torch.testing.assert_close(manager._events[0].deadlines[:2], deadlines[:2])
-    assert manager._events[0].deadlines[2] > deadlines[2]
     before = backend.dof_pos.clone()
     state = env.step(actions)
     # Rows 0/1 fire now; row 2 was episode-reset and its timer restarts.
@@ -943,15 +1117,31 @@ def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: p
     expected[:2] += 3.0
     torch.testing.assert_close(state.obs["policy"], expected)
     torch.testing.assert_close(state.reward, expected[:, 0] * cfg.ctrl_dt)
-    torch.testing.assert_close(backend.ctrl_targets[:, 1], torch.tensor([3.0, 3.0, 0.0]))
-    assert manager._elapsed == pytest.approx(2 * cfg.ctrl_dt)
+    torch.testing.assert_close(backend.dof_vel[:, 1], torch.tensor([3.0, 3.0, 0.0]))
+
+
+def test_due_interval_write_precedes_step_event_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    cfg = _FakeManagerCfg(
+        ctrl_dt=0.02,
+        events={
+            "step": _functional_velocity_cfg("right", 5.0),
+            "interval": _VelocityEventCfg(interval_range_s=(0.02, 0.02)),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    env.step(torch.zeros(2, 1))
+    # Both writes target the same state: the later step event wins, even when
+    # the interval event was declared last.
+    torch.testing.assert_close(env.sim.dof_vel[:, 1], torch.full((2,), 5.0))
+    assert env.sim.write_count == 2
 
 
 def test_interval_event_affects_current_transition_termination(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
     cfg = _FakeManagerCfg(
         ctrl_dt=0.02,
-        events={"control": _ControlEventCfg(interval_range_s=(0.02, 0.02))},
+        events={"control": _VelocityEventCfg(interval_range_s=(0.02, 0.02))},
         terminations={"position": _EventPositionTerminationCfg()},
     )
     env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
@@ -959,7 +1149,7 @@ def test_interval_event_affects_current_transition_termination(monkeypatch: pyte
     original_step = backend.step
 
     def step(substeps: int, result: torch.Tensor | None = None) -> None:
-        backend.dof_pos.add_(backend.ctrl_targets[:, 1:2])
+        backend.dof_pos.add_(backend.dof_vel[:, 1:2])
         original_step(substeps, result)
 
     monkeypatch.setattr(backend, "step", step)
@@ -969,51 +1159,70 @@ def test_interval_event_affects_current_transition_termination(monkeypatch: pyte
     assert state.episode_steps.tolist() == [0, 0]
 
 
-def _ctrl_noise(
+def _velocity_noise(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
-    sim_writes: Mapping[str, torch.Tensor],
+    output: torch.Tensor,
 ) -> None:
-    sim_writes["noise"].fill_(3.0)
+    output.fill_(3.0)
 
 
 @configclass(kw_only=True)
 class _NoiseEventCfg(EventCfg):
     mode: str = "step"
-    write_key: str = "noise"
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
-        # The unrouted actuator is not owned by any action term, so the
-        # merged program accepts this ctrl route.
         return EventTerm(
-            _ctrl_noise, sim_writes={self.write_key: CtrlTargetsWrite(actuators=("unrouted",))}, mode=self.mode
+            _velocity_noise,
+            kwargs={"output": JointVelocityWrite(selection=JointSelector(entity=None, names=("left",)))},
+            mode=self.mode,
         )
 
 
-@pytest.mark.parametrize(
-    "events, duplicate_key",
-    [
-        ({"event": _NoiseEventCfg(write_key="ctrl")}, "ctrl"),
-        ({"first": _NoiseEventCfg(), "second": _NoiseEventCfg()}, "noise"),
-    ],
-)
-def test_prephysics_write_keys_reject_action_and_event_collisions(
-    events: dict[str, EventCfg], duplicate_key: str
-) -> None:
-    with pytest.raises(ValueError, match=f"Duplicate pre-physics write key {duplicate_key!r}"):
-        ManagerEnv(_FakeManagerCfg(events=events), num_envs=3, backend="fake-manager")
+def test_prephysics_rejects_overlapping_action_and_event_state_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    compile_writes = _FakeWriteCompiler.compile
+
+    def reject_duplicate_routes(self, writes, *, reset: bool = False, forward_kinematics: bool = True) -> WriteProgram:
+        compiler = Mock(spec=SimWriteCompiler)
+        compiler.entity_map = self._backend.entity_map
+        routes = []
+        for key, write in writes.items():
+            if isinstance(write, JointVelocityWrite):
+                write.compile_with(compiler, key)
+                routes.append(compiler.compile_joint_velocity.call_args.args[1])
+        if not reset and len(routes) != len(set(routes)):
+            raise ValueError("backend duplicate pre-physics route")
+        return compile_writes(self, writes, reset=reset, forward_kinematics=forward_kinematics)
+
+    monkeypatch.setattr(_FakeWriteCompiler, "compile", reject_duplicate_routes)
+
+    @configclass(kw_only=True)
+    class VelocityActionCfg(_CtrlActionCfg):
+        @property
+        def simbinding(self) -> dict[str, SimWrite]:
+            return {
+                **super().simbinding,
+                "velocity": JointVelocityWrite(selection=JointSelector("robot", names=("left",))),
+            }
+
+    events = {"first": _NoiseEventCfg()}
+    actions = {"ctrl": VelocityActionCfg()}
+    with pytest.raises(ValueError, match="backend duplicate pre-physics route"):
+        ManagerEnv(_FakeManagerCfg(events=events, actions=actions), num_envs=3, backend="fake-manager")
 
 
 def test_preinitialize_action_only_fills_buffers_without_simulator_writes() -> None:
     env = ManagerEnv(_FakeManagerCfg(events={"noise": _NoiseEventCfg()}), num_envs=3, backend="fake-manager")
     backend = env.sim
     initial_ctrl = backend.ctrl_targets.clone()
+    initial_velocity = backend.dof_vel.clone()
 
     env.apply_action(torch.full((3, 1), 0.5), None)
 
     assert backend.ctrl_write_count == 0
     np.testing.assert_array_equal(backend.ctrl_targets, initial_ctrl)
-    torch.testing.assert_close(env._action_buffers["ctrl"], torch.ones(3, 1))
+    torch.testing.assert_close(backend.dof_vel, initial_velocity)
+    torch.testing.assert_close(env.action_terms["ctrl"].sim["ctrl"], torch.ones(3, 1))
     torch.testing.assert_close(env.action_terms["ctrl"].state.current(), torch.full((3, 1), 0.5))
 
 
@@ -1042,21 +1251,99 @@ def test_step_event_shares_one_write_crossing_with_action_ctrl(
 
     def check_pending_outputs(actions: torch.Tensor, state) -> None:
         assert backend.ctrl_write_count == 0
-        np.testing.assert_allclose(backend.ctrl_targets, 0.0)
-        torch.testing.assert_close(env._action_buffers["ctrl"], torch.ones(3, 1))
-        torch.testing.assert_close(env._step_buffers["noise"]["noise"], torch.full((3, 1), 3.0))
+        np.testing.assert_allclose(backend.dof_vel, 0.0)
+        torch.testing.assert_close(env.action_terms["ctrl"].sim["ctrl"], torch.ones(3, 1))
+        torch.testing.assert_close(
+            env._prephysics_writes.buffer("events['noise'].params['output']"), torch.full((3, 1), 3.0)
+        )
 
     with monkeypatch.context() as hooks:
         hooks.setattr(env, "_post_action", check_pending_outputs)
         env.step(torch.full((3, 1), 0.5, dtype=torch.float32))
     # One merged execution pushed both the action route and the event route.
     assert backend.ctrl_write_count == 1
-    np.testing.assert_allclose(backend.ctrl_targets[:, 0], 3.0)
+    assert backend.write_count == 1
+    np.testing.assert_allclose(backend.dof_vel[:, 0], 3.0)
     np.testing.assert_allclose(backend.ctrl_targets[:, 1], 1.0)
     env.step(torch.zeros(3, 1, dtype=torch.float32))
     assert backend.ctrl_write_count == 2
+    assert backend.write_count == 2
     np.testing.assert_allclose(backend.ctrl_targets[:, 1], 0.0)
-    np.testing.assert_allclose(backend.ctrl_targets[:, 0], 3.0)
+    np.testing.assert_allclose(backend.dof_vel[:, 0], 3.0)
+
+
+def _functional_velocity_event(
+    ctx: ManagerContext,
+    env_ids: torch.Tensor,
+    *,
+    writes: Mapping[str, torch.Tensor],
+    value: float,
+) -> None:
+    writes["velocity"].fill_(value)
+
+
+def _functional_velocity_cfg(joint: str, value: float) -> FuncEventCfg:
+    return FuncEventCfg(
+        func=_functional_velocity_event,
+        mode="step",
+        params={
+            "writes": {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=(joint,)))},
+            "value": value,
+        },
+    )
+
+
+def test_functional_step_events_keep_identical_nested_paths_independent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def process_without_controls(self, actions: torch.Tensor) -> None:
+        pass
+
+    monkeypatch.setattr(_CtrlActionTerm, "_process", process_without_controls)
+    cfg = _FakeManagerCfg(
+        actions={"unused": _CtrlActionCfg(actuators=None)},
+        events={
+            "first": _functional_velocity_cfg("left", 2.0),
+            "second": _functional_velocity_cfg("right", 5.0),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.initialize()
+    env.step(torch.zeros(3, 1))
+    torch.testing.assert_close(env.sim.dof_vel, torch.tensor([[2.0, 5.0]]).expand(3, -1))
+    assert env.sim.write_count == 1
+    assert env.sim.ctrl_write_count == 0
+
+
+def test_functional_step_event_duplicate_physical_routes_reach_backend_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    compile_writes = _FakeWriteCompiler.compile
+    checked_routes = []
+
+    def reject_duplicate_routes(self, writes, *, reset: bool = False, forward_kinematics: bool = True) -> WriteProgram:
+        if not reset:
+            compiler = Mock(spec=SimWriteCompiler)
+            compiler.entity_map = self._backend.entity_map
+            routes = []
+            for key, write in writes.items():
+                if isinstance(write, JointVelocityWrite):
+                    write.compile_with(compiler, key)
+                    routes.append(compiler.compile_joint_velocity.call_args.args[1])
+            checked_routes.extend(routes)
+            if len(routes) != len(set(routes)):
+                raise ValueError("backend duplicate step route")
+        return compile_writes(self, writes, reset=reset, forward_kinematics=forward_kinematics)
+
+    monkeypatch.setattr(_FakeWriteCompiler, "compile", reject_duplicate_routes)
+    cfg = _FakeManagerCfg(
+        actions={"unused": _CtrlActionCfg(actuators=None)},
+        events={
+            "first": _functional_velocity_cfg("left", 2.0),
+            "second": _functional_velocity_cfg("left", 5.0),
+        },
+    )
+    with pytest.raises(ValueError, match="backend duplicate step route"):
+        ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    assert checked_routes == [("left",), ("left",)]
 
 
 def test_manager_frontend_does_not_import_motrixsim() -> None:

@@ -15,6 +15,7 @@ from motrix_env_core.config.scene.base import SceneSensorsCfg
 from motrix_env_core.config.scene.sensor import PinholeCameraCfg, RaycastCameraSensorCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery, RaycastCameraImageQuery
+from motrix_env_core.sim.selection.sensor import SensorSelector
 
 from .cartpole import CartPoleEnv
 from .cfg import CartPoleEnvCfg
@@ -24,7 +25,7 @@ _DEPTH_MODEL_FILE = os.path.dirname(__file__) + "/cartpole_depth.xml"
 _DEPTH_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "depth": RaycastCameraImageQuery(sensor="depth"),
+    "depth": RaycastCameraImageQuery(selection=SensorSelector(names="depth")),
 }
 
 

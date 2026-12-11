@@ -3,31 +3,21 @@
 
 """Host accessors for manager-owned raw-action history."""
 
-from dataclasses import dataclass
-
-import gymnasium as gym
 import numpy as np
 import pytest
 import torch
 
 from motrix_env_core.manager.actions import ActionState
 from motrix_env_core.manager.kernel_data import validate_kernel_data
-from motrix_env_core.mdp.action import JointPositionActionState, JointPositionActionTerm
-
-
-@dataclass(frozen=True, slots=True)
-class _ActionState(ActionState):
-    scale: float
 
 
 @pytest.mark.parametrize("ptr", [0, 1, 2])
 def test_action_state_accessors_return_current_and_previous_rows(ptr: int) -> None:
     queue = np.arange(18, dtype=np.float32).reshape(2, 3, 3)
     state = validate_kernel_data(
-        _ActionState(
+        ActionState(
             action_queue=torch.from_numpy(queue),
             action_ptr=torch.from_numpy(np.asarray([ptr], dtype=np.int64)),
-            scale=1.0,
         ),
         context="action state test",
     )
@@ -46,52 +36,6 @@ def test_action_state_accessors_return_current_and_previous_rows(ptr: int) -> No
     # Accessors gather rows without mutating or aliasing history storage.
     current[0, 0] = -1.0
     assert state.action_queue[0, ptr, 0] == history[0, ptr, 0]
-
-
-def test_joint_position_action_applies_per_lane_delay() -> None:
-    state = JointPositionActionState(
-        action_queue=torch.from_numpy(
-            np.asarray(
-                [
-                    [[10.0], [20.0], [30.0], [40.0]],
-                    [[1.0], [2.0], [3.0], [4.0]],
-                ],
-                dtype=np.float32,
-            )
-        ),
-        action_ptr=torch.from_numpy(np.asarray([2], dtype=np.int64)),
-        default_angles=torch.from_numpy(np.asarray([100.0], dtype=np.float32)),
-        joint_lower=torch.from_numpy(np.asarray([-100.0], dtype=np.float32)),
-        joint_upper=torch.from_numpy(np.asarray([100.0], dtype=np.float32)),
-        action_scales=torch.from_numpy(np.asarray([2.0], dtype=np.float32)),
-        delay_steps=torch.from_numpy(np.asarray([1, 2], dtype=np.int64)),
-        delay_lo=0,
-        delay_hi=2,
-    )
-    term = JointPositionActionTerm(gym.spaces.Box(-np.inf, np.inf, shape=(1,)), state)
-
-    np.testing.assert_array_equal(term._process(torch.zeros(2, 1, dtype=torch.float32)).numpy(), [[140.0], [102.0]])
-
-
-def test_joint_position_action_resamples_delay_on_reset(monkeypatch) -> None:
-    state = JointPositionActionState(
-        action_queue=torch.zeros((3, 2, 1), dtype=torch.float32),
-        action_ptr=torch.zeros(1, dtype=torch.int64),
-        default_angles=torch.zeros(1, dtype=torch.float32),
-        joint_lower=torch.zeros(1, dtype=torch.float32),
-        joint_upper=torch.ones(1, dtype=torch.float32),
-        action_scales=torch.ones(1, dtype=torch.float32),
-        delay_steps=torch.zeros(3, dtype=torch.int64),
-        # Degenerate [2, 2] range keeps the resample deterministic: every
-        # draw is exactly 2 without mocking the seeded torch generator.
-        delay_lo=2,
-        delay_hi=2,
-    )
-    term = JointPositionActionTerm(gym.spaces.Box(-np.inf, np.inf, shape=(1,)), state)
-
-    term._reset(torch.tensor([0, 2], dtype=torch.long))
-
-    np.testing.assert_array_equal(term.state.delay_steps.numpy(), [2, 0, 2])
 
 
 def test_action_state_accessors_follow_cursor_changes() -> None:

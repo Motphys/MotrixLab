@@ -116,7 +116,7 @@ stable stance instead of overshooting.
 
 | Type | Status | Condition | Meaning |
 | ---- | ------ | --------- | ------- |
-| Base contact | `terminated` | Base link touches the floor geom | Fall or collapsed posture |
+| Base contact | `terminated` | A geom selected by the robot preset touches a floor geom | Fall or collapsed posture |
 | Tilt | `terminated` | Tilt angle `atan2(‖g_xy‖, \|g_z\|) > 75°` | Rollover |
 | Time limit | `truncated` | Episode reaches the 7 s limit | Not a failure |
 
@@ -140,4 +140,7 @@ The shared `QuadrupedNavigationEnvCfg` owns all task semantics; a new robot pres
   better at equal sample budget;
 - `rewards`: per-term weights as listed above;
 - `max_episode_seconds`, `ctrl_dt`, `sim.dt` per preset;
-- `ground_geom` names the floor geom used by the contact termination (default `"floor"`).
+- `terminations["colliding"].params["colliding"]` declares contacts through `GeomPairCollidingQuery`:
+  `first` selects the robot preset's geoms, while `second` defaults to `GeomSelector(entity="floor")`;
+  a new robot preset must explicitly select failure-contact geoms rather than treating its root link name as a geom name;
+- `terminations["tilted"].params["tilt_limit_rad"]` sets the tilt termination threshold (the radian value of 75° by default).

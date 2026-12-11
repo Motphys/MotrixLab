@@ -75,7 +75,11 @@ _FRAME_SENSOR_TYPE = {
 class MotrixSimSceneCompiler(SceneCompiler[mtx.SceneModel]):
     """Compile declarative scene configuration into a MotrixSim model."""
 
+    def __init__(self) -> None:
+        self.entity_actuator_names: dict[str, dict[str, str]] = {}
+
     def build_world(self, scene: SceneCfg) -> mtx.msd.World:
+        self.entity_actuator_names = {}
         validate_scene_cfg(scene)
         world = mtx.msd.World() if scene.file is None else mtx.msd.from_file(str(resolve_path(scene.file)))
         for name, asset in scene.iter_assets():
@@ -239,6 +243,11 @@ class MotrixSimSceneCompiler(SceneCompiler[mtx.SceneModel]):
     ) -> None:
         model_world = self._load_model_world(cfg.model)
         apply_actuator_cfgs(model_world, cfg.actuators)
+        # Ownership follows the final attached collection, independently of its
+        # transmission targets. Capture local names before scene decoration.
+        self.entity_actuator_names[body_name] = {
+            actuator.name: cfg.resolve_name(actuator.name) for actuator in model_world.actuators
+        }
         # Sites whose parent link belongs to this model mount before attach so
         # both the site name and its parent follow this body's decoration.
         model_links = {link.name for body in model_world.hierarchy.bodies for link in _iter_links(body.link)}

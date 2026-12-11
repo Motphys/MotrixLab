@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from _helpers import make_toy
-from _supermimic_toy import ToyEnvCfg, _flat_state
+from _supermimic_toy import POSITION, VELOCITY, ToyEnvCfg, _flat_state
 from _supermimic_toy import register as register_toy
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.networks import NormStatsView, build_policy
@@ -155,13 +155,17 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         # Extra environment/default-stream draws cannot perturb exploration.
         torch.rand(37)
         result = original_init()
-        manager.metrics["norm_return"] = torch.tensor(0.75)
-        manager.metrics["not_ready"] = torch.tensor(float("nan"))
-        manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
-        manager.metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
-        manager.metrics["triggered"] = torch.tensor([True, False])
-        manager.metrics["train/diagnostic"] = torch.tensor(2.5)
-        expected_states.append(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")))
+        manager._term_metrics["norm_return"] = torch.tensor(0.75)
+        manager._term_metrics["not_ready"] = torch.tensor(float("nan"))
+        manager._term_metrics["per_lane"] = torch.tensor([1.0, 3.0])
+        manager._term_metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
+        manager._term_metrics["triggered"] = torch.tensor([True, False])
+        manager._term_metrics["train/diagnostic"] = torch.tensor(2.5)
+        expected_states.append(
+            _flat_state(
+                env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+            )
+        )
         return result
 
     monkeypatch.setattr(manager, "initialize", initialize)
@@ -208,7 +212,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         assert capture_final_obs is False
         actions.append(action.clone())
         result = original_step(action, capture_final_obs=capture_final_obs)
-        result.metrics.update(manager.metrics)
+        result.metrics.update(manager._term_metrics)
         if len(actions) == 4:
             clock += 1.0
         result.reward_terms["diagnostic"] = torch.tensor([2 * len(actions) - 1, 2 * len(actions) + 1])

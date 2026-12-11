@@ -95,12 +95,12 @@ def import_without_mujoco(name, *args, **kwargs):
 builtins.__import__ = import_without_mujoco
 
 import motrix_env_core
-from motrix_env_core.sim.registry import create_sim_backend, list_sim_backends
+from motrix_env_core.sim.registry import get_sim_backend_type, list_sim_backends
 
 assert "motrixsim" in list_sim_backends()
 assert "mujoco" in list_sim_backends()
 try:
-    create_sim_backend("mujoco")
+    get_sim_backend_type("mujoco")
 except ModuleNotFoundError as exc:
     assert "motrix-env-mujoco" in str(exc)
 else:

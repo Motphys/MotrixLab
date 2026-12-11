@@ -8,6 +8,8 @@ import torch
 
 from motrix_env_core.sim.effective_parameters import CachedParameterReadProgram, EffectiveParameterCache
 from motrix_env_core.sim.read import GeomFrictionQuery, LinkMassQuery, ReadProgram, SimDataQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 
 
 class _Readback:
@@ -31,8 +33,8 @@ class _ReadProgram(ReadProgram):
         self.backend = backend
         self.views = {key: torch.zeros_like(value) for key, value in backend.values.items()}
         self.queries: dict[str, SimDataQuery] = {
-            "mass": LinkMassQuery(links=("body",)),
-            "friction": GeomFrictionQuery(geoms=("geom",)),
+            "mass": LinkMassQuery(selection=LinkSelector(entity=None, names=("body",))),
+            "friction": GeomFrictionQuery(selection=GeomSelector(entity=None, names=("geom",))),
         }
 
     @property

@@ -26,6 +26,8 @@ SuperMimic 训练依赖 CUDA。任务包负责环境注册与训练配置，CLI 
 
 要在想象轨迹中运行，任务还需要能够从预测状态重新计算观测、奖励和软终止信号。这些计算必须是可微的 Tensor 运算，不能依赖真实 simulator 的句柄或未声明的传感器结果。机器人运动学、坐标系和状态编码由任务自行提供，框架不预设机器人布局。
 
+世界状态工厂返回 [`StateTerm`](src/motrix_rl_supermimic/world_state.py)，例如 `StateTerm(capture_joint, joint_query, representation=EuclideanState(size=2))`：框架预先解析输入声明，并在每次执行时从当前读取映射取得 Tensor，纯捕获函数不接收 context，返回 Tensor；`StateRepresentation` 只负责数学表示，可独立声明想象所需的 `views`，框架不会从捕获参数自动推导反向绑定。
+
 真实环境与想象任务复用数值项，但不共享可变运行状态。`for_imagined()` 用于选择训练中的想象配置，`for_play()` 用于表达评估差异；需要参考动作上的残差策略时，可通过 `reference_action()` 提供基础动作模块。
 
 一个不依赖物理引擎的最小任务见[测试示例](tests/_supermimic_toy.py)。它用于说明任务组装与验证接口，不随运行时包分发。

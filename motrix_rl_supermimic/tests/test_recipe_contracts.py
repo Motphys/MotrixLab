@@ -19,20 +19,22 @@ from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import WorldModel
 from motrix_rl_supermimic.optim import policy_multiplier, trigger_decay
 from motrix_rl_supermimic.wm_graph import FlattenFullLoss
-from motrix_rl_supermimic.world_state import EuclideanState, WorldStateManager
+from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, WorldStateManager
 
 from motrix_env_core.config import configclass
+from motrix_env_core.sim.read import DofPositionQuery
+
+STATE_QUERY = DofPositionQuery()
 
 
-class _CaptureState(EuclideanState):
-    def capture(self, sim, out: torch.Tensor) -> None:
-        out.copy_(sim["state"])
+def capture_state(state: torch.Tensor) -> torch.Tensor:
+    return state
 
 
-def _wm(seed: int = 13, *, structured: bool = False):
+def _wm(seed: int = 13, *, structured: bool = False) -> tuple[WorldModel, EuclideanState]:
     torch.manual_seed(seed)
-    codec = _CaptureState(size=5, error_scale=0.01)
-    world_state = WorldStateManager({"state": codec})
+    codec = EuclideanState(size=5, error_scale=0.01)
+    world_state = WorldStateManager({"state": StateTerm(capture_state, STATE_QUERY, representation=codec)})
     wm = WorldModel(world_state, context_dim=3, hidden=(16, 16, 16), structured=structured, action_dim=2)
     with torch.no_grad():
         wm.net[-1].weight.normal_(0, 0.001)

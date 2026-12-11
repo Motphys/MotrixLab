@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from motrix_env_core.config import configclass
-from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg, RefActuatorCfg
 from motrix_env_core.config.scene.base import BodyCfg, SceneCfg, SceneObjsCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.urdf import JointCfg, SiteCfg, UrdfFileCfg
@@ -134,7 +134,7 @@ def test_urdf_augmentation_is_independent(source, actuators):
         ),
         ({"": MotorActuatorCfg(joint_name="hinge")}, ValueError, "must not be empty"),
         ({"motor": MotorActuatorCfg(joint_name="missing")}, ValueError, "do not exist"),
-        ({"motor": ActuatorCfg(joint_name="hinge")}, TypeError, "does not support"),
+        ({"motor": ActuatorCfg()}, TypeError, "does not support"),
     ],
 )
 def test_invalid_replacement_does_not_mutate_world(source, actuators, error, message):
@@ -143,3 +143,42 @@ def test_invalid_replacement_does_not_mutate_world(source, actuators, error, mes
     with pytest.raises(error, match=message):
         apply_actuator_cfgs(world, actuators)
     assert [(a.name, a.target.value) for a in world.actuators] == before
+
+
+def test_xml_wrapper_preserves_physics_names_and_keyframes(source):
+    world = build_scene_world(_scene(_body(source)))
+    original = world.actuators[0]
+    name = original.name
+    gear = list(original.gear)
+    apply_actuator_cfgs(world, {"not_a_name": RefActuatorCfg(names=(name,))})
+    assert [a.name for a in world.actuators] == [name]
+    np.testing.assert_array_equal(world.actuators[0].gear, gear)
+    if isinstance(source, MjcfFileCfg):
+        imported = build_scene_world(SceneCfg(file=source.file))
+        apply_actuator_cfgs(imported, {"group": RefActuatorCfg()})
+        np.testing.assert_array_equal(imported.keyframes[0].ctrl, [1])
+
+
+def test_xml_mixed_appends_new_target_and_resets_controls(source):
+    world = build_scene_world(SceneCfg(file=source.file) if isinstance(source, MjcfFileCfg) else _scene(_body(source)))
+    # Add an unactuated joint using the same native joint representation.
+    joint = mtx.msd.Joint()
+    joint.name = "spare"
+    world.hierarchy.bodies[0].link.joints.append(joint)
+    original_name = world.actuators[0].name
+    apply_actuator_cfgs(world, {"xml": RefActuatorCfg(), "new": MotorActuatorCfg(joint_name="spare")})
+    assert [a.name for a in world.actuators] == [original_name, "new"]
+    assert world.actuators[1].target.value == "spare"
+    if isinstance(source, MjcfFileCfg):
+        np.testing.assert_allclose(world.keyframes[0].ctrl, [0, 0])
+        np.testing.assert_allclose(world.keyframes[0].dof_pos, [0.2])
+        np.testing.assert_allclose(world.keyframes[0].dof_vel, [0.3])
+
+
+@pytest.mark.parametrize("group", [RefActuatorCfg(), RefActuatorCfg(patterns=(".*",))])
+def test_xml_wrapper_overlap_rejected_without_mutation(source, group):
+    world = build_scene_world(_scene(_body(source)))
+    before = [a.name for a in world.actuators]
+    with pytest.raises(ValueError, match="overlap"):
+        apply_actuator_cfgs(world, {"a": group, "b": RefActuatorCfg()})
+    assert [a.name for a in world.actuators] == before

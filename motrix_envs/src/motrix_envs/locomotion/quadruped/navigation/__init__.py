@@ -9,10 +9,12 @@ from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_env_core import registry
 from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_envs.locomotion.quadruped.navigation.cfg import (
     NavigationSceneCfg,
     NavigationSceneObjsCfg,
     QuadrupedNavigationEnvCfg,
+    make_navigation_terminations_cfg,
 )
 
 
@@ -38,7 +40,9 @@ def make_go2_navigation_flat_cfg() -> QuadrupedNavigationEnvCfg:
     zh_CN: 控制 Unitree Go2 在平地上朝目标位置导航。
     """
     cfg = _make_navigation_cfg(UnitreeGo2Robot())
-    cfg.terminations.colliding.termination_geoms = ("base_collision_0", "base_collision_1", "base_collision_2")
+    cfg.terminations = make_navigation_terminations_cfg(
+        GeomSelector(entity="robot", names=("base_collision_0", "base_collision_1", "base_collision_2"))
+    )
     return cfg
 
 

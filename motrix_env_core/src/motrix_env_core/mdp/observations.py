@@ -5,42 +5,26 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.config.scene import RobotCfg
-from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
+from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse
-from motrix_env_core.sim import (
-    BodyJointPositionQuery,
-    BodyJointVelocityQuery,
-    LinkAngularVelocityQuery,
-    LinkLinearVelocityQuery,
-    LinkQuaternionQuery,
-)
-
-if TYPE_CHECKING:
-    from motrix_env_core.sim.model import BodyModel
-
-
-def _body(ctx: BuildContext, name: str) -> BodyModel:
-    """One scene body's compiled model by its ``SceneObjsCfg`` field name."""
-    body_cfg = ctx.cfg.scene.objs[name] if ctx.cfg.scene is not None else None
-    if not isinstance(body_cfg, RobotCfg):
-        raise ValueError(
-            f"Framework robot observation terms derive their queries from scene.objs.{name} "
-            f"(RobotCfg); configure a scene robot to derive the defaults."
-        )
-    return ctx.model.bodies[name]
 
 
 def add_uniform_noise(ctx: ManagerContext, out: torch.Tensor, amplitude: float) -> None:
     """Consume one random value per output component and add scaled uniform noise in place."""
     if amplitude != 0.0:
         out += (ctx.rand.uniform_like(out) * 2.0 - 1.0) * amplitude
+
+
+def link_position_obs(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+    """Return a single link's world position without copying or transforming it."""
+    return position
+
+
+def link_linear_vel_obs(ctx: ManagerContext, linear_velocity: torch.Tensor) -> torch.Tensor:
+    """Return a single link's world linear velocity without copying or transforming it."""
+    return linear_velocity
 
 
 def body_joint_vel_obs(ctx: ManagerContext, dof_vel: torch.Tensor) -> torch.Tensor:
@@ -51,48 +35,8 @@ def actions_obs(ctx: ManagerContext, action_name: str) -> torch.Tensor:
     return ctx.actions[action_name].current()
 
 
-@configclass(kw_only=True)
-class ActionsObsCfg(ObservationTermCfg):
-    """Echo the current actions of one named action term."""
-
-    action_name: str = "joint_position"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(actions_obs, self.action_name)
-
-
 def command_obs(ctx: ManagerContext, command_name: str) -> torch.Tensor:
     return ctx.commands[command_name].command
-
-
-@configclass(kw_only=True)
-class CommandObsCfg(ObservationTermCfg):
-    """Emit one named command term's goal vector (``CommandTerm.command``)."""
-
-    command_name: str
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(command_obs, self.command_name)
-
-
-@configclass(kw_only=True)
-class BodyJointVelObsCfg(ObservationTermCfg):
-    """Joint-velocity observation of one scene body in its own frame.
-
-    The term passes its query as an argument; the resolver registers the
-    query and the dispatch receives the query's batched view in that
-    position. Equal queries across terms fold into one physical read at the
-    backend.
-    """
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        body = _body(ctx, self.body)
-        return ObsTerm(
-            body_joint_vel_obs,
-            BodyJointVelocityQuery(body=body.base_link_name),
-        )
 
 
 def body_linear_velocity_obs(
@@ -103,21 +47,6 @@ def body_linear_velocity_obs(
     return rotate_inverse(base_quat, linear_velocity)
 
 
-@configclass(kw_only=True)
-class BodyLinearVelocityObsCfg(ObservationTermCfg):
-    """Linear velocity observation of one scene body in its own frame."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        body = _body(ctx, self.body)
-        return ObsTerm(
-            body_linear_velocity_obs,
-            LinkQuaternionQuery(link=body.base_link_name),
-            LinkLinearVelocityQuery(link=body.base_link_name),
-        )
-
-
 def body_angular_velocity_obs(
     ctx: ManagerContext,
     base_quat: torch.Tensor,
@@ -126,39 +55,10 @@ def body_angular_velocity_obs(
     return rotate_inverse(base_quat, angular_velocity)
 
 
-@configclass(kw_only=True)
-class BodyAngularVelocityObsCfg(ObservationTermCfg):
-    """Angular velocity observation of one scene body in its own frame."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        body = _body(ctx, self.body)
-        return ObsTerm(
-            body_angular_velocity_obs,
-            LinkQuaternionQuery(link=body.base_link_name),
-            LinkAngularVelocityQuery(link=body.base_link_name),
-        )
-
-
 def body_projected_gravity_obs(ctx: ManagerContext, base_quat: torch.Tensor) -> torch.Tensor:
     gravity = base_quat.new_zeros((base_quat.shape[0], 3))
     gravity[:, 2] = -1.0
     return rotate_inverse(base_quat, gravity)
-
-
-@configclass(kw_only=True)
-class BodyProjectedGravityObsCfg(ObservationTermCfg):
-    """Gravity direction of one scene body in its own frame."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        body = _body(ctx, self.body)
-        return ObsTerm(
-            body_projected_gravity_obs,
-            LinkQuaternionQuery(link=body.base_link_name),
-        )
 
 
 def body_joint_pos_rel_obs(
@@ -167,35 +67,3 @@ def body_joint_pos_rel_obs(
     defaults: torch.Tensor,
 ) -> torch.Tensor:
     return joint_pos - defaults.to(joint_pos.dtype)
-
-
-@configclass(kw_only=True)
-class BodyJointPosRelObsCfg(ObservationTermCfg):
-    """Joint positions of one scene body relative to its init joint angles.
-
-    The defaults come from the body's :class:`~motrix_env_core.sim.model.BodyModel`
-    init snapshot (key-pose joint angles permuted into the body's joint-DOF
-    order), so this is the standard "deviation from the nominal stance"
-    observation. The joint-position query is passed as an argument.
-    """
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        body = _body(ctx, self.body)
-        return ObsTerm(
-            body_joint_pos_rel_obs,
-            BodyJointPositionQuery(body=body.base_link_name),
-            body.init_joint_pos,
-        )
-
-
-__all__ = [
-    "ActionsObsCfg",
-    "BodyAngularVelocityObsCfg",
-    "BodyJointPosRelObsCfg",
-    "BodyJointVelObsCfg",
-    "BodyLinearVelocityObsCfg",
-    "BodyProjectedGravityObsCfg",
-    "CommandObsCfg",
-]

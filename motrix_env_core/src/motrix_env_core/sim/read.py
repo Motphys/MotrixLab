@@ -6,16 +6,24 @@ from __future__ import annotations
 import abc
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 import torch
+
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomCartesianSelector, GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector, LinkSelectorBase
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 
 # Physical parameter queries here read current effective per-world values.
 # Import them from this module: same-named queries in ``sim.model`` (and the
 # existing ``sim`` facade) describe nominal model metadata, not runtime state.
-# Name fields hold concrete strings so query dataclasses remain valid,
-# serializable declarations before backend compilation.
+# Joint selections resolve to concrete names before backend compilation;
+# query dataclasses remain immutable, serializable declarations.
 @dataclass(frozen=True, kw_only=True)
 class SimDataQuery(abc.ABC):
     """Backend-neutral descriptor for one fixed simulator quantity."""
@@ -26,138 +34,125 @@ class SimDataQuery(abc.ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class BodyJointPositionQuery(SimDataQuery):
-    """Articulated DOF positions for one body, excluding its floating base."""
+class BodyJointQuery(SimDataQuery):
+    """Select articulated DOFs, retaining multi-DOF coordinates.
 
-    body: str
+    Strings return ``(N, D)``; tuples retain a body axis ``(N, B, D)``.
+    Tuple targets must have equal DOF counts for the queried quantity."""
 
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_body_joint_position(key, self.body)
-
-
-@dataclass(frozen=True, kw_only=True)
-class BodyJointVelocityQuery(SimDataQuery):
-    """Articulated DOF velocities for one body, excluding its floating base."""
-
-    body: str
-
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_body_joint_velocity(key, self.body)
+    selection: BodySelector
 
 
 @dataclass(frozen=True, kw_only=True)
-class JointPositionQuery(SimDataQuery):
-    joints: tuple[str, ...]
+class BodyJointPositionQuery(BodyJointQuery):
+    """Articulated DOF positions, excluding floating bases; tuple targets stack bodies."""
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_joints_position(key, self.joints)
+        compiler.compile_body_joint_position(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class JointVelocityQuery(SimDataQuery):
-    joints: tuple[str, ...]
+class BodyJointVelocityQuery(BodyJointQuery):
+    """Articulated DOF velocities, excluding floating bases; tuple targets stack bodies."""
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_joints_velocity(key, self.joints)
+        compiler.compile_body_joint_velocity(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkPositionQuery(SimDataQuery):
-    link: str
+class JointQuery(SimDataQuery):
+    """Single-DOF joint read, shape (N, J), selected before compilation.
 
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_position(key, self.link)
+    Backend compilation rejects ball/free joints instead of flattening their
+    coordinates to one scalar per name.
+    """
 
-
-@dataclass(frozen=True, kw_only=True)
-class BatchLinkPositionQuery(SimDataQuery):
-    links: tuple[str, ...]
-
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_position(key, self.links)
+    selection: JointSelector
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkQuaternionQuery(SimDataQuery):
-    link: str
-
+class JointPositionQuery(JointQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_quaternion(key, self.link)
+        compiler.compile_joints_position(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class BatchLinkQuaternionQuery(SimDataQuery):
-    links: tuple[str, ...]
-
+class JointVelocityQuery(JointQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_quaternion(key, self.links)
+        compiler.compile_joints_velocity(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkLinearVelocityQuery(SimDataQuery):
-    link: str
+class LinkQuery(SimDataQuery):
+    """Link signal target: a string is scalar, a tuple retains the link axis.
 
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_linear_velocity(key, self.link)
+    Root selectors and string names resolve to a scalar; tuple names retain
+    the target axis, including singleton selections. Cardinality never changes rank.
+    """
 
-
-@dataclass(frozen=True, kw_only=True)
-class BatchLinkLinearVelocityQuery(SimDataQuery):
-    links: tuple[str, ...]
-
-    def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_linear_velocity(key, self.links)
+    selection: LinkSelectorBase
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkAngularVelocityQuery(SimDataQuery):
-    link: str
-
+class LinkPositionQuery(LinkQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_angular_velocity(key, self.link)
+        compiler.compile_links_position(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class BatchLinkAngularVelocityQuery(SimDataQuery):
-    links: tuple[str, ...]
-
+class LinkQuaternionQuery(LinkQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_angular_velocity(key, self.links)
+        compiler.compile_links_quaternion(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class LinkNetContactForceQuery(SimDataQuery):
-    link: str
-
+class LinkLinearVelocityQuery(LinkQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_net_contact_force(key, self.link)
+        compiler.compile_links_linear_velocity(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class BatchLinkNetContactForceQuery(SimDataQuery):
-    links: tuple[str, ...]
-
+class LinkAngularVelocityQuery(LinkQuery):
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_links_net_contact_force(key, self.links)
+        compiler.compile_links_angular_velocity(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class BodyLinkNetContactForceQuery(SimDataQuery):
-    """Read contact forces for one body's links except an explicit allow-list."""
-
-    body: str
-    exclude_links: tuple[str, ...] = ()
+class LinkNetContactForceQuery(LinkQuery):
+    """Net contact forces with the selected scalar or collection link layout."""
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_body_link_net_contact_force(key, self.body, self.exclude_links)
+        compiler.compile_links_net_contact_force(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class SensorValuesQuery(SimDataQuery):
-    sensors: tuple[str, ...]
+    """Concatenated sensor channels, shape ``(N, channels)`` for str or tuple targets."""
+
+    selection: SensorSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_sensor_values(key, self.sensors)
+        compiler.compile_sensor_values(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -172,61 +167,77 @@ class RaycastCameraImageQuery(SimDataQuery):
     pre-reset measurements, and -1 cannot distinguish unready from all misses.
     """
 
-    sensor: str
+    selection: SensorSelector
     field: str = "depth"
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_raycast_camera_image(key, self.sensor, self.field)
+        camera = self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        if not isinstance(camera, str):
+            raise ValueError(f"Simulator query {key!r}: camera selection requires names as a single string.")
+        compiler.compile_raycast_camera_image(key, camera, self.field)
 
 
 @dataclass(frozen=True, kw_only=True)
 class SitePositionQuery(SimDataQuery):
-    """World position of one named site, shape ``(rows, 3)``."""
+    """World positions in selected site order, shape ``(rows, sites, 3)``."""
 
-    site: str
+    selection: SiteSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_site_position(key, self.site)
+        compiler.compile_site_position(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class SiteQuaternionQuery(SimDataQuery):
-    """World orientation quaternion (x, y, z, w) of one named site, shape ``(rows, 4)``."""
+    """World xyzw quaternions in selected site order, shape ``(rows, sites, 4)``."""
 
-    site: str
+    selection: SiteSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_site_quaternion(key, self.site)
+        compiler.compile_site_quaternion(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomPositionQuery(SimDataQuery):
-    """World position of one named geom, shape ``(rows, 3)``."""
+    """World positions in selected geom order, shape ``(N, 3)`` for a string or ``(N, G, 3)`` for a tuple."""
 
-    geom: str
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_position(key, self.geom)
+        compiler.compile_geom_position(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomQuaternionQuery(SimDataQuery):
-    """World orientation quaternion (x, y, z, w) of one named geom, shape ``(rows, 4)``."""
+    """World xyzw quaternions in selected geom order, shape ``(N, 4)`` for a string or ``(N, G, 4)`` for a tuple."""
 
-    geom: str
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_quaternion(key, self.geom)
+        compiler.compile_geom_quaternion(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomLinearVelocityQuery(SimDataQuery):
-    """World-frame linear velocity of a geom (includes rotational contribution)."""
+    """World linear velocities, including rotational contribution.
 
-    geom: str
+    Shape is ``(N, 3)`` for a string or ``(N, G, 3)`` for a tuple.
+    """
+
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_linear_velocity(key, self.geom)
+        compiler.compile_geom_linear_velocity(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -237,12 +248,12 @@ class GeomPairCollidingQuery(SimDataQuery):
     the two geoms collide in that row and 0.0 otherwise.
     """
 
-    # The resolved value is tuple[tuple[str, str], ...]. This stays Any because
-    # OmegaConf structured configs cannot represent nested tuple annotations.
-    pairs: Any
+    selection: GeomPairSelector | GeomCartesianSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_pair_colliding(key, self.pairs)
+        compiler.compile_geom_pair_colliding(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -263,10 +274,14 @@ class DofVelocityQuery(SimDataQuery):
 
 @dataclass(frozen=True, kw_only=True)
 class ActuatorCtrlQuery(SimDataQuery):
-    """Canonical-order full-width actuator control targets."""
+    """Actuator controls selected explicitly through an actuator selector."""
+
+    selection: ActuatorSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_actuator_ctrl(key)
+        compiler.compile_actuator_ctrl(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 class OverrideParameterQuery(SimDataQuery):
@@ -285,10 +300,12 @@ class ActuatorKpQuery(OverrideParameterQuery):
     Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
     """
 
-    actuators: tuple[str, ...]
+    selection: ActuatorSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_actuator_kp(key, self.actuators)
+        compiler.compile_actuator_kp(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -299,129 +316,154 @@ class ActuatorDampingQuery(OverrideParameterQuery):
     Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
     """
 
-    actuators: tuple[str, ...]
+    selection: ActuatorSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_actuator_damping(key, self.actuators)
+        compiler.compile_actuator_damping(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomFrictionQuery(OverrideParameterQuery):
-    """Effective sliding, torsional and rolling friction, shape ``(N, G, 3)``.
+    """Effective sliding, torsional and rolling friction, shape ``(N, 3)`` or ``(N, G, 3)``.
 
     Targets retain declaration order; reads include current simulator overrides.
     Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
     """
 
-    geoms: tuple[str, ...]
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_friction(key, self.geoms)
+        compiler.compile_geom_friction(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class LinkMassQuery(OverrideParameterQuery):
-    """Effective per-world link masses, shape ``(N, L)``.
+    """Effective per-world link masses, shape ``(N,)`` or ``(N, L)``.
 
     Targets retain declaration order; reads include current simulator overrides.
     Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
     """
 
-    links: tuple[str, ...]
+    selection: LinkSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_link_mass(key, self.links)
+        compiler.compile_link_mass(key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}"))
 
 
 @dataclass(frozen=True, kw_only=True)
 class LinkCenterOfMassQuery(OverrideParameterQuery):
-    """Effective link-local centers of mass, shape ``(N, L, 3)``.
+    """Effective link-local centers of mass, shape ``(N, 3)`` or ``(N, L, 3)``.
 
     Targets retain declaration order; reads include current simulator overrides.
     Import from ``sim.read``; same-named ``sim.model`` queries return nominal metadata.
     """
 
-    links: tuple[str, ...]
+    selection: LinkSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_link_center_of_mass(key, self.links)
+        compiler.compile_link_center_of_mass(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class JointArmatureQuery(OverrideParameterQuery):
     """Effective per-world joint_armature values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_joint_armature(key, self.joints)
+        compiler.compile_joint_armature(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class JointDampingQuery(OverrideParameterQuery):
     """Effective per-world joint_damping values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_joint_damping(key, self.joints)
+        compiler.compile_joint_damping(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class JointFrictionLossQuery(OverrideParameterQuery):
     """Effective per-world joint_friction_loss values: ``(N, J)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_joint_friction_loss(key, self.joints)
+        compiler.compile_joint_friction_loss(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class ActuatorForceRangeQuery(OverrideParameterQuery):
     """Effective per-world actuator_force_range values: ``(N, A, 2)``."""
 
-    actuators: tuple[str, ...]
+    selection: ActuatorSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_actuator_force_range(key, self.actuators)
+        compiler.compile_actuator_force_range(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class LinkInertiaQuery(OverrideParameterQuery):
-    """Effective per-world link inertia: ``(N, L, 6)``.
+    """Effective per-world link inertia: ``(N, 6)`` or ``(N, L, 6)``.
 
     Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]``, link-local about the current COM.
     """
 
-    links: tuple[str, ...]
+    selection: LinkSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_link_inertia(key, self.links)
+        compiler.compile_link_inertia(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomContactResponseQuery(OverrideParameterQuery):
-    """Effective per-world geom_contact_response values: ``(N, G, 2)``."""
+    """Effective per-world geom_contact_response values: ``(N, 2)`` or ``(N, G, 2)``."""
 
-    geoms: tuple[str, ...]
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_contact_response(key, self.geoms)
+        compiler.compile_geom_contact_response(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
 class GeomContactImpedanceQuery(OverrideParameterQuery):
-    """Effective per-world geom_contact_impedance values: ``(N, G, 5)``."""
+    """Effective per-world geom_contact_impedance values: ``(N, 5)`` or ``(N, G, 5)``."""
 
-    geoms: tuple[str, ...]
+    selection: GeomSelector
 
     def compile_with(self, compiler: SimDataQueryCompiler, *, key: str) -> None:
-        compiler.compile_geom_contact_impedance(key, self.geoms)
+        compiler.compile_geom_contact_impedance(
+            key, self.selection.resolve(compiler.entity_map, context=f"Simulator query {key!r}")
+        )
 
 
 class SimDataQueryCompiler(abc.ABC):
     """Compile neutral simulator-data queries into one backend read program."""
+
+    @property
+    @abc.abstractmethod
+    def entity_map(self) -> SceneEntityMap:
+        """Backend-owned scene routing used during typed query dispatch."""
 
     def compile(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         """Compile every named query through its typed backend hook.
@@ -449,21 +491,21 @@ class SimDataQueryCompiler(abc.ABC):
         """
 
     @abc.abstractmethod
-    def compile_body_joint_position(self, key: str, body: str) -> None:
+    def compile_body_joint_position(self, key: str, body: str | tuple[str, ...]) -> None:
         """Compile articulated position DOFs for one body, excluding its floating base.
 
         Args:
             key: Logical name under which the read is exposed.
-            body: Name of the body whose articulated DOFs are read.
+            body: One body name or ordered, equal-width body names to stack.
         """
 
     @abc.abstractmethod
-    def compile_body_joint_velocity(self, key: str, body: str) -> None:
+    def compile_body_joint_velocity(self, key: str, body: str | tuple[str, ...]) -> None:
         """Compile articulated velocity DOFs for one body, excluding its floating base.
 
         Args:
             key: Logical name under which the read is exposed.
-            body: Name of the body whose articulated DOFs are read.
+            body: One body name or ordered, equal-width body names to stack.
         """
 
     @abc.abstractmethod
@@ -530,27 +572,12 @@ class SimDataQueryCompiler(abc.ABC):
         """
 
     @abc.abstractmethod
-    def compile_body_link_net_contact_force(
-        self,
-        key: str,
-        body: str,
-        exclude_links: tuple[str, ...],
-    ) -> None:
-        """Compile net contact forces for a body's links after exclusions.
-
-        Args:
-            key: Logical name under which the read is exposed.
-            body: Name of the body whose links are read.
-            exclude_links: Body link names omitted from the read.
-        """
-
-    @abc.abstractmethod
-    def compile_sensor_values(self, key: str, sensors: tuple[str, ...]) -> None:
+    def compile_sensor_values(self, key: str, sensors: str | tuple[str, ...]) -> None:
         """Compile concatenated values for an ordered set of sensors.
 
         Args:
             key: Logical name under which the read is exposed.
-            sensors: Ordered sensor names to read.
+            sensors: One sensor name or ordered names; channels are concatenated.
         """
 
     def compile_actuator_kp(self, key: str, actuators: tuple[str, ...]) -> None:
@@ -561,15 +588,15 @@ class SimDataQueryCompiler(abc.ABC):
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support ActuatorDampingQuery")
 
-    def compile_geom_friction(self, key: str, geoms: tuple[str, ...]) -> None:
+    def compile_geom_friction(self, key: str, geoms: str | tuple[str, ...]) -> None:
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support GeomFrictionQuery")
 
-    def compile_link_mass(self, key: str, links: tuple[str, ...]) -> None:
+    def compile_link_mass(self, key: str, links: str | tuple[str, ...]) -> None:
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support LinkMassQuery")
 
-    def compile_link_center_of_mass(self, key: str, links: tuple[str, ...]) -> None:
+    def compile_link_center_of_mass(self, key: str, links: str | tuple[str, ...]) -> None:
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support LinkCenterOfMassQuery")
 
@@ -578,48 +605,48 @@ class SimDataQueryCompiler(abc.ABC):
         raise NotImplementedError(f"{type(self).__name__} does not support raycast camera images")
 
     @abc.abstractmethod
-    def compile_site_position(self, key: str, site: str) -> None:
-        """Compile the world position of one site.
+    def compile_site_position(self, key: str, sites: tuple[str, ...]) -> None:
+        """Compile world position values in selected site order, retaining the target axis.
 
         Args:
             key: Logical name under which the read is exposed.
-            site: Name of the site to read.
+            sites: Ordered engine site names to read.
         """
 
     @abc.abstractmethod
-    def compile_site_quaternion(self, key: str, site: str) -> None:
-        """Compile the world quaternion of one site.
+    def compile_site_quaternion(self, key: str, sites: tuple[str, ...]) -> None:
+        """Compile world quaternion values in selected site order, retaining the target axis.
 
         Args:
             key: Logical name under which the read is exposed.
-            site: Name of the site to read.
+            sites: Ordered engine site names to read.
         """
 
     @abc.abstractmethod
-    def compile_geom_position(self, key: str, geom: str) -> None:
-        """Compile the world position of one geometry.
+    def compile_geom_position(self, key: str, geoms: str | tuple[str, ...]) -> None:
+        """Compile world position values in selected geom order; only tuple targets retain the target axis.
 
         Args:
             key: Logical name under which the read is exposed.
-            geom: Name of the geometry to read.
+            geoms: One engine geom name or an ordered tuple of names.
         """
 
     @abc.abstractmethod
-    def compile_geom_quaternion(self, key: str, geom: str) -> None:
-        """Compile the world quaternion of one geometry.
+    def compile_geom_quaternion(self, key: str, geoms: str | tuple[str, ...]) -> None:
+        """Compile world quaternion values in selected geom order; only tuple targets retain the target axis.
 
         Args:
             key: Logical name under which the read is exposed.
-            geom: Name of the geometry to read.
+            geoms: One engine geom name or an ordered tuple of names.
         """
 
     @abc.abstractmethod
-    def compile_geom_linear_velocity(self, key: str, geom: str) -> None:
-        """Compile the world linear velocity of one geometry.
+    def compile_geom_linear_velocity(self, key: str, geoms: str | tuple[str, ...]) -> None:
+        """Compile world linear velocity values in selected geom order; only tuple targets retain the target axis.
 
         Args:
             key: Logical name under which the read is exposed.
-            geom: Name of the geometry to read.
+            geoms: One engine geom name or an ordered tuple of names.
         """
 
     @abc.abstractmethod
@@ -648,11 +675,12 @@ class SimDataQueryCompiler(abc.ABC):
         """
 
     @abc.abstractmethod
-    def compile_actuator_ctrl(self, key: str) -> None:
-        """Compile the complete canonical actuator-control vector.
+    def compile_actuator_ctrl(self, key: str, actuators: tuple[str, ...] | None = None) -> None:
+        """Compile selected controls, or the complete canonical actuator vector.
 
         Args:
             key: Logical name under which the read is exposed.
+            actuators: Exact engine names in output order; None selects all.
         """
 
     def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
@@ -671,15 +699,15 @@ class SimDataQueryCompiler(abc.ABC):
         """Compile actuator_force_range values in declared order."""
         raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeQuery")
 
-    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
+    def compile_link_inertia(self, key: str, links: str | tuple[str, ...]) -> None:
         """Compile link_inertia values in declared order."""
         raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaQuery")
 
-    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
+    def compile_geom_contact_response(self, key: str, geoms: str | tuple[str, ...]) -> None:
         """Compile geom_contact_response values in declared order."""
         raise NotImplementedError(f"{type(self).__name__} does not support GeomContactResponseQuery")
 
-    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
+    def compile_geom_contact_impedance(self, key: str, geoms: str | tuple[str, ...]) -> None:
         """Compile geom_contact_impedance values in declared order."""
         raise NotImplementedError(f"{type(self).__name__} does not support GeomContactImpedanceQuery")
 
@@ -713,7 +741,7 @@ class ReadProgram(abc.ABC):
 
     @abc.abstractmethod
     def query(self, key: str) -> SimDataQuery:
-        """Return the resolved concrete declaration served under ``key``."""
+        """Return the original immutable declaration served under ``key``."""
 
     @abc.abstractmethod
     def view(self, key: str) -> torch.Tensor:

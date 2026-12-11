@@ -13,13 +13,22 @@ from motrix_env_core.base import EnvCfg, SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
-from motrix_env_core.sim import BodyLinkNetContactForceQuery
+from motrix_env_core.mdp.rewards import action_rate_reward
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
-from motrix_envs.locomotion.wbt.cfg import ActionsCfg, CommandsCfg, TerminationsCfg, WbtEnvCfg
+from motrix_envs.locomotion.wbt.cfg import (
+    ActionsCfg,
+    CommandsCfg,
+    EventsCfg,
+    ObservationsCfg,
+    TerminationsCfg,
+    WbtEnvCfg,
+    make_wbt_events_cfg,
+    make_wbt_observations_cfg,
+)
 from motrix_envs.locomotion.wbt.mdp.command import (
     WbtMotionCommandCfg,
 )
@@ -65,6 +74,8 @@ class K1WbtEnvCfg(WbtEnvCfg):
         system_camera=SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0),
         objs=StandardSceneObjsCfg(robot=BoosterK1()),
     )
+    events: EventsCfg = make_wbt_events_cfg(scene.objs.robot)
+    observations: ObservationsCfg = make_wbt_observations_cfg(scene.objs.robot)
     terminations: TerminationsCfg = TerminationsCfg(
         bad_body_z=BadBodyZTerminationCfg(
             threshold=0.25,
@@ -79,10 +90,7 @@ class K1WbtEnvCfg(WbtEnvCfg):
         self._set_tracked_body_names(_K1_TRACKED_BODY_NAMES)
         self.commands.motion.reference_body_name = "Trunk"
 
-        self.queries.data["undesired_contact_forces"] = BodyLinkNetContactForceQuery(
-            body=self.scene.objs.robot.resolved_base_link_name,
-            exclude_links=("left_foot_link", "right_foot_link"),
-        )
+        self.rewards.undesired_contacts.exclude_links = ("left_foot_link", "right_foot_link")
 
 
 @registry.envcfg("k1-wbt-freekick")
@@ -92,7 +100,9 @@ def make_k1_wbt_freekick_cfg() -> EnvCfg:
     zh_CN: 让 Booster K1 跟踪任意球射门参考动作。
     """
     cfg = K1WbtEnvCfg(motion_files=(str(_MOTION_DIR / "freekick_shoot_arc_02.npz"),))
-    cfg.rewards.action_rate_l2 = ActionRateRewardCfg(weight=-0.1)
+    cfg.rewards.action_rate_l2 = FuncRewardCfg(
+        func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.1
+    )
     return cfg
 
 

@@ -5,35 +5,8 @@
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager import ManagerContext, TerminationTerm, TerminationTermCfg
-from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.sim import GeomPairCollidingQuery
+from motrix_env_core.manager.context import ManagerContext
 
 
 def colliding_termination(ctx: ManagerContext, colliding: torch.Tensor) -> torch.Tensor:
     return colliding.any(dim=1)
-
-
-@configclass(kw_only=True)
-class CollidingTerminationCfg(TerminationTermCfg):
-    """Terminate when any of ``termination_geoms`` contacts ``ground_geom``.
-
-    The collision query is passed as an argument; the dispatch receives the
-    query's batched view (one bool per declared geom pair).
-    """
-
-    termination_geoms: tuple[str, ...] = ()
-    ground_geom: str = ""
-
-    def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        if not self.termination_geoms or not self.ground_geom:
-            raise ValueError("CollidingTerminationCfg requires non-empty termination_geoms and ground_geom.")
-        query = GeomPairCollidingQuery(pairs=tuple((name, self.ground_geom) for name in self.termination_geoms))
-        return TerminationTerm(colliding_termination, query)
-
-
-__all__ = [
-    "CollidingTerminationCfg",
-    "colliding_termination",
-]

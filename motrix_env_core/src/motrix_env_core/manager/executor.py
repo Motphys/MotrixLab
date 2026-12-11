@@ -20,12 +20,11 @@ By default each kernel schedule is additionally fused with ``torch.compile``
 into a compiled closure over the captured persistent tensors (one fused
 graph per kernel instead of one eager dispatch per tensor op). The eager
 schedule remains available as a debugging fallback
-(``TorchManagerRuntime(env, program, compile=False)``).
+(``TorchManagerExecutor(program, ..., compile=False)``).
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -33,10 +32,10 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import torch
 
 from motrix_env_core.array.env import EnvObs
+from motrix_env_core.manager.compilation import apply_default_thread_cap, compile_options
 from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
-    CommandResetHook,
     CommandUpdateHook,
     ObservationTermCall,
     RewardTermCall,
@@ -44,50 +43,10 @@ from motrix_env_core.manager.resolver import (
 )
 
 if TYPE_CHECKING:
-    from motrix_env_core.manager.env import ManagerEnv
+    from motrix_env_core.manager.actions import ActionManager
+    from motrix_env_core.manager.events import EventManager
+    from motrix_env_core.manager.observations import ObservationManager
     from motrix_env_core.manager.resolver import ResolvedManagerProgram
-
-
-def _compile_options() -> dict[str, Any]:
-    """Inductor options for compiled term schedules.
-
-    The process intra-op pool is capped by batch size by default (see
-    ``_apply_default_thread_cap``): manager-sized batch loops keep a small
-    pool fully busy, and wider pools add fork/join overhead faster than they
-    add throughput. Compiled graphs default to the same pool;
-    ``MOTRIX_TORCH_COMPILE_THREADS`` overrides just the graphs.
-    """
-    threads = int(os.environ.get("MOTRIX_TORCH_COMPILE_THREADS", "0")) or torch.get_num_threads()
-    # Inductor serializes any loop whose per-thread work would fall below
-    # ``cpp.min_chunk_size`` (default 512 — with a capped pool that means
-    # whole-batch loops under a few thousand elements run single-threaded
-    # inside ``#pragma omp single``). Manager term loops are exactly that
-    # size, so lower the threshold to let them parallelize; 64 measured
-    # fastest on 192-core EPYC (2048–8192 envs) and 16-core desktop hosts.
-    chunk = int(os.environ.get("MOTRIX_TORCH_MIN_CHUNK", "64"))
-    return {"cpp.threads": threads, "cpp.min_chunk_size": chunk}
-
-
-def _apply_default_thread_cap(num_envs: int) -> None:
-    """Cap the process intra-op thread pool unless OMP_NUM_THREADS is set.
-
-    ``OMP_NUM_THREADS`` is respected outright. Otherwise an existing pool
-    below the cap is left unchanged, while a larger pool is capped at
-    ``min(16, max(8, num_envs // 256))`` threads. Larger batches amortize a
-    wider pool over longer loops, so the cap grows with the batch — measured
-    optima on the 192-core EPYC host: 8 threads at 2048 envs (11.3ms vs 12.9
-    at 32 and 33.8 uncapped), 16 at 4096 and 8192 (16.9/27.3ms); the curve is
-    shallow, so the heuristic stays within ~4% of the best fixed value across
-    the 2048–8192 range.
-    """
-    if os.environ.get("OMP_NUM_THREADS"):
-        return
-    # Torch may default to physical cores while os.cpu_count() reports
-    # logical CPUs. A smaller pool is not evidence of a caller override.
-    current = torch.get_num_threads()
-    capped = min(16, max(8, num_envs // 256), current)
-    if capped < current:
-        torch.set_num_threads(capped)
 
 
 @dataclass(frozen=True)
@@ -98,6 +57,7 @@ class ManagerKernels:
     observe_kernel: Callable[[EnvObs], None]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
+    publish_observation_kernel: Callable[[EnvObs, torch.Tensor], None]
 
 
 _K = TypeVar("_K")
@@ -126,7 +86,7 @@ class CompiledKernels:
         return kernel
 
 
-class TorchManagerRuntime:
+class TorchManagerExecutor:
     """Execute one resolved manager program with batched Torch kernels.
 
     ``compile`` traces numerical work and default Torch random draws over
@@ -136,16 +96,23 @@ class TorchManagerRuntime:
 
     def __init__(
         self,
-        env: ManagerEnv,
         program: ResolvedManagerProgram,
+        *,
+        reward_weights: torch.Tensor,
+        action_manager: ActionManager,
+        event_manager: EventManager | None,
+        observation_manager: ObservationManager,
         compile: bool = True,
     ) -> None:
-        self.env = env
         self.program = program
         self.layout = program.layout
         self.compile_enabled = compile
         self.ctx = program.context
-        _apply_default_thread_cap(env.num_envs)
+        self.sim_states = program.sim_states
+        self._action_manager = action_manager
+        self._event_manager = event_manager
+        self._observation_manager = observation_manager
+        apply_default_thread_cap(self.ctx.env_id.numel())
 
         # Typed call sequences encode the execution contract structurally:
         # evaluate follows the fixed phase order command update hooks ->
@@ -159,12 +126,8 @@ class TorchManagerRuntime:
         self.rewards: tuple[RewardTermCall, ...] = program.rewards
         self.terminations: tuple[TerminationTermCall, ...] = program.terminations
         self.command_advances: tuple[CommandAdvanceHook, ...] = program.command_advances
-        self.command_reset_hooks: tuple[CommandResetHook, ...] = program.command_reset_hooks
         self.observations: dict[str, tuple[ObservationTermCall, ...]] = program.observations
-        reward_cfgs = env.cfg.reward_cfgs()
-        self.reward_weights = torch.tensor(
-            [float(reward_cfgs[term.name].weight) for term in self.layout.rewards], dtype=torch.float32
-        )
+        self.reward_weights = reward_weights
 
         self._compiled_kernels = CompiledKernels()
 
@@ -176,6 +139,7 @@ class TorchManagerRuntime:
             observe_kernel=self.observe,
             reward_weights=self.reward_weights,
             prephysics_kernel=self.prephysics,
+            publish_observation_kernel=self.publish_observation,
         )
 
     def prephysics(self, actions: torch.Tensor) -> None:
@@ -189,20 +153,18 @@ class TorchManagerRuntime:
         kernel(actions)
 
     def _build_compiled_prephysics(self) -> Callable[[torch.Tensor], None]:
-        env = self.env
         ctx = self.ctx
-        action_manager = env._action_manager
-        action_buffers = env._action_buffers
-        event_manager = env._event_manager
-        step_buffers = env._step_buffers
+        sim_states = self.sim_states
+        action_manager = self._action_manager
+        event_manager = self._event_manager
 
         def compute(actions: torch.Tensor) -> None:
-            action_manager.process(actions, action_buffers)
+            action_manager.process_actions(actions)
             if event_manager is not None:
-                event_manager.apply_step(ctx, step_buffers)
+                event_manager.apply_step(ctx, sim_states=sim_states)
 
         if self.compile_enabled:
-            compute = torch.compile(compute, dynamic=False, options=_compile_options())
+            compute = torch.compile(compute, dynamic=False, options=compile_options())
 
         return compute
 
@@ -220,7 +182,13 @@ class TorchManagerRuntime:
 
     def observe(self, outputs: EnvObs) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
-        kernel(outputs)
+        kernel(outputs, None)
+
+    def publish_observation(self, outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+        kernel = self._compiled_kernels.get_or_build(
+            "publish_observation", lambda: self._build_compiled_observe(publish=True)
+        )
+        kernel(outputs, reset_mask)
 
     def _build_compiled_evaluate(
         self,
@@ -228,6 +196,7 @@ class TorchManagerRuntime:
         buffers: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
     ) -> Callable[[torch.Tensor, torch.Tensor], None]:
         ctx = self.ctx
+        sim_states = self.sim_states
         weights = reward_weights
         raw_terms = buffers[0]
         weighted_terms = buffers[1]
@@ -240,11 +209,10 @@ class TorchManagerRuntime:
 
         def kernel(reward_view: torch.Tensor, terminated_view: torch.Tensor) -> None:
             for hook in update_hooks:
-                receiver = ctx.commands[hook.receiver_key]
-                hook.function(receiver, ctx)
+                hook.invoke(ctx)
             terminated = None
             for term in termination_plan:
-                mask = term.invoke(ctx).to(torch.bool)
+                mask = term.invoke(ctx, sim_states=sim_states).to(torch.bool)
                 termination_masks[:, term.index] = mask
                 terminated = mask if terminated is None else terminated | mask
             # Write the union back before rewards run: reward terms read the
@@ -252,7 +220,7 @@ class TorchManagerRuntime:
             terminated_view.copy_(terminated if terminated is not None else torch.zeros_like(terminated_view))
             total = None
             for term in reward_plan:
-                value = term.invoke(ctx).to(torch.float32)
+                value = term.invoke(ctx, sim_states=sim_states).to(torch.float32)
                 weighted = value * weights[term.index] * dt
                 raw_terms[:, term.index] = value
                 weighted_terms[:, term.index] = weighted
@@ -263,17 +231,18 @@ class TorchManagerRuntime:
                 hook.function(receiver, ctx)
 
         if self.compile_enabled:
-            return torch.compile(kernel, dynamic=False, options=_compile_options())
+            return torch.compile(kernel, dynamic=False, options=compile_options())
         return kernel
 
-    def _build_compiled_observe(self) -> Callable[[EnvObs], None]:
+    def _build_compiled_observe(self, *, publish: bool = False) -> Callable[[EnvObs, torch.Tensor | None], None]:
         ctx = self.ctx
+        sim_states = self.sim_states
         # Each term writes a private contiguous buffer; a single fused
         # ``cat + copy`` assembles the group output. Writing through strided
         # slice views of the group buffer forces per-term unfusable store
         # regions in the generated code (aliased memory), which multiplies
         # the OpenMP fork/join cost of the fused kernel.
-        num_envs = ctx.env_id.shape[0]
+        num_envs = ctx.env_id.numel()
         term_bufs = {
             group_name: tuple(
                 torch.empty(num_envs, term.output_slice.stop - term.output_slice.start, dtype=torch.float32)
@@ -294,24 +263,44 @@ class TorchManagerRuntime:
         # which measurably beats a single fused graph on many-core hosts.
 
         def make_group_kernel(
+            name: str,
             entries: tuple[tuple[ObservationTermCall, torch.Tensor], ...],
-        ) -> Callable[[torch.Tensor], None]:
-            def group_kernel(target: torch.Tensor) -> None:
-                for call, buf in entries:
-                    call.observe(ctx, buf)
-                target.copy_(torch.cat([buf for _call, buf in entries], dim=1))
+            clear_reset: bool,
+        ) -> Callable[[torch.Tensor, torch.Tensor | None], None]:
+            if publish:
+                publisher = self._observation_manager.group_publisher(name)
+
+                def group_kernel(target: torch.Tensor, reset_mask: torch.Tensor) -> None:
+                    for call, buf in entries:
+                        call.observe(ctx, buf, sim_states=sim_states)
+                    publisher(tuple(buf for _call, buf in entries), target, reset_mask)
+                    # All groups consume the same episode mask before the last
+                    # graph clears it; clearing here avoids an eager tensor op.
+                    if clear_reset:
+                        reset_mask.fill_(False)
+
+            else:
+
+                def group_kernel(target: torch.Tensor, reset_mask: None) -> None:
+                    for call, buf in entries:
+                        call.observe(ctx, buf, sim_states=sim_states)
+                    values = tuple(buf for _call, buf in entries)
+                    target.copy_(values[0] if len(values) == 1 else torch.cat(values, dim=1))
 
             if self.compile_enabled:
-                return torch.compile(group_kernel, dynamic=False, options=_compile_options())
+                return torch.compile(group_kernel, dynamic=False, options=compile_options())
             return group_kernel
 
-        group_kernels = {group_name: make_group_kernel(entries) for group_name, entries in per_term_plan}
+        group_kernels = {
+            name: make_group_kernel(name, entries, index == len(per_term_plan) - 1)
+            for index, (name, entries) in enumerate(per_term_plan)
+        }
 
-        def kernel(outputs: EnvObs) -> None:
+        def kernel(outputs: EnvObs, reset_mask: torch.Tensor | None) -> None:
             for name, group_kernel in group_kernels.items():
-                group_kernel(outputs[name])
+                group_kernel(outputs[name], reset_mask)
 
         return kernel
 
 
-__all__ = ["TorchManagerRuntime", "ManagerKernels"]
+__all__ = ["TorchManagerExecutor", "ManagerKernels"]

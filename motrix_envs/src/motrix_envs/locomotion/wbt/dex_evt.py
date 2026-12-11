@@ -13,13 +13,23 @@ from motrix_env_core.base import EnvCfg, SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import FlatTerrainCfg, SystemCameraCfg
 from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
-from motrix_env_core.sim import BodyLinkNetContactForceQuery
+from motrix_env_core.mdp.rewards import action_rate_reward
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
-from motrix_envs.locomotion.wbt.cfg import ActionsCfg, CommandsCfg, RewardsCfg, TerminationsCfg, WbtEnvCfg
+from motrix_envs.locomotion.wbt.cfg import (
+    ActionsCfg,
+    CommandsCfg,
+    EventsCfg,
+    ObservationsCfg,
+    RewardsCfg,
+    TerminationsCfg,
+    WbtEnvCfg,
+    make_wbt_events_cfg,
+    make_wbt_observations_cfg,
+)
 from motrix_envs.locomotion.wbt.mdp.command import (
     WbtMotionCommandCfg,
 )
@@ -69,9 +79,11 @@ class DexEvtWbtEnvCfg(WbtEnvCfg):
             robot=DexEvt(),
         ),
     )
+    events: EventsCfg = make_wbt_events_cfg(scene.objs.robot)
+    observations: ObservationsCfg = make_wbt_observations_cfg(scene.objs.robot)
     rewards: RewardsCfg = RewardsCfg(
         motion_global_ref_position_error_exp=GlobalRefPositionRewardCfg(weight=2.0, sigma=0.3),
-        action_rate_l2=ActionRateRewardCfg(weight=-0.75),
+        action_rate_l2=FuncRewardCfg(func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.75),
     )
     terminations: TerminationsCfg = TerminationsCfg(
         bad_body_z=BadBodyZTerminationCfg(
@@ -89,10 +101,7 @@ class DexEvtWbtEnvCfg(WbtEnvCfg):
         self.commands.motion.reference_body_name = "waist_pitch_link"
 
         # Only the feet may contact freely; arm and hand contacts are penalized.
-        self.queries.data["undesired_contact_forces"] = BodyLinkNetContactForceQuery(
-            body=self.scene.objs.robot.resolved_base_link_name,
-            exclude_links=("ankle_roll_l_link", "ankle_roll_r_link"),
-        )
+        self.rewards.undesired_contacts.exclude_links = ("ankle_roll_l_link", "ankle_roll_r_link")
 
 
 @registry.envcfg("dex-evt-wbt-dance")

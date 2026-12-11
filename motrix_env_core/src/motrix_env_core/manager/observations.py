@@ -7,7 +7,7 @@ import abc
 import math
 import numbers
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
@@ -21,10 +21,10 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation, repeat_observation
-from motrix_env_core.sim.read import SimDataQuery
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.env import ManagerBasedEnvCfg
+    from motrix_env_core.manager.resolver import ObservationTermCall
 
 
 @configclass(kw_only=True)
@@ -96,21 +96,20 @@ class FuncObservationCfg(ObservationTermCfg):
 
 @configclass
 class ManagerObservationGroupCfg:
-    """Typed declaration group for one named observation group's terms."""
+    """Observation terms and group-level processing options.
 
+    Declare terms in the ordered ``terms`` dictionary, separately from
+    group-level processing options. A ``None`` value disables a term.
+    """
+
+    terms: dict[str, ObservationTermCfg | None] = field(default_factory=dict)
     history_length: int | None = None
     flatten_history_dim: bool = True
     enable_corruption: bool = False
 
     def to_dict(self) -> dict[str, ObservationTermCfg]:
         """Return observation term configs keyed by their declaration names."""
-        return manager_group_to_dict(
-            self,
-            ManagerObservationGroupCfg,
-            ObservationTermCfg,
-            label="observation term",
-            option_fields=("history_length", "flatten_history_dim", "enable_corruption"),
-        )
+        return manager_group_to_dict(self.terms, None, ObservationTermCfg, label="observation term")
 
 
 @configclass
@@ -127,11 +126,10 @@ class ManagerObservationsCfg:
 @dataclass(frozen=True)
 class ObservationTermEntry:
     name: str
-    term: ObsTerm
+    call: ObservationTermCall
     size: int
     history_length: int = 0
     flatten_history_dim: bool = True
-    postprocessing: ObservationPostprocessing = ObservationPostprocessing()
 
     @property
     def output_shape(self) -> tuple[int, ...]:
@@ -232,17 +230,17 @@ def assemble_observation_terms(
 def create_observation_groups(
     cfg: ManagerBasedEnvCfg,
     ctx: ManagerContext,
-    terms: dict[str, dict[str, ObsTerm]],
-    query_keys: Mapping[SimDataQuery, str] | None = None,
+    calls: dict[str, dict[str, ObservationTermCall]],
+    *,
+    sim_states: Mapping[str, torch.Tensor] | None = None,
 ) -> dict[str, ObservationGroupEntry]:
-    """Probe raw term widths against valid runtime inputs, then validate groups.
+    """Probe resolved calls against current simulator states, then assemble groups.
 
     Manager environments call this after their first formal reset and command
     update; analytic users supply their own valid inference context.
     """
-    from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
+    from motrix_env_core.manager.resolver import infer_observation_size
 
-    resolver = ManagerTermResolver(query_keys)
     groups: dict[str, ObservationGroupEntry] = {}
     for group_name, term_cfgs in cfg.observation_cfgs().items():
         entries = []
@@ -255,9 +253,8 @@ def create_observation_groups(
         if group_history is not None:
             _validate_history_length(group_history, f"Observation group {group_name!r}")
         for term_name, term_cfg in term_cfgs.items():
-            term = terms[group_name][term_name]
-            call = resolver.resolve_observation(group_name, term_name, term)
-            resolved_size = infer_observation_size(call, ctx)
+            call = calls[group_name][term_name]
+            resolved_size = infer_observation_size(call, ctx, sim_states=sim_states)
             history_length = term_cfg.history_length if group_history is None else group_history
             flatten_history_dim = (
                 group_cfg.flatten_history_dim
@@ -271,7 +268,11 @@ def create_observation_groups(
             )
             entries.append(
                 ObservationTermEntry(
-                    term_name, term, resolved_size, history_length, flatten_history_dim, postprocessing
+                    term_name,
+                    replace(call, postprocessing=postprocessing),
+                    resolved_size,
+                    history_length,
+                    flatten_history_dim,
                 )
             )
             group_size += resolved_size
@@ -332,7 +333,7 @@ class ObservationManager:
         self.groups = groups
         self.num_envs = num_envs
         self.spec = ObservationSpec({name: group.observation_spec for name, group in groups.items()})
-        self._frame_spec = ObservationSpec(
+        frame_spec = ObservationSpec(
             {
                 name: ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (group.size,), dtype=np.float32))
                 for name, group in groups.items()
@@ -340,27 +341,54 @@ class ObservationManager:
         )
         self._history_reset = torch.ones(num_envs, dtype=torch.bool)
         self._stack_buffer = _SwapObsBuffer((self._zeros(self.spec), self._zeros(self.spec)))
-        current_only = all(
-            term.history_length <= 1 and (term.flatten_history_dim or term.history_length == 0)
-            for group in groups.values()
-            for term in group.terms
-        )
-        self._frame_buffer = (
-            self._stack_buffer
-            if current_only
-            else _SwapObsBuffer((self._zeros(self._frame_spec), self._zeros(self._frame_spec)))
-        )
-        self._scratch = self._zeros(self._frame_spec)
+        self._scratch = self._zeros(frame_spec)
         self._history = {
             (name, term.name): torch.zeros((num_envs, term.history_length, term.size), dtype=torch.float32)
             for name, group in groups.items()
             for term in group.terms
             if term.history_length > 1
         }
+        self._group_publishers = {name: self._make_group_publisher(name) for name in groups}
 
-    def bind_observe_kernel(self, observe_kernel: Callable[[EnvObs], None]) -> None:
-        """Bind the compiled program's executor before the first publication."""
+    def bind_observe_kernel(
+        self,
+        observe_kernel: Callable[[EnvObs], None],
+        *,
+        publish_kernel: Callable[[EnvObs, torch.Tensor], None],
+    ) -> None:
+        """Bind raw evaluation and history publication kernels.
+
+        Publication updates every group before clearing the shared reset mask.
+        """
         self._observe_kernel = observe_kernel
+        self._publish_kernel = publish_kernel
+
+    def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
+        """Return the static tensor-only publication body for this group."""
+        return self._group_publishers[name]
+
+    def _make_group_publisher(
+        self, name: str
+    ) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
+        """Build a tensor-only publication body for fusion with raw term evaluation.
+
+        Captured histories are owned, persistent tensors; borrowed output slots
+        and the shared reset mask are explicit inputs, never captured slot views.
+        """
+        entries = tuple((term, self._history.get((name, term.name))) for term in self.groups[name].terms)
+
+        def publish(values: tuple[torch.Tensor, ...], target: torch.Tensor, reset_mask: torch.Tensor) -> None:
+            parts = []
+            for (term, history), value in zip(entries, values, strict=True):
+                if history is not None:
+                    window = append_observation(history, value, reset_mask)
+                    history.copy_(window)
+                else:
+                    window = value.unsqueeze(1)
+                parts.append(self._term_output(term, window))
+            target.copy_(parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1))
+
+        return publish
 
     def _zeros(self, spec: ObservationSpec) -> EnvObs:
         return EnvObs(
@@ -374,16 +402,9 @@ class ObservationManager:
     def observation(self) -> EnvObs:
         return self._stack_buffer.current
 
-    @property
-    def frame_output(self) -> EnvObs:
-        """Current single-frame kernel write target, not a published read view."""
-        return self._frame_buffer.current
-
     def begin_step(self) -> EnvObs:
         """Select the next borrowed output without advancing any history."""
-        self._frame_buffer.swap()
-        if self._stack_buffer is not self._frame_buffer:
-            self._stack_buffer.swap()
+        self._stack_buffer.swap()
         return self._stack_buffer.current
 
     def reset(self, env_ids: torch.Tensor) -> None:
@@ -415,21 +436,7 @@ class ObservationManager:
 
     def commit(self) -> None:
         """Publish exactly one control-step endpoint, repeat-filling new episodes."""
-        self._observe_kernel(self.frame_output)
-        for name, group in self.groups.items():
-            parts = []
-            offset = 0
-            for term in group.terms:
-                values = self.frame_output[name][:, offset : offset + term.size]
-                offset += term.size
-                if term.history_length > 1:
-                    window = self._history[name, term.name]
-                    window.copy_(append_observation(window, values, self._history_reset))
-                else:
-                    window = values.unsqueeze(1)
-                parts.append(self._term_output(term, window))
-            self.observation[name].copy_(torch.cat(parts, dim=-1))
-        self._history_reset.fill_(False)
+        self._publish_kernel(self.observation, self._history_reset)
 
     def preview(self, env_ids: torch.Tensor) -> FinalObs:
         """Append the current endpoint to owned windows without committing history."""

@@ -11,7 +11,6 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
     BodyAngularVelocityWrite,
-    BodyJointPositionWrite,
     BodyLinearVelocityWrite,
     BodyPositionWrite,
     BodyRotationWrite,
@@ -22,27 +21,40 @@ from motrix_env_core.sim import (
     LinkQuaternionQuery,
     SensorValuesQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.humanoid.cfg import HumanoidWalkCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(),
-    "torso_subtreelinvel": SensorValuesQuery(sensors=("torso_subtreelinvel",)),
-    "torso_pos": LinkPositionQuery(link="torso"),
-    "torso_quat": LinkQuaternionQuery(link="torso"),
-    "head_pos": LinkPositionQuery(link="head"),
-    "head_quat": LinkQuaternionQuery(link="head"),
-    "pelvis_pos": LinkPositionQuery(link="pelvis"),
-    "pelvis_quat": LinkQuaternionQuery(link="pelvis"),
-    "left_hand_pos": LinkPositionQuery(link="left_hand"),
-    "right_hand_pos": LinkPositionQuery(link="right_hand"),
-    "left_foot_pos": LinkPositionQuery(link="left_foot"),
-    "right_foot_pos": LinkPositionQuery(link="right_foot"),
+    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
+    "torso_subtreelinvel": SensorValuesQuery(selection=SensorSelector(names=("torso_subtreelinvel",))),
+    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
+    "torso_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="torso")),
+    "head_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="head")),
+    "head_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="head")),
+    "pelvis_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="pelvis")),
+    "pelvis_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="pelvis")),
+    "left_hand_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="left_hand")),
+    "right_hand_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="right_hand")),
+    "left_foot_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="left_foot")),
+    "right_foot_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="right_foot")),
 }
-_SIM_MODEL_QUERIES = {"dof_position_limits": DofPositionLimitsQuery()}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
+_SIM_MODEL_QUERIES = (
+    _RESET_JOINT_NAMES_QUERY,
+    _ACTUATOR_CONTROL_RANGE_QUERY,
+    _DOF_POSITION_LIMITS_QUERY,
+)
 
 
 def _quat_to_rotation_mats(quats: torch.Tensor) -> torch.Tensor:
@@ -77,16 +89,20 @@ class Humanoid3DEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
         self._reset_program = self.sim.compile_writes(
             {
-                "torso_position": BodyPositionWrite(("torso",)),
-                "torso_rotation": BodyRotationWrite(("torso",)),
-                "torso_linear_velocity": BodyLinearVelocityWrite(("torso",)),
-                "torso_angular_velocity": BodyAngularVelocityWrite(("torso",)),
-                "joints_position": BodyJointPositionWrite("torso"),
-                "joints_velocity": BodyJointVelocityWrite("torso"),
+                "torso_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("torso",))),
+                "torso_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("torso",))),
+                "torso_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("torso",))),
+                "torso_angular_velocity": BodyAngularVelocityWrite(
+                    selection=BodySelector(entity=None, names=("torso",))
+                ),
+                "joints_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+                "joints_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
             },
             reset=True,
         )
@@ -104,13 +120,15 @@ class Humanoid3DEnv(DirectEnv):
         self._target_direction = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float32)
         self._target_direction_xy = self._target_direction[:2].clone()
 
-        self._qpos_low, self._qpos_high = self._build_qpos_limits()
+        self._qpos_low, self._qpos_high = self._build_qpos_limits(
+            _DOF_POSITION_LIMITS_QUERY.resolve(self.model, context=type(self).__name__)
+        )
         self._cache_derived_constants(cfg)
         self._init_joint_randomization_config(cfg)
 
-    def _build_qpos_limits(self) -> tuple[torch.Tensor, torch.Tensor]:
+    def _build_qpos_limits(self, position_limits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        lower, upper = position_limits[:, 0], position_limits[:, 1]
         num_dof_pos = self.num_dof_pos
-        lower, upper = self.model.others["dof_position_limits"]
         expected_shape = (num_dof_pos,)
         if tuple(lower.shape) != expected_shape or tuple(upper.shape) != expected_shape:
             raise ValueError(
@@ -150,7 +168,7 @@ class Humanoid3DEnv(DirectEnv):
         )
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = self._actuator_ctrl_range.cpu().numpy()
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0],
             ctrl_ranges[:, 1],

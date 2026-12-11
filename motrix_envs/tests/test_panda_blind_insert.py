@@ -8,7 +8,9 @@ import torch
 
 from motrix_env_core import registry
 from motrix_env_core.math import quaternion
-from motrix_env_core.sim.write import BodyJointPositionWrite, KinematicBodyPositionWrite, KinematicBodyRotationWrite
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.write import JointPositionWrite, KinematicBodyPositionWrite, KinematicBodyRotationWrite
 from motrix_envs.manipulation.panda_blind_insert.cfg import TerminationConfig
 
 
@@ -119,11 +121,11 @@ def test_wall_contact_detects_square_peg_overlap_before_success() -> None:
     relative = torch.tensor(
         [[0.0008, 0.0008, 0.062], [0.0014, 0, 0.062], [0.0014, 0, 0.087], [0, 0, 0.062]], dtype=torch.float32
     )
-    writes = env.sim.write_compiler.compile(
+    writes = env.sim.compile_writes(
         {
-            "robot": BodyJointPositionWrite("link0"),
-            "socket_pos": KinematicBodyPositionWrite(("blind_socket",)),
-            "socket_quat": KinematicBodyRotationWrite(("blind_socket",)),
+            "robot": JointPositionWrite(selection=JointSelector("robot")),
+            "socket_pos": KinematicBodyPositionWrite(selection=BodySelector(entity=None, names=("blind_socket",))),
+            "socket_quat": KinematicBodyRotationWrite(selection=BodySelector(entity=None, names=("blind_socket",))),
         },
         reset=True,
     )

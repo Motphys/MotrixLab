@@ -17,6 +17,8 @@ from motrix_deploy_tasks.tasks.g1_wbt import G1WbtTaskSpec
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkPolicyProcessor, Go2WalkTaskSpec
 from motrix_env_core import registry
 from motrix_env_core.input import PlanarVelocityCommand
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 
 @pytest.mark.integration
@@ -138,16 +140,16 @@ def _make_env_probe(env):
 
     return env.sim.compile_reads(
         {
-            "imu_pos": SitePositionQuery(site="imu"),
-            "imu_quat": SiteQuaternionQuery(site="imu"),
-            "actuator_ctrls": ActuatorCtrlQuery(),
+            "imu_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("imu",))),
+            "imu_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("imu",))),
+            "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
         }
     )
 
 
 def _robot_state_from_env(env, state, probe) -> RobotState:
     probe.execute()
-    imu_quat = probe["imu_quat"][0]
+    imu_quat = probe["imu_quat"][:, 0][0]
     return RobotState(
         sample_time_ns=int(state.episode_steps[0]) * 20_000_000,
         receive_time_ns=0,

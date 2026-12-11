@@ -15,22 +15,16 @@ def manager_group_to_dict(
     item_type: type[_CfgT],
     *,
     label: str,
-    option_fields: tuple[str, ...] = (),
 ) -> dict[str, _CfgT]:
     """Validate ordered declarations, omitting disabled terms without mutating cfg.
 
-    Only the supplied native group type and dictionaries are accepted. Known
-    group options are excluded from field discovery, not from dictionary terms.
+    Only the supplied native group type and dictionaries are accepted.
     This helper never constructs terms or enters the numerical execution path.
     """
     if isinstance(value, dict):
         items = value.items()
     elif group_type is not None and isinstance(value, group_type):
-        items = (
-            (item_field.name, getattr(value, item_field.name))
-            for item_field in fields(value)
-            if item_field.name not in option_fields
-        )
+        items = ((item_field.name, getattr(value, item_field.name)) for item_field in fields(value))
     else:
         expected = "a dict" if group_type is None else f"a dict or {group_type.__name__}"
         raise TypeError(f"Manager {label} config must be {expected}, got {type(value).__name__}.")

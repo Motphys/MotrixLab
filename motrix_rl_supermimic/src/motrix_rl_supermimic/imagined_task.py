@@ -18,20 +18,30 @@ both produces and consumes the context.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 from gymnasium.spaces import Box
 
-from motrix_env_core.manager.actions import ActionTerm
+from motrix_env_core.manager.actions import ActionTerm, collect_action_simbindings
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import ObsTerm, assemble_observation_terms, create_observation_groups
-from motrix_env_core.manager.resolver import ManagerTermResolver, ObservationTermCall
-from motrix_env_core.manager.rewards import RewardTerm, create_reward_terms
+from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
+from motrix_env_core.manager.resolver import (
+    ManagerTermResolver,
+    ObservationTermCall,
+    RewardTermCall,
+    TerminationTermCall,
+    resolve_observation_calls,
+)
+from motrix_env_core.manager.rewards import create_reward_terms
 from motrix_env_core.observations import ObservationSpec
-from motrix_rl_supermimic.imagination import ImaginationContextFactory, ImaginationTerm
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_rl_supermimic.imagination import ImaginationContextFactory, ImaginationTerm, ImaginedExecution
 from motrix_rl_supermimic.world_context import WorldContext
 from motrix_rl_supermimic.world_state import WorldStateManager
 
@@ -39,10 +49,37 @@ if TYPE_CHECKING:
     from motrix_rl_supermimic.env import SuperMimicEnvCfg
 
 
+@dataclass(frozen=True)
+class ObservationHeadCall:
+    """Compose resolved observations without exposing execution inputs to dispatch."""
+
+    calls: tuple[tuple[ObservationTermCall, int], ...]
+    size: int
+
+    def invoke(self, ctx: ManagerContext, *, sim_states: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        out = torch.empty((ctx.env_id.numel(), self.size), device=ctx.env_id.device, dtype=torch.float32)
+        offset = 0
+        for call, size in self.calls:
+            call.observe(ctx, out[:, offset : offset + size], sim_states=sim_states)
+            offset += size
+        return out
+
+
+@dataclass(frozen=True)
+class RewardHeadCall:
+    calls: tuple[tuple[RewardTermCall, float], ...]
+
+    def invoke(self, ctx: ManagerContext, *, sim_states: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        total = ctx.env_id.new_zeros(ctx.env_id.shape, dtype=torch.float32)
+        for call, weight in self.calls:
+            total = total + call.invoke(ctx, sim_states=sim_states).to(torch.float32) * weight
+        return total
+
+
 class TaskHeads:
     """Pure evaluation of the assembled Manager numerical calls.
 
-    Heads consume a :class:`ManagerContext` and return flat N-row tensors;
+    Heads consume an :class:`ImaginedExecution` and return flat N-row tensors;
     callers restore their original leading batch dimensions. The resolved
     calls are the same terms the physical environment runs — the task is
     their simulator-free evaluation. ``compile_heads`` compiles the
@@ -51,11 +88,11 @@ class TaskHeads:
 
     def __init__(  # noqa: PLR0913
         self,
-        policy_call: ObservationTermCall,
-        value_call: ObservationTermCall,
-        goal_call: ObservationTermCall,
-        reward_call,
-        soft_call,
+        policy_call: ObservationHeadCall,
+        value_call: ObservationHeadCall,
+        goal_call: ObservationHeadCall,
+        reward_call: RewardHeadCall,
+        soft_call: TerminationTermCall,
         observation_spec: ObservationSpec,
         action_space: Box,
         goal_frames: int,
@@ -94,30 +131,25 @@ class TaskHeads:
         """Total width of the configured multi-frame goal."""
         return self.observation_spec["goal"].space.shape[0]
 
-    def observation(self, ctx: ManagerContext) -> torch.Tensor:
-        return self._observation(self.policy_call, ctx, self.observation_dim)
+    def observation(self, execution: ImaginedExecution) -> torch.Tensor:
+        return self.policy_call.invoke(execution.context, sim_states=execution.sim_states)
 
-    def reward(self, ctx: ManagerContext) -> torch.Tensor:
-        return self.reward_call.invoke(ctx).to(torch.float32) * self.reward_weight * self.dt
+    def reward(self, execution: ImaginedExecution) -> torch.Tensor:
+        return (
+            self.reward_call.invoke(execution.context, sim_states=execution.sim_states).to(torch.float32)
+            * self.reward_weight
+            * self.dt
+        )
 
-    def soft_termination(self, ctx: ManagerContext) -> torch.Tensor:
-        return self.soft_call.invoke(ctx)
+    def soft_termination(self, execution: ImaginedExecution) -> torch.Tensor:
+        return self.soft_call.invoke(execution.context, sim_states=execution.sim_states)
 
-    def critic_observation(self, ctx: ManagerContext) -> torch.Tensor:
-        return self._observation(self.value_call, ctx, self.critic_observation_dim)
+    def critic_observation(self, execution: ImaginedExecution) -> torch.Tensor:
+        return self.value_call.invoke(execution.context, sim_states=execution.sim_states)
 
-    def goal(self, ctx: ManagerContext) -> torch.Tensor:
-        """Evaluate the configured goal term using only reference frames/static data.
-
-        Goal terms must not depend on physical state or mutate command lifecycle
-        state: imagination may pre-encode all horizon goals in one batch.
-        """
-        return self._observation(self.goal_call, ctx, self.goal_dim)
-
-    def _observation(self, call: ObservationTermCall, ctx: ManagerContext, width: int) -> torch.Tensor:
-        out = torch.empty((ctx.env_id.numel(), width), device=ctx.env_id.device, dtype=torch.float32)
-        out.copy_(call.invoke(ctx))
-        return out
+    def goal(self, execution: ImaginedExecution) -> torch.Tensor:
+        """Evaluate reference-only goals without constructing physical inputs."""
+        return self.goal_call.invoke(execution.context, sim_states=execution.sim_states)
 
     def normalize_context(self, context: torch.Tensor) -> torch.Tensor:
         return self.world_context.normalize(context)
@@ -157,17 +189,31 @@ class ImaginedTask:
             build = BuildContext(cfg=cfg, actions={}, commands=commands, model=None, num_envs=1, seed=0)
             for name, command_cfg in cfg.command_cfgs().items():
                 commands[name] = command_cfg(build)
+            action_cfgs = cfg.action_cfgs()
+            action_simbindings = {
+                name: collect_action_simbindings(action, context=f"action.{name}")
+                for name, action in action_cfgs.items()
+            }
             actions: dict[str, ActionTerm] = {}
+            for name, action in action_cfgs.items():
+                term = action(build)
+                if not isinstance(term, ActionTerm):
+                    raise TypeError(f"imagination.action.{name}: config must return an ActionTerm.")
+                actions[name] = term
             action_slices: dict[str, slice] = {}
             action_offset = 0
-            for name, action in cfg.action_cfgs().items():
-                build = BuildContext(cfg=cfg, actions=actions, commands=commands, model=None, num_envs=1, seed=0)
-                # The analytic build has no compiled scene model: model-independent
-                # factories receive no actuators, named actuator routes are not
-                # supported.
-                actuators = () if action.actuator_names == () else None
-                term = action(build, actuators)
-                actions[name] = term
+            for name, term in actions.items():
+                declarations = action_simbindings[name]
+                for key, value in declarations.items():
+                    if isinstance(value, SimDataQuery):
+                        raise ValueError(f"imagination.action.{name}.{key}: simulator Query is unavailable.")
+                    if isinstance(value, SimModelDeclaration):
+                        raise ValueError(
+                            f"imagination.action.{name}.{key}: model input requires a compiled scene model."
+                        )
+                # Imagination uses action metadata/history, never process callbacks
+                # or backend writes; output declarations need no fake buffers.
+                term._bind({}, num_envs=1, seed=0)
                 action_width = term.action_space.shape[0]
                 action_slices[name] = slice(action_offset, action_offset + action_width)
                 action_offset += action_width
@@ -188,7 +234,13 @@ class ImaginedTask:
                 previous=torch.zeros(1, action_offset),
                 xi=world_context.center.unsqueeze(0),
             )
-            groups = create_observation_groups(cfg, inference_context, terms)
+            query_keys = contexts.query_keys
+            groups = create_observation_groups(
+                cfg,
+                inference_context.context,
+                resolve_observation_calls(terms, query_keys),
+                sim_states=inference_context.sim_states,
+            )
             for name in ("policy", "value", "goal"):
                 if name not in groups:
                     raise ValueError(f"MBRL requires observation group {name!r}")
@@ -213,27 +265,12 @@ class ImaginedTask:
                 dtype=np.float32,
             )
             observation_spec = ObservationSpec(groups={name: group.observation_spec for name, group in groups.items()})
-            resolver = ManagerTermResolver()
+            resolver = ManagerTermResolver(query_keys)
 
-            def observation(group_name: str) -> ObsTerm:
+            def observation(group_name: str) -> ObservationHeadCall:
                 group = groups[group_name]
-                calls = tuple(
-                    resolver.resolve_observation(
-                        group_name, entry.name, entry.term, postprocessing=entry.postprocessing
-                    )
-                    for entry in group.terms
-                )
-                sizes = tuple(entry.size for entry in group.terms)
-
-                def dispatch(ctx: ManagerContext) -> torch.Tensor:
-                    out = torch.empty((ctx.env_id.numel(), group.size), device=ctx.env_id.device, dtype=torch.float32)
-                    offset = 0
-                    for call, size in zip(calls, sizes, strict=True):
-                        call.observe(ctx, out[:, offset : offset + size])
-                        offset += size
-                    return out
-
-                return ObsTerm(dispatch)
+                calls = tuple((entry.call, entry.size) for entry in group.terms)
+                return ObservationHeadCall(calls, group.size)
 
             rewards = create_reward_terms(cfg.reward_cfgs(), context)
             reward_cfgs = cfg.reward_cfgs()
@@ -242,17 +279,11 @@ class ImaginedTask:
                 for index, (name, term) in enumerate(rewards.items())
             )
 
-            def reward(ctx: ManagerContext) -> torch.Tensor:
-                total = ctx.env_id.new_zeros(ctx.env_id.shape, dtype=torch.float32)
-                for call, weight in calls:
-                    total = total + call.invoke(ctx).to(torch.float32) * weight
-                return total
-
             self.heads = TaskHeads(
-                policy_call=resolver.resolve_observation("policy", "task", observation("policy")),
-                value_call=resolver.resolve_observation("value", "task", observation("value")),
-                goal_call=resolver.resolve_observation("goal", "task", observation("goal")),
-                reward_call=resolver.resolve_reward("task", 0, RewardTerm(reward)),
+                policy_call=observation("policy"),
+                value_call=observation("value"),
+                goal_call=observation("goal"),
+                reward_call=RewardHeadCall(calls),
                 soft_call=resolver.resolve_termination("soft", 0, cfg.soft_termination(context)),
                 observation_spec=observation_spec,
                 action_space=action_space,

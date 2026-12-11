@@ -10,8 +10,11 @@ import pytest
 import torch
 from _helpers import ReferenceContextCfg, make_toy, make_toy_task
 from _supermimic_toy import (
+    POSITION,
     TARGETS,
+    VELOCITY,
     ToyEnvCfg,
+    ToyWorldStateCfg,
     _flat_state,
     _ToyCommand,
     _ToyCommandCfg,
@@ -22,12 +25,15 @@ from motrix_rl_supermimic.env import SuperMimicEnv
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.transitions import Transitions
 from motrix_rl_supermimic.world_context import WorldContextTerm, WorldContextTermCfg
+from motrix_rl_supermimic.world_state import EuclideanState, StateTerm
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
-from motrix_env_core.sim.model import ActuatorSpec
+from motrix_env_core.manager.observations import FuncObservationCfg
+from motrix_env_core.sim.read import DofPositionQuery, SimDataQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,11 +41,15 @@ class _MutatingCommand(_ToyCommand):
     def update(self, ctx: ManagerContext) -> None:
         super(_MutatingCommand, self).update(ctx)
         self.context.add_(3)
-        ctx.sim["position"].add_(0.5)
+        self.sim["state"].add_(0.5)
 
 
 @configclass
 class _MutatingCommandCfg(_ToyCommandCfg):
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        return {"state": DofPositionQuery()}
+
     def __call__(self, ctx: BuildContext) -> _MutatingCommand:
         command = super().__call__(ctx)
         return _MutatingCommand(
@@ -50,14 +60,16 @@ class _MutatingCommandCfg(_ToyCommandCfg):
         )
 
 
-def _capture_position_and_previous_action(ctx: ManagerContext, out: torch.Tensor) -> None:
-    out.copy_(torch.cat((ctx.sim["position"], ctx.actions["velocity"].current()), -1))
+def _capture_position_and_previous_action(ctx: ManagerContext, out: torch.Tensor, *, position: torch.Tensor) -> None:
+    out.copy_(torch.cat((position, ctx.actions["velocity"].current()), -1))
 
 
 @configclass
 class _PhysicalContextCfg(WorldContextTermCfg):
     def __call__(self, ctx: BuildContext) -> WorldContextTerm:
-        return WorldContextTerm(2, _capture_position_and_previous_action, (1.0, -2.0), (2.0, 4.0))
+        return WorldContextTerm(
+            2, _capture_position_and_previous_action, (1.0, -2.0), (2.0, 4.0), {"position": POSITION}
+        )
 
 
 def test_named_context_terms_derive_width_and_capture_live_partial_reset_data(dynamo_eager: None) -> None:
@@ -70,14 +82,14 @@ def test_named_context_terms_derive_width_and_capture_live_partial_reset_data(dy
     assert env.world_context.slices == task.world_context.slices == {"reference": slice(0, 1), "physical": slice(1, 3)}
     env.command_terms["reference"].context.copy_(torch.tensor([[2.0], [4.0]]))
     env.sim.position.copy_(torch.tensor([[0.2], [-0.3]]))
-    env.sim_data.execute()
+    env._sim_reads.execute()
     first = env.snapshot_transition(env.step(torch.tensor([[0.1], [-0.2]])))
     torch.testing.assert_close(first["xi"], torch.tensor([[2.0, 0.2, 0.0], [4.0, -0.3, 0.0]]))
     expected_normalized = (first["xi"] - torch.tensor([0.0, 1.0, -2.0])) / torch.tensor([1.0, 2.0, 4.0])
     torch.testing.assert_close(task.heads.normalize_context(first["xi"]), expected_normalized)
     env.reset(torch.tensor([1]))
     reference_before = env.command_terms["reference"].context.clone()
-    position_before = env.sim_data.view("position").clone()
+    position_before = env._sim_reads.view(env._term_query_keys[POSITION]).clone()
     previous_before = env.action_terms["velocity"].state.current().clone()
     expected = torch.cat((reference_before, position_before, previous_before), -1)
     second = env.snapshot_transition(env.step(torch.zeros(2, 1)))
@@ -87,12 +99,50 @@ def test_named_context_terms_derive_width_and_capture_live_partial_reset_data(dy
     torch.testing.assert_close(first["xi"], torch.tensor([[2.0, 0.2, 0.0], [4.0, -0.3, 0.0]]))
 
 
+@pytest.mark.parametrize("context_only", [False, True], ids=["world-state-only", "world-context-only"])
+def test_capture_compiles_queries_without_numerical_term_consumers(dynamo_eager: None, context_only: bool) -> None:
+    def action_only(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.actions["velocity"].current()
+
+    cfg = ToyEnvCfg()
+    cfg.observations = {
+        "policy": {"action": FuncObservationCfg(func=action_only)},
+        "goal": cfg.observations["goal"],
+    }
+    cfg.rewards = {}
+    cfg.terminations = {}
+    if context_only:
+
+        def zero_state(action: torch.Tensor) -> torch.Tensor:
+            return action.new_zeros((action.shape[0], 2))
+
+        @configclass
+        class ActionStateCfg(ToyWorldStateCfg):
+            def __call__(self, ctx: BuildContext) -> StateTerm:
+                return StateTerm(zero_state, torch.empty(ctx.num_envs), representation=EuclideanState(size=2))
+
+        cfg.world_model_state = {"joint": ActionStateCfg()}
+        cfg.world_model_context = {"physical": _PhysicalContextCfg()}
+    env = make_toy(cfg=cfg, num_envs=2)
+    env.initialize()
+    expected_queries = {POSITION} if context_only else {POSITION, VELOCITY}
+    assert {env._sim_reads.query(key) for key in env._sim_reads.keys} == expected_queries
+    action = torch.tensor([[0.1], [-0.2]])
+    env.step(action)
+    transition = env.snapshot_transition(env.step(action))
+    if context_only:
+        torch.testing.assert_close(transition["xi"], torch.cat((action * cfg.sim_substeps, action), -1))
+    else:
+        torch.testing.assert_close(transition["s1"], torch.cat((2 * action * cfg.sim_substeps, action), -1))
+
+
 def test_term_factories_follow_default_device() -> None:
     cfg = ToyEnvCfg()
     ctx = BuildContext(cfg=cfg, actions={}, commands={}, num_envs=2, seed=0)
     with torch.device("meta"):
         command = _ToyCommandCfg()(ctx)
-        action = _VelocityActionCfg()(ctx, ())
+        action = _VelocityActionCfg()(ctx)
+        action._bind({}, ctx.num_envs, ctx.seed)
     for tensor in (command.command, command.frame, command.context, command.targets, action.state.action_queue):
         assert tensor.device.type == "meta"
 
@@ -175,11 +225,15 @@ def test_transition_dispatch_captures_before_command_mutation(dynamo_eager: None
     torch.testing.assert_close(transition["a"], action)
     torch.testing.assert_close(transition["a_prev"], torch.zeros_like(action))
     # The observation sees the command-mutated views; replay keeps the physical endpoint.
-    torch.testing.assert_close(env.sim_data.view("position")[:, 0], transition["s1"][:, 0] + 0.5)
+    torch.testing.assert_close(env._sim_reads.view(env._term_query_keys[POSITION])[:, 0], transition["s1"][:, 0] + 0.5)
     torch.testing.assert_close(env.state.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[2]))
 
 
 class _AuxiliaryAction(ActionTerm):
+    def __init__(self) -> None:
+        super().__init__()
+        self.action_space = Box(-1.0, 1.0, (2,))
+
     def _process(self, actions: torch.Tensor) -> None:
         return None
 
@@ -189,13 +243,10 @@ class _AuxiliaryAction(ActionTerm):
 
 @configclass
 class _AuxiliaryActionCfg(ActionCfg):
-    actuator_names: tuple[str, ...] | None = ()
+    actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> ActionTerm:
-        return _AuxiliaryAction(
-            Box(-1.0, 1.0, (2,)),
-            ActionState(torch.zeros(ctx.num_envs, 2, 2), torch.zeros(1, dtype=torch.long)),
-        )
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        return _AuxiliaryAction()
 
 
 def test_term_widths_drive_real_and_learner_assembly(dynamo_eager: None, tmp_path) -> None:
@@ -340,13 +391,22 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
         imagined.heads.critic_observation(
             imagined.contexts.context(
                 env.command_terms["reference"].frame,
-                state=_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")),
-                action=(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))).new_zeros(
-                    (*env.command_terms["reference"].frame.shape, imagined.heads.action_dim)
+                state=_flat_state(
+                    env._sim_reads.view(env._term_query_keys[POSITION]),
+                    env._sim_reads.view(env._term_query_keys[VELOCITY]),
                 ),
-                previous=(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))).new_zeros(
-                    (*env.command_terms["reference"].frame.shape, imagined.heads.action_dim)
-                ),
+                action=(
+                    _flat_state(
+                        env._sim_reads.view(env._term_query_keys[POSITION]),
+                        env._sim_reads.view(env._term_query_keys[VELOCITY]),
+                    )
+                ).new_zeros((*env.command_terms["reference"].frame.shape, imagined.heads.action_dim)),
+                previous=(
+                    _flat_state(
+                        env._sim_reads.view(env._term_query_keys[POSITION]),
+                        env._sim_reads.view(env._term_query_keys[VELOCITY]),
+                    )
+                ).new_zeros((*env.command_terms["reference"].frame.shape, imagined.heads.action_dim)),
                 xi=env.command_terms["reference"].context,
             )
         ),
@@ -356,7 +416,10 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
         imagined.heads.observation(
             imagined.contexts.context(
                 env.command_terms["reference"].frame,
-                state=_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")),
+                state=_flat_state(
+                    env._sim_reads.view(env._term_query_keys[POSITION]),
+                    env._sim_reads.view(env._term_query_keys[VELOCITY]),
+                ),
                 action=env.action_terms["velocity"].state.current(),
                 previous=env.action_terms["velocity"].state.current(),
                 xi=env.command_terms["reference"].context,
@@ -385,10 +448,16 @@ def test_shared_heads_frame_reward_units_and_action_history(
         transition = env.snapshot_transition(env.state)
         expected_position += value * substeps
         torch.testing.assert_close(
-            _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[:, 0], expected_position
+            _flat_state(
+                env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+            )[:, 0],
+            expected_position,
         )
         torch.testing.assert_close(
-            _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[:, 1], action[:, 0]
+            _flat_state(
+                env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+            )[:, 1],
+            action[:, 0],
         )
         torch.testing.assert_close(env.action_terms["velocity"].state.current(), action)
         assert env.command_terms["reference"].frame.tolist() == [(step + 2) % len(TARGETS)] * 3
@@ -416,7 +485,10 @@ def test_shared_heads_frame_reward_units_and_action_history(
             imagined.heads.observation(
                 imagined.contexts.context(
                     env.command_terms["reference"].frame,
-                    state=_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")),
+                    state=_flat_state(
+                        env._sim_reads.view(env._term_query_keys[POSITION]),
+                        env._sim_reads.view(env._term_query_keys[VELOCITY]),
+                    ),
                     action=action,
                     previous=action,
                     xi=env.command_terms["reference"].context,
@@ -431,7 +503,7 @@ def test_shared_heads_frame_reward_units_and_action_history(
 def test_partial_autoreset_preserves_terminal_snapshots_and_live_rows(env: SuperMimicEnv) -> None:
     env.step(torch.tensor([[0.1], [0.2], [0.3]]))
     env.sim.position[1] = 2.5
-    env.sim_data.execute()
+    env._sim_reads.execute()
     action = torch.tensor([[0.05], [0.1], [-0.05]])
     result = env.step(action)
     transition = env.snapshot_transition(env.state)
@@ -440,7 +512,9 @@ def test_partial_autoreset_preserves_terminal_snapshots_and_live_rows(env: Super
     assert transition["done"].tolist() == [False, True, False]
     assert transition["ep_step"].tolist() == [1, 1, 1]
     assert transition["s1"][1, 0] > 2.5
-    assert _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[1, :].tolist() == [0.0, 0.0]
+    assert _flat_state(
+        env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+    )[1, :].tolist() == [0.0, 0.0]
     assert env.command_terms["reference"].frame.tolist() == [3, 0, 3]
     torch.testing.assert_close(
         result.obs["goal"], torch.tensor([TARGETS[3], TARGETS[0], TARGETS[3]])[:, None].expand(-1, env.cfg.goal_frames)
@@ -461,14 +535,23 @@ def test_partial_autoreset_preserves_terminal_snapshots_and_live_rows(env: Super
 
 def test_public_partial_reset_uses_manager_actions_commands_and_read_program(env: SuperMimicEnv) -> None:
     env.step(torch.full((3, 1), 0.2))
-    before = _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")).clone()
+    before = _flat_state(
+        env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+    ).clone()
     env.reset(torch.tensor([0, 2]))
     assert env.state.episode_steps.tolist() == [0, 1, 0]
     torch.testing.assert_close(
-        _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[[0, 2]],
+        _flat_state(
+            env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+        )[[0, 2]],
         torch.zeros(2, env.world_state.size),
     )
-    torch.testing.assert_close(_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[1], before[1])
+    torch.testing.assert_close(
+        _flat_state(
+            env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+        )[1],
+        before[1],
+    )
     assert env.command_terms["reference"].frame.tolist() == [0, 2, 0]
     assert env.action_terms["velocity"].state.current()[:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])
     env.step(torch.full((3, 1), 0.1))
@@ -485,7 +568,9 @@ def test_simulator_only_reset_preserves_counter_and_latest_snapshot(env: SuperMi
     torch.testing.assert_close(env.state.episode_steps, steps)
     torch.testing.assert_close(env.command_terms["reference"].frame, frame)
     torch.testing.assert_close(env.command_terms["reference"].command, torch.tensor(TARGETS)[frame].unsqueeze(-1))
-    assert _flat_state(env.sim_data.view("position"), env.sim_data.view("velocity"))[1, :].tolist() == [0.0, 0.0]
+    assert _flat_state(
+        env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+    )[1, :].tolist() == [0.0, 0.0]
     for name, value in retained.items():
         torch.testing.assert_close(env.snapshot_transition(first)[name], value)
 
@@ -526,12 +611,14 @@ def test_truncation_keeps_endpoint_and_resets_episode(dynamo_eager: None) -> Non
 
 def test_soft_termination_is_not_the_hard_environment_boundary(env: SuperMimicEnv) -> None:
     env.sim.position.fill_(1.6)
-    env.sim_data.execute()
+    env._sim_reads.execute()
     task = ImaginedTask(env.cfg.for_imagined(), "cpu")
     action = torch.zeros(3, task.heads.action_dim)
     ctx = task.contexts.context(
         env.command_terms["reference"].frame,
-        state=_flat_state(env.sim_data.view("position"), env.sim_data.view("velocity")),
+        state=_flat_state(
+            env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+        ),
         action=action,
         previous=action,
         xi=env.command_terms["reference"].context,
@@ -547,7 +634,7 @@ def test_engine_errors_distinguish_physics_failure_from_ordinary_done(
     # Both failures and ordinary terminations end an episode; engine status lets
     # the collector distinguish failed simulation rows before publication.
     env.sim.position[2].fill_(2.5)
-    env.sim_data.execute()
+    env._sim_reads.execute()
     physics_step = env.physics_step
 
     def fail_one_row() -> None:

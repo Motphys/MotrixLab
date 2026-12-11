@@ -11,10 +11,19 @@ from motrix_robots.unitree import UnitreeG129Dof
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
-from motrix_env_core.sim import BodyLinkNetContactForceQuery
+from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.mdp.rewards import action_rate_reward
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
-from motrix_envs.locomotion.wbt.cfg import CommandsCfg, RewardsCfg, TerminationsCfg, WbtEnvCfg
+from motrix_envs.locomotion.wbt.cfg import (
+    CommandsCfg,
+    EventsCfg,
+    ObservationsCfg,
+    RewardsCfg,
+    TerminationsCfg,
+    WbtEnvCfg,
+    make_wbt_events_cfg,
+    make_wbt_observations_cfg,
+)
 from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommandCfg
 from motrix_envs.locomotion.wbt.mdp.terminations import BadBodyZTerminationCfg
 
@@ -48,7 +57,11 @@ class G1WbtEnvCfg(WbtEnvCfg):
         system_camera=SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0),
         objs=StandardSceneObjsCfg(robot=UnitreeG129Dof()),
     )
-    rewards: RewardsCfg = RewardsCfg(action_rate_l2=ActionRateRewardCfg(weight=-0.5))
+    events: EventsCfg = make_wbt_events_cfg(scene.objs.robot)
+    observations: ObservationsCfg = make_wbt_observations_cfg(scene.objs.robot)
+    rewards: RewardsCfg = RewardsCfg(
+        action_rate_l2=FuncRewardCfg(func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.5)
+    )
     terminations: TerminationsCfg = TerminationsCfg(
         bad_body_z=BadBodyZTerminationCfg(
             threshold=0.25,
@@ -68,12 +81,9 @@ class G1WbtEnvCfg(WbtEnvCfg):
         self._set_tracked_body_names(G1_TRACKED_BODY_NAMES)
         self.commands.motion.reference_body_name = "torso_link"
 
-        self.queries.data["undesired_contact_forces"] = BodyLinkNetContactForceQuery(
-            body=self.scene.objs.robot.resolved_base_link_name,
-            exclude_links=(
-                "left_wrist_yaw_link",
-                "right_wrist_yaw_link",
-                "left_ankle_roll_link",
-                "right_ankle_roll_link",
-            ),
+        self.rewards.undesired_contacts.exclude_links = (
+            "left_wrist_yaw_link",
+            "right_wrist_yaw_link",
+            "left_ankle_roll_link",
+            "right_ankle_roll_link",
         )

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -13,6 +13,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.metrics import collect_metrics, materialize_metrics
+from motrix_env_core.sim.read import SimDataQuery
 
 
 # Keep inherited fields out of base-class slots: Torch 2.7 Dynamo only resolves
@@ -25,7 +26,7 @@ class CommandTerm(abc.ABC):
     ``(num_envs, command_dim)`` float tensor holding the lane's goal vector.
     Torch executor hooks operate on the whole-batch tensors of the live term
     instance, and generic consumers (for example
-    ``mdp.observations.CommandObsCfg``) read the goal by field name.
+    ``mdp.observations.command_obs``) read the goal by field name.
 
     All three hooks are instance methods dispatched by the executor against
     the live term (the compiled graphs guard on its identity). Inside
@@ -38,6 +39,7 @@ class CommandTerm(abc.ABC):
     """
 
     command: torch.Tensor
+    sim: dict[str, torch.Tensor] = field(default_factory=dict, kw_only=True, repr=False, compare=False)
 
     @abc.abstractmethod
     def update(self, ctx: context.ManagerContext) -> None:
@@ -75,9 +77,14 @@ class CommandTerm(abc.ABC):
 
 @configclass(kw_only=True)
 class CommandCfg(abc.ABC):
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        """Declare live simulator reads bound to the command runtime's sim mapping."""
+        return {}
+
     @abc.abstractmethod
     def __call__(self, ctx: context.BuildContext) -> CommandTerm:
-        """Construct one independently owned command term without an environment."""
+        """Construct a complete command runtime with concrete kernel-data fields."""
         raise NotImplementedError
 
 
@@ -101,11 +108,25 @@ class CommandManager:
     ) -> None:
         # Command factories must be independent: the context they receive
         # carries an empty commands mapping (and no actions) by contract.
-        self.cfgs = cfgs
         self.terms: dict[str, CommandTerm] = {}
         self.metrics: dict[str, torch.Tensor] = {}
+        self.simbindings: dict[str, dict[str, SimDataQuery]] = {}
         for name, cfg in cfgs.items():
+            declarations = cfg.simbinding
+            if not isinstance(declarations, dict):
+                raise TypeError(f"Manager command {name!r} simbinding must be a dict.")
+            declarations = dict(declarations)
+            for key, query in declarations.items():
+                if not isinstance(key, str) or not key:
+                    raise TypeError(f"Manager command {name!r} simbinding keys must be non-empty strings.")
+                if not isinstance(query, SimDataQuery):
+                    raise TypeError(f"Manager command.{name}.{key}: simbinding must declare a SimDataQuery.")
+            self.simbindings[name] = declarations
             term = cfg(build_context)
+            if not isinstance(term, CommandTerm):
+                raise TypeError(
+                    f"Manager command {name!r} config must return a CommandTerm, got {type(term).__name__}."
+                )
             term = validate_kernel_data(
                 materialize_metrics(term, num_envs, context=f"Manager command {name!r}"),
                 context=f"Manager command {name!r}",

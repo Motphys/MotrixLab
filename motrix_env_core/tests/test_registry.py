@@ -3,7 +3,7 @@
 
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -21,6 +21,7 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import ModelQuery
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
+from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModel
 from motrix_env_core.sim.read import ReadProgram
 from motrix_env_core.sim.registry import register_sim_backend
@@ -57,6 +58,10 @@ class _FakeRegistryBackend(SimBackend):
         self.num_envs = num_envs
 
     @property
+    def entity_map(self) -> SceneEntityMap:
+        return SceneEntityMap()
+
+    @property
     def num_dof_pos(self) -> int:
         return 0
 
@@ -71,16 +76,9 @@ class _FakeRegistryBackend(SimBackend):
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
         pass
 
-    @property
-    def model_compiler(self):
-        return self
-
-    def compile(self, scene, queries: Mapping[str, ModelQuery]) -> SimModel:
-        del scene, queries
-        return SimModel(
-            actuators=(),
-            init_dof_pos=np.zeros((0,), dtype=np.float32),
-        )
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        del queries
+        return SimModel(entity_map=SceneEntityMap(), query_values={})
 
     def _compile_reads(self, queries) -> ReadProgram:
         assert not queries
@@ -260,7 +258,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
 
     factory = RenderBackend
 
-    monkeypatch.setattr(sim_registry, "create_sim_backend", lambda name: factory)
+    monkeypatch.setattr(sim_registry, "get_sim_backend_type", lambda name: factory)
     env_type = DirectRenderEnv if workflow == "direct" else ManagerEnv
     with pytest.raises(BackendConstructionReached):
         env_type(cfg, backend="render-test", headless=headless, record=record)

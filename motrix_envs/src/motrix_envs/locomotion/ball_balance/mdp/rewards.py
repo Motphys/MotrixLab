@@ -3,17 +3,17 @@
 
 """Reward terms for the manager-based ball-balance task."""
 
-from dataclasses import dataclass
-
 import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager import ManagerContext, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.math.quaternion import rotate_inverse as rotate_inverse_batch
+from motrix_env_core.sim.input import JointValuesBinding
+from motrix_env_core.sim.selection.joint import JointSelector
 
 
-def upright_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
-    base_quat = ctx.sim["robot_base_quat"]
+def upright_reward(ctx: ManagerContext, base_quat: torch.Tensor, sigma: float) -> torch.Tensor:
     gravity = base_quat.new_zeros(base_quat.shape[0], 3)
     gravity[:, 2] = -1.0
     gravity = rotate_inverse_batch(base_quat, gravity)
@@ -23,35 +23,16 @@ def upright_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
     return torch.exp(-error_sq / (sigma * sigma))
 
 
-@configclass(kw_only=True)
-class UprightRewardCfg(RewardTermCfg):
-    """Reward keeping the base upright (base-frame gravity pointing down)."""
-
-    sigma: float
-
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(upright_reward, float(self.sigma))
-
-
-def base_height_reward(ctx: ManagerContext, target_z: float, sigma: float) -> torch.Tensor:
-    error = ctx.sim["robot_base_pos"][:, 2] - target_z
+def base_height_reward(
+    ctx: ManagerContext, robot_base_pos: torch.Tensor, target_z: float, sigma: float
+) -> torch.Tensor:
+    error = robot_base_pos[:, 2] - target_z
     return torch.exp(-(error * error) / (sigma * sigma))
 
 
-@configclass(kw_only=True)
-class BaseHeightRewardCfg(RewardTermCfg):
-    """Reward keeping the base at its balanced on-ball height."""
-
-    target_z: float
-    sigma: float
-
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(base_height_reward, float(self.target_z), float(self.sigma))
-
-
-def ball_under_feet_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
-    feet_pos = ctx.sim["feet_pos"]
-    ball_pos = ctx.sim["ball_pos"]
+def ball_under_feet_reward(
+    ctx: ManagerContext, feet_pos: torch.Tensor, ball_pos: torch.Tensor, sigma: float
+) -> torch.Tensor:
     mid_x = 0.5 * (feet_pos[:, 0, 0] + feet_pos[:, 1, 0])
     mid_y = 0.5 * (feet_pos[:, 0, 1] + feet_pos[:, 1, 1])
     error_x = ball_pos[:, 0] - mid_x
@@ -60,26 +41,12 @@ def ball_under_feet_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
     return torch.exp(-error_sq / (sigma * sigma))
 
 
-@configclass(kw_only=True)
-class BallUnderFeetRewardCfg(RewardTermCfg):
-    """Reward keeping the ball under the midpoint of the feet."""
-
-    sigma: float
-
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(ball_under_feet_reward, float(self.sigma))
-
-
-@dataclass(frozen=True, slots=True)
-class DofDefaultParams:
-    reference: torch.Tensor
-    sigma: float
-
-
-def dof_default_reward(ctx: ManagerContext, params: DofDefaultParams) -> torch.Tensor:
-    error = ctx.sim["robot_dof_pos"] - params.reference
+def dof_default_reward(
+    ctx: ManagerContext, robot_dof_pos: torch.Tensor, reference: torch.Tensor, sigma: float
+) -> torch.Tensor:
+    error = robot_dof_pos - reference
     error_sq = (error * error).sum(dim=1) / error.shape[1]
-    return torch.exp(-error_sq / (params.sigma * params.sigma))
+    return torch.exp(-error_sq / (sigma * sigma))
 
 
 @configclass(kw_only=True)
@@ -88,19 +55,12 @@ class DofDefaultRewardCfg(RewardTermCfg):
 
     sigma: float
 
-    def __call__(self, ctx) -> RewardTerm:
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
         robot = ctx.cfg.scene.objs.robot
-        joint_names = ctx.model.bodies["robot"].joint_names
-        default = dict(
-            zip(
-                (robot.resolve_name(name) for name in robot.key_pose.joint_names),
-                robot.key_pose.poses["default"],
-                strict=True,
-            )
+        joint_names = tuple(robot.key_pose.joint_names)
+        selection = JointSelector(entity="robot", names=joint_names)
+        reference = JointValuesBinding(
+            selection=selection,
+            values=dict(zip(joint_names, robot.key_pose.poses["default"], strict=True)),
         )
-        missing = sorted(set(joint_names).difference(default))
-        if missing:
-            raise KeyError(f"key pose 'default' is missing joints: {missing}")
-        reference = torch.tensor([default[name] for name in joint_names], dtype=torch.float32)
-        params = DofDefaultParams(reference, float(self.sigma))
-        return RewardTerm(dof_default_reward, params)
+        return RewardTerm(dof_default_reward, selection.position, reference, float(self.sigma))

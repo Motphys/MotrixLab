@@ -105,7 +105,7 @@ $$
 
 | 类型 | 状态 | 条件 | 含义 |
 | ---- | ---- | ---- | ---- |
-| 基座接触 | `terminated` | 基座 link 接触地面 geom | 跌倒或姿态失效 |
+| 基座接触 | `terminated` | 机器人 preset 指定的 geom 接触地面 geom | 跌倒或姿态失效 |
 | 倾覆 | `terminated` | 倾斜角 `atan2(‖g_xy‖, \|g_z\|) > 75°` | 侧翻 |
 | 时间上限 | `truncated` | 回合达到 7 s 上限 | 非失败 |
 
@@ -127,4 +127,7 @@ reset 事件随后将基座放到采样的出生点，姿态与高度取默认�
   同样本预算下从头全范围训练的对照效果更好；
 - `rewards`：上表所列的逐项权重；
 - `max_episode_seconds`、`ctrl_dt`、`sim.dt` 按 preset 设定；
-- `ground_geom` 是接触终止使用的地面 geom 名（默认 `"floor"`）。
+- `terminations["colliding"].params["colliding"]` 使用 `GeomPairCollidingQuery` 声明接触关系：
+  `first` 选择机器人 preset 指定的 geom，`second` 默认选择 `GeomSelector(entity="floor")`；
+  新增机器人 preset 时应明确配置失败接触的 geom，不把基座 link 名当作 geom 名；
+- `terminations["tilted"].params["tilt_limit_rad"]` 是倾倒终止阈值（默认 75° 对应的弧度值）。

@@ -26,6 +26,8 @@ Configure the real environment with [`SuperMimicEnvCfg`](src/motrix_rl_supermimi
 
 To run in imagination, the task must also be able to recompute observations, rewards, and soft termination signals from predicted states. These computations must use differentiable tensor operations, without relying on live simulator handles or undeclared sensor outputs. Tasks own their robot kinematics, coordinate conventions, and state encoding; the framework assumes no particular robot layout.
 
+World-state factories return a [`StateTerm`](src/motrix_rl_supermimic/world_state.py), for example `StateTerm(capture_joint, joint_query, representation=EuclideanState(size=2))`: the framework prepares input declarations ahead of time and resolves tensors from the current read mapping on each invocation. The pure capture function returns a tensor without receiving a context. `StateRepresentation` owns only mathematical semantics and may independently declare imagination `views`; reverse bindings are never inferred from capture inputs.
+
 The real environment and imagined task reuse numerical terms but do not share mutable runtime state. Use `for_imagined()` to select the imagination configuration and `for_play()` to express evaluation differences. Tasks that need a residual policy on top of reference actions can provide a base-action module through `reference_action()`.
 
 A minimal task that requires no physics engine is available as a [test example](tests/_supermimic_toy.py). It illustrates task assembly and validation and is not distributed with the runtime package.

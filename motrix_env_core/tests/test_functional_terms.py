@@ -8,7 +8,6 @@ from functools import partial
 
 import pytest
 import torch
-from omegaconf import OmegaConf
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
@@ -28,6 +27,14 @@ from motrix_env_core.manager.terminations import (
     TerminationTermCfg,
 )
 from motrix_env_core.sim.read import JointPositionQuery
+from motrix_env_core.sim.selection.joint import JointSelector
+
+
+@pytest.fixture(autouse=True)
+def isolated_compile_cache(request: pytest.FixtureRequest) -> None:
+    # Each test resolves an independent fixed program over the shared invoke method.
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
 
 
 def _build_context() -> BuildContext:
@@ -41,7 +48,6 @@ def _context() -> ManagerContext:
         actions={},
         commands={},
         metrics={},
-        sim={"position": torch.tensor([[1.0], [3.0]])},
         dt=0.02,
         sim_reset_requested=torch.zeros(2, dtype=torch.bool),
         terminated=torch.zeros(2, dtype=torch.bool),
@@ -173,8 +179,8 @@ def test_existing_static_argument_kinds_are_accepted_without_name_based_injectio
 
 
 @pytest.mark.parametrize("compiled", [False, True])
-def test_keyword_query_resolves_to_the_current_context_for_both_scalar_kinds(compiled: bool) -> None:
-    query = JointPositionQuery(joints=("joint",))
+def test_keyword_query_rebinds_context_and_inputs_for_both_scalar_kinds(compiled: bool) -> None:
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     build = _build_context()
     reward = FuncRewardCfg(func=_query, params={"values": query}, weight=1.0)(build)
     termination = FuncTerminationCfg(func=_query, params={"values": query})(build)
@@ -185,15 +191,18 @@ def test_keyword_query_resolves_to_the_current_context_for_both_scalar_kinds(com
     for call in calls:
         invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
         context = _context()
-        torch.testing.assert_close(invoke(context), torch.tensor([False, True]))
-        context.sim["position"].copy_(torch.tensor([[4.0], [0.0]]))
-        torch.testing.assert_close(invoke(context), torch.tensor([True, False]))
+        inputs = {"position": torch.tensor([[1.0], [3.0]])}
+        torch.testing.assert_close(invoke(context, sim_states=inputs), torch.tensor([False, True]))
+        inputs["position"].copy_(torch.tensor([[4.0], [0.0]]))
+        torch.testing.assert_close(invoke(context, sim_states=inputs), torch.tensor([True, False]))
+        replacement = {"position": torch.tensor([[0.0], [5.0]])}
+        torch.testing.assert_close(invoke(_context(), sim_states=replacement), torch.tensor([False, True]))
 
 
 @pytest.mark.parametrize("kind", ["reward", "termination"])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_native_keyword_arguments_are_bound_by_name_not_mapping_order(kind: str, compiled: bool) -> None:
-    query = JointPositionQuery(joints=("joint",))
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     resolver = ManagerTermResolver({query: "position"})
     kwargs = {"threshold": 2.0, "values": query}
     if kind == "reward":
@@ -201,7 +210,9 @@ def test_native_keyword_arguments_are_bound_by_name_not_mapping_order(kind: str,
     else:
         call = resolver.resolve_termination("limit", 0, TerminationTerm(_query, kwargs=kwargs))
     invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
-    torch.testing.assert_close(invoke(_context()), torch.tensor([False, True]))
+    torch.testing.assert_close(
+        invoke(_context(), sim_states={"position": torch.tensor([[1.0], [3.0]])}), torch.tensor([False, True])
+    )
 
 
 @pytest.mark.parametrize("term_type", [RewardTerm, TerminationTerm])
@@ -263,7 +274,7 @@ class _Callable:
         (_required, {"context": 1.0, "value": 2.0}, "context"),
         (_required, {"value": object()}, "value"),
         (_required, {"value": [1.0]}, "value"),
-        (_required, {"value": {"nested": 1.0}}, "value"),
+        (_required, {"value": {1: 1.0}}, "value"),
         (_async_generator, {}, "func"),
         (_varargs, {}, "values"),
         (_varkwargs, {}, "values"),
@@ -350,33 +361,40 @@ def test_functional_and_class_configs_mix_and_same_termination_type_can_repeat()
         torch.testing.assert_close(resolver.resolve_reward(name, index, term).invoke(_context()), expected)
 
 
-def test_repeated_termination_types_still_reject_duplicate_metrics() -> None:
+def _metric_limit(context: ManagerContext, threshold: float) -> torch.Tensor:
+    context.metrics["position"][:, 0] = context.env_id.float()
+    return context.env_id > threshold
+
+
+def test_functional_termination_registers_and_writes_metrics() -> None:
+    manager = TerminationManager(
+        {"limit": FuncTerminationCfg(func=_metric_limit, params={"threshold": 0.5}, metric_names=("position",))},
+        _build_context(),
+    )
+    context = _context()
+    context.metrics = manager.metrics
+    call = ManagerTermResolver().resolve_termination("limit", 0, manager.terms["limit"])
+    torch.testing.assert_close(call.invoke(context), torch.tensor([False, True]))
+    torch.testing.assert_close(manager.metrics["position"], torch.tensor([[0.0], [1.0]]))
+
+
+@pytest.mark.parametrize("functional", [False, True])
+def test_repeated_termination_types_still_reject_duplicate_metrics(functional: bool) -> None:
+    first = (
+        FuncTerminationCfg(func=_defaults, metric_names=("collision",))
+        if functional
+        else _ClassTerminationCfg(metric="collision")
+    )
     with pytest.raises(ValueError, match="Duplicate.*metric.*collision"):
         TerminationManager(
-            {"first": _ClassTerminationCfg(metric="collision"), "second": _ClassTerminationCfg(metric="collision")},
+            {"first": first, "second": _ClassTerminationCfg(metric="collision")},
             _build_context(),
         )
 
 
-@pytest.mark.parametrize("kind", ["reward", "termination"])
-def test_function_config_omegaconf_schema_roundtrip_with_allow_objects(kind: str) -> None:
-    cfg = (
-        FuncRewardCfg(func=_defaults, params={"scale": 4.0}, weight=0.5)
-        if kind == "reward"
-        else FuncTerminationCfg(func=_defaults, params={"scale": 4.0})
-    )
-    schema = OmegaConf.structured(cfg, flags={"allow_objects": True})
-    restored = OmegaConf.to_object(schema)
-    assert type(restored) is type(cfg)
-    assert restored.func is _defaults
-    term = restored(_build_context())
-    resolver = ManagerTermResolver()
-    call = (
-        resolver.resolve_reward("schema", 0, term)
-        if kind == "reward"
-        else resolver.resolve_termination("schema", 0, term)
-    )
-    torch.testing.assert_close(call.invoke(_context()), torch.tensor([1.0, 5.0]))
+def test_functional_termination_rejects_duplicate_metric_declarations() -> None:
+    with pytest.raises(ValueError, match="metric names must be unique"):
+        FuncTerminationCfg(func=_defaults, metric_names=("collision", "collision"))(_build_context())
 
 
 def test_reward_weight_is_required() -> None:

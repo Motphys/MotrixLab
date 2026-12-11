@@ -15,6 +15,9 @@ from motrix_env_core.sim import (
     DofVelocityQuery,
     JointPositionWrite,
 )
+from motrix_env_core.sim.model import ActuatorControlRangeQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 
 from .cfg import LqrBaseCfg
@@ -22,9 +25,10 @@ from .cfg import LqrBaseCfg
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(),
+    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
 }
-_SIM_MODEL_QUERIES = {}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
 def _normalize_actions(actions: torch.Tensor, num_envs: int, num_actuators: int) -> torch.Tensor:
@@ -51,11 +55,16 @@ class LqrEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
         joints = tuple(f"q{i}" for i in range(cfg.expected_nq))
         self._reset_program = self.sim.compile_writes(
-            {"state_position": JointPositionWrite(joints), "state_velocity": JointVelocityWrite(joints)}, reset=True
+            {
+                "state_position": JointPositionWrite(selection=JointSelector(entity=None, names=joints)),
+                "state_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=joints)),
+            },
+            reset=True,
         )
         self._reset_position = self._reset_program.buffer("state_position")
         self._reset_velocity = self._reset_program.buffer("state_velocity")
@@ -70,7 +79,7 @@ class LqrEnv(DirectEnv):
             raise ValueError(f"LQR model mismatch: expected nu={cfg.expected_nu}, got nu={self._nu}.")
 
         obs_dim = self._nq + self._nv
-        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
+        ctrl_ranges = self._actuator_ctrl_range
         self._action_low = ctrl_ranges[:, 0].contiguous()
         self._action_high = ctrl_ranges[:, 1].contiguous()
         self._observation_spec = ObservationSpec(

@@ -30,7 +30,6 @@ from motrix_env_core.manager.terminations import (
     TerminationTermCfg,
 )
 from motrix_env_core.manager.terms import BaseTerm
-from motrix_env_core.sim import SimQueriesCfg
 
 __all__ = [
     "ActionCfg",
@@ -48,7 +47,6 @@ __all__ = [
     "ManagerObservationsCfg",
     "ManagerRewardsCfg",
     "ManagerTerminationsCfg",
-    "SimQueriesCfg",
     "ObsTerm",
     "ObservationTermCfg",
     "BaseTerm",

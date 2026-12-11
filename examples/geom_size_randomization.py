@@ -29,7 +29,8 @@ from motrix_env_core.config.scene.base import SceneCfg, SystemCameraCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import RenderConfig
 from motrix_env_core.sim.model import GeomSpecsQuery
-from motrix_env_core.sim.registry import create_sim_backend
+from motrix_env_core.sim.registry import get_sim_backend_type
+from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.write import GeomSizeWrite
 
 DEFAULT_SCENE = Path(__file__).with_name("assets") / "geom_size_scene.xml"
@@ -65,10 +66,12 @@ def main() -> None:
     )
     names = tuple(args.geoms) if args.geoms else ("cube", "finger")
     render_config = RenderConfig()
-    backend = create_sim_backend("motrixsim")(scene, SimCfg(), args.num_envs, render=render_config)
-    model = backend.compile_model({"geoms": GeomSpecsQuery(names=names)})
-    nominal = torch.tensor([model.others["geoms"][name].size for name in names])
-    program = backend.compile_writes({"size": GeomSizeWrite(names)})
+    backend = get_sim_backend_type("motrixsim")(scene, SimCfg(), args.num_envs, render=render_config)
+    geom_specs_query = GeomSpecsQuery(selection=GeomSelector(entity=None, names=names))
+    model = backend.compile_model((geom_specs_query,))
+    geom_specs = geom_specs_query.resolve(model, context="geom size randomization")
+    nominal = torch.tensor([geom_specs[name].size for name in names])
+    program = backend.compile_writes({"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=names))})
     scales = torch.empty(args.num_envs, len(names), 1)
 
     def resample() -> None:

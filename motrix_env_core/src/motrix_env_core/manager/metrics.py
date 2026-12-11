@@ -76,7 +76,7 @@ def materialize_metrics(value: Any, num_envs: int, *, context: str) -> Any:
 
     if not is_dataclass(value):
         return value
-    values = []
+    values = {}
     changed = False
     for data_field in fields(value):
         current = getattr(value, data_field.name)
@@ -93,8 +93,8 @@ def materialize_metrics(value: Any, num_envs: int, *, context: str) -> Any:
             if materialized is not current:
                 current = materialized
                 changed = True
-        values.append(current)
-    return type(value)(*values) if changed else value
+        values[data_field.name] = current
+    return type(value)(**values) if changed else value
 
 
 def collect_metrics(

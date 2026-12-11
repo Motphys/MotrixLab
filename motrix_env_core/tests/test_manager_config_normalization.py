@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from omegaconf import OmegaConf
 from test_functional_terms import _context
 
 from motrix_env_core.config import configclass
@@ -15,8 +14,8 @@ from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
-from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, ManagerEventsCfg
+from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
+from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -25,31 +24,49 @@ from motrix_env_core.manager.observations import (
     assemble_observation_terms,
     create_observation_groups,
 )
-from motrix_env_core.manager.resolver import ResolvedResetProgram
+from motrix_env_core.manager.resolver import ResolvedResetProgram, resolve_observation_calls
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
-from motrix_env_core.mdp.randomization import JointDampingRandomizationCfg
+from motrix_env_core.mdp.randomization import randomize_parameter
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import ActuatorSpec, JointDampingQuery
+from motrix_env_core.sim.model import JointDampingQuery
+from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.write import WriteProgram
 
 
 def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
-    forward = JointDampingRandomizationCfg(joints=("left", "right"))
-    reverse = JointDampingRandomizationCfg(joints=("right", "left"))
-    absolute = JointDampingRandomizationCfg(joints=("left",), value_range=(0.1, 0.2))
+    forward_selection = JointSelector(names=("left", "right"))
+    reverse_selection = JointSelector(names=("right", "left"))
+    forward = FuncEventCfg(
+        mode="reset",
+        func=randomize_parameter,
+        params={"output": forward_selection.write.damping, "nominal": forward_selection.damping, "ranges": (1.0, 1.0)},
+    )
+    reverse = FuncEventCfg(
+        mode="reset",
+        func=randomize_parameter,
+        params={"output": reverse_selection.write.damping, "nominal": reverse_selection.damping, "ranges": (1.0, 1.0)},
+    )
+    absolute = FuncEventCfg(
+        mode="reset",
+        func=randomize_parameter,
+        params={
+            "output": forward_selection.write.damping,
+            "ranges": (0.1, 0.2),
+            "operation": "abs",
+            "nominal": torch.empty(0),
+        },
+    )
     cfg = ManagerBasedEnvCfg(events={"forward": forward, "same": forward, "reverse": reverse, "absolute": absolute})
-    cfg.queries.model["task_damping"] = JointDampingQuery(joints=("task",))
-    declarations = cfg.model_query_cfgs()
-    assert len(declarations) == 3
-    assert set(declarations.values()) == {
-        JointDampingQuery(joints=("left", "right")),
-        JointDampingQuery(joints=("right", "left")),
-        JointDampingQuery(joints=("task",)),
+    declarations = _collect_model_queries(cfg, {})
+    assert len(declarations) == 2
+    assert set(declarations) == {
+        JointDampingQuery(selection=forward_selection),
+        JointDampingQuery(selection=reverse_selection),
     }
-    assert absolute.model_queries() == {}
-    assert list(cfg.queries.model) == ["task_damping"]
+    absolute_only = ManagerBasedEnvCfg(events={"absolute": absolute})
+    assert _collect_model_queries(absolute_only, {}) == ()
 
 
 @configclass
@@ -60,7 +77,7 @@ class _CommandCfg(CommandCfg):
 
 @configclass
 class _ActionCfg(ActionCfg):
-    def __call__(self, ctx: BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> ActionTerm:
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
         raise AssertionError("Normalization must not execute action factories")
 
 
@@ -126,9 +143,11 @@ class _Terminations(ManagerTerminationsCfg):
 
 @configclass
 class _Policy(ManagerObservationGroupCfg):
-    first: ObservationTermCfg = _ObservationCfg(history_length=2, flatten_history_dim=False)
-    disabled: ObservationTermCfg | None = None
-    last: ObservationTermCfg | None = _ObservationCfg(history_length=2, flatten_history_dim=False)
+    terms: dict[str, ObservationTermCfg | None] = {
+        "first": _ObservationCfg(history_length=2, flatten_history_dim=False),
+        "disabled": None,
+        "last": _ObservationCfg(history_length=2, flatten_history_dim=False),
+    }
 
 
 @configclass
@@ -169,7 +188,12 @@ def test_group_and_env_normalization_preserve_enabled_order(
     group_first: bool,
 ) -> None:
     group = group_type()
-    source = {"first": group.first, "disabled": None, "last": group.last} if as_dict else group
+    declarations = (
+        group.terms
+        if field == "observations"
+        else {"first": group.first, "disabled": group.disabled, "last": group.last}
+    )
+    source = {"first": declarations["first"], "disabled": None, "last": declarations["last"]} if as_dict else group
     cfg = _env_with_group(field, source)
     if group_first:
         assert list(group.to_dict()) == ["first", "last"]
@@ -181,7 +205,7 @@ def test_group_and_env_normalization_preserve_enabled_order(
     # Each result is a mapping snapshot, not a mutable view of the declaration.
     normalized.clear()
     assert list(accessor(cfg)) == ["first", "last"]
-    assert group.disabled is None
+    assert declarations["disabled"] is None
     if as_dict:
         assert source["disabled"] is None
 
@@ -192,7 +216,10 @@ def test_invalid_non_none_values_are_diagnosed_by_both_public_entries(
     group_type: type, field: str, accessor: Callable, item_type: type, bad: object
 ) -> None:
     group = group_type()
-    group.disabled = bad
+    if field == "observations":
+        group.terms["disabled"] = bad
+    else:
+        group.disabled = bad
     with pytest.raises(TypeError) as group_error:
         group.to_dict()
     cfg = _env_with_group(field, group)
@@ -244,11 +271,12 @@ def test_outer_observation_none_preserves_order_and_required_policy(as_dict: boo
     assert list(cfg.observation_group_cfgs()) == expected
     assert list(cfg.observation_cfgs()) == expected
     ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
+    calls = resolve_observation_calls(assemble_observation_terms(cfg, ctx))
     if disable_policy:
         with pytest.raises(ValueError, match="requires a 'policy' observation group"):
-            create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))
+            create_observation_groups(cfg, _context(), calls)
     else:
-        assert list(create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))) == expected
+        assert list(create_observation_groups(cfg, _context(), calls)) == expected
 
 
 def test_native_observation_container_retains_group_metadata_and_term_history() -> None:
@@ -263,7 +291,9 @@ def test_native_observation_container_retains_group_metadata_and_term_history() 
         assert group_cfg.history_length == history_length
         assert group_cfg.flatten_history_dim is False
         ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
-        group = create_observation_groups(cfg, _context(), assemble_observation_terms(cfg, ctx))["policy"]
+        group = create_observation_groups(
+            cfg, _context(), resolve_observation_calls(assemble_observation_terms(cfg, ctx))
+        )["policy"]
         assert [term.name for term in group.terms] == ["first", "last"]
         assert group.output_shape == (2 if history_length is None else 3, 4)
         assert all(term.history_length == (2 if history_length is None else 3) for term in group.terms)
@@ -339,7 +369,9 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     sim = Mock(spec=SimBackend)
     sim.compile_writes.return_value = Mock(spec=WriteProgram)
     manager = EventManager(cfg.event_cfgs(), ctx, sim)
-    program = ResolvedResetProgram(context=_context(), command_updates=(), command_reset_hooks=(), sim_reset_terms=())
+    program = ResolvedResetProgram(
+        context=_context(), sim_states={}, command_updates=(), command_reset_hooks=(), sim_reset_terms=()
+    )
     reset = ResetManager(manager.reset_terms(), sim, program, compile=False)
     assert reset.terms == {}
     assert reset.writes == {}
@@ -351,72 +383,41 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     reset.program.execute.assert_called_once_with(ids)
 
 
-@configclass
-class _StructuredTaskCfg(ManagerBasedEnvCfg):
-    max_episode_seconds: float = 10.0
-    observations: _Observations = _Observations()
+@pytest.mark.parametrize("bad", [False, 0, "typo"])
+def test_explicit_observation_terms_validate_both_entries(bad: object) -> None:
+    group = ManagerObservationGroupCfg(terms={"invalid": bad})
+    cfg = _env_with_group("observations", group)
+    for normalize in (group.to_dict, cfg.observation_cfgs):
+        with pytest.raises(TypeError, match="invalid.*ObservationTermCfg"):
+            normalize()
 
 
-@configclass
-class _StructuredDictEventTaskCfg(_StructuredTaskCfg):
-    events: dict[str, EventCfg | None] = {}
-
-
-def test_structured_task_inherits_default_manager_schemas_and_filters_overrides() -> None:
-    """Default groups must remain representable by the Hydra/OmegaConf boundary."""
-    structured = OmegaConf.structured(_StructuredTaskCfg(scene=SceneCfg()))
-    merged = OmegaConf.merge(
-        structured,
-        {
-            "commands": {"disabled": None},
-            "actions": {"disabled": None},
-            "events": {"disabled": None},
-            "rewards": {"disabled": None},
-            "terminations": {"disabled": None},
-            "observations": {"policy": {"last": None}},
+def test_explicit_observation_terms_retain_metadata_and_filter_disabled_entries() -> None:
+    cfg = ManagerBasedEnvCfg(
+        scene=SceneCfg(),
+        observations={
+            "policy": ManagerObservationGroupCfg(
+                terms={"first": _ObservationCfg(), "last": None},
+                enable_corruption=True,
+                history_length=3,
+                flatten_history_dim=False,
+            )
         },
     )
-    restored = OmegaConf.to_object(merged)
-    assert isinstance(restored, _StructuredTaskCfg)
-    assert restored.command_cfgs() == {}
-    assert restored.action_cfgs() == {}
-    assert restored.event_cfgs() == {}
-    assert restored.reward_cfgs() == {}
-    assert restored.termination_cfgs() == {}
-    assert list(restored.observation_cfgs()["policy"]) == ["first"]
-    assert restored.observations.policy.last is None
-    assert list(_StructuredTaskCfg().observation_cfgs()["policy"]) == ["first", "last"]
+    group = cfg.observations["policy"]
+    assert isinstance(group, ManagerObservationGroupCfg)
+    assert isinstance(group.terms["first"], _ObservationCfg)
+    assert group.terms["last"] is None
+    assert group.enable_corruption is True
+    assert group.history_length == 3
+    assert group.flatten_history_dim is False
+    normalized = cfg.observation_cfgs()["policy"]
+    assert list(normalized) == ["first"]
+    normalized.clear()
+    assert list(cfg.observation_cfgs()["policy"]) == ["first"]
 
 
-def test_structured_native_groups_and_dict_events_preserve_concrete_configs() -> None:
-    @configclass
-    class NativeTaskCfg(_StructuredTaskCfg):
-        rewards: _Rewards = _Rewards()
-        events: _Events = _Events()
-
-    native = OmegaConf.to_object(
-        OmegaConf.merge(
-            OmegaConf.structured(NativeTaskCfg(scene=SceneCfg())),
-            {"rewards": {"last": None}, "events": {"last": None}},
-        )
-    )
-    assert isinstance(native.rewards, _Rewards)
-    assert list(native.reward_cfgs()) == ["first"]
-    assert native.rewards.first.weight == 0.0
-    assert isinstance(native.events, _Events)
-    assert isinstance(native.events.first, _EventCfg)
-    assert native.events.first.mode == "reset"
-    assert list(native.event_cfgs()) == ["first"]
-    assert native.events.last is None
-
-    source = _StructuredDictEventTaskCfg(
-        scene=SceneCfg(), events={"enabled": _EventCfg(mode="reset"), "disabled": None}
-    )
-    structured = OmegaConf.structured(source)
-    restored = OmegaConf.to_object(structured)
-    assert isinstance(restored, _StructuredDictEventTaskCfg)
-    assert isinstance(restored.events["enabled"], _EventCfg)
-    assert restored.events["disabled"] is None
-    assert list(restored.event_cfgs()) == ["enabled"]
-    disabled = OmegaConf.to_object(OmegaConf.merge(structured, {"events": {"enabled": None}}))
-    assert disabled.event_cfgs() == {}
+def test_explicit_observation_term_defaults_are_independent() -> None:
+    first, second = ManagerObservationGroupCfg(), ManagerObservationGroupCfg()
+    first.terms["state"] = _ObservationCfg()
+    assert second.terms == {}

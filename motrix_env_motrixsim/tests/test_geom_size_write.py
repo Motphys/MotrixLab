@@ -13,6 +13,7 @@ from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.model import GeomSpecsQuery
 from motrix_env_core.sim.read import GeomPairCollidingQuery
+from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
 from motrix_env_core.sim.write import GeomSizeWrite
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 
@@ -36,14 +37,15 @@ def backend(tmp_path: Path) -> MotrixSimBackend:
 
 def test_size_scales_nominal_geometry_only_in_selected_environments(backend: MotrixSimBackend) -> None:
     names = ("finger", "box")
-    metadata = backend.model_compiler.compile(SceneCfg(), {"geoms": GeomSpecsQuery(names=names)}).others["geoms"]
+    query = GeomSpecsQuery(selection=GeomSelector(entity=None, names=names))
+    metadata = query.resolve(backend.compile_model([query]), context="nominal dimensions")
     assert metadata["finger"].geom_type == "capsule"
     assert metadata["box"].geom_type == "box"
     nominal = torch.tensor([metadata[name].size for name in names])
     link = backend._model.get_link("object")
     mass = link.get_mass_override(backend._data).copy()
     inertia = link.get_inertia_override(backend._data).copy()
-    program = backend.compile_writes({"size": GeomSizeWrite(names)})
+    program = backend.compile_writes({"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=names))})
     assert program.buffer("size").shape == (3, 2, 3)
     scales = torch.tensor([[0.97, 0.85], [1.0, 1.0], [1.03, 1.15]])
     program.buffer("size").copy_(nominal * scales.unsqueeze(-1))
@@ -62,11 +64,13 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     np.testing.assert_array_equal(link.get_mass_override(backend._data), mass)
     np.testing.assert_array_equal(link.get_inertia_override(backend._data), inertia)
     # Model queries continue to describe defaults, not the last randomized row.
-    after = backend.model_compiler.compile(SceneCfg(), {"geoms": GeomSpecsQuery(names=names)})
-    assert after.others["geoms"] == metadata
+    after = backend.compile_model([query])
+    assert query.resolve(after, context="unchanged nominal dimensions") == metadata
 
     # Reset only selected rows; unselected randomized dimensions survive.
-    reset = backend.compile_writes({"size": GeomSizeWrite(names)}, reset=True)
+    reset = backend.compile_writes(
+        {"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=names))}, reset=True
+    )
     reset.buffer("size").copy_(nominal.expand(3, -1, -1))
     reset.execute(torch.tensor([0]))
     expected = nominal[1].expand(3, -1).clone()
@@ -83,11 +87,13 @@ def test_size_changes_collision_detection(tmp_path: Path) -> None:
       </body>
     </worldbody></mujoco>""")
     backend = MotrixSimBackend(SceneCfg(file=scene_file), SimCfg(gravity=(0, 0, 0)), 2)
-    program = backend.compile_writes({"size": GeomSizeWrite(("box",))})
+    program = backend.compile_writes({"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=("box",)))})
     program.buffer("size").copy_(torch.tensor([[[0.1, 0.1, 0.1]], [[0.2, 0.1, 0.1]]]))
     program.execute()
     backend.step(1)
-    reads = backend.compile_reads({"collision": GeomPairCollidingQuery(pairs=(("box", "obstacle"),))})
+    reads = backend.compile_reads(
+        {"collision": GeomPairCollidingQuery(selection=GeomPairSelector((("box", "obstacle"),)))}
+    )
     reads.execute()
     torch.testing.assert_close(reads["collision"], torch.tensor([[0.0], [1.0]]))
 
@@ -95,4 +101,4 @@ def test_size_changes_collision_detection(tmp_path: Path) -> None:
 @pytest.mark.parametrize("names", [(), ("box", "box"), ("missing",), ("floor",)])
 def test_size_write_rejects_invalid_targets(backend: MotrixSimBackend, names: tuple[str, ...]) -> None:
     with pytest.raises((ValueError, KeyError)):
-        backend.compile_writes({"size": GeomSizeWrite(names)})
+        backend.compile_writes({"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=names))})

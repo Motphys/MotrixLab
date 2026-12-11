@@ -30,7 +30,7 @@ def test_first_post_reset_transition_repeats_new_episode_history(monkeypatch):
     )
     # Ensure the preceding episode has a distinct state and observation history.
     env.sim.position.fill_(2.5)
-    env.sim_data.execute()
+    env._sim_reads.execute()
     env.step(torch.full((1, 1), 0.4))
     terminal = env.snapshot_transition(env.state)
     assert terminal["done"].item()

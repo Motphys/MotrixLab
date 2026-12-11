@@ -10,9 +10,16 @@ from motrix_env_core.base import EnvCfg, SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.manager import ManagerEnv
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
+from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.mdp.rewards import action_rate_reward
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
-from motrix_envs.locomotion.wbt.cfg import CommandsCfg, RewardsCfg, TerminationsCfg
+from motrix_envs.locomotion.wbt.cfg import (
+    CommandsCfg,
+    ObservationsCfg,
+    RewardsCfg,
+    TerminationsCfg,
+    make_wbt_observations_cfg,
+)
 from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommandCfg
 from motrix_envs.locomotion.wbt.mdp.rewards import (
     EeBodyPosRewardCfg,
@@ -41,7 +48,9 @@ class G1BackflipRewardsCfg(RewardsCfg):
 
     # Deliberately light: heavier rates (or gating) suppress the rotation
     # signal before the flip forms.
-    action_rate_l2: ActionRateRewardCfg = ActionRateRewardCfg(weight=-0.01)
+    action_rate_l2: FuncRewardCfg = FuncRewardCfg(
+        func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.01
+    )
 
     # Full-3D EE tracking: planar foot-placement error is diluted to 1/14 in
     # the all-body mean, so landing accuracy needs its own gradient; the
@@ -99,6 +108,8 @@ class G1BackflipWbtEnvCfg(G1WbtEnvCfg):
         system_camera=SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0),
         objs=StandardSceneObjsCfg(robot=UnitreeG129Dof()),
     )
+
+    observations: ObservationsCfg = make_wbt_observations_cfg(scene.objs.robot)
 
     # The launch impulse that creates angular momentum spans ~0.1 s of
     # ground contact; a coarser timestep loses it to the contact solve and

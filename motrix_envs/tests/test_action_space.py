@@ -1,24 +1,19 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.mdp.action_space import joint_position_action_space
-from motrix_env_core.sim.model import ActuatorType
+from motrix_env_core.mdp.action_space import joint_position_action_space_from_ctrl_ranges
+from motrix_env_core.sim.model import ActuatorControlRangeQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
 
 
 def test_joint_position_action_space_uses_symmetric_position_ranges():
-    actuators = [
-        SimpleNamespace(name="motor_b", actuator_type=ActuatorType.POSITION, ctrl_range=[-1.0, 3.0]),
-        SimpleNamespace(name="motor_a", actuator_type=ActuatorType.POSITION, ctrl_range=[-0.5, 0.75]),
-    ]
-    space = joint_position_action_space(
-        actuators,
+    space = joint_position_action_space_from_ctrl_ranges(
+        torch.tensor([[-1.0, 3.0], [-0.5, 0.75]]),
         default_angles=torch.tensor([-0.25, 0.5], dtype=torch.float32),
         action_scales=torch.tensor([0.25, 0.5], dtype=torch.float32),
     )
@@ -28,15 +23,9 @@ def test_joint_position_action_space_uses_symmetric_position_ranges():
 
 
 def test_joint_position_action_space_subset_indices_keep_their_own_bounds():
-    actuators = [
-        SimpleNamespace(name="motor_0", actuator_type=ActuatorType.POSITION, ctrl_range=[-1.0, 1.0]),
-        SimpleNamespace(name="motor_1", actuator_type=ActuatorType.POSITION, ctrl_range=[-2.0, 2.0]),
-        SimpleNamespace(name="motor_2", actuator_type=ActuatorType.POSITION, ctrl_range=[-4.0, 4.0]),
-    ]
-    # A subset in explicit order: the space must keep motor_2's wider bound
-    # first and motor_0's narrower bound second, without re-indexing rows.
-    space = joint_position_action_space(
-        actuators,
+    # A subset in explicit order keeps its own bounds without re-indexing twice.
+    space = joint_position_action_space_from_ctrl_ranges(
+        torch.tensor([[-1.0, 1.0], [-2.0, 2.0], [-4.0, 4.0]]),
         default_angles=torch.zeros(2, dtype=torch.float32),
         action_scales=1.0,
         actuator_indices=torch.tensor([2, 0], dtype=torch.int64),
@@ -59,7 +48,11 @@ def test_joint_position_action_space_subset_indices_keep_their_own_bounds():
 )
 def test_quadruped_action_space_maps_to_actuator_control_limits(env_name):
     env = registry.make(env_name, num_envs=2, mode="train")
-    control_ranges = np.asarray([spec.ctrl_range for spec in env.model.actuators], dtype=np.float32)
+    control_ranges = (
+        ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+        .resolve(env.model, context="action bounds")
+        .numpy()
+    )
     action_scale = env.cfg.control_config.action_scale
 
     env.initialize()

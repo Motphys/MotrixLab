@@ -43,12 +43,7 @@ class TerminationTerm(BaseTerm):
 
 @configclass(kw_only=True)
 class TerminationTermCfg(abc.ABC):
-    """Configuration that creates one environment-local termination term.
-
-    Terms that read simulator state may declare their queries by overriding
-    :meth:`required_sim_queries`; declarations are merged into the compiled
-    read set like task-declared queries.
-    """
+    """Configuration that creates one environment-local termination term."""
 
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
@@ -61,9 +56,14 @@ class FuncTerminationCfg(TerminationTermCfg):
 
     func: Callable[..., torch.Tensor]
     params: dict[str, Any] = field(default_factory=dict)
+    metric_names: tuple[str, ...] = ()
 
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(self.func, kwargs=bind_functional_params(self.func, self.params))
+        return TerminationTerm(
+            self.func,
+            metric_names=self.metric_names,
+            kwargs=bind_functional_params(self.func, self.params),
+        )
 
 
 @configclass
@@ -86,7 +86,7 @@ class TerminationManager:
         # Per-term columns follow declaration order; the manager program
         # resolver assigns ``term.index`` by the same order (contract, not
         # coincidence), keeping kernel column writes aligned with views.
-        self._term_masks = torch.empty((context.num_envs, len(self._terms)), dtype=torch.bool)
+        self.term_masks = torch.empty((context.num_envs, len(self._terms)), dtype=torch.bool)
 
     def _initialize(self, cfg: dict[str, TerminationTermCfg], context: BuildContext) -> None:
         for name, term_cfg in cfg.items():

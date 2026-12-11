@@ -10,19 +10,25 @@
 
 - [Manager Runtime 设计](./runtime.md)
   ManagerEnv 的运行时边界、配置到 term 的构造链路、step/reset 生命周期、term 协议和执行/性能约束。
-- [Manager Task API](./task-authoring.md)
-  面向任务开发者的 ManagerBasedEnvCfg、manager groups、term 创建、query 声明、action、observation、reward、termination 和 reset 指南。
 
 ### Simulator 集成
 
+- [地形模型数据](./terrain-data.md)
+  定义统一平地与 height-field 查询、只读数据及 sim 层插值计算契约。
+
+- [构建期实体选择与 Sim Query](./typed-sim-inputs.md)
+  #242 的 joint/link selector、joint Query term 数据绑定与编译性能边界。
+
 - [Manager SimBackend 设计](./sim-backend.md)
   定义 backend-neutral SimBackend、模型查询、读写编译、reset 和 backend registry 边界。
-- [读侧编译：SimBackend.compile_reads 与 ReadProgram](./sim-read-program.md)
-  定义 query declaration、read program、稳定 logical view、physical deduplication 和 partial read 契约。
-- [SimDataQuery Backend 接入指南](./sim-query-backend-guide.md)
-  面向 simulator backend 接入者，说明 typed query resolver、physical planning、logical view 和测试验收。
 
 ### 专题设计
+
+- [Walk reset 依赖拆分](./walk-reset.md)
+  定义状态 reset 与各项动力学随机事件的独立输入、输出及任务组装边界。
+
+- [执行器命令延迟](./actuator-delay.md)
+  定义 core-owned control-step target delay、跨 physics substeps 的目标保持、reset backfill 与 backend 批量步进边界；当前 MotrixSim 已接入。
 
 - [History Observation 与单帧传输契约](./observation-history.md)
   定义 group 级历史配置、step 返回 stacked obs 与按静态描述提取尾帧、reset/final 生命周期，以及 RL 侧 ring payload 组装、FastSAC 和 SuperMimic 的接入边界。

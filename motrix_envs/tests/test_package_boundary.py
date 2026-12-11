@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from omegaconf import OmegaConf
 
 import motrix_env_core
 import motrix_envs  # noqa: F401
@@ -28,16 +27,12 @@ def test_wbt_robot_config_accepts_motion_files(cfg_type):
 
 
 @pytest.mark.parametrize("cfg_type", [G1WbtEnvCfg, K1WbtEnvCfg, DexEvtWbtEnvCfg])
-def test_wbt_robot_config_preserves_nested_yaml_motion_files(cfg_type):
-    base_cfg = cfg_type(motion_files=("default.npz",))
-    cfg = OmegaConf.merge(
-        OmegaConf.structured(base_cfg),
-        {"commands": {"motion": {"motion_files": ["dance.yaml.npz"]}}},
-    )
-    typed_cfg = OmegaConf.to_object(cfg)
+def test_wbt_robot_config_preserves_list_motion_files(cfg_type):
+    cfg = cfg_type(motion_files=("default.npz",))
+    # Manager configuration is Python-only; motion sources also accept lists.
+    cfg.commands.motion.motion_files = ["dance.yaml.npz"]
 
-    # YAML-sourced sequences come back as lists; MotionLibrary accepts any sequence.
-    assert typed_cfg.commands.motion.motion_files == ["dance.yaml.npz"]
+    assert cfg.commands.motion.motion_files == ["dance.yaml.npz"]
 
 
 def test_builtin_and_framework_defaults_are_isolated():

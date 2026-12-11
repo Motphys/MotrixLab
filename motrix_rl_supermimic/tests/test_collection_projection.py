@@ -44,7 +44,7 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
         cfg.observations["policy"],
         history_length=10,
         flatten_history_dim=False,
-        task=_ToyObservationCfg(add_noise=True),
+        terms={"task": _ToyObservationCfg(add_noise=True)},
     )
     source_groups = cfg.observations.copy()
     projected = cfg.for_collection()
@@ -148,7 +148,9 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     cfg.max_episode_seconds = cfg.ctrl_dt
     # This endpoint/reset contract is independent of stochastic observations;
     # preview opt-out need not reproduce the full environment's RNG trajectory.
-    cfg.observations["policy"] = replace(cfg.observations["policy"], task=_ToyObservationCfg(add_noise=False))
+    cfg.observations["policy"] = replace(
+        cfg.observations["policy"], terms={"task": _ToyObservationCfg(add_noise=False)}
+    )
     projected = cfg.for_collection()
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
@@ -189,17 +191,21 @@ def test_collection_normalizes_supported_declarations_without_mutating_source(
     source_policy = replace(
         groups["policy"],
         history_length=None,
-        task=_ToyObservationCfg(history_length=history_length, flatten_history_dim=flatten),
+        terms={"task": _ToyObservationCfg(history_length=history_length, flatten_history_dim=flatten)},
     )
     if topology == "typed":
 
         @configclass
         class Goal(ManagerObservationGroupCfg):
-            reference: ObservationTermCfg = groups["goal"]["reference"]
+            terms: dict[str, ObservationTermCfg] = {
+                "reference": groups["goal"]["reference"],
+            }
 
         @configclass
         class Value(ManagerObservationGroupCfg):
-            task: ObservationTermCfg = groups["value"]["task"]
+            terms: dict[str, ObservationTermCfg] = {
+                "task": groups["value"]["task"],
+            }
 
         @configclass
         class Observations(ManagerObservationsCfg):
@@ -241,7 +247,7 @@ def test_collection_term_history_preserves_group_noise_and_rng(eager_compile: No
         cfg.observations["policy"],
         history_length=None,
         enable_corruption=enabled,
-        task=_ToyObservationCfg(add_noise=False, noise=UniformNoiseCfg(amplitude=0.25)),
+        terms={"task": _ToyObservationCfg(add_noise=False, noise=UniformNoiseCfg(amplitude=0.25))},
     )
     cfg.observations["policy"] = source
     projected = cfg.for_collection()
@@ -263,7 +269,7 @@ def test_collection_term_history_preserves_group_noise_and_rng(eager_compile: No
         torch.testing.assert_close(actual, expected)
         assert torch.equal(torch.get_rng_state(), expected_rng)
     assert source.history_length is None
-    assert source.task.history_length == 0
+    assert source.terms["task"].history_length == 0
     assert source.enable_corruption is enabled
 
 

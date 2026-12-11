@@ -55,7 +55,7 @@ class KinematicTree:
         joint_names: list[str] | None = None,
         *,
         device: str | torch.device = "cpu",
-    ):
+    ) -> None:
         self.parent = list(parent)
         self.joint_idx = list(joint_idx)
         self.link_names = list(link_names) if link_names is not None else [str(i) for i in range(len(parent))]
@@ -71,6 +71,23 @@ class KinematicTree:
         self.num_bodies = len(self.parent)
         # Leaf rotations cannot affect any link origin, including all-body output.
         self._position_rotation_needed = frozenset(par for par in self.parent if par >= 0)
+
+    def to(self, device: str | torch.device) -> KinematicTree:
+        """Return a tree on the requested device without modifying this tree.
+
+        Topology and names are copied; tensor storage may be shared when the
+        requested device already matches, as with ``Tensor.to``.
+        """
+        return KinematicTree(
+            parent=self.parent,
+            joint_idx=self.joint_idx,
+            axes=self.axes.to(device),
+            off_p=self.off_p.to(device),
+            off_R=self.off_R.to(device),
+            link_names=self.link_names,
+            joint_names=self.joint_names,
+            device=device,
+        )
 
     def positions(
         self,

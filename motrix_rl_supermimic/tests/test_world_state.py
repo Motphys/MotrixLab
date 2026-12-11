@@ -3,29 +3,37 @@
 
 """Task-owned state composition preserves capture order and differentiable dynamics."""
 
+import weakref
 from collections.abc import Mapping
 
 import pytest
 import torch
 from motrix_rl_supermimic.networks import WorldModel, run_mlp
 from motrix_rl_supermimic.wm_graph import FlattenFullLoss
-from motrix_rl_supermimic.world_state import EuclideanState, StateStatistics, WorldStateManager, WorldStateTerm
+from motrix_rl_supermimic.world_state import (
+    EuclideanState,
+    StateRepresentation,
+    StateStatistics,
+    StateTerm,
+    WorldStateManager,
+)
+
+from motrix_env_core.manager.resolver import ManagerTermResolver
+from motrix_env_core.sim.read import DofPositionQuery, DofVelocityQuery, SimDataQuery
+
+STATE_QUERY = DofPositionQuery()
 
 
-class SimEuclidean(EuclideanState):
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        out.copy_(sim["state"])
+def capture_state(state: torch.Tensor) -> torch.Tensor:
+    return state
 
 
-class ParticleCodec(WorldStateTerm):
+class ParticleCodec(StateRepresentation):
     """Small task with passive drift and different raw/feature widths."""
 
     size = 2
     feature_dim = 3
     prediction_dim = 2
-
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        out.copy_(sim["particle"])
 
     def features(self, state: torch.Tensor) -> torch.Tensor:
         return torch.cat((state, state[..., 1:].square()), -1)
@@ -65,10 +73,105 @@ class ParticleCodec(WorldStateTerm):
 def composed_state() -> WorldStateManager:
     return WorldStateManager(
         {
-            "agent": SimEuclidean(2, error_scale=0.1),
-            "object": SimEuclidean(3, error_scale=0.2),
+            "agent": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(2, error_scale=0.1)),
+            "object": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(3, error_scale=0.2)),
         }
     )
+
+
+def test_capture_binds_queries_inside_nested_mapping() -> None:
+    def capture_nested(inputs: Mapping[str, Mapping[str, torch.Tensor]]) -> torch.Tensor:
+        return inputs["joint"]["position"]
+
+    world = WorldStateManager(
+        {"state": StateTerm(capture_nested, {"joint": {"position": STATE_QUERY}}, representation=EuclideanState(2))}
+    )
+    position = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    world.resolve_capture(ManagerTermResolver({STATE_QUERY: "position"}))
+    captured = torch.empty_like(position)
+    world.capture(captured, sim_states={"position": position})
+    torch.testing.assert_close(captured, position)
+
+
+def test_capture_binds_explicit_tensor_args_and_preserves_term_order() -> None:
+    velocity_query = DofVelocityQuery()
+
+    def offset_position(position: torch.Tensor, scale: float, *, velocity: torch.Tensor) -> torch.Tensor:
+        return position + velocity * scale
+
+    world = WorldStateManager(
+        {
+            "offset": StateTerm(
+                offset_position,
+                STATE_QUERY,
+                0.5,
+                representation=EuclideanState(2),
+                kwargs={"velocity": velocity_query},
+            ),
+            "velocity": StateTerm(capture_state, velocity_query, representation=EuclideanState(2)),
+        }
+    )
+    position = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    velocity = torch.tensor([[2.0, 4.0], [6.0, 8.0]])
+    world.resolve_capture(ManagerTermResolver({STATE_QUERY: "position", velocity_query: "velocity"}))
+    captured = torch.empty(2, 4)
+    for _ in range(2):
+        world.capture(captured, sim_states={"position": position, "velocity": velocity})
+        torch.testing.assert_close(captured, torch.cat((position + velocity * 0.5, velocity), -1))
+        position.add_(1)
+        velocity.mul_(2)
+
+
+def test_resolved_capture_uses_current_mapping_and_tensor_for_values_and_gradients() -> None:
+    def scaled_position(inputs: Mapping[str, Mapping[str, torch.Tensor]], *, scale: float) -> torch.Tensor:
+        return inputs["joint"]["position"].square() * scale
+
+    world = WorldStateManager(
+        {
+            "state": StateTerm(
+                scaled_position,
+                {"joint": {"position": STATE_QUERY}},
+                representation=EuclideanState(2),
+                kwargs={"scale": 0.5},
+            )
+        }
+    )
+    world.resolve_capture(ManagerTermResolver({STATE_QUERY: "position"}))
+
+    # Shape-probing execution must not pin its borrowed tensor in the resolved call.
+    probe = torch.zeros(2, 2)
+    probe_ref = weakref.ref(probe)
+    probe_output = torch.empty_like(probe)
+    world.capture(probe_output, sim_states={"position": probe})
+    del probe, probe_output
+    assert probe_ref() is None
+
+    first = torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+    second = torch.tensor([[5.0, 6.0], [7.0, 8.0]], requires_grad=True)
+    replacement = torch.tensor([[9.0, 10.0], [11.0, 12.0]], requires_grad=True)
+    first_map, second_map = {"position": first}, {"position": second}
+    executions = ((first_map, first), (second_map, second), (first_map, replacement))
+    for sim_states, current in executions:
+        sim_states["position"] = current
+        captured = torch.empty_like(current)
+        world.capture(captured, sim_states=sim_states)
+        torch.testing.assert_close(captured, current.square() * 0.5)
+        gradients = torch.autograd.grad(captured.sum(), (first, second, replacement), allow_unused=True)
+        for tensor, gradient in zip((first, second, replacement), gradients, strict=True):
+            if tensor is current:
+                torch.testing.assert_close(gradient, current)
+            else:
+                assert gradient is None
+
+
+@pytest.mark.parametrize("shape", [(3, 1), (2,)])
+def test_capture_rejects_broadcastable_result_shape(shape: tuple[int, ...]) -> None:
+    world = WorldStateManager({"state": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(2))})
+    world.resolve_capture(ManagerTermResolver({STATE_QUERY: "state"}))
+    captured = torch.full((3, 2), -1.0)
+    with pytest.raises(ValueError, match="shape"):
+        world.capture(captured, sim_states={"state": torch.ones(shape)})
+    torch.testing.assert_close(captured, torch.full((3, 2), -1.0))
 
 
 @pytest.mark.parametrize("structured", [False, True])
@@ -114,21 +217,28 @@ def test_duplicate_sim_view_keys_are_rejected() -> None:
     """Two terms claiming the same sim view key never produced a consistent capture."""
 
     class SharedKeyState(EuclideanState):
-        def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-            out.copy_(sim["state"])
+        def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+            return {STATE_QUERY: state}
 
-        def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-            return {"state": state}
-
-    combined = WorldStateManager({"first": SharedKeyState(4), "second": SharedKeyState(4)})
-    with pytest.raises(ValueError, match="duplicate sim view 'state'"):
+    combined = WorldStateManager(
+        {
+            "first": StateTerm(capture_state, STATE_QUERY, representation=SharedKeyState(4)),
+            "second": StateTerm(capture_state, STATE_QUERY, representation=SharedKeyState(4)),
+        }
+    )
+    with pytest.raises(ValueError, match="duplicate sim view"):
         combined.views(torch.zeros(2, 8))
 
 
 @pytest.mark.parametrize("structured", [False, True])
 def test_mixed_state_model_step_matches_flat_path_and_compiles(structured: bool) -> None:
     particle = ParticleCodec()
-    world = WorldStateManager({"particle": particle, "object": SimEuclidean(3)})
+    world = WorldStateManager(
+        {
+            "particle": StateTerm(capture_state, STATE_QUERY, representation=particle),
+            "object": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(3)),
+        }
+    )
     model = WorldModel(world, context_dim=1, hidden=(8,), structured=structured, action_dim=2)
     with torch.no_grad():
         model.net[-1].weight.normal_(0, 0.01)
@@ -156,7 +266,12 @@ def test_combined_world_model_statistics_preserve_normalizer_updates(structured:
     import copy
 
     particle = ParticleCodec()
-    world = WorldStateManager({"particle": particle, "object": SimEuclidean(3)})
+    world = WorldStateManager(
+        {
+            "particle": StateTerm(capture_state, STATE_QUERY, representation=particle),
+            "object": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(3)),
+        }
+    )
     model = WorldModel(world, context_dim=1, hidden=(8,), structured=structured, action_dim=2)
     expected = copy.deepcopy(model)
     # Two updates protect ordered accumulation, not just one batch's moments.

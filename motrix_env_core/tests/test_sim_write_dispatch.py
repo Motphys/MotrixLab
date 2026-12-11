@@ -3,25 +3,33 @@
 
 """Typed SimWrite dispatch at the backend-neutral simulator boundary."""
 
+from unittest.mock import Mock
+
 import pytest
 import torch
 
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import SimModelCompiler
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
+from motrix_env_core.sim.model import SimModel, SimModelCompiler
 from motrix_env_core.sim.read import ReadProgram, SimDataQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.write import (
     ActuatorDampingWrite,
     ActuatorKpWrite,
     AddBodyLinearVelocityWrite,
     BodyAngularVelocityWrite,
-    BodyJointPositionWrite,
-    BodyJointVelocityWrite,
     BodyLinearVelocityWrite,
     BodyPositionWrite,
     BodyRotationWrite,
     CtrlTargetsWrite,
+    GeomContactImpedanceWrite,
+    GeomContactResponseWrite,
     GeomFrictionWrite,
     GeomSizeWrite,
     JointAngularVelocityWrite,
@@ -31,6 +39,7 @@ from motrix_env_core.sim.write import (
     KinematicBodyPositionWrite,
     KinematicBodyRotationWrite,
     LinkComWrite,
+    LinkInertiaWrite,
     LinkMassWrite,
     SimWrite,
     SimWriteCompiler,
@@ -60,20 +69,16 @@ class _DispatchCompiler(SimWriteCompiler):
         self.dispatched: list[str] = []
         self.program = _RecordingProgram()
 
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return SceneEntityMap(actuator_names=("actuator",))
+
     def _begin_compile(self) -> None:
         self.dispatched = []
 
     def _build_program(self, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
         del reset, forward_kinematics
         return self.program
-
-    def compile_body_joint_position(self, name, write) -> None:
-        del name, write
-        self.dispatched.append("body_dof_position")
-
-    def compile_body_joint_velocity(self, name, write) -> None:
-        del name, write
-        self.dispatched.append("body_dof_velocity")
 
     def compile_joint_position(self, name, write) -> None:
         del name, write
@@ -107,7 +112,7 @@ class _DispatchCompiler(SimWriteCompiler):
         del name, write
         self.dispatched.append("body_linear_velocity")
 
-    def compile_add_body_linear_velocity(self, name: str, write: AddBodyLinearVelocityWrite) -> None:
+    def compile_add_body_linear_velocity(self, name: str, bodies: tuple[str, ...]) -> None:
         self.dispatched.append("add_body_linear_velocity")
 
     def compile_body_angular_velocity(self, name, write) -> None:
@@ -142,37 +147,33 @@ class _DispatchCompiler(SimWriteCompiler):
         del name, write
         self.dispatched.append("friction")
 
-    def compile_geom_size(self, name: str, write: GeomSizeWrite) -> None:
+    def compile_geom_size(self, name: str, geoms: tuple[str, ...]) -> None:
         self.dispatched.append("geom_size")
 
 
 def test_sim_write_compiler_dispatches_each_write_to_its_typed_compiler() -> None:
     compiler = _DispatchCompiler()
 
-    BodyJointPositionWrite("body").compile_with(compiler, "write")
-    BodyJointVelocityWrite("body").compile_with(compiler, "write")
-    JointPositionWrite(("joint",)).compile_with(compiler, "write")
-    JointVelocityWrite(("joint",)).compile_with(compiler, "write")
-    JointQuaternionWrite(("joint",)).compile_with(compiler, "write")
-    JointAngularVelocityWrite(("joint",)).compile_with(compiler, "write")
-    CtrlTargetsWrite().compile_with(compiler, "write")
-    BodyPositionWrite(("body",)).compile_with(compiler, "write")
-    BodyRotationWrite(("body",)).compile_with(compiler, "write")
-    BodyLinearVelocityWrite(("body",)).compile_with(compiler, "write")
-    AddBodyLinearVelocityWrite(("body",)).compile_with(compiler, "write")
-    BodyAngularVelocityWrite(("body",)).compile_with(compiler, "write")
-    KinematicBodyPositionWrite(("body",)).compile_with(compiler, "write")
-    KinematicBodyRotationWrite(("body",)).compile_with(compiler, "write")
-    ActuatorKpWrite(("actuator",)).compile_with(compiler, "write")
-    ActuatorDampingWrite(("actuator",)).compile_with(compiler, "write")
-    LinkMassWrite(("body",)).compile_with(compiler, "write")
-    LinkComWrite(("body",)).compile_with(compiler, "write")
-    GeomFrictionWrite(("geom",)).compile_with(compiler, "write")
-    GeomSizeWrite(("geom",)).compile_with(compiler, "write")
+    JointPositionWrite(selection=JointSelector(entity=None, names=("joint",))).compile_with(compiler, "write")
+    JointVelocityWrite(selection=JointSelector(entity=None, names=("joint",))).compile_with(compiler, "write")
+    JointQuaternionWrite(selection=JointSelector(entity=None, names=("joint",))).compile_with(compiler, "write")
+    JointAngularVelocityWrite(selection=JointSelector(entity=None, names=("joint",))).compile_with(compiler, "write")
+    CtrlTargetsWrite(selection=ActuatorSelector(entity=None)).compile_with(compiler, "write")
+    BodyPositionWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    BodyRotationWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    AddBodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    KinematicBodyPositionWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    KinematicBodyRotationWrite(selection=BodySelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("actuator",))).compile_with(compiler, "write")
+    ActuatorDampingWrite(selection=ActuatorSelector(entity=None, names=("actuator",))).compile_with(compiler, "write")
+    LinkMassWrite(selection=LinkSelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    LinkComWrite(selection=LinkSelector(entity=None, names=("body",))).compile_with(compiler, "write")
+    GeomFrictionWrite(selection=GeomSelector(entity=None, names=("geom",))).compile_with(compiler, "write")
+    GeomSizeWrite(selection=GeomSelector(entity=None, names=("geom",))).compile_with(compiler, "write")
 
     assert compiler.dispatched == [
-        "body_dof_position",
-        "body_dof_velocity",
         "joint_position",
         "joint_velocity",
         "joint_quaternion",
@@ -194,11 +195,44 @@ def test_sim_write_compiler_dispatches_each_write_to_its_typed_compiler() -> Non
     ]
 
 
+@pytest.mark.parametrize("entity", [None, "robot"])
+@pytest.mark.parametrize(
+    "write_type,selector_type,hook",
+    [
+        (LinkMassWrite, LinkSelector, "compile_link_mass"),
+        (LinkComWrite, LinkSelector, "compile_link_com"),
+        (LinkInertiaWrite, LinkSelector, "compile_link_inertia"),
+        (GeomFrictionWrite, GeomSelector, "compile_geom_friction"),
+        (GeomSizeWrite, GeomSelector, "compile_geom_size"),
+        (GeomContactResponseWrite, GeomSelector, "compile_geom_contact_response"),
+        (GeomContactImpedanceWrite, GeomSelector, "compile_geom_contact_impedance"),
+    ],
+)
+def test_link_and_geom_write_hooks_retain_whole_scalar_names(
+    write_type: type[SimWrite],
+    selector_type: type[LinkSelector] | type[GeomSelector],
+    hook: str,
+    entity: str | None,
+) -> None:
+    compiler = Mock(spec=SimWriteCompiler)
+    compiler.entity_map = SceneEntityMap(
+        entities={"robot": EntityNames(links={"target": "engine_target"}, geoms={"target": "engine_target"})}
+    )
+    declaration = write_type(selection=selector_type(entity=entity, names="target"))
+    declaration.compile_with(compiler, "parameter")
+    targets = "target" if entity is None else "engine_target"
+    getattr(compiler, hook).assert_called_once_with("parameter", targets)
+
+
 def test_compile_dispatches_every_write_in_order_and_builds_one_program() -> None:
     compiler = _DispatchCompiler()
 
     program = compiler.compile(
-        {"a": JointQuaternionWrite(("joint",)), "b": CtrlTargetsWrite(), "c": KinematicBodyRotationWrite(("body",))},
+        {
+            "a": JointQuaternionWrite(selection=JointSelector(entity=None, names=("joint",))),
+            "b": CtrlTargetsWrite(selection=ActuatorSelector(entity=None)),
+            "c": KinematicBodyRotationWrite(selection=BodySelector(entity=None, names=("body",))),
+        },
         reset=True,
         forward_kinematics=False,
     )
@@ -211,6 +245,12 @@ class _Backend(SimBackend):
     def __init__(self) -> None:
         super().__init__(SceneCfg(), SimCfg(), 4)
         self.compiler = _DispatchCompiler()
+        self._model_compiler = Mock(spec=SimModelCompiler)
+        self._model_compiler.compile.return_value = SimModel(entity_map=SceneEntityMap(), query_values={})
+
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return SceneEntityMap(actuator_names=("actuator",))
 
     @property
     def num_dof_pos(self) -> int:
@@ -224,13 +264,11 @@ class _Backend(SimBackend):
     def num_actuators(self) -> int:
         return 0
 
-    @property
-    def model_compiler(self) -> SimModelCompiler:
-        raise NotImplementedError
+    def _compile_model(self, queries) -> SimModel:
+        return self._model_compiler.compile(self._scene, queries)
 
-    @property
-    def write_compiler(self) -> SimWriteCompiler:
-        return self.compiler
+    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+        return self.compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
     def _compile_reads(self, queries: dict[str, SimDataQuery]) -> ReadProgram:
         raise NotImplementedError
@@ -242,14 +280,14 @@ class _Backend(SimBackend):
 @pytest.mark.parametrize(
     "write,reset,invalidates",
     [
-        (ActuatorKpWrite(("actuator",)), False, True),
-        (ActuatorDampingWrite(("actuator",)), False, True),
-        (LinkMassWrite(("body",)), False, True),
-        (LinkComWrite(("body",)), False, True),
-        (GeomFrictionWrite(("geom",)), False, True),
-        (GeomSizeWrite(("geom",)), False, True),
-        (BodyPositionWrite(("body",)), True, True),
-        (BodyPositionWrite(("body",)), False, False),
+        (ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("actuator",))), False, True),
+        (ActuatorDampingWrite(selection=ActuatorSelector(entity=None, names=("actuator",))), False, True),
+        (LinkMassWrite(selection=LinkSelector(entity=None, names=("body",))), False, True),
+        (LinkComWrite(selection=LinkSelector(entity=None, names=("body",))), False, True),
+        (GeomFrictionWrite(selection=GeomSelector(entity=None, names=("geom",))), False, True),
+        (GeomSizeWrite(selection=GeomSelector(entity=None, names=("geom",))), False, True),
+        (BodyPositionWrite(selection=BodySelector(entity=None, names=("body",))), True, True),
+        (BodyPositionWrite(selection=BodySelector(entity=None, names=("body",))), False, False),
     ],
 )
 def test_compiled_writes_invalidate_only_changed_parameter_rows(
@@ -278,7 +316,11 @@ def test_failed_parameter_write_or_reset_still_invalidates_selected_rows(reset: 
     backend = _Backend()
     compiler = backend.compiler
     cache = backend._effective_parameters
-    write = BodyPositionWrite(("body",)) if reset else ActuatorKpWrite(("actuator",))
+    write = (
+        BodyPositionWrite(selection=BodySelector(entity=None, names=("body",)))
+        if reset
+        else ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("actuator",)))
+    )
     program = backend.compile_writes({"write": write}, reset=reset)
     compiler.program.fail = True
     ids = torch.tensor([2])

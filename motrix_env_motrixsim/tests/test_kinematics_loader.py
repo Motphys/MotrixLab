@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+
 """Loader parity: the extracted KinematicTree against simulator FK.
 
 Random root states and joint positions are pushed through the backend writes;
@@ -16,18 +17,21 @@ from motrix_env_core.base import SimCfg
 from motrix_env_core.math.quaternion import to_matrix
 from motrix_env_core.sim import (
     BodyAngularVelocityWrite,
-    BodyJointPositionWrite,
-    BodyJointVelocityWrite,
     BodyLinearVelocityWrite,
     BodyPositionWrite,
     BodyRotationWrite,
+    JointPositionWrite,
+    JointVelocityWrite,
     LinkAngularVelocityQuery,
     LinkLinearVelocityQuery,
     LinkPositionQuery,
     LinkQuaternionQuery,
 )
-from motrix_env_core.sim.registry import create_sim_backend
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_motrixsim.kinematics import kinematic_tree
+from motrix_env_motrixsim.runtime import MotrixSimBackend
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +39,7 @@ def g1():
     from motrix_env_core import registry
 
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
-    backend = create_sim_backend("motrixsim")(cfg.scene, SimCfg(), 1)
+    backend = MotrixSimBackend(cfg.scene, SimCfg(), 1)
     base_link = cfg.scene.objs.robot.resolved_base_link_name
     tree = kinematic_tree(backend._model, base_link)
     return backend, tree, base_link
@@ -68,20 +72,20 @@ def test_tree_matches_simulator_fk(g1):
 
     program = backend.compile_writes(
         {
-            "body_position": BodyPositionWrite((base_link,)),
-            "body_rotation": BodyRotationWrite((base_link,)),
-            "body_linear_velocity": BodyLinearVelocityWrite((base_link,)),
-            "body_angular_velocity": BodyAngularVelocityWrite((base_link,)),
-            "joint_position": BodyJointPositionWrite(base_link),
-            "joint_velocity": BodyJointVelocityWrite(base_link),
+            "body_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(base_link,))),
+            "body_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(base_link,))),
+            "body_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=(base_link,))),
+            "body_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=(base_link,))),
+            "joint_position": JointPositionWrite(selection=JointSelector(entity=None, names=tuple(tree.joint_names))),
+            "joint_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=tuple(tree.joint_names))),
         }
     )
     reads = {}
     for name in tree.link_names:
-        reads[f"pos_{name}"] = LinkPositionQuery(link=name)
-        reads[f"rot_{name}"] = LinkQuaternionQuery(link=name)
-        reads[f"linvel_{name}"] = LinkLinearVelocityQuery(link=name)
-        reads[f"angvel_{name}"] = LinkAngularVelocityQuery(link=name)
+        reads[f"pos_{name}"] = LinkPositionQuery(selection=LinkSelector(entity=None, names=name))
+        reads[f"rot_{name}"] = LinkQuaternionQuery(selection=LinkSelector(entity=None, names=name))
+        reads[f"linvel_{name}"] = LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names=name))
+        reads[f"angvel_{name}"] = LinkAngularVelocityQuery(selection=LinkSelector(entity=None, names=name))
     read = backend.compile_reads(reads)
 
     program.buffer("body_position")[0, 0] = torch.tensor(p)
@@ -121,8 +125,9 @@ def test_kinematic_tree_query_resolves_backend_neutral_tree(g1):
     backend, _, base_link = g1
     from motrix_env_core.sim import KinematicTreeQuery
 
-    model = backend.compile_model({"tree": KinematicTreeQuery(body=base_link)})
-    tree = model.others["tree"]
+    query = KinematicTreeQuery(selection=BodySelector(entity=None, names=base_link))
+    model = backend.compile_model([query])
+    tree = query.resolve(model, context="kinematics")
     assert tree.link_names[0] == base_link
     assert tree.joint_idx[0] == -1
     # Same tree the loader produces: parity is already pinned by the test above.

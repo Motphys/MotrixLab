@@ -1,15 +1,19 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any
-
 import motrixsim as mtx
 
-from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config.scene.actuator import (
+    ActuatorCfg,
+    JointActuatorCfg,
+    MotorActuatorCfg,
+    PositionActuatorCfg,
+    RefActuatorCfg,
+)
 from motrix_env_motrixsim.urdf import _iter_links
 
 
-def _build_actuator(name: str, cfg: ActuatorCfg) -> Any:
+def _build_actuator(name: str, cfg: JointActuatorCfg) -> mtx.msd.Actuator:
     actuator = mtx.msd.Actuator()
     actuator.name = name
     actuator.target = mtx.msd.ActuatorTarget.joint(cfg.joint_name)
@@ -32,18 +36,43 @@ def _build_actuator(name: str, cfg: ActuatorCfg) -> Any:
 
 
 def apply_actuator_cfgs(world: mtx.msd.World, cfgs: dict[str, ActuatorCfg] | None) -> None:
-    """Preserve imported actuation for None, otherwise replace it before attachment.
+    """Apply imported wrappers and new declarations before attachment.
 
     Replacement clears keyframe controls, since their old ordering no longer applies.
     MotrixSim MSD keyframes do not expose actuator activation state.
     """
     if cfgs is None:
         return
-    target_names = {cfg.joint_name for cfg in cfgs.values()}
-    if len(target_names) != len(cfgs):
+    if any(not isinstance(name, str) or not name for name in cfgs):
+        raise ValueError("Configured actuator names must not be empty; use non-empty strings")
+    imported = list(world.actuators)
+    wrappers = {name: cfg for name, cfg in cfgs.items() if isinstance(cfg, RefActuatorCfg)}
+    new_cfgs = {name: cfg for name, cfg in cfgs.items() if not isinstance(cfg, RefActuatorCfg)}
+    selected: set[str] = set()
+    for name, cfg in cfgs.items():
+        cfg.validate()
+        if isinstance(cfg, RefActuatorCfg):
+            names = cfg.select_names(
+                tuple(actuator.name for actuator in imported), context=f"XML actuator group {name!r}"
+            )
+            overlap = selected.intersection(names)
+            if overlap:
+                raise ValueError(f"XML actuator groups overlap: {sorted(overlap)}")
+            selected.update(names)
+        elif not isinstance(cfg, (MotorActuatorCfg, PositionActuatorCfg)):
+            raise TypeError(f"MotrixSim does not support actuator config {type(cfg).__name__}")
+    target_names = {cfg.joint_name for cfg in new_cfgs.values()}
+    if len(target_names) != len(new_cfgs):
         raise ValueError("Multiple actuator configs target the same joint")
-    if any(not name for name in cfgs):
-        raise ValueError("Configured actuator name must not be empty")
+    if wrappers:
+        collisions = set(new_cfgs).intersection(actuator.name for actuator in imported)
+        if collisions:
+            raise ValueError(f"New actuator names collide with imported actuators: {sorted(collisions)}")
+        imported_targets = {actuator.target.value for actuator in imported if actuator.target.variant == "joint"}
+        if target_names.intersection(imported_targets):
+            raise ValueError("New and imported actuators target the same joint")
+        if not new_cfgs:
+            return
     joints = {
         joint.name: joint
         for body in world.hierarchy.bodies
@@ -55,12 +84,13 @@ def apply_actuator_cfgs(world: mtx.msd.World, cfgs: dict[str, ActuatorCfg] | Non
     if unknown_joints:
         raise ValueError(f"Configured actuator joints do not exist in model: {unknown_joints}")
     replacements = []
-    for name, cfg in cfgs.items():
-        cfg.validate()
+    for name, cfg in new_cfgs.items():
         actuator = _build_actuator(name, cfg)
         if isinstance(cfg, PositionActuatorCfg) and cfg.inherit_joint_range:
             actuator.ctrlrange = joints[cfg.joint_name].pos_limit
         replacements.append(actuator)
+    if wrappers:
+        replacements = imported + replacements
     world.actuators.clear()
     world.actuators.extend(replacements)
     for key in world.keyframes:
