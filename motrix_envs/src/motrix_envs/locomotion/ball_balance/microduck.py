@@ -29,12 +29,13 @@ from motrix_env_core.mdp.action import (
 from motrix_env_core.mdp.observations import (
     actions_obs,
     body_angular_velocity_obs,
+    body_joint_vel_obs,
     body_linear_velocity_obs,
     body_projected_gravity_obs,
     link_linear_vel_obs,
     link_position_obs,
 )
-from motrix_env_core.mdp.rewards import action_rate_reward, alive_reward
+from motrix_env_core.mdp.rewards import action_rate_reward, alive_reward, dof_limit_reward, undesired_contacts_reward
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -42,7 +43,6 @@ from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
 from motrix_envs.locomotion.ball_balance.mdp.observations import (
     ball_relative_position_obs,
-    ball_relative_velocity_obs,
 )
 from motrix_envs.locomotion.ball_balance.mdp.reset import (
     _reset_ball,
@@ -64,12 +64,7 @@ from motrix_envs.locomotion.ball_balance.mdp.terminations import (
     ball_escaped_termination,
 )
 from motrix_envs.locomotion.wbt.mdp.observations import (
-    dof_vel_obs,
     make_dof_pos_rel_obs_cfg,
-)
-from motrix_envs.locomotion.wbt.mdp.rewards import (
-    make_dof_limit_reward_cfg,
-    undesired_contacts_reward,
 )
 
 _BALL_ASSET_DIR = Path(__file__).parent / "assets"
@@ -107,6 +102,7 @@ class MicroduckBallBalanceEnvCfg(ManagerBasedEnvCfg):
 def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg:
     """Assemble complete groups using the robot's declared joint and foot semantics."""
     joints = JointSelector(entity="robot", names=tuple(robot.key_pose.joint_names))
+    limit_joints = JointSelector(entity="robot")
     feet = LinkSelector(entity="robot", names=(robot.left_foot_link_name, robot.right_foot_link_name))
     body = BodySelector("robot")
     ball_body = BodySelector("ball")
@@ -154,17 +150,17 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                         noise=UniformNoiseCfg(amplitude=0.02),
                     ),
                     "ball_vel_b": FuncObservationCfg(
-                        func=ball_relative_velocity_obs,
+                        func=body_linear_velocity_obs,
                         params={
-                            "robot_base_quat": root.quaternion,
-                            "ball_lin_vel": ball.linear_velocity,
+                            "base_quat": root.quaternion,
+                            "linear_velocity": ball.linear_velocity,
                         },
                         noise=UniformNoiseCfg(amplitude=0.1),
                     ),
                     "dof_pos": make_dof_pos_rel_obs_cfg(robot, noise=UniformNoiseCfg(amplitude=0.01)),
                     "dof_vel": FuncObservationCfg(
-                        func=dof_vel_obs,
-                        params={"robot_dof_vel": joints.velocity},
+                        func=body_joint_vel_obs,
+                        params={"dof_vel": joints.velocity},
                         noise=UniformNoiseCfg(amplitude=0.25),
                     ),
                     "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
@@ -198,10 +194,10 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                         },
                     ),
                     "ball_vel_b": FuncObservationCfg(
-                        func=ball_relative_velocity_obs,
+                        func=body_linear_velocity_obs,
                         params={
-                            "robot_base_quat": root.quaternion,
-                            "ball_lin_vel": ball.linear_velocity,
+                            "base_quat": root.quaternion,
+                            "linear_velocity": ball.linear_velocity,
                         },
                     ),
                     "ball_pos": FuncObservationCfg(func=link_position_obs, params={"position": ball.position}),
@@ -210,7 +206,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                         params={"linear_velocity": ball.linear_velocity},
                     ),
                     "dof_pos": make_dof_pos_rel_obs_cfg(robot),
-                    "dof_vel": FuncObservationCfg(func=dof_vel_obs, params={"robot_dof_vel": joints.velocity}),
+                    "dof_vel": FuncObservationCfg(func=body_joint_vel_obs, params={"dof_vel": joints.velocity}),
                     "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
                 },
             ),
@@ -240,7 +236,16 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             "action_rate_l2": FuncRewardCfg(
                 func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.5
             ),
-            "limits_dof_pos": make_dof_limit_reward_cfg(weight=-5.0, soft_limit=0.9, cap=5.0),
+            "limits_dof_pos": FuncRewardCfg(
+                func=dof_limit_reward,
+                params={
+                    "soft_limit": 0.9,
+                    "cap": 5.0,
+                    "position_limits": limit_joints.position_limits,
+                    "robot_dof_pos": limit_joints.position,
+                },
+                weight=-5.0,
+            ),
             "undesired_contacts": FuncRewardCfg(
                 func=undesired_contacts_reward,
                 params={"threshold": 0.5, "undesired_contact_forces": LinkSelector("robot").net_contact_force},

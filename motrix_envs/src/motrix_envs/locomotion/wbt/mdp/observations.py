@@ -10,6 +10,7 @@ from motrix_env_core.manager import ManagerContext
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.math import quaternion
 from motrix_env_core.math.quaternion import relative_orientation, rotate_inverse
+from motrix_env_core.mdp.observations import body_joint_pos_rel_obs
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.selection.joint import JointSelector
 
@@ -66,10 +67,6 @@ def robot_body_orientation_obs(ctx: ManagerContext, tracked_body_quat: torch.Ten
     return torch.cat((first[:, None, :], rest), dim=1).reshape(tracked_body_quat.shape[0], -1)
 
 
-def dof_pos_rel_obs(ctx: ManagerContext, reference: torch.Tensor, robot_dof_pos: torch.Tensor) -> torch.Tensor:
-    return robot_dof_pos - reference
-
-
 def make_dof_pos_rel_obs_cfg(
     robot: RobotCfg,
     reference_key_pose: str = "default",
@@ -95,10 +92,10 @@ def make_dof_pos_rel_obs_cfg(
     positions = dict(zip(joint_names, key_pose, strict=True))
     selection = JointSelector(entity="robot", names=joint_names)
     return FuncObservationCfg(
-        func=dof_pos_rel_obs,
+        func=body_joint_pos_rel_obs,
         params={
-            "reference": JointValuesBinding(values=positions, selection=selection),
-            "robot_dof_pos": selection.position,
+            "defaults": JointValuesBinding(values=positions, selection=selection),
+            "joint_pos": selection.position,
         },
         noise=noise,
         scale=scale,
@@ -106,7 +103,3 @@ def make_dof_pos_rel_obs_cfg(
         history_length=history_length,
         flatten_history_dim=flatten_history_dim,
     )
-
-
-def dof_vel_obs(ctx: ManagerContext, robot_dof_vel: torch.Tensor) -> torch.Tensor:
-    return robot_dof_vel

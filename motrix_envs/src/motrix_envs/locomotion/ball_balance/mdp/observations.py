@@ -16,9 +16,3 @@ def ball_relative_position_obs(
 ) -> torch.Tensor:
     relative = ball_pos - robot_base_pos
     return rotate_inverse_batch(robot_base_quat, relative)
-
-
-def ball_relative_velocity_obs(
-    ctx: ManagerContext, robot_base_quat: torch.Tensor, ball_lin_vel: torch.Tensor
-) -> torch.Tensor:
-    return rotate_inverse_batch(robot_base_quat, ball_lin_vel)

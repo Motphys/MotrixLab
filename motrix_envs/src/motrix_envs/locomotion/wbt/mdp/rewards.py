@@ -6,10 +6,7 @@
 import torch
 
 from motrix_env_core.manager import ManagerContext
-from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.math.quaternion import rotation_distance
-from motrix_env_core.sim.model import JointPositionLimitsQuery
-from motrix_env_core.sim.selection.joint import JointSelector
 
 
 def global_ref_position_reward(ctx: ManagerContext, sigma: float, tracked_body_pos: torch.Tensor) -> torch.Tensor:
@@ -75,42 +72,3 @@ def global_body_angular_velocity_reward(
     error = motion.clip.tracked_bodies_ang_vel_w[steps] - velocity
     error_sq = torch.sum(error * error, dim=(-2, -1)) / velocity.shape[-2]
     return torch.exp(-error_sq / (sigma * sigma))
-
-
-def dof_limit_reward(
-    ctx: ManagerContext,
-    soft_limit: float,
-    cap: float,
-    position_limits: torch.Tensor,
-    robot_dof_pos: torch.Tensor,
-) -> torch.Tensor:
-    joint_lower, joint_upper = position_limits[:, 0], position_limits[:, 1]
-    midpoint = (joint_lower + joint_upper) * 0.5
-    half_range = (joint_upper - joint_lower) * 0.5
-    violation = torch.abs(robot_dof_pos - midpoint) - half_range * soft_limit
-    total = torch.sum(torch.where(violation > 0.0, violation, 0.0), dim=-1)
-    return torch.where(total > cap, cap, total)
-
-
-def make_dof_limit_reward_cfg(*, soft_limit: float, cap: float, weight: float) -> FuncRewardCfg:
-    """Declare joint-limit facts on the numerical reward's explicit params."""
-    joints = JointSelector(entity="robot")
-    return FuncRewardCfg(
-        func=dof_limit_reward,
-        params={
-            "soft_limit": soft_limit,
-            "cap": cap,
-            "position_limits": JointPositionLimitsQuery(selection=joints),
-            "robot_dof_pos": joints.position,
-        },
-        weight=weight,
-    )
-
-
-def undesired_contacts_reward(
-    ctx: ManagerContext, threshold: float, undesired_contact_forces: torch.Tensor
-) -> torch.Tensor:
-    contact_forces = undesired_contact_forces
-    forces = contact_forces[..., :3]
-    norm = torch.sqrt(torch.sum(forces * forces, dim=-1))
-    return torch.sum((norm > threshold).to(contact_forces.dtype), dim=-1)

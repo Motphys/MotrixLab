@@ -18,8 +18,13 @@ from motrix_env_core.manager.observations import FuncObservationCfg, UniformNois
 from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
-from motrix_env_core.mdp.observations import actions_obs, body_angular_velocity_obs, body_linear_velocity_obs
-from motrix_env_core.mdp.rewards import action_rate_reward
+from motrix_env_core.mdp.observations import (
+    actions_obs,
+    body_angular_velocity_obs,
+    body_joint_vel_obs,
+    body_linear_velocity_obs,
+)
+from motrix_env_core.mdp.rewards import action_rate_reward, dof_limit_reward, undesired_contacts_reward
 from motrix_env_core.sim.model import JointPositionLimitsQuery
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -27,7 +32,6 @@ from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
 from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommandCfg
 from motrix_envs.locomotion.wbt.mdp.observations import (
-    dof_vel_obs,
     make_dof_pos_rel_obs_cfg,
     motion_joint_obs,
     motion_reference_orientation_obs,
@@ -47,10 +51,8 @@ from motrix_envs.locomotion.wbt.mdp.rewards import (
     global_body_linear_velocity_reward,
     global_ref_orientation_reward,
     global_ref_position_reward,
-    make_dof_limit_reward_cfg,
     relative_body_orientation_reward,
     relative_body_position_reward,
-    undesired_contacts_reward,
 )
 from motrix_envs.locomotion.wbt.mdp.terminations import (
     bad_body_z_termination,
@@ -83,8 +85,8 @@ def make_wbt_observations_cfg(
                 ),
                 "dof_pos": make_dof_pos_rel_obs_cfg(robot, noise=UniformNoiseCfg(amplitude=0.01)),
                 "dof_vel": FuncObservationCfg(
-                    func=dof_vel_obs,
-                    params={"robot_dof_vel": joints.velocity},
+                    func=body_joint_vel_obs,
+                    params={"dof_vel": joints.velocity},
                     noise=UniformNoiseCfg(amplitude=0.5),
                 ),
                 "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
@@ -116,7 +118,7 @@ def make_wbt_observations_cfg(
                     params={"base_quat": root.quaternion, "angular_velocity": root.angular_velocity},
                 ),
                 "dof_pos": make_dof_pos_rel_obs_cfg(robot),
-                "dof_vel": FuncObservationCfg(func=dof_vel_obs, params={"robot_dof_vel": joints.velocity}),
+                "dof_vel": FuncObservationCfg(func=body_joint_vel_obs, params={"dof_vel": joints.velocity}),
                 "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
             },
         ),
@@ -128,6 +130,7 @@ def make_wbt_rewards_cfg(
 ) -> dict[str, FuncRewardCfg]:
     """Declare tracking inputs once and preserve the WBT reward recipe."""
     tracked = LinkSelector(entity="robot", names=tracked_body_names)
+    joints = JointSelector(entity="robot")
     return {
         "motion_global_ref_position_error_exp": FuncRewardCfg(
             func=global_ref_position_reward,
@@ -161,7 +164,16 @@ def make_wbt_rewards_cfg(
         ),
         "action_rate_l2": FuncRewardCfg(func=action_rate_reward, params={"action_name": "joint_position"}, weight=-1.0),
         # Cap the existing raw penalty: unstable joints can exceed hard limits in Motrix NP.
-        "limits_dof_pos": make_dof_limit_reward_cfg(weight=-10.0, soft_limit=0.9, cap=5.0),
+        "limits_dof_pos": FuncRewardCfg(
+            func=dof_limit_reward,
+            params={
+                "soft_limit": 0.9,
+                "cap": 5.0,
+                "position_limits": joints.position_limits,
+                "robot_dof_pos": joints.position,
+            },
+            weight=-10.0,
+        ),
         "undesired_contacts": FuncRewardCfg(
             func=undesired_contacts_reward,
             params={

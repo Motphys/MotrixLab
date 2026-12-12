@@ -1,7 +1,6 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import replace
 from types import SimpleNamespace
 
 import gymnasium as gym
@@ -15,10 +14,12 @@ from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.resolver import ManagerTermResolver
+from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
     body_joint_vel_obs,
 )
+from motrix_env_core.mdp.rewards import dof_limit_reward
 from motrix_env_core.sim import BodyJointVelocityQuery
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import SimModel
@@ -33,7 +34,6 @@ from motrix_envs.locomotion.wbt.mdp.reset import (
     reset_body_pos,
     reset_body_rot_vel,
 )
-from motrix_envs.locomotion.wbt.mdp.rewards import make_dof_limit_reward_cfg
 
 
 class _Action(ActionTerm):
@@ -147,8 +147,8 @@ def test_robot_observation_cfg_uses_sim_query_layout_and_robot_key_pose() -> Non
     angular = angular_cfg.__call__(env)
 
     joint_pos = torch.tensor([[0.75, 1.5, 2.25]])
-    reference = relative_position.kwargs["reference"].resolve(env.model, context="test")
-    relative = relative_position.dispatch(None, reference=reference, robot_dof_pos=joint_pos)
+    reference = relative_position.kwargs["defaults"].resolve(env.model, context="test")
+    relative = relative_position.dispatch(None, defaults=reference, joint_pos=joint_pos)
     torch.testing.assert_close(relative, torch.tensor([[0.25, 0.5, 0.75]]))
     torch.testing.assert_close(velocity.dispatch(None, joint_pos), joint_pos)
     quat = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
@@ -164,11 +164,11 @@ def test_robot_relative_position_uses_named_key_pose_not_initial_pose() -> None:
     robot.key_pose.poses["reference"] = [3.0, 1.0, 2.0]
     term = make_dof_pos_rel_obs_cfg(robot, reference_key_pose="reference")(env)
 
-    reference = term.kwargs["reference"].resolve(env.model, context="test")
-    assert term.kwargs["robot_dof_pos"].selection.names == ("c", "a", "b")
+    reference = term.kwargs["defaults"].resolve(env.model, context="test")
+    assert term.kwargs["joint_pos"].selection.names == ("c", "a", "b")
     torch.testing.assert_close(reference, torch.tensor([3.0, 1.0, 2.0]))
     torch.testing.assert_close(
-        term.dispatch(None, reference=reference, robot_dof_pos=torch.tensor([[3.5, 1.5, 2.5]])),
+        term.dispatch(None, defaults=reference, joint_pos=torch.tensor([[3.5, 1.5, 2.5]])),
         torch.full((1, 3), 0.5),
     )
 
@@ -176,10 +176,17 @@ def test_robot_relative_position_uses_named_key_pose_not_initial_pose() -> None:
 def test_dof_limit_reward_aligns_model_limits_with_reordered_joint_positions() -> None:
     env = _env()
     env.cfg.scene.objs.robot.key_pose.joint_names = ["c", "a", "b"]
-    cfg = make_dof_limit_reward_cfg(weight=-1.0, soft_limit=0.5, cap=2.0)
     joints = JointSelector(names=("c", "a", "b"))
-    cfg.params["position_limits"] = replace(cfg.params["position_limits"], selection=joints)
-    cfg.params["robot_dof_pos"] = joints.position
+    cfg = FuncRewardCfg(
+        func=dof_limit_reward,
+        params={
+            "soft_limit": 0.5,
+            "cap": 2.0,
+            "position_limits": joints.position_limits,
+            "robot_dof_pos": joints.position,
+        },
+        weight=-1.0,
+    )
     term = cfg(env)
     cap = term.kwargs["cap"]
     limits_input = term.kwargs["position_limits"]
