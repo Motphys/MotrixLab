@@ -12,13 +12,10 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
-    SitePositionQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 
 from .cfg import AcrobotEnvCfg
@@ -26,8 +23,8 @@ from .cfg import AcrobotEnvCfg
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "tip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("tip",))),
-    "target_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("target",))),
+    "tip_pos": SiteSelector(entity=None, names=("tip",)).position,
+    "target_pos": SiteSelector(entity=None, names=("target",)).position,
 }
 
 
@@ -45,11 +42,11 @@ class AcrobotEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(())
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(selection=JointSelector(entity=None, names=("shoulder", "elbow"))),
-                "arm_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("shoulder", "elbow"))),
+                "arm_position": JointSelector(entity=None, names=("shoulder", "elbow")).write.position,
+                "arm_velocity": JointSelector(entity=None, names=("shoulder", "elbow")).write.velocity,
             },
             reset=True,
         )

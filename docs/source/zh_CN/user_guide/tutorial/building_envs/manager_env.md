@@ -498,6 +498,9 @@ joint_position = FuncObservationCfg(
 )
 ```
 
+Selector 的实时读取 property 返回 Query 声明，不会在访问 property 时读取仿真器；
+将声明放入上述参数后，框架绑定最近 refresh 的借用、只读 Tensor 快照，term 执行不会隐式刷新。
+
 `entity` 是 `scene.objs` 中的对象 key，不是模型内部的 body 名。`JointSelector`、`LinkSelector`、
 `GeomSelector` 和 `SiteSelector` 的 `names` 与 `patterns` 均使用 entity-local 原名，不含 scene prefix/suffix。
 例如 prefix 为 `robot/` 时，选择 `left_knee`，不要写 `robot/left_knee`。框架通过
@@ -553,20 +556,24 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
   字符串选择单目标且不带目标轴，tuple 保留目标轴，即使只有一项也不压缩。例如 geom 位置在
   `names="foot"` 时为 `(N, 3)`，在 `names=("foot",)` 时为 `(N, 1, 3)`；名义 link 质量在
   字符串选择时为标量 Tensor，在 tuple 选择时为 `(L,)`。Write buffer 遵循相同规则。
-  `GeomPositionQuery`、`GeomQuaternionQuery`、`GeomLinearVelocityQuery` 使用
-  `selection=GeomSelector(...)`。`SiteSelector` 仍仅支持集合，位置与四元数分别为
-  `(N, S, 3)`、`(N, S, 4)`。geom 与 site 选择器均默认 `entity="robot"`，local 名、pattern 与
+  `GeomSelector(...).position`、`.quaternion`、`.linear_velocity` 分别声明
+  `GeomPositionQuery`、`GeomQuaternionQuery`、`GeomLinearVelocityQuery`，等价于显式传入同一
+  `selection`；它们表示世界位置、xyzw 四元数与线速度。`SiteSelector(...).position`、`.quaternion`
+  分别声明 `SitePositionQuery`、`SiteQuaternionQuery`，表示世界位置与 xyzw 四元数；site 仍仅支持集合，
+  形状分别为 `(N, S, 3)`、`(N, S, 4)`。geom 与 site 选择器均默认 `entity="robot"`，local 名、pattern 与
   `preserve_order` 规则和 `JointSelector` 相同；显式 `entity=None` 时必须提供精确 engine 名。
-- `SensorValuesQuery(selection=SensorSelector(names=(...)))` 按声明的精确 engine 名顺序拼接
-  sensor 值。`RaycastCameraImageQuery(selection=SensorSelector(names="cam"), field="depth")`
+- `SensorSelector(names=(...)).values` 声明 `SensorValuesQuery(selection=...)`，按声明的精确
+  engine 名顺序拼接 sensor 通道，形状为 `(N, channels)`；`names` 为单个字符串时也保留通道轴。
+  `RaycastCameraImageQuery(selection=SensorSelector(names="cam"), field="depth")`
   选择单个 sensor；`field` 选择其输出，不是目标字段。
 - `LinkNetContactForceQuery(selection=...)` 与其他 link 信号使用相同的单项或集合 Selector，
   形状分别为 `(N, 6)` 或 `(N, L, 6)`。`LinkSelector` 的 `exclude` 按精确名或 regex 过滤
   已解析的 link 名（含 regex 元字符的项按 regex `search` 子串匹配），过滤后为空则报错；
   也可直接使用 `LinkSelector(...).net_contact_force` 声明属性。
-- `GeomPairCollidingQuery(selection=GeomPairSelector(pairs=((a, b), ...)))` 保留精确 engine geom
-  配对的声明顺序。使用 `GeomCartesianSelector(first=GeomSelector(...), second=GeomSelector(...))`
-  声明 first 外层的笛卡尔积，结果为 `(N, P)`。
+- `GeomPairSelector(pairs=((a, b), ...)).colliding` 声明 `GeomPairCollidingQuery(selection=...)`，
+  保留精确 engine geom 配对的声明顺序。
+  `GeomCartesianSelector(first=GeomSelector(...), second=GeomSelector(...)).colliding` 声明同一 Query，
+  使用 first 外层的笛卡尔积。两者均绑定 `(N, P)` 张量，碰撞为 `1.0`，否则为 `0.0`。
 - `DofPositionQuery()` 与 `DofVelocityQuery()` 读取全场 canonical DOF 空间，不带 selection。
 
 控制读写都必须提供 `selection=ActuatorSelector(...)`：`.ctrl` 声明 `ActuatorCtrlQuery`，
@@ -574,6 +581,17 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
 启用 Manager 延迟时，Action 写入的是 requested target，实际 controls 可能仍是较早的目标。
 显式 `ActuatorSelector(entity=None)` 按 engine 顺序选择全场 actuator；零执行器场景的控制 buffer
 仍为 `(N, 0)`，但这不允许任意空精确名称选择（`names=()`）。
+
+物理参数写入也可通过 Selector 的 `.write` property 声明，等价于显式传入同一 `selection`：
+
+- `ActuatorSelector(...).write.kp`、`.write.damping` 分别返回 `ActuatorKpWrite`、`ActuatorDampingWrite`。
+- `GeomSelector(...).write.friction` 返回 `GeomFrictionWrite`。
+- `LinkSelector(...).write.mass`、`.write.center_of_mass` 分别返回 `LinkMassWrite`、`LinkComWrite`。
+
+这些 property 只创建 Write 声明，访问时不直接修改仿真器；沿用 `compile_writes` 或
+`FuncEventCfg(params={...})` 等既有绑定与提交路径，数值回调原地填写输出 Tensor。
+它们声明物理参数 override，不是位姿、速度等瞬时状态；不会改写只读模型名义值，
+也不改变名义模型 Query 与实时 effective 参数读回的区别。
 
 项也可以把 `SimDataQuery` 作为 `ObsTerm`、`RewardTerm` 等的参数传入；框架收集这些查询，
 并在数值调用时传入对应的张量。Manager 只按相等的原始声明去重；backend compiler 可在

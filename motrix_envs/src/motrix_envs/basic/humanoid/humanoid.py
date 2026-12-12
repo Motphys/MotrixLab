@@ -9,45 +9,36 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionLimitsQuery,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.humanoid.cfg import HumanoidWalkCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-    "torso_subtreelinvel": SensorValuesQuery(selection=SensorSelector(names=("torso_subtreelinvel",))),
-    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "torso_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "head_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="head")),
-    "head_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="head")),
-    "pelvis_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="pelvis")),
-    "pelvis_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="pelvis")),
-    "left_hand_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="left_hand")),
-    "right_hand_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="right_hand")),
-    "left_foot_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="left_foot")),
-    "right_foot_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="right_foot")),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_quat": LinkSelector(entity=None, names="torso").quaternion,
+    "head_pos": LinkSelector(entity=None, names="head").position,
+    "head_quat": LinkSelector(entity=None, names="head").quaternion,
+    "pelvis_pos": LinkSelector(entity=None, names="pelvis").position,
+    "pelvis_quat": LinkSelector(entity=None, names="pelvis").quaternion,
+    "left_hand_pos": LinkSelector(entity=None, names="left_hand").position,
+    "right_hand_pos": LinkSelector(entity=None, names="right_hand").position,
+    "left_foot_pos": LinkSelector(entity=None, names="left_foot").position,
+    "right_foot_pos": LinkSelector(entity=None, names="right_foot").position,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _SIM_MODEL_QUERIES = (
@@ -92,17 +83,15 @@ class Humanoid3DEnv(DirectEnv):
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "torso_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("torso",))),
-                "torso_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("torso",))),
-                "torso_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("torso",))),
-                "torso_angular_velocity": BodyAngularVelocityWrite(
-                    selection=BodySelector(entity=None, names=("torso",))
-                ),
-                "joints_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "joints_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+                "torso_position": BodySelector(entity=None, names=("torso",)).write.position,
+                "torso_rotation": BodySelector(entity=None, names=("torso",)).write.quaternion,
+                "torso_linear_velocity": BodySelector(entity=None, names=("torso",)).write.linear_velocity,
+                "torso_angular_velocity": BodySelector(entity=None, names=("torso",)).write.angular_velocity,
+                "joints_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "joints_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
             },
             reset=True,
         )

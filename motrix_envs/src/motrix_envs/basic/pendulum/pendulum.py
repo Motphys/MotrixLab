@@ -10,15 +10,11 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_env_core.torch import reward as reward_utils
 
 from .cfg import PendulumEnvCfg
@@ -26,9 +22,9 @@ from .cfg import PendulumEnvCfg
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
@@ -47,11 +43,11 @@ class PendulumEnv(DirectEnv):
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "pendulum_position": JointPositionWrite(selection=JointSelector(entity=None, names=("hinge",))),
-                "pendulum_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("hinge",))),
+                "pendulum_position": JointSelector(entity=None, names=("hinge",)).write.position,
+                "pendulum_velocity": JointSelector(entity=None, names=("hinge",)).write.velocity,
             },
             reset=True,
         )

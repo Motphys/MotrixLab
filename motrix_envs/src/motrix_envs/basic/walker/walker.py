@@ -13,30 +13,26 @@ from motrix_env_core.sim import (
     BodyJointPositionLimitsQuery,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.walker.cfg import WalkerEnvCfg
 
 _WALKER_LINKS = ("torso", "right_thigh", "right_leg", "right_foot", "left_thigh", "left_leg", "left_foot")
 
 _SIM_DATA_QUERIES = {
-    "link_quats": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=_WALKER_LINKS)),
-    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "torso_subtreelinvel": SensorValuesQuery(selection=SensorSelector(names=("torso_subtreelinvel",))),
+    "link_quats": LinkSelector(entity=None, names=_WALKER_LINKS).quaternion,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names="torso"))
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _SIM_MODEL_QUERIES = (
@@ -83,11 +79,11 @@ class Walker2DEnv(DirectEnv):
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "walker_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "walker_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+                "walker_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "walker_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
             },
             reset=True,
         )

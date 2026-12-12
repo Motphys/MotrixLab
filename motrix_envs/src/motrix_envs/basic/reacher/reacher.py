@@ -11,24 +11,20 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
-    LinkPositionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.reacher.cfg import ReacherEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "finger_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="finger")),
-    "target_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="target")),
+    "finger_pos": LinkSelector(entity=None, names="finger").position,
+    "target_pos": LinkSelector(entity=None, names="target").position,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
@@ -48,17 +44,13 @@ class Reacher2DEnv(DirectEnv):
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(selection=JointSelector(entity=None, names=("shoulder", "wrist"))),
-                "arm_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("shoulder", "wrist"))),
-                "target_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("target_x", "target_y"))
-                ),
-                "target_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("target_x", "target_y"))
-                ),
+                "arm_position": JointSelector(entity=None, names=("shoulder", "wrist")).write.position,
+                "arm_velocity": JointSelector(entity=None, names=("shoulder", "wrist")).write.velocity,
+                "target_position": JointSelector(entity=None, names=("target_x", "target_y")).write.position,
+                "target_velocity": JointSelector(entity=None, names=("target_x", "target_y")).write.velocity,
             },
             reset=True,
         )

@@ -13,7 +13,13 @@ from motrix_env_core.sim.selection._names import _resolve_engine_names, _resolve
 
 if TYPE_CHECKING:
     from motrix_env_core.sim.model import GeomContactImpedanceQuery, GeomContactResponseQuery
-    from motrix_env_core.sim.write import GeomContactImpedanceWrite, GeomContactResponseWrite
+    from motrix_env_core.sim.read import (
+        GeomLinearVelocityQuery,
+        GeomPairCollidingQuery,
+        GeomPositionQuery,
+        GeomQuaternionQuery,
+    )
+    from motrix_env_core.sim.write import GeomContactImpedanceWrite, GeomContactResponseWrite, GeomFrictionWrite
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,27 @@ class GeomSelector:
         return targets[0] if scalar else targets
 
     @property
+    def position(self) -> GeomPositionQuery:
+        """Declare world positions with the selected scalar or collection layout."""
+        from motrix_env_core.sim.read import GeomPositionQuery
+
+        return GeomPositionQuery(selection=self)
+
+    @property
+    def quaternion(self) -> GeomQuaternionQuery:
+        """Declare world xyzw quaternions with the selected layout."""
+        from motrix_env_core.sim.read import GeomQuaternionQuery
+
+        return GeomQuaternionQuery(selection=self)
+
+    @property
+    def linear_velocity(self) -> GeomLinearVelocityQuery:
+        """Declare world linear velocities with the selected layout."""
+        from motrix_env_core.sim.read import GeomLinearVelocityQuery
+
+        return GeomLinearVelocityQuery(selection=self)
+
+    @property
     def write(self) -> GeomWriteAccessor:
         """Create parameter write declarations for this selection."""
         return GeomWriteAccessor(self)
@@ -73,6 +100,13 @@ class GeomPairSelector:
 
     pairs: tuple[tuple[str, str], ...]
 
+    @property
+    def colliding(self) -> GeomPairCollidingQuery:
+        """Declare collision indicators in selected pair order."""
+        from motrix_env_core.sim.read import GeomPairCollidingQuery
+
+        return GeomPairCollidingQuery(selection=self)
+
     def resolve(self, entity_map: SceneEntityMap, *, context: str = "selection") -> tuple[tuple[str, str], ...]:
         return self.pairs
 
@@ -83,6 +117,13 @@ class GeomCartesianSelector:
 
     first: GeomSelector
     second: GeomSelector
+
+    @property
+    def colliding(self) -> GeomPairCollidingQuery:
+        """Declare collision indicators in selected pair order."""
+        from motrix_env_core.sim.read import GeomPairCollidingQuery
+
+        return GeomPairCollidingQuery(selection=self)
 
     def resolve(self, entity_map: SceneEntityMap, *, context: str = "selection") -> tuple[tuple[str, str], ...]:
         first = self.first.resolve(entity_map, context=f"{context}.first")
@@ -97,6 +138,12 @@ class GeomWriteAccessor:
     """Declaration-only parameter writes for selected geoms."""
 
     selection: GeomSelector
+
+    @property
+    def friction(self) -> GeomFrictionWrite:
+        from motrix_env_core.sim.write import GeomFrictionWrite
+
+        return GeomFrictionWrite(selection=self.selection)
 
     @property
     def contact_response(self) -> GeomContactResponseWrite:

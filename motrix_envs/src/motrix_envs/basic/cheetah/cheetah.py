@@ -12,8 +12,6 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
 )
 from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -21,15 +19,14 @@ from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.cheetah.cfg import CheetahEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "torso_subtreelinvel": SensorValuesQuery(selection=SensorSelector(names=("torso_subtreelinvel",))),
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
 }
 
 
@@ -52,11 +49,11 @@ class CheetahEnv(DirectEnv):
         self.model = self.sim.compile_model((_RESET_JOINT_NAMES_QUERY,))
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "cheetah_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "cheetah_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+                "cheetah_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "cheetah_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
             },
             reset=True,
         )

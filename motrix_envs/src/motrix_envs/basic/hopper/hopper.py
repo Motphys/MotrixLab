@@ -10,34 +10,30 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
     BodyJointPositionLimitsQuery,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.hopper.cfg import HopperStandCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "foot_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="foot")),
-    "torso_subtreelinvel": SensorValuesQuery(selection=SensorSelector(names=("torso_subtreelinvel",))),
-    "touch_toe": SensorValuesQuery(selection=SensorSelector(names=("touch_toe",))),
-    "touch_heel": SensorValuesQuery(selection=SensorSelector(names=("touch_heel",))),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "foot_pos": LinkSelector(entity=None, names="foot").position,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
+    "touch_toe": SensorSelector(names=("touch_toe",)).values,
+    "touch_heel": SensorSelector(names=("touch_heel",)).values,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names="torso"))
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _SIM_MODEL_QUERIES = (
@@ -65,11 +61,11 @@ class HopperEnv(DirectEnv):
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "hopper_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "hopper_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+                "hopper_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "hopper_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
             },
             reset=True,
         )

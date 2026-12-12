@@ -10,40 +10,25 @@ from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
-from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    JointPositionWrite,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-)
-from motrix_env_core.sim.model import ActuatorControlRangeQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_envs.basic.stewart.cfg import StewartBaseEnvCfg
 
 _STEWART_LEGS = tuple(f"leg{j}{i}" for i in range(3) for j in range(2))
 _STEWART_TOP_CONNECTS = tuple(f"top_connect{j}{i}" for i in range(3) for j in range(2))
 _SIM_DATA_QUERIES = {
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-    "top_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="top")),
-    "top_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="top")),
-    "ball_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="ball")),
-    "stage_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="disturb_stage")),
-    "stage_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="disturb_stage")),
-    **{f"{name}_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names=name)) for name in _STEWART_LEGS},
-    **{
-        f"{name}_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names=name))
-        for name in _STEWART_TOP_CONNECTS
-    },
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "top_pos": LinkSelector(entity=None, names="top").position,
+    "top_quat": LinkSelector(entity=None, names="top").quaternion,
+    "ball_pos": LinkSelector(entity=None, names="ball").position,
+    "stage_pos": LinkSelector(entity=None, names="disturb_stage").position,
+    "stage_quat": LinkSelector(entity=None, names="disturb_stage").quaternion,
+    **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_LEGS},
+    **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_TOP_CONNECTS},
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
@@ -176,43 +161,35 @@ class StewartEnv(DirectEnv):
         self._body_state_writes = {
             body: self.sim.compile_writes(
                 {
-                    f"{body}_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(body,))),
-                    f"{body}_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(body,))),
-                    f"{body}_linear_velocity": BodyLinearVelocityWrite(
-                        selection=BodySelector(entity=None, names=(body,))
-                    ),
-                    f"{body}_angular_velocity": BodyAngularVelocityWrite(
-                        selection=BodySelector(entity=None, names=(body,))
-                    ),
+                    f"{body}_position": BodySelector(entity=None, names=(body,)).write.position,
+                    f"{body}_rotation": BodySelector(entity=None, names=(body,)).write.quaternion,
+                    f"{body}_linear_velocity": BodySelector(entity=None, names=(body,)).write.linear_velocity,
+                    f"{body}_angular_velocity": BodySelector(entity=None, names=(body,)).write.angular_velocity,
                 }
             )
             for body in ("disturb_stage", "ball")
         }
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "stage_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("disturb_stage",))),
-                "stage_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("disturb_stage",))),
-                "stage_linear_velocity": BodyLinearVelocityWrite(
-                    selection=BodySelector(entity=None, names=("disturb_stage",))
-                ),
-                "stage_angular_velocity": BodyAngularVelocityWrite(
-                    selection=BodySelector(entity=None, names=("disturb_stage",))
-                ),
-                "top_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("top",))),
-                "top_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("top",))),
-                "top_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("top",))),
-                "top_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=("top",))),
-                "ball_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("ball",))),
-                "ball_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("ball",))),
-                "ball_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("ball",))),
-                "ball_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=("ball",))),
-                "legs_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS))
-                ),
-                "legs_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS))
-                ),
+                "stage_position": BodySelector(entity=None, names=("disturb_stage",)).write.position,
+                "stage_rotation": BodySelector(entity=None, names=("disturb_stage",)).write.quaternion,
+                "stage_linear_velocity": BodySelector(entity=None, names=("disturb_stage",)).write.linear_velocity,
+                "stage_angular_velocity": BodySelector(entity=None, names=("disturb_stage",)).write.angular_velocity,
+                "top_position": BodySelector(entity=None, names=("top",)).write.position,
+                "top_rotation": BodySelector(entity=None, names=("top",)).write.quaternion,
+                "top_linear_velocity": BodySelector(entity=None, names=("top",)).write.linear_velocity,
+                "top_angular_velocity": BodySelector(entity=None, names=("top",)).write.angular_velocity,
+                "ball_position": BodySelector(entity=None, names=("ball",)).write.position,
+                "ball_rotation": BodySelector(entity=None, names=("ball",)).write.quaternion,
+                "ball_linear_velocity": BodySelector(entity=None, names=("ball",)).write.linear_velocity,
+                "ball_angular_velocity": BodySelector(entity=None, names=("ball",)).write.angular_velocity,
+                "legs_position": JointSelector(
+                    entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)
+                ).write.position,
+                "legs_velocity": JointSelector(
+                    entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)
+                ).write.velocity,
             },
             reset=True,
         )

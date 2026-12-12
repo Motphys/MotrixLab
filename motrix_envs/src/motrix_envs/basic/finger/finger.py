@@ -10,22 +10,9 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionLimitsQuery,
-    GeomPairCollidingQuery,
     GeomSpecsQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
@@ -33,7 +20,6 @@ from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_envs.basic.finger.cfg import FingerBaseCfg
 
 _FINGER_COLLIDABLE_GEOMS = (
@@ -52,21 +38,21 @@ _FINGER_COLLISION_PAIRS = tuple(
 )
 
 _SIM_DATA_QUERIES = {
-    "finger_joint_pos": JointPositionQuery(selection=JointSelector(entity=None, names=("proximal", "distal"))),
-    "spinner_joint_pos": JointPositionQuery(selection=JointSelector(entity=None, names=("hinge",))),
-    "finger_joint_vel": JointVelocityQuery(selection=JointSelector(entity=None, names=("proximal", "distal"))),
-    "spinner_joint_vel": JointVelocityQuery(selection=JointSelector(entity=None, names=("hinge",))),
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-    "spinner_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="spinner")),
-    "tip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("tip",))),
-    "touchtop_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("touchtop",))),
-    "touchbottom_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("touchbottom",))),
-    "touch": SensorValuesQuery(selection=SensorSelector(names=("touchtop", "touchbottom"))),
-    "colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_FINGER_COLLISION_PAIRS)),
+    "finger_joint_pos": JointSelector(entity=None, names=("proximal", "distal")).position,
+    "spinner_joint_pos": JointSelector(entity=None, names=("hinge",)).position,
+    "finger_joint_vel": JointSelector(entity=None, names=("proximal", "distal")).velocity,
+    "spinner_joint_vel": JointSelector(entity=None, names=("hinge",)).velocity,
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "spinner_pos": LinkSelector(entity=None, names="spinner").position,
+    "tip_pos": SiteSelector(entity=None, names=("tip",)).position,
+    "touchtop_pos": SiteSelector(entity=None, names=("touchtop",)).position,
+    "touchbottom_pos": SiteSelector(entity=None, names=("touchbottom",)).position,
+    "touch": SensorSelector(names=("touchtop", "touchbottom")).values,
+    "colliding": GeomPairSelector(pairs=_FINGER_COLLISION_PAIRS).colliding,
 }
 
 
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _TURN_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("cap1", "target_geom")))
 
@@ -101,7 +87,7 @@ class FingerEnv(DirectEnv):
             # Capsule radius + half-length determines the target orbit.
             self._target_orbit_radius = float(sum(geom_specs["cap1"].size[:2]))
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._cfg = cfg
 
         position_limits = _DOF_POSITION_LIMITS_QUERY.resolve(self.model, context="finger.joint_limits")
@@ -109,26 +95,18 @@ class FingerEnv(DirectEnv):
 
         self._joint_resets = self.sim.compile_writes(
             {
-                "joints_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("proximal", "distal", "hinge"))
-                ),
-                "joints_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("proximal", "distal", "hinge"))
-                ),
+                "joints_position": JointSelector(entity=None, names=("proximal", "distal", "hinge")).write.position,
+                "joints_velocity": JointSelector(entity=None, names=("proximal", "distal", "hinge")).write.velocity,
             },
             reset=True,
         )
         self._target_reset = (
             self.sim.compile_writes(
                 {
-                    "target_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("target_vis",))),
-                    "target_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("target_vis",))),
-                    "target_linear_velocity": BodyLinearVelocityWrite(
-                        selection=BodySelector(entity=None, names=("target_vis",))
-                    ),
-                    "target_angular_velocity": BodyAngularVelocityWrite(
-                        selection=BodySelector(entity=None, names=("target_vis",))
-                    ),
+                    "target_position": BodySelector(entity=None, names=("target_vis",)).write.position,
+                    "target_rotation": BodySelector(entity=None, names=("target_vis",)).write.quaternion,
+                    "target_linear_velocity": BodySelector(entity=None, names=("target_vis",)).write.linear_velocity,
+                    "target_angular_velocity": BodySelector(entity=None, names=("target_vis",)).write.angular_velocity,
                 }
             )
             if cfg.task != "spin" and "target_geom" in geom_specs

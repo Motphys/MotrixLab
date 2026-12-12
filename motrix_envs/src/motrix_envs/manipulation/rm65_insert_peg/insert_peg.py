@@ -11,12 +11,6 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
-    GeomLinearVelocityQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
-    JointPositionQuery,
-    JointVelocityQuery,
-    SitePositionQuery,
 )
 from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -25,11 +19,8 @@ from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
     JointAngularVelocityWrite,
-    JointPositionWrite,
     JointQuaternionWrite,
-    JointVelocityWrite,
 )
 
 from .cfg import PegInsertEnvCfg
@@ -51,15 +42,15 @@ _ROBOT_JOINTS = (
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
-    "robot_joint_pos": JointPositionQuery(selection=JointSelector(entity=None, names=_ROBOT_JOINTS)),
-    "robot_joint_vel": JointVelocityQuery(selection=JointSelector(entity=None, names=_ROBOT_JOINTS)),
-    "peg_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("peg",))),
-    "peg_quat": GeomQuaternionQuery(selection=GeomSelector(entity=None, names=("peg",))),
-    "peg_lin_vel": GeomLinearVelocityQuery(selection=GeomSelector(entity=None, names=("peg",))),
-    "socket_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("socket",))),
-    "hand_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "left_finger_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("left_finger_pad",))),
-    "right_finger_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("right_finger_pad",))),
+    "robot_joint_pos": JointSelector(entity=None, names=_ROBOT_JOINTS).position,
+    "robot_joint_vel": JointSelector(entity=None, names=_ROBOT_JOINTS).velocity,
+    "peg_pos": GeomSelector(entity=None, names=("peg",)).position,
+    "peg_quat": GeomSelector(entity=None, names=("peg",)).quaternion,
+    "peg_lin_vel": GeomSelector(entity=None, names=("peg",)).linear_velocity,
+    "socket_pos": GeomSelector(entity=None, names=("socket",)).position,
+    "hand_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "left_finger_pos": SiteSelector(entity=None, names=("left_finger_pad",)).position,
+    "right_finger_pos": SiteSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="base_link"))
@@ -93,17 +84,15 @@ class PegInsertEnv(DirectEnv):
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "robot_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "peg_translation": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("peg_x", "peg_y", "peg_z"))
-                ),
-                "peg_translation_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("peg_x", "peg_y", "peg_z"))
-                ),
+                "robot_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "robot_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+                "peg_translation": JointSelector(entity=None, names=("peg_x", "peg_y", "peg_z")).write.position,
+                "peg_translation_velocity": JointSelector(
+                    entity=None, names=("peg_x", "peg_y", "peg_z")
+                ).write.velocity,
                 "peg_orientation": JointQuaternionWrite(selection=JointSelector(entity=None, names=("peg_rot",))),
                 "peg_angular_velocity": JointAngularVelocityWrite(
                     selection=JointSelector(entity=None, names=("peg_rot",))

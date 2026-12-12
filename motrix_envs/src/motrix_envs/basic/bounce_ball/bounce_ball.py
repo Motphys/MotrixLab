@@ -10,32 +10,20 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    GeomPositionQuery,
-    JointPositionWrite,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
 
 from .cfg import BounceBallEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "paddle_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("blocker",))),
+    "paddle_pos": GeomSelector(entity=None, names=("blocker",)).position,
 }
 
 
@@ -55,37 +43,25 @@ class BounceBallEnv(DirectEnv):
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._marker_writes = self.sim.compile_writes(
             {
-                "height_pos": KinematicBodyPositionWrite(
-                    selection=BodySelector(entity=None, names=("target_height_marker",))
-                ),
-                "height_rot": KinematicBodyRotationWrite(
-                    selection=BodySelector(entity=None, names=("target_height_marker",))
-                ),
-                "paddle_pos": KinematicBodyPositionWrite(
-                    selection=BodySelector(entity=None, names=("paddle_home_marker",))
-                ),
-                "paddle_rot": KinematicBodyRotationWrite(
-                    selection=BodySelector(entity=None, names=("paddle_home_marker",))
-                ),
+                "height_pos": BodySelector(entity=None, names=("target_height_marker",)).write.kinematic_position,
+                "height_rot": BodySelector(entity=None, names=("target_height_marker",)).write.kinematic_quaternion,
+                "paddle_pos": BodySelector(entity=None, names=("paddle_home_marker",)).write.kinematic_position,
+                "paddle_rot": BodySelector(entity=None, names=("paddle_home_marker",)).write.kinematic_quaternion,
             },
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=tuple(f"Joint{i}" for i in range(1, 7)))
-                ),
-                "arm_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=tuple(f"Joint{i}" for i in range(1, 7)))
-                ),
-                "ball_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("ball_link",))),
-                "ball_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("ball_link",))),
-                "ball_linear_velocity": BodyLinearVelocityWrite(
-                    selection=BodySelector(entity=None, names=("ball_link",))
-                ),
-                "ball_angular_velocity": BodyAngularVelocityWrite(
-                    selection=BodySelector(entity=None, names=("ball_link",))
-                ),
+                "arm_position": JointSelector(
+                    entity=None, names=tuple(f"Joint{i}" for i in range(1, 7))
+                ).write.position,
+                "arm_velocity": JointSelector(
+                    entity=None, names=tuple(f"Joint{i}" for i in range(1, 7))
+                ).write.velocity,
+                "ball_position": BodySelector(entity=None, names=("ball_link",)).write.position,
+                "ball_rotation": BodySelector(entity=None, names=("ball_link",)).write.quaternion,
+                "ball_linear_velocity": BodySelector(entity=None, names=("ball_link",)).write.linear_velocity,
+                "ball_angular_velocity": BodySelector(entity=None, names=("ball_link",)).write.angular_velocity,
             },
             reset=True,
         )

@@ -19,7 +19,12 @@ if TYPE_CHECKING:
         ActuatorKpQuery,
     )
     from motrix_env_core.sim.read import ActuatorCtrlQuery
-    from motrix_env_core.sim.write import ActuatorForceRangeWrite, CtrlTargetsWrite
+    from motrix_env_core.sim.write import (
+        ActuatorDampingWrite,
+        ActuatorForceRangeWrite,
+        ActuatorKpWrite,
+        CtrlTargetsWrite,
+    )
 
 
 @dataclass(frozen=True)
@@ -99,7 +104,7 @@ class ActuatorSelector:
 
 @dataclass(frozen=True)
 class ActuatorWriteAccessor:
-    """Declaration-only writes for selected actuator controls."""
+    """Declaration-only control and parameter writes for selected actuators."""
 
     selection: ActuatorSelector
 
@@ -108,6 +113,18 @@ class ActuatorWriteAccessor:
         from motrix_env_core.sim.write import CtrlTargetsWrite
 
         return CtrlTargetsWrite(selection=self.selection)
+
+    @property
+    def kp(self) -> ActuatorKpWrite:
+        from motrix_env_core.sim.write import ActuatorKpWrite
+
+        return ActuatorKpWrite(selection=self.selection)
+
+    @property
+    def damping(self) -> ActuatorDampingWrite:
+        from motrix_env_core.sim.write import ActuatorDampingWrite
+
+        return ActuatorDampingWrite(selection=self.selection)
 
     @property
     def force_range(self) -> ActuatorForceRangeWrite:

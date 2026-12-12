@@ -12,11 +12,9 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 
 from .cfg import CartPoleEnvCfg
 
@@ -40,15 +38,11 @@ class CartPoleEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(())
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "cartpole_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("slider", "hinge"))
-                ),
-                "cartpole_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("slider", "hinge"))
-                ),
+                "cartpole_position": JointSelector(entity=None, names=("slider", "hinge")).write.position,
+                "cartpole_velocity": JointSelector(entity=None, names=("slider", "hinge")).write.velocity,
             },
             reset=True,
         )

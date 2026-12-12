@@ -11,23 +11,11 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    GeomPairCollidingQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
     GeomSpecsQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery, InitialDofPositionQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery, InitialDofPositionQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
@@ -35,7 +23,6 @@ from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_env_core.torch import reward
 from motrix_envs.basic.quadruped.cfg import _LEG_BODY_GEOM_NAMES, QuadrupedBaseCfg
 
@@ -74,8 +61,8 @@ def _leg_geom_queries():
         key: query
         for name in _LEG_GEOM_NAMES
         for key, query in (
-            (f"{name}__pos", GeomPositionQuery(selection=GeomSelector(entity=None, names=(name,)))),
-            (f"{name}__quat", GeomQuaternionQuery(selection=GeomSelector(entity=None, names=(name,)))),
+            (f"{name}__pos", GeomSelector(entity=None, names=(name,)).position),
+            (f"{name}__quat", GeomSelector(entity=None, names=(name,)).quaternion),
         )
     }
 
@@ -83,19 +70,19 @@ def _leg_geom_queries():
 _BASE_SIM_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-    "torso_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "torso_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="torso")),
-    "velocimeter": SensorValuesQuery(selection=SensorSelector(names=("velocimeter",))),
-    "imu": SensorValuesQuery(selection=SensorSelector(names=("imu_accel", "imu_gyro"))),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_quat": LinkSelector(entity=None, names="torso").quaternion,
+    "velocimeter": SensorSelector(names=("velocimeter",)).values,
+    "imu": SensorSelector(names=("imu_accel", "imu_gyro")).values,
 }
 
 
 _LOCOMOTION_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_collision_pairs(_WALK_GEOMS))),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_WALK_GEOMS)).colliding,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _INITIAL_DOF_POSITION_QUERY = InitialDofPositionQuery()
 _FLOOR_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("floor",)))
@@ -103,16 +90,16 @@ _FETCH_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, nam
 
 _ESCAPE_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_collision_pairs(_ESCAPE_GEOMS))),
-    "workspace_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("workspace",))),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_ESCAPE_GEOMS)).colliding,
+    "workspace_pos": SiteSelector(entity=None, names=("workspace",)).position,
 }
 
 _FETCH_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_collision_pairs(_FETCH_GEOMS))),
-    "target_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("target",))),
-    "ball_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="ball")),
-    "ball_geom_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("ball",))),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_FETCH_GEOMS)).colliding,
+    "target_pos": SiteSelector(entity=None, names=("target",)).position,
+    "ball_pos": LinkSelector(entity=None, names="ball").position,
+    "ball_geom_pos": GeomSelector(entity=None, names=("ball",)).position,
     **_leg_geom_queries(),
 }
 
@@ -168,26 +155,22 @@ class QuadrupedEnv(DirectEnv):
         geom_specs = geom_specs_query.resolve(self.model, context="quadruped.geometry")
         reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(data_queries)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         resets = {
-            "torso_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("torso",))),
-            "torso_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("torso",))),
-            "torso_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("torso",))),
-            "torso_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=("torso",))),
-            "joints_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-            "joints_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
+            "torso_position": BodySelector(entity=None, names=("torso",)).write.position,
+            "torso_rotation": BodySelector(entity=None, names=("torso",)).write.quaternion,
+            "torso_linear_velocity": BodySelector(entity=None, names=("torso",)).write.linear_velocity,
+            "torso_angular_velocity": BodySelector(entity=None, names=("torso",)).write.angular_velocity,
+            "joints_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+            "joints_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
         }
         if cfg.include_ball:
             resets.update(
                 {
-                    "ball_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("ball",))),
-                    "ball_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("ball",))),
-                    "ball_linear_velocity": BodyLinearVelocityWrite(
-                        selection=BodySelector(entity=None, names=("ball",))
-                    ),
-                    "ball_angular_velocity": BodyAngularVelocityWrite(
-                        selection=BodySelector(entity=None, names=("ball",))
-                    ),
+                    "ball_position": BodySelector(entity=None, names=("ball",)).write.position,
+                    "ball_rotation": BodySelector(entity=None, names=("ball",)).write.quaternion,
+                    "ball_linear_velocity": BodySelector(entity=None, names=("ball",)).write.linear_velocity,
+                    "ball_angular_velocity": BodySelector(entity=None, names=("ball",)).write.angular_velocity,
                 }
             )
         self._reset_program = self.sim.compile_writes(resets, reset=True)

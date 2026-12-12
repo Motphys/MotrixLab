@@ -18,13 +18,6 @@ from motrix_env_core.sim import (
     BodyJointPositionLimitsQuery,
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
-    GeomPairCollidingQuery,
-    LinkLinearVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
@@ -33,13 +26,6 @@ from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointPositionWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
 
 from .cfg import PandaBlindInsertEnvCfg
 
@@ -66,14 +52,14 @@ _CONTACT_PAIRS = (
 _SIM_DATA_QUERIES = {
     "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
     "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
-    "gripper_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "gripper_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "gripper_lin_vel": LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names="hand")),
-    "peg_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="peg")),
-    "peg_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="peg")),
-    "socket_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="blind_socket")),
-    "contact": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_CONTACT_PAIRS)),
-    "wall_distance": SensorValuesQuery(selection=SensorSelector(names=_WALL_SENSORS)),
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "gripper_lin_vel": LinkSelector(entity=None, names="hand").linear_velocity,
+    "peg_pos": LinkSelector(entity=None, names="peg").position,
+    "peg_quat": LinkSelector(entity=None, names="peg").quaternion,
+    "socket_pos": LinkSelector(entity=None, names="blind_socket").position,
+    "contact": GeomPairSelector(pairs=_CONTACT_PAIRS).colliding,
+    "wall_distance": SensorSelector(names=_WALL_SENSORS).values,
 }
 
 _JOINT_LIMITS_QUERY = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names="link0"))
@@ -105,18 +91,14 @@ class PandaBlindInsertEnv(DirectEnv):
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._ctrl_writes = self.sim.compile_writes(
-            {"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None, names=_ACTUATORS))}
+            {"ctrl": ActuatorSelector(entity=None, names=_ACTUATORS).write.ctrl}
         )
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": JointPositionWrite(selection=JointSelector("robot")),
-                "robot_velocity": JointVelocityWrite(selection=JointSelector("robot")),
-                "socket_position": KinematicBodyPositionWrite(
-                    selection=BodySelector(entity=None, names=("blind_socket",))
-                ),
-                "socket_rotation": KinematicBodyRotationWrite(
-                    selection=BodySelector(entity=None, names=("blind_socket",))
-                ),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "socket_position": BodySelector(entity=None, names=("blind_socket",)).write.kinematic_position,
+                "socket_rotation": BodySelector(entity=None, names=("blind_socket",)).write.kinematic_quaternion,
             },
             reset=True,
         )

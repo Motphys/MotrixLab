@@ -12,31 +12,20 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math.quaternion import rotate_inverse
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    GeomPairCollidingQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, InitialBasePositionQuery, InitialBaseQuaternionQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomPairSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 from motrix_envs.locomotion.go1.cfg import Go1WalkDirectStairsEnvCfg
 
-_CONTROL_RANGE = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
-_INITIAL_BASE_POSITION = InitialBasePositionQuery(selection=BodySelector("robot"))
-_INITIAL_BASE_QUATERNION = InitialBaseQuaternionQuery(selection=BodySelector("robot"))
+_CONTROL_RANGE = ActuatorSelector(entity=None).range
+_INITIAL_BASE_POSITION = BodySelector("robot").default_position
+_INITIAL_BASE_QUATERNION = BodySelector("robot").default_quaternion
 
 _GRAVITY = torch.tensor([0, 0, -1], dtype=torch.float32)
 
@@ -45,20 +34,18 @@ def _sim_data_queries(cfg: Go1WalkDirectStairsEnvCfg):
     return {
         "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
         "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
-        "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
-        "root_pos": LinkPositionQuery(selection=RootLinkSelector("robot")),
-        "root_quat": LinkQuaternionQuery(selection=RootLinkSelector("robot")),
-        "local_linvel": SensorValuesQuery(selection=SensorSelector(names=("local_linvel",))),
-        "gyro": SensorValuesQuery(selection=SensorSelector(names=("gyro",))),
-        "foot_contact_forces": SensorValuesQuery(
-            selection=SensorSelector(names=("FR_foot_contact", "FL_foot_contact", "RR_foot_contact", "RL_foot_contact"))
-        ),
-        "termination_colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=(("trunk", "floor"),))),
-        "foot_colliding": GeomPairCollidingQuery(
-            selection=GeomPairSelector(
-                pairs=(("FR_foot", "floor"), ("FL_foot", "floor"), ("RR_foot", "floor"), ("RL_foot", "floor"))
-            )
-        ),
+        "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+        "root_pos": RootLinkSelector("robot").position,
+        "root_quat": RootLinkSelector("robot").quaternion,
+        "local_linvel": SensorSelector(names=("local_linvel",)).values,
+        "gyro": SensorSelector(names=("gyro",)).values,
+        "foot_contact_forces": SensorSelector(
+            names=("FR_foot_contact", "FL_foot_contact", "RR_foot_contact", "RL_foot_contact")
+        ).values,
+        "termination_colliding": GeomPairSelector(pairs=(("trunk", "floor"),)).colliding,
+        "foot_colliding": GeomPairSelector(
+            pairs=(("FR_foot", "floor"), ("FL_foot", "floor"), ("RR_foot", "floor"), ("RL_foot", "floor"))
+        ).colliding,
     }
 
 
@@ -81,19 +68,15 @@ class Go1WalkStairsTask(DirectEnv):
             )
         )
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "base_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(cfg.asset.body_name,))),
-                "base_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(cfg.asset.body_name,))),
-                "base_linear_velocity": BodyLinearVelocityWrite(
-                    selection=BodySelector(entity=None, names=(cfg.asset.body_name,))
-                ),
-                "base_angular_velocity": BodyAngularVelocityWrite(
-                    selection=BodySelector(entity=None, names=(cfg.asset.body_name,))
-                ),
-                "joints_position": JointPositionWrite(selection=JointSelector("robot")),
-                "joints_velocity": JointVelocityWrite(selection=JointSelector("robot")),
+                "base_position": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.position,
+                "base_rotation": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.quaternion,
+                "base_linear_velocity": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.linear_velocity,
+                "base_angular_velocity": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.angular_velocity,
+                "joints_position": JointSelector("robot").write.position,
+                "joints_velocity": JointSelector("robot").write.velocity,
             },
             reset=True,
         )

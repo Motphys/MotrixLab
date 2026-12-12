@@ -11,30 +11,15 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyAngularVelocityWrite,
     BodyJointPositionLimitsQuery,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkAngularVelocityQuery,
-    LinkLinearVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointPositionWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
 
 from .cfg import ShadowHandReposeEnvCfg
 
@@ -49,15 +34,15 @@ _FINGERTIP_LINKS = (
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "cube_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="cube")),
-    "cube_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="cube")),
-    "fingertip_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names=_FINGERTIP_LINKS)),
-    "fingertip_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=_FINGERTIP_LINKS)),
-    "fingertip_lin_vel": LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names=_FINGERTIP_LINKS)),
-    "fingertip_ang_vel": LinkAngularVelocityQuery(selection=LinkSelector(entity=None, names=_FINGERTIP_LINKS)),
+    "cube_pos": LinkSelector(entity=None, names="cube").position,
+    "cube_quat": LinkSelector(entity=None, names="cube").quaternion,
+    "fingertip_pos": LinkSelector(entity=None, names=_FINGERTIP_LINKS).position,
+    "fingertip_quat": LinkSelector(entity=None, names=_FINGERTIP_LINKS).quaternion,
+    "fingertip_lin_vel": LinkSelector(entity=None, names=_FINGERTIP_LINKS).linear_velocity,
+    "fingertip_ang_vel": LinkSelector(entity=None, names=_FINGERTIP_LINKS).angular_velocity,
 }
 
-_ACTUATOR_CTRL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _HAND_JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(
     selection=BodySelector(entity=None, names="rh_forearm")
 )
@@ -120,19 +105,19 @@ class ShadowHandReposeEnv(DirectEnv):
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._target_writes = self.sim.compile_writes(
             {
-                "target_pos": KinematicBodyPositionWrite(selection=BodySelector(entity=None, names=("target",))),
-                "target_rot": KinematicBodyRotationWrite(selection=BodySelector(entity=None, names=("target",))),
+                "target_pos": BodySelector(entity=None, names=("target",)).write.kinematic_position,
+                "target_rot": BodySelector(entity=None, names=("target",)).write.kinematic_quaternion,
             }
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "hand_position": JointPositionWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "hand_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=reset_joint_names)),
-                "cube_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("cube",))),
-                "cube_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("cube",))),
-                "cube_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("cube",))),
-                "cube_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=("cube",))),
+                "hand_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "hand_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+                "cube_position": BodySelector(entity=None, names=("cube",)).write.position,
+                "cube_rotation": BodySelector(entity=None, names=("cube",)).write.quaternion,
+                "cube_linear_velocity": BodySelector(entity=None, names=("cube",)).write.linear_velocity,
+                "cube_angular_velocity": BodySelector(entity=None, names=("cube",)).write.angular_velocity,
             },
             reset=True,
         )

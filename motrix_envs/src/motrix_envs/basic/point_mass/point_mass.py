@@ -12,21 +12,18 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
-    LinkPositionQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 
 from .cfg import PointMassEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "point_mass_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="point_mass")),
-    "target_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names="target")),
+    "point_mass_pos": LinkSelector(entity=None, names="point_mass").position,
+    "target_pos": LinkSelector(entity=None, names="target").position,
 }
 
 
@@ -44,21 +41,17 @@ class PointMassEnv(DirectEnv):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(())
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "point_mass_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("point_mass_x", "point_mass_y"))
-                ),
-                "point_mass_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("point_mass_x", "point_mass_y"))
-                ),
-                "target_position": JointPositionWrite(
-                    selection=JointSelector(entity=None, names=("target_x", "target_y"))
-                ),
-                "target_velocity": JointVelocityWrite(
-                    selection=JointSelector(entity=None, names=("target_x", "target_y"))
-                ),
+                "point_mass_position": JointSelector(
+                    entity=None, names=("point_mass_x", "point_mass_y")
+                ).write.position,
+                "point_mass_velocity": JointSelector(
+                    entity=None, names=("point_mass_x", "point_mass_y")
+                ).write.velocity,
+                "target_position": JointSelector(entity=None, names=("target_x", "target_y")).write.position,
+                "target_velocity": JointSelector(entity=None, names=("target_x", "target_y")).write.velocity,
             },
             reset=True,
         )

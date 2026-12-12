@@ -579,6 +579,10 @@ joint_position = FuncObservationCfg(
 )
 ```
 
+A selector's live-read property returns a Query declaration; accessing the property does not read the simulator.
+When the declaration is passed through the parameters above, the framework binds a borrowed, read-only Tensor
+snapshot from the latest refresh. Executing a term does not implicitly refresh it.
+
 `entity` is an object key in `scene.objs`, not a body name inside the model. `JointSelector`,
 `LinkSelector`, `GeomSelector`, and `SiteSelector` use entity-local original names for both `names` and
 `patterns`, before scene prefix/suffix decoration. For example, with prefix `robot/`,
@@ -644,22 +648,27 @@ Target-specific declarations use these selectors as well:
   retains that axis even for one entry. For example, geom position is `(N, 3)` for
   `names="foot"` and `(N, 1, 3)` for `names=("foot",)`; nominal link mass is a scalar Tensor
   for a string and `(L,)` for a tuple. Writes follow the same rule for their buffers.
-  `GeomPositionQuery`, `GeomQuaternionQuery`, and `GeomLinearVelocityQuery` take
-  `selection=GeomSelector(...)`. `SiteSelector` remains collection-only, with position and
-  quaternion shapes `(N, S, 3)` and `(N, S, 4)`. Both geom and site selectors default to
+  `GeomSelector(...).position`, `.quaternion`, and `.linear_velocity` declare
+  `GeomPositionQuery`, `GeomQuaternionQuery`, and `GeomLinearVelocityQuery`, respectively, equivalent to
+  passing the same explicit `selection`. They represent world position, xyzw quaternion, and linear velocity.
+  `SiteSelector(...).position` and `.quaternion` declare `SitePositionQuery` and `SiteQuaternionQuery`,
+  representing world position and xyzw quaternion. Sites remain collection-only, with shapes
+  `(N, S, 3)` and `(N, S, 4)`, respectively. Both geom and site selectors default to
   `entity="robot"` and follow the local-name, pattern, and `preserve_order` rules of
   `JointSelector`; explicit `entity=None` requires exact engine names.
-- `SensorValuesQuery(selection=SensorSelector(names=(...)))` concatenates sensor values in the
-  declared exact engine-name order. `RaycastCameraImageQuery(selection=SensorSelector(names="cam"),
+- `SensorSelector(names=(...)).values` declares `SensorValuesQuery(selection=...)`, concatenating sensor
+  channels in declared exact engine-name order with shape `(N, channels)`; a string `names` also retains the channel axis.
+  `RaycastCameraImageQuery(selection=SensorSelector(names="cam"),
   field="depth")` selects one sensor; `field` chooses its output, not its target.
 - `LinkNetContactForceQuery(selection=...)` accepts the same scalar or collection selectors as other
   link signals, with shapes `(N, 6)` or `(N, L, 6)` respectively. `LinkSelector`'s `exclude` filters
   the resolved link names by exact name or regex (entries containing regex metacharacters match as
   regex via substring `search`) and errors when nothing remains; the `LinkSelector(...).net_contact_force`
   declaration property is equivalent.
-- `GeomPairCollidingQuery(selection=GeomPairSelector(pairs=((a, b), ...)))` preserves ordered exact
-  engine geom pairs. Use `GeomCartesianSelector(first=GeomSelector(...), second=GeomSelector(...))`
-  for the first-major Cartesian product; the result is `(N, P)`.
+- `GeomPairSelector(pairs=((a, b), ...)).colliding` declares `GeomPairCollidingQuery(selection=...)`,
+  preserving ordered exact engine geom pairs.
+  `GeomCartesianSelector(first=GeomSelector(...), second=GeomSelector(...)).colliding` declares the same Query
+  for the first-major Cartesian product. Both bind `(N, P)` tensors, with `1.0` for collision and `0.0` otherwise.
 - `DofPositionQuery()` and `DofVelocityQuery()` read the whole canonical world DOF space and have no selection.
 
 Control reads and writes both require `selection=ActuatorSelector(...)`: `.ctrl` declares
@@ -668,6 +677,18 @@ Control reads and writes both require `selection=ActuatorSelector(...)`: `.ctrl`
 writes requested targets; actual controls may still hold an earlier target. Explicit `ActuatorSelector(entity=None)` selects all scene
 actuators in engine order. With zero scene actuators these control buffers remain `(N, 0)`;
 this does not permit arbitrary empty exact-name selections (`names=()`).
+
+Physical parameter writes can also be declared through a selector's `.write` property, equivalent to passing the same explicit `selection`:
+
+- `ActuatorSelector(...).write.kp` and `.write.damping` return `ActuatorKpWrite` and `ActuatorDampingWrite`, respectively.
+- `GeomSelector(...).write.friction` returns `GeomFrictionWrite`.
+- `LinkSelector(...).write.mass` and `.write.center_of_mass` return `LinkMassWrite` and `LinkComWrite`, respectively.
+
+These properties only create Write declarations; accessing them does not directly modify the simulator.
+Use the existing binding and submission paths, such as `compile_writes` or `FuncEventCfg(params={...})`,
+with numerical callbacks filling output Tensors in place. They declare physical parameter overrides,
+not instantaneous state such as poses or velocities. They neither modify read-only nominal model values
+nor change the distinction between nominal model Queries and live effective-parameter readback.
 
 Terms can also pass `SimDataQuery` objects as arguments to `ObsTerm`, `RewardTerm`, and
 other numerical terms; the framework collects the queries and supplies their tensors at invocation.

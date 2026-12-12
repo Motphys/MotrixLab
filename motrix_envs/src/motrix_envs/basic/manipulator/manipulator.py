@@ -11,27 +11,14 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionLimitsQuery,
-    GeomPairCollidingQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomPairSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
 from motrix_env_core.torch import reward as reward_utils
 from motrix_envs.basic.manipulator.cfg import BringBallCfg
 
@@ -65,29 +52,25 @@ _HAND_GEOMS = (
 _HAND_OBJECT_PAIRS = tuple((name, "ball") for name in _HAND_GEOMS)
 
 _SIM_DATA_QUERIES = {
-    "arm_pos": JointPositionQuery(
-        selection=JointSelector(
-            entity=None,
-            names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
-        )
-    ),
-    "arm_vel": JointVelocityQuery(
-        selection=JointSelector(
-            entity=None,
-            names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
-        )
-    ),
-    "grasp_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("grasp",))),
-    "grasp_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("grasp",))),
-    "ball_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("ball",))),
-    "target_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("target_ball",))),
-    "fingertip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("fingertip_touch",))),
-    "thumbtip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("thumbtip_touch",))),
+    "arm_pos": JointSelector(
+        entity=None,
+        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
+    ).position,
+    "arm_vel": JointSelector(
+        entity=None,
+        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
+    ).velocity,
+    "grasp_pos": SiteSelector(entity=None, names=("grasp",)).position,
+    "grasp_quat": SiteSelector(entity=None, names=("grasp",)).quaternion,
+    "ball_pos": SiteSelector(entity=None, names=("ball",)).position,
+    "target_pos": SiteSelector(entity=None, names=("target_ball",)).position,
+    "fingertip_pos": SiteSelector(entity=None, names=("fingertip_touch",)).position,
+    "thumbtip_pos": SiteSelector(entity=None, names=("thumbtip_touch",)).position,
     # Columns follow the declared sensors order (_TOUCH_SENSORS).
-    "touch": SensorValuesQuery(selection=SensorSelector(names=_TOUCH_SENSORS)),
-    "hand_object_colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs=_HAND_OBJECT_PAIRS)),
+    "touch": SensorSelector(names=_TOUCH_SENSORS).values,
+    "hand_object_colliding": GeomPairSelector(pairs=_HAND_OBJECT_PAIRS).colliding,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _ARM_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="upper_arm"))
 _SIM_MODEL_QUERIES = (
@@ -148,18 +131,18 @@ class ManipulatorBase(DirectEnv):
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._target_writes = self.sim.compile_writes(
             {
-                "target_pos": KinematicBodyPositionWrite(selection=BodySelector(entity=None, names=("target_ball",))),
-                "target_rot": KinematicBodyRotationWrite(selection=BodySelector(entity=None, names=("target_ball",))),
+                "target_pos": BodySelector(entity=None, names=("target_ball",)).write.kinematic_position,
+                "target_rot": BodySelector(entity=None, names=("target_ball",)).write.kinematic_quaternion,
             }
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         object_joints = ("ball_x", "ball_z", "ball_y")
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(selection=JointSelector(entity=None, names=_ARM_JOINTS)),
-                "arm_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=_ARM_JOINTS)),
-                "object_position": JointPositionWrite(selection=JointSelector(entity=None, names=object_joints)),
-                "object_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=object_joints)),
+                "arm_position": JointSelector(entity=None, names=_ARM_JOINTS).write.position,
+                "arm_velocity": JointSelector(entity=None, names=_ARM_JOINTS).write.velocity,
+                "object_position": JointSelector(entity=None, names=object_joints).write.position,
+                "object_velocity": JointSelector(entity=None, names=object_joints).write.velocity,
             },
             reset=True,
         )

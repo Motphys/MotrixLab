@@ -10,35 +10,25 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyAngularVelocityWrite,
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    GeomLinearVelocityQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite
 
 from .cfg import FrankaLiftCubeEnvCfg
 
 _SIM_DATA_QUERIES = {
     "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
     "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
-    "gripper_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "gripper_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "cube_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("cube",))),
-    "cube_quat": GeomQuaternionQuery(selection=GeomSelector(entity=None, names=("cube",))),
-    "cube_lin_vel": GeomLinearVelocityQuery(selection=GeomSelector(entity=None, names=("cube",))),
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "cube_pos": GeomSelector(entity=None, names=("cube",)).position,
+    "cube_quat": GeomSelector(entity=None, names=("cube",)).quaternion,
+    "cube_lin_vel": GeomSelector(entity=None, names=("cube",)).linear_velocity,
 }
 _SIM_MODEL_QUERIES = ()
 
@@ -63,19 +53,15 @@ class FrankaLiftCubeEnv(DirectEnv):
         super().__init__(cfg, num_envs=num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": JointPositionWrite(selection=JointSelector("robot")),
-                "robot_velocity": JointVelocityWrite(selection=JointSelector("robot")),
-                "cube_position": BodyPositionWrite(selection=BodySelector(entity=None, names=("free_cube",))),
-                "cube_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=("free_cube",))),
-                "cube_linear_velocity": BodyLinearVelocityWrite(
-                    selection=BodySelector(entity=None, names=("free_cube",))
-                ),
-                "cube_angular_velocity": BodyAngularVelocityWrite(
-                    selection=BodySelector(entity=None, names=("free_cube",))
-                ),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "cube_position": BodySelector(entity=None, names=("free_cube",)).write.position,
+                "cube_rotation": BodySelector(entity=None, names=("free_cube",)).write.quaternion,
+                "cube_linear_velocity": BodySelector(entity=None, names=("free_cube",)).write.linear_velocity,
+                "cube_angular_velocity": BodySelector(entity=None, names=("free_cube",)).write.angular_velocity,
             },
             reset=True,
         )

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         LinkPositionQuery,
         LinkQuaternionQuery,
     )
-    from motrix_env_core.sim.write import LinkInertiaWrite
+    from motrix_env_core.sim.write import LinkComWrite, LinkInertiaWrite, LinkMassWrite
 
 _EXCLUDE_REGEX_META = set(r".*+?[]{}()\|^$")
 
@@ -155,6 +155,18 @@ class LinkWriteAccessor:
     """Declaration-only parameter writes for selected links."""
 
     selection: LinkSelector
+
+    @property
+    def mass(self) -> LinkMassWrite:
+        from motrix_env_core.sim.write import LinkMassWrite
+
+        return LinkMassWrite(selection=self.selection)
+
+    @property
+    def center_of_mass(self) -> LinkComWrite:
+        from motrix_env_core.sim.write import LinkComWrite
+
+        return LinkComWrite(selection=self.selection)
 
     @property
     def inertia(self) -> LinkInertiaWrite:

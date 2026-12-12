@@ -12,20 +12,13 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
-    GeomPositionQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.model import ActuatorControlRangeQuery, BodyJointNamesQuery
+from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 
 from .cfg import FrankaOpenCabinetEnvCfg
 
@@ -34,17 +27,17 @@ _CABINET_JOINTS = ("door_right_joint", "door_left_joint", "drawer_top_joint", "d
 _SIM_DATA_QUERIES = {
     "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
     "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
-    "cabinet_pos": JointPositionQuery(selection=JointSelector(entity=None, names=_CABINET_JOINTS)),
-    "cabinet_vel": JointVelocityQuery(selection=JointSelector(entity=None, names=_CABINET_JOINTS)),
-    "gripper_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "gripper_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("gripper",))),
-    "handle_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("drawer_top_handle",))),
-    "handle_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("drawer_top_handle",))),
-    "left_finger_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("left_finger_pad",))),
-    "right_finger_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("right_finger_pad",))),
+    "cabinet_pos": JointSelector(entity=None, names=_CABINET_JOINTS).position,
+    "cabinet_vel": JointSelector(entity=None, names=_CABINET_JOINTS).velocity,
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "handle_pos": SiteSelector(entity=None, names=("drawer_top_handle",)).position,
+    "handle_quat": SiteSelector(entity=None, names=("drawer_top_handle",)).quaternion,
+    "left_finger_pos": GeomSelector(entity=None, names=("left_finger_pad",)).position,
+    "right_finger_pos": GeomSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
-_ACTUATOR_CTRL_RANGE_QUERY = ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _CABINET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="sektion"))
 _SIM_MODEL_QUERIES = (_ACTUATOR_CTRL_RANGE_QUERY, _CABINET_JOINT_NAMES_QUERY)
 
@@ -76,23 +69,19 @@ class FrankaOpenCabinetEnv(DirectEnv):
             self.model, context="Franka cabinet drawer joint"
         ).index("drawer_top_joint")
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": JointPositionWrite(selection=JointSelector("robot")),
-                "robot_velocity": JointVelocityWrite(selection=JointSelector("robot")),
-                "cabinet_position": JointPositionWrite(
-                    selection=JointSelector(
-                        entity=None,
-                        names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
-                    )
-                ),
-                "cabinet_velocity": JointVelocityWrite(
-                    selection=JointSelector(
-                        entity=None,
-                        names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
-                    )
-                ),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "cabinet_position": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.position,
+                "cabinet_velocity": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.velocity,
             },
             reset=True,
         )
