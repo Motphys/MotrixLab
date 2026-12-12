@@ -259,7 +259,9 @@ def test_builtin_k1_asset_contains_only_referenced_meshes():
 def test_builtin_k1_mjcf_names_every_collision_geom():
     root = ET.parse(BoosterK1().model.file).getroot()
     collision_names = [
-        geom.get("name") for geom in root.findall("./worldbody//geom") if geom.get("contype", "1") != "0" or geom.get("conaffinity", "1") != "0"
+        geom.get("name")
+        for geom in root.findall("./worldbody//geom")
+        if geom.get("contype", "1") != "0" or geom.get("conaffinity", "1") != "0"
     ]
 
     assert collision_names
