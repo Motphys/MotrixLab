@@ -24,8 +24,8 @@ them from consumer declarations in term parameters and Action / Command config `
 
 Compiler hooks are backend-private; consumers use these three backend methods, not compiler properties.
 Read a declared model result with `query.resolve(model, context="task setup")`; this only looks up
-an already compiled value. Results are indexed by the original declaration. Within one model compilation,
-the field Query type, ordered concrete targets, and static arguments determine result sharing.
+an already compiled value. Results are indexed by the original declaration. Each model compilation
+deduplicates equal original declarations; resolving to the same concrete targets does not guarantee shared results.
 
 Every targeted live Query and every Write requires `selection`; raw target arguments and implicit
 target defaults are not consumer APIs. Use entity-local selectors, explicit exact-engine selectors,
@@ -47,8 +47,9 @@ buffers rather than being merged; parameter-write and reset invalidation semanti
 These simulator programs are separate from Manager's `torch.compile` numerical kernels.
 Normal observation publication includes postprocessing and history assembly; reset kernels
 include compact-output preparation and scatter. Native simulator I/O and dynamic host-side
-row selection remain outside those graphs. Actuator-target delay has backend-local compiled
-tensor processing; native control submission and physics stepping remain outside it.
+row selection remain outside those graphs. Manager owns actuator-target delay and its compiled tensor
+processing; native control submission and physics stepping remain outside it. Direct backend control
+writes remain immediate, and DirectEnv does not support nonzero delay settings.
 These boundaries do not imply that a whole `env.step()` is one compiled graph or establish a
 performance improvement.
 

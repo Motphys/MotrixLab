@@ -58,16 +58,12 @@ obs = state.obs["policy"]
 观测配置的外层通过 `@configclass` 字段声明组名，每个观测组仅在 `terms` 字典中声明项，
 字典 key 即项名；历史、噪声开关等组级选项与 `terms` 分开配置。
 其他 manager 配置组可通过 `@configclass` 字段声明项，字段名即项名，字段值是项配置对象。
-工厂接收 `BuildContext`，通过 `ctx.cfg`、`ctx.num_envs`、`ctx.actions`
-和 `ctx.commands` 读取配置与已创建的项，不接收整个环境。CommandManager 直接调用 `cfg(ctx)`，
-仅接收直接构造的 `CommandTerm`，随后物化指标并验证 kernel-data，不注入配置 kwargs。Event 与其他数值配置同样直接调用 `cfg(ctx)`，
-模型 Input、实时 Query 和显式 Write 在函数式 `params` 中声明。Action 配置同样通过 `cfg(ctx)` 创建未绑定 runtime，
-模型输入、实时查询与显式写入只由配置的 `simbinding` property 声明。
-Observation、Reward、Termination 配置由框架直接
-调用 `cfg(ctx)`，不经过 `build_term`，也不提供 `model_inputs()`；其模型 Input 在函数式
-`params` 或 native 数值参数中声明。不手动解析模型，也不直接读取 `ctx.model`。
-数值项可直接绑定 Tensor 或合法 kernel-data 类型的 `SimModelDeclaration`，结构元数据只在工厂内使用，
-详见下文「构建期模型依赖」。数值回调接收的是 `ManagerContext`，不要混用两者。
+配置工厂接收 `BuildContext`，通过 `ctx.cfg`、`ctx.num_envs`、`ctx.actions`
+和 `ctx.commands` 读取配置与已创建的项，不接收整个环境。模型 Input、实时 Query 和显式 Write
+在函数式 `params` 中声明；Action 通过配置的 `simbinding` property 声明仿真依赖，
+Command 的同名 property 只声明实时 Query。数值项可绑定 Tensor 或合法 kernel-data 类型的
+`SimModelDeclaration`；结构元数据留在构建层，详见下文「构建期模型依赖」。
+数值回调接收 `ManagerContext`，不要与构建期 context 混用。
 其中 `ctx.actions` 的类型为 `Mapping[str, ActionState]`，`ctx.commands` 为
 `Mapping[str, CommandTerm]`，`ctx.metrics` 为 `Mapping[str, torch.Tensor]`。
 `ManagerContext` 不提供 simulator 数据映射；通过 Query 声明绑定显式 Tensor 参数。
@@ -123,9 +119,9 @@ joint_action = JointPositionActionCfg(
 自定义动作时，继承 `ActionCfg` 保存静态设置，实现
 `__call__(ctx: BuildContext) -> ActionTerm` 返回未绑定 runtime。配置的 `simbinding` property
 是唯一 host 仿真依赖声明入口，类型为 `dict[str, SimModelDeclaration | SimDataQuery | SimWrite]`，
-默认返回 `{}`，可根据配置字段生成；配置不定义 `sim_inputs()`。
+默认返回 `{}`，可根据配置字段生成。
 内置位置动作使用具体的 `JointPositionActionTerm`，将动作偏移与派生缩放保存在 runtime 自有字段，
-而不是仿真输入映射。只需组合普通函数的动作可使用 `FuncActionTerm`，不需要 runtime 子类、自定义 State 或 initializer。
+而不是仿真输入映射。只需组合普通函数的动作可使用 `FuncActionTerm`。
 
 `FuncActionTerm` 必须提供 `action_space`；`process=None`、`reset=None` 均为可选参数，不提供 `simbinding`、`params` 或 `apply`。回调签名为
 `process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`、
@@ -135,15 +131,8 @@ joint_action = JointPositionActionCfg(
 或 `space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box` 函数。空间函数只能读取模型 leaves，
 Query/Write views 会在之后绑定。回调不增删或替换映射条目；`Mapping` 从 `collections.abc` 导入。
 
-框架在模型编译前读取、复制并校验一次各 `ActionCfg.simbinding` 声明快照，
-只接受非空字符串 key 与合法的 Input、Query、Write 叶子，不创建 runtime 探测依赖。
-收集直接声明的 ModelQuery 并编译模型后，先构造 Command terms、物化指标，
-再调用一次 action `cfg(ctx)`；此时 `ctx.actions` 为空、`ctx.commands` 完整。
-随后绑定模型 leaves、读取 `action_space` 并分配两帧 raw history，最后绑定实时 read/write views。
-真实环境始终使用已捕获的快照，不重复读取 property。`ActionTerm` 与 `FuncActionTerm`
-均不接受 `simbinding` 参数，也不持有声明属性，只持有 `self.sim: dict[str, torch.Tensor]` 绑定结果。
-不添加 `FuncActionTermCfg`；函数式动作也由自定义 `ActionCfg.__call__` 返回。
-Query 叶子为最近 refresh 的全批只读快照，回调不额外 refresh。
+`ActionTerm` 与 `FuncActionTerm` 通过 `self.sim: dict[str, torch.Tensor]` 访问绑定结果，
+声明保留在配置的 `simbinding` 中。Query 叶子为最近 refresh 的全批只读快照，回调不额外 refresh。
 每项输出都必须声明为 `SimWrite`，回调原地写入对应 Tensor 并返回 `None`；框架不消费返回的
 targets，也不按执行器路由推断写入。
 
@@ -160,9 +149,7 @@ sim-only reset 不清 raw action history。
 
 每个控制步在 `apply_action` 完成动作 shape 校验后，先执行到期的 interval 事件，
 再在 fused pre-physics kernel 内依次运行 **process → step events**，只计算并填写输出 buffer。
-合并的 Action controls 与 step 状态写入仅通过 `ActuatorControlManager.bind_prephysics_writes(merged)` 绑定；
-EventManager 不依赖 control manager，interval 写入直接编译为原生 program。
-`physics_step()` 将 step 状态写入与 applied controls 合并提交，再调用一次 `backend.step(sim_substeps)`；
+`physics_step()` 将 step 状态写入与 applied controls 合并提交，再推进物理；
 启用延迟时，在提交前推进一次控制历史。interval 写入不隐式 refresh，
 因此后续 action 与 step 事件的 Query 仍读取最近一次 refresh 的快照，而不是 interval 写入后的状态。
 动作处理按整批环境每控制步执行一次，不是每个 physics substep 的回调。
@@ -202,14 +189,10 @@ keyframe controls 与 activation state，保留关节位置和速度。
 Manager 在 action 请求计算后、物理推进前推进一次 history；全部 physics substeps 使用同一 applied target。
 延迟不影响 raw action history、反馈或增益。DirectEnv 对非零延迟配置明确报不支持；直接 backend 写入仍立即生效。
 
-ResetManager 直接编译并执行原生 reset write program，完成原生 reset 与声明的状态写入；
-随后 `controls.reset(ids)` 只读取实际 actuator controls，回填内部 requested/applied/history 并重采样所选行的 lag，
-不推进控制时钟，也绝不再次向 native 提交 controls。
-它不从关节位置推导 position target，也不将 motor 目标强制置零；原生 reset seed 不保证保持最终 reset 姿态。
-Manager reset Event 仍禁止 controls；若未来其他合法来源提供显式 reset controls，它们必须与状态写入放在同一个原生 reset plan 中。
-任务需要的控制目标由 Action 负责，包括必要的 actuator 坐标与传动转换；这里不提供特殊的 Action reset-controls API。
-未配置延迟时走原生写入路径，不分配延迟历史。
-SimBackend 只负责模型事实、原生读写和物理推进；延迟不会随 XML export/deploy 自动传播。
+重置完成后，Manager 读取实际 actuator controls，作为所选行的延迟历史初值，并重采样 lag；
+不从关节位置推导 position target，也不将 motor 目标强制置零。原生 reset controls 不保证保持
+最终 reset 姿态，任务需要的控制目标仍由 Action 负责，包括必要的 actuator 坐标与传动转换。
+延迟不会随 XML export/deploy 自动传播。
 
 位置动作 runtime 按控制范围、offset 和缩放推导并缓存空间，Box 表达各 actuator 的策略动作边界。
 
@@ -420,8 +403,7 @@ reset Write 叶子是紧凑 K 行，第 j 行对应 `env_ids[j]`，不要再按 
 上例写入形状为 `(K, 3)`；无环境轴的默认位置 `(3,)` 广播到选中行。
 `writes` 与 `sim_writes` 都是普通参数名，不会自动注入映射，也不要求位于第三参数。
 输入与输出均须显式声明；Mapping key 固定，只原地写入输出 Tensor。
-模型编译前从完整 params 树（包括函数默认参数）递归收集 Input、Query 与 Write 声明；
-`EventCfg` 不提供 `model_inputs()`，EventManager 直接调用 `cfg(ctx)`，不经过 `build_term`。
+框架从完整 params 树（包括函数默认参数）递归收集 Input、Query 与 Write 声明。
 自定义 `EventCfg` 可返回 `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`，
 同样使用前两个运行期参数 `(ctx, env_ids)` 和显式参数树绑定，Write 放在 args/kwargs 中，
 不另设一份写入映射。
@@ -456,11 +438,8 @@ reset dispatch 读取 reset 前快照；共享 write program 提交后才刷新�
 大多数任务直接复用内置命令即可，不需要自定义。
 
 **如何定义**：继承 `CommandCfg`，在 `__call__(ctx: BuildContext)` 中直接返回
-plain frozen dataclass 的 `CommandTerm` 子类实例。配置负责资源构造和缓冲分配；
-CommandManager 正常调用一次配置，再物化指标并验证 kernel-data，不通过 Input resolver
-或 identity cache 构造 command，也不注入配置参数或递归解析 term 的 Tensor 字段。
-字段须在 term 创建时准备好。
-不依赖模型的 command 直接返回 term，在 model-free 构建中同样可用。term 实现三个实例方法回调：
+plain frozen dataclass 的 `CommandTerm` 子类实例。配置负责资源构造和缓冲分配，
+创建 term 时准备好其字段。term 实现三个实例方法回调：
 
 | 回调                     | 执行位置          | 职责                                       |
 | ------------------------ | ----------------- | ------------------------------------------ |
@@ -477,10 +456,9 @@ def simbinding(self) -> dict[str, SimDataQuery]:
 ```
 
 `CommandCfg.simbinding` 默认返回 `{}`，可根据配置字段生成 Query；它是 command 唯一的 host 实时输入声明。
-CommandManager 在调用 `cfg(ctx)` 前复制并校验声明快照。框架按原有共享读取规则收集、解析这些
-`SimDataQuery`，将最近 refresh 的全批 Tensor 视图绑定到 `self.sim["base_pos"]`；
+框架收集、解析这些 `SimDataQuery`，将最近 refresh 的全批 Tensor 视图绑定到 `self.sim["base_pos"]`；
 `update(self, ctx: ManagerContext) -> None` 直接读取该视图，不接收额外查询参数。
-`CommandTerm` 不携带 `simbinding`，只持有 `sim: dict[str, torch.Tensor]` 绑定结果；指标仍按原有规则物化并绑定。
+`CommandTerm` 通过 `sim: dict[str, torch.Tensor]` 访问绑定结果。
 配置声明只接受实时 Query，不接受模型 Input 或 Write；模型事实继续在数值参数中显式声明，写入仍由 action 或 event 声明。
 绑定后的 `sim` 是 key 固定的普通字典，command 不修改映射结构，也不写入查询张量。
 
@@ -591,7 +569,9 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
   声明 first 外层的笛卡尔积，结果为 `(N, P)`。
 - `DofPositionQuery()` 与 `DofVelocityQuery()` 读取全场 canonical DOF 空间，不带 selection。
 
-控制读写都必须提供 `selection=ActuatorSelector(...)`；`.ctrl` 与 `.write.ctrl` 是等价声明属性。
+控制读写都必须提供 `selection=ActuatorSelector(...)`：`.ctrl` 声明 `ActuatorCtrlQuery`，
+读取最近 refresh 的实际控制量；`.write.ctrl` 声明 `CtrlTargetsWrite`，提供显式控制输出缓冲。
+启用 Manager 延迟时，Action 写入的是 requested target，实际 controls 可能仍是较早的目标。
 显式 `ActuatorSelector(entity=None)` 按 engine 顺序选择全场 actuator；零执行器场景的控制 buffer
 仍为 `(N, 0)`，但这不允许任意空精确名称选择（`names=()`）。
 
@@ -631,30 +611,11 @@ initial_height = FuncRewardCfg(
 ```
 
 `initial_position` 是实际的无环境轴 `(3,)` 模型输入，`base_pos` 是实时 `(N, 3)` 快照。
-数值配置不提供 `model_inputs()`，由框架直接调用 `cfg(ctx)`，不经过 `build_term`。
-编译查询只来自函数式 `params`（含嵌套 Mapping 与函数默认参数）和 Action `simbinding`
-配置快照中直接声明的 `ModelQuery`。框架在环境构建时收集这些声明并按值去重，
-不创建 Action 或其他 runtime；收集与绑定复用同一份已捕获的 Action 快照，不重复读取 property。
-普通 `SimModelDeclaration` 只读取已编译
-metadata，不通过方法隐藏查询依赖。框架不提前执行数值或 command 的 `cfg(ctx)` 探测返回值。
-Command 配置在模型编译后直接返回完整 term，不参与 Input 解析，也不触发自动补编译。
-需要 backend ModelQuery 时，直接在真实消费者的函数式 `params` 或 Action `simbinding` 中
-预声明，不增设第二套查询声明或 alias。native 数值参数可使用本地 `JointValuesBinding` 常量，
-但不是额外的模型查询声明入口。
-
-Action 配置通过 `__call__(ctx: BuildContext) -> ActionTerm` 创建 runtime，依赖只在配置的
-`simbinding` property 中声明。框架构造 runtime 后绑定模型 leaves，不向工厂注入 actuator specs 或已解析 Tensor。
-Command 的 `__call__(ctx: BuildContext) -> CommandTerm` 直接构造完整 runtime。
-内置 WBT cfg 先检查 `self.joint_names` 等于 `robot.key_pose.joint_names` 按配置顺序经
-`robot.resolve_name` 得到的 engine 名，再加载 MotionLibrary、创建 sampler，并分配
-宽度为 `2 * motion_J` 的 command 与其他状态缓冲。此配置顺序不要求等于 compiled body joint 顺序；
-reset 的 Query/Input/Write 使用同一显式名称选择和 `preserve_order=True`，保持 motion 声明顺序。
-构造工作不推迟到 update，不读取 `ctx.model` 或手工解析 Input，也无需额外 BuildContext API 或初始化钩子。
-实时输入由 command 配置的 `simbinding` property 按配置字段生成（例如 WBT tracked names、navigation root），通过 term 的 `self.sim` 读取。
-Event 的模型输入使用只读 `SimModelDeclaration` 声明，返回 Tensor 或合法 kernel-data；
-普通配置工厂只组装声明。组件负责自身操作的派生计算与校验，如上文惯量事件。
-框架负责带路径的诊断，环境持有唯一的模型输入绑定表，供 Action 与数值 term 共享解析结果。
-`BuildContext` 不携带解析缓存或提供 resolver。不调用 Input/Selector 的 `resolve()`，也不读取 `ctx.model`。
+在函数式 `params`（含嵌套 Mapping 与函数默认参数）或 Action 配置的 `simbinding` 中
+直接声明所需的 `ModelQuery`，框架在模型编译前收集，并按相等的原始声明共享结果。
+普通 `SimModelDeclaration` 只读取已编译事实，不能隐藏额外的模型查询依赖。
+数值输入仅接受 Tensor 或合法 kernel-data；模型输入与名义 Tensor 只读，组件自行持有
+操作所需的派生数据。不在 term 工厂或数值回调中读取 `ctx.model` 或手动调用 Input/Selector 的 `resolve()`。
 
 内置 `JointPositionActionCfg.__call__(ctx: BuildContext) -> ActionTerm` 创建具体的 `JointPositionActionTerm`，
 配置在普通模式的 `simbinding` 声明以下仿真 leaves；`default_position` 仅在启用默认姿态时声明：
@@ -673,11 +634,8 @@ Event 的模型输入使用只读 `SimModelDeclaration` 声明，返回 Tensor �
 `JointPositionActionCfg.action_scales_by_effort_limit_over_p_gain` 时，额外声明
 `kp`（`self.actuators.default_kp`，`(A,)`）与 `force_range`（`self.actuators.force_range`，`(A, 2)`），
 并使用 `action_scale * max(abs(force_range)) / kp`，要求 force range 有限且最大绝对值为正；名义 kp 为零时 scale 为零。
-模型 leaves 绑定后的首次 `action_space` 访问在具体动作中一次性确定 `self._offset`、
-推导 `self._scales` 并缓存空间；后续访问与每步执行不重新推导。
-动作偏移与派生缩放不放入 key 固定的 `self.sim`，也不需要新增 initializer 或绑定钩子。
-绑定完成后可通过只读 property `action_offsets` 和 `action_scales` 读取这两个 `(A,)` Tensor。
-`_process(actions)` 计算 `actions * self._scales + self._offset`，按 actuator `ctrl_range` 裁剪并写入 `self.sim["ctrl"]`。
+绑定完成后可通过只读 property `action_offsets` 和 `action_scales` 读取两个 `(A,)` Tensor。
+动作计算 `actions * action_scales + action_offsets`，按 actuator `ctrl_range` 裁剪并写入 `self.sim["ctrl"]`。
 
 `JointPositionActionCfg.use_default_offset=True` 时，`ActuatorJointPositionQuery(key_pose="default")`
 将命名的 `"default"` key pose 绑定到 `self.sim["default_position"]`，runtime 用它作为 `self._offset`，
@@ -685,8 +643,7 @@ Event 的模型输入使用只读 `SimModelDeclaration` 声明，返回 Tensor �
 它不同于初始状态 Query：为 reset 选择其他 `init_key_pose` 不改变 action offset。
 此模式缺少 pose、目标，或 named joint 不能一一对应标量时，均在构建期报错。
 `use_default_offset=False` 时不声明姿态 Input，也不要求或读取 default key pose；
-runtime 在首次 `action_space` 访问时按 `ctrl_range` 的 actuator 数量，
-将标量 `offset: float = 0.0` 广播为 `(A,)` 的 `self._offset`。例如，
+标量 `offset: float = 0.0` 广播为 `(A,)` 的偏移。例如，
 `JointPositionActionCfg(use_default_offset=False, offset=0.1)` 使用常量 0.1 偏移。
 
 Actuator 名义属性使用 `motrix_env_core.sim.model` 中的 `ActuatorKpQuery`、
@@ -713,7 +670,7 @@ G1 walk deploy exporter 仍要求解析后的 action offset 等于
 
 `ActuatorSelector` 还提供 `.ctrl`、`.write.ctrl`，以及独立名义模型 Query
 `.default_kp`、`.default_damping`、`.range`、`.force_range`，不提供 `.specs` 大包。
-这些属性返回对应的 canonical 模型 Query。增益形状为 `(A,)`，范围为 `(A, 2)`，无环境轴；未设置的范围界限使用 `(-inf, inf)`。
+名义属性返回对应的 canonical 模型 Query。增益形状为 `(A,)`，范围为 `(A, 2)`，无环境轴；未设置的范围界限使用 `(-inf, inf)`。
 名义值是构建期常量，不是物理 override 后的实际参数读回；仅选中 actuator 缺少增益时明确报错，不隐式填零，未选中目标不要求该增益。
 Action 路由保存有序 engine 名 tuple，不持有 actuator specs。
 关节 armature、damping、friction loss，link inertia 与 geom contact response / impedance
@@ -760,6 +717,7 @@ typed compiler hook 直接返回事实，不使用字符串 key 结果表。空�
 
 ```python
 from motrix_env_core.sim.model import TerrainHeightQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
 
 terrain_params = {"heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor"))}
 ```

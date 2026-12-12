@@ -65,19 +65,13 @@ group declares terms only in its `terms` dictionary, whose keys are term names; 
 options such as history and the corruption switch are configured separately from `terms`.
 Other manager config groups can declare terms as `@configclass` fields, whose names are term
 names and whose values are term config objects. Factory methods receive `BuildContext`: use
-`ctx.cfg`, `ctx.num_envs`, `ctx.actions`, and `ctx.commands` for configuration and already-created
-terms rather than accessing a whole environment. CommandManager directly calls `cfg(ctx)`,
-accepting only a directly constructed `CommandTerm`, then materializing metrics and validating
-kernel-data, without injecting config kwargs. Event and other numerical configs are also called directly as `cfg(ctx)`; declare model Inputs,
-live Queries, and explicit Writes in functional `params`.
-Action configs also create an unbound runtime through `cfg(ctx)`;
-only the config’s `simbinding` property declares model inputs, live queries, and explicit writes.
-Observation, Reward, and Termination configs are called directly as `cfg(ctx)`, without
-`build_term` or `model_inputs()`. Declare their model Inputs in functional `params` or native numerical arguments.
-Do not resolve the model manually or read `ctx.model` directly. Numerical terms can bind a
-`SimModelDeclaration` that produces a Tensor or valid kernel-data type; structural metadata stays in the
-factory, as explained in “Build-time model dependencies” below. Numerical callbacks receive
-`ManagerContext`; the two contexts serve different stages.
+`ctx.cfg`, `ctx.num_envs`, `ctx.actions`, and
+`ctx.commands` for configuration and already-created terms rather than accessing a whole environment.
+Declare model Inputs, live Queries, and explicit Writes in functional `params`; actions declare
+simulator dependencies through the config's `simbinding` property, while commands use that property
+only for live Queries. Numerical terms may bind a `SimModelDeclaration` producing a Tensor or valid
+kernel-data; structural metadata stays in the build layer, as explained in “Build-time model dependencies”.
+Numerical callbacks receive `ManagerContext`, not the build-time context.
 Its `ctx.actions` is typed as `Mapping[str, ActionState]`, `ctx.commands` as
 `Mapping[str, CommandTerm]`, and `ctx.metrics` as `Mapping[str, torch.Tensor]`.
 `ManagerContext` has no simulator data mapping; bind explicit Tensor arguments using Query declarations.
@@ -143,10 +137,10 @@ For a custom action, subclass `ActionCfg` to hold static settings and implement
 `__call__(ctx: BuildContext) -> ActionTerm` to return an unbound runtime. The config’s
 `simbinding` property is the sole host-side simulator declaration surface, typed as
 `dict[str, SimModelDeclaration | SimDataQuery | SimWrite]`. It defaults to `{}` and may generate
-declarations from config fields; the config does not define `sim_inputs()`.
+declarations from config fields.
 The built-in position action uses a concrete `JointPositionActionTerm` and keeps action
 offsets and derived scales in runtime-owned fields, not the simulator input mapping. Actions that only compose
-ordinary functions can use `FuncActionTerm` without a runtime subclass, custom State, or initializer.
+ordinary functions can use `FuncActionTerm`.
 
 `FuncActionTerm` requires `action_space`; `process=None` and `reset=None` are optional. It has no `simbinding`, `params`, or `apply` argument. The callback signatures are
 `process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None` and
@@ -159,20 +153,11 @@ its declared Write Tensors in `sim` in place; it must not modify `actions` in pl
 only model leaves: Query/Write views are bound later. Callbacks must not add, remove,
 or replace mapping entries. Import `Mapping` from `collections.abc`.
 
-Before model compilation, the framework reads, copies, and validates each `ActionCfg.simbinding`
-declaration snapshot once, accepting only nonempty string keys and valid Input, Query, or Write leaves.
-It does not construct a runtime to discover dependencies. After collecting directly declared ModelQueries
-and compiling the model, it constructs Command terms and materializes metrics, then calls each action
-`cfg(ctx)` once: `ctx.actions` is empty and `ctx.commands` is complete. It then binds model leaves,
-reads `action_space`, allocates two-frame raw history, and finally binds live read/write views.
-A real environment reuses the captured snapshot without reading the property again.
-Neither `ActionTerm` nor `FuncActionTerm` accepts a `simbinding` argument or carries declaration attributes;
-they hold only the bound `self.sim: dict[str, torch.Tensor]` results. There is no `FuncActionTermCfg`;
-a custom `ActionCfg.__call__` returns functional actions too.
-Query leaves are read-only full-batch snapshots from the latest refresh; callbacks add no
-refresh. Every output must be a declared `SimWrite`: callbacks write its Tensor in place
-and return `None`. The framework does not consume returned targets or infer writes from
-the actuator route.
+`ActionTerm` and `FuncActionTerm` access bound results through `self.sim: dict[str, torch.Tensor]`;
+declarations stay in the config's `simbinding`. Query leaves are read-only full-batch snapshots from
+the latest refresh; callbacks add no refresh. Every output must be a declared `SimWrite`: callbacks
+write its Tensor in place and return `None`. The framework does not consume returned targets or
+infer writes from the actuator route.
 
 For class-based implementations, inherit `ActionTerm`, call `super().__init__()` without arguments,
 keep declarations in the config’s `simbinding` property, provide an `action_space` property,
@@ -189,9 +174,7 @@ the shared cursor and other rows unchanged. Sim-only reset does not clear raw ac
 
 Each control step first executes due interval events in `apply_action`, after action-shape validation.
 The fused pre-physics kernel then runs **process → step events**, computing outputs into buffers only.
-The merged Action controls and step-state writes are bound only through `ActuatorControlManager.bind_prephysics_writes(merged)`;
-EventManager does not depend on the control manager and compiles interval writes directly into native programs.
-`physics_step()` submits step-state writes and applied controls together, then calls `backend.step(sim_substeps)` once;
+`physics_step()` submits step-state writes and applied controls together before advancing physics;
 with delay enabled, control history advances once before submission. Interval writes do not implicitly refresh reads:
 subsequent action and step-event Queries still read the latest refresh snapshot, not the state after interval writes.
 Action processing runs once for the full environment batch per control step, not as a callback on every physics substep.
@@ -236,13 +219,10 @@ Only ActionTerm declares and fills actuator controls; every Event mode (reset, s
 Manager advances history once after computing action requests and before physics, holding one applied target across all physics substeps.
 Raw action history, feedback, and gains are not delayed. DirectEnv rejects nonzero delay settings; direct backend writes remain immediate.
 
-ResetManager directly compiles and executes the native reset write program, performing native reset and declared state writes.
-Then `controls.reset(ids)` only reads actual actuator controls to backfill internal requested/applied/history state and resample lags for reset rows;
-it neither advances the control clock nor submits controls to native again.
-It never infers position targets from joint coordinates or forces motor targets to zero; the native reset seed does not guarantee holding the final reset pose.
-Manager reset Events still prohibit controls. If another legal source supplies explicit reset controls in the future, they must join state writes in the same native reset plan.
-Action owns any control targets the task needs, including actuator coordinates and transmission conversion; no special Action reset-controls API is provided here.
-Without delay, writes use the native path and allocate no history. SimBackend only supplies model facts, native I/O, and physics stepping.
+After reset, Manager reads actual actuator controls to seed the selected rows' delay history and
+resamples their lags. It does not infer position targets from joint coordinates or force motor targets
+to zero. Native reset controls do not guarantee holding the final reset pose; Action owns any control
+targets the task needs, including actuator coordinates and transmission conversion.
 Delay is not automatically carried into XML exports or deployment.
 
 The position-action runtime derives and caches policy bounds from control ranges, offset,
@@ -482,9 +462,8 @@ Here the output shape is `(K, 3)`, with the batch-free `(3,)` default position b
 to selected rows. `writes` and `sim_writes` are ordinary parameter names: neither receives
 an automatically injected mapping or has to be the third argument. Declare each input and
 output explicitly; Mapping keys stay fixed and only output Tensors are updated in place.
-Before model compilation, the framework recursively collects Input, Query, and Write
-declarations from the complete params tree, including function defaults. `EventCfg` has no
-`model_inputs()`; EventManager calls `cfg(ctx)` directly, without `build_term`.
+The framework recursively collects Input, Query, and Write declarations from the complete
+params tree, including function defaults.
 A custom `EventCfg` may return `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`.
 It uses the same two leading runtime arguments `(ctx, env_ids)` and explicit parameter-tree
 binding; declare Writes in its args/kwargs rather than a separate write mapping.
@@ -529,10 +508,7 @@ never need a custom one.
 
 **How to define one**: subclass `CommandCfg` and return a `CommandTerm` subclass instance
 —a plain frozen dataclass—from `__call__(ctx: BuildContext)`. The config owns resource construction
-and buffer allocation. CommandManager calls the config once, then materializes metrics and validates
-kernel-data. It does not construct commands through an Input resolver or identity cache, inject config
-arguments, or recursively resolve Tensor fields: prepare fields when creating the term. Model-independent
-commands return terms directly and also work in model-free builds. The term implements three
+and buffer allocation: prepare fields when creating the term. The term implements three
 instance-method callbacks:
 
 | Callback          | Runs in           | Responsibility                                              |
@@ -551,12 +527,10 @@ def simbinding(self) -> dict[str, SimDataQuery]:
 
 `CommandCfg.simbinding` defaults to `{}` and can generate Queries from config fields;
 it is the command's only host-side live-input declaration.
-CommandManager copies and validates a declaration snapshot before calling `cfg(ctx)`.
-The framework collects and resolves these `SimDataQuery` declarations through the existing shared-read
-rules, then binds full-batch Tensor views of the latest refresh snapshot to `self.sim["base_pos"]`.
+The framework collects and resolves these `SimDataQuery` declarations, then binds full-batch Tensor
+views of the latest refresh snapshot to `self.sim["base_pos"]`.
 `update(self, ctx: ManagerContext) -> None` reads those views directly, without extra query arguments.
-`CommandTerm` carries no `simbinding`, only the bound `sim: dict[str, torch.Tensor]` results;
-metrics keep their existing materialization and binding rules.
+`CommandTerm` accesses bound results through `sim: dict[str, torch.Tensor]`.
 Config declarations accept only live Queries, not model Inputs or Writes. Model facts remain explicit
 numerical parameters, and actions or events declare writes. The bound `sim` is a plain dictionary
 with fixed keys: commands neither change its structure nor write to query tensors.
@@ -688,8 +662,10 @@ Target-specific declarations use these selectors as well:
   for the first-major Cartesian product; the result is `(N, P)`.
 - `DofPositionQuery()` and `DofVelocityQuery()` read the whole canonical world DOF space and have no selection.
 
-Control reads and writes both require `selection=ActuatorSelector(...)`; `.ctrl` and `.write.ctrl`
-are equivalent declaration helpers. Explicit `ActuatorSelector(entity=None)` selects all scene
+Control reads and writes both require `selection=ActuatorSelector(...)`: `.ctrl` declares
+`ActuatorCtrlQuery`, reading actual controls from the latest refresh, while `.write.ctrl` declares
+`CtrlTargetsWrite`, providing an explicit control output buffer. With Manager delay enabled, Action
+writes requested targets; actual controls may still hold an earlier target. Explicit `ActuatorSelector(entity=None)` selects all scene
 actuators in engine order. With zero scene actuators these control buffers remain `(N, 0)`;
 this does not permit arbitrary empty exact-name selections (`names=()`).
 
@@ -730,38 +706,13 @@ initial_height = FuncRewardCfg(
 ```
 
 `initial_position` is the actual batch-free `(3,)` model input, while `base_pos` is the
-live `(N, 3)` snapshot. Numerical configs do not provide `model_inputs()` and are called
-directly as `cfg(ctx)`, not through `build_term`. Compilation queries come only from `ModelQuery`
-declarations directly present in functional `params` (including nested Mappings and function defaults)
-or the Action config’s `simbinding` snapshot. During environment construction, the framework collects
-and deduplicates these declarations by value without constructing any Action or other runtime.
-The same captured Action snapshot is reused for collection and binding; its property is not read again.
-Ordinary `SimModelDeclaration` reads only compiled metadata and does not hide query dependencies behind
-methods. The framework does not call numerical or command `cfg(ctx)` early to probe returned values.
-Command configs directly return complete terms after model compilation, without Input resolution
-or automatic recompilation. Declare required backend
-ModelQueries directly in a real consumer's functional `params` or Action `simbinding`, without a second
-query declaration surface or alias. Native numerical arguments may use local `JointValuesBinding`
-constants; they are not an additional model-query declaration surface.
-
-Action configs create runtimes through `__call__(ctx: BuildContext) -> ActionTerm`, with dependencies
-declared only in the config’s `simbinding` property. The framework binds model leaves after construction,
-without injecting actuator specs or resolved tensors into the factory.
-A command's `__call__(ctx: BuildContext) -> CommandTerm` constructs the complete runtime directly.
-Built-in WBT first checks that `self.joint_names` equals `robot.key_pose.joint_names` resolved through
-`robot.resolve_name` in configured order. It then loads MotionLibrary, creates the sampler, and allocates
-a command of width `2 * motion_J` and other state buffers. This configured order need not equal the
-compiled body joint order. Reset Queries, Inputs, and Writes use the same explicit name selection with
-`preserve_order=True` to retain motion-declared order. Construction is not deferred to update, does not
-read `ctx.model` or manually resolve Inputs, and needs no extra BuildContext API or initialization hook.
-Live inputs use the command config’s `simbinding` property, generated from config fields
-(such as WBT tracked names or the navigation root), and are read through the term’s `self.sim`.
-Event model inputs use read-only `SimModelDeclaration` declarations that return a Tensor or valid kernel-data;
-ordinary config factories only assemble declarations. Components own their operation-specific derivation and
-validation, as in the inertia event above. The framework owns path diagnostics
-and a single environment-owned model-input binding table shared by actions and numerical terms.
-`BuildContext` carries no resolution cache or resolver. Do not call Input/Selector `resolve()`
-or read `ctx.model`.
+live `(N, 3)` snapshot. Declare required `ModelQuery` objects directly in functional `params`
+(including nested Mappings and function defaults) or the Action config's `simbinding`. The framework collects them before model
+compilation and shares results for equal original declarations. Ordinary `SimModelDeclaration` reads
+only compiled facts; it must not hide additional model-query dependencies. Numerical inputs accept
+only Tensors or valid kernel-data. Model inputs and nominal Tensors are read-only; components own
+operation-specific derived data. Do not read `ctx.model` or manually call Input/Selector `resolve()`
+in term factories or numerical callbacks.
 
 The built-in `JointPositionActionCfg.__call__(ctx: BuildContext) -> ActionTerm` creates a concrete
 `JointPositionActionTerm`. In ordinary mode, the config’s `simbinding` declares
@@ -783,12 +734,9 @@ POSITION-type or defined-range requirements.
 `kp` (`self.actuators.default_kp`, `(A,)`) and `force_range` (`self.actuators.force_range`, `(A, 2)`),
 and uses `action_scale * max(abs(force_range)) / kp`. Force bounds must be finite with a positive
 maximum absolute value; zero nominal kp produces zero scale.
-On the first `action_space` access after model leaves are bound, the concrete action finalizes
-`self._offset`, derives `self._scales`, and caches the space; subsequent accesses and control steps
-do not repeat the derivation. Action offsets and derived scales do not enter the fixed-key `self.sim`
-mapping, and no initializer or binding hook is needed. After binding, read the two `(A,)` Tensors
-through the read-only properties `action_offsets` and `action_scales`. `_process(actions)` computes
-`actions * self._scales + self._offset`, clamps to actuator `ctrl_range`, and writes `self.sim["ctrl"]`.
+After binding, read the two `(A,)` Tensors through the read-only properties `action_offsets` and
+`action_scales`. Actions compute `actions * action_scales + action_offsets`, clamp to actuator
+`ctrl_range`, and write `self.sim["ctrl"]`.
 
 With `JointPositionActionCfg.use_default_offset=True`, `ActuatorJointPositionQuery(key_pose="default")`
 binds the named `"default"` key pose to `self.sim["default_position"]`; the runtime uses this as
@@ -797,8 +745,7 @@ directly in selected actuator order. This is distinct from initial-state Queries
 does not change the action offset. Missing poses or targets, or joints without one scalar per named
 joint, are construction errors in this mode.
 With `use_default_offset=False`, no pose Input is declared and no default key pose is required or read.
-On the first `action_space` access, the runtime broadcasts the scalar `offset: float = 0.0` into
-`self._offset` with shape `(A,)`, using the actuator count from `ctrl_range`. For example,
+The scalar `offset: float = 0.0` broadcasts to an `(A,)` offset. For example,
 `JointPositionActionCfg(use_default_offset=False, offset=0.1)` uses a constant 0.1 offset.
 
 Actuator nominal fields use `ActuatorKpQuery`, `ActuatorDampingQuery`,
@@ -829,7 +776,7 @@ The G1 walk deploy exporter still requires the resolved action offset to equal
 
 `ActuatorSelector` also provides `.ctrl` and `.write.ctrl`, plus independent nominal model
 Queries `.default_kp`, `.default_damping`, `.range`, and `.force_range`; there is no `.specs`
-bundle. These properties return the corresponding canonical model Queries.
+bundle. The nominal-field properties return the corresponding canonical model Queries.
 Gains have shape `(A,)`, ranges `(A, 2)`, without an environment axis; absent range bounds become `(-inf, inf)`.
 Nominal values are construction-time constants, not readback of effective physical overrides.
 Joint armature, damping, and friction loss, link inertia, and geom contact response / impedance
@@ -883,6 +830,7 @@ walk feet-phase reward uses:
 
 ```python
 from motrix_env_core.sim.model import TerrainHeightQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
 
 terrain_params = {"heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor"))}
 ```

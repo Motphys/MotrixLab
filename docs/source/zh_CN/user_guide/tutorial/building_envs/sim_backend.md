@@ -21,7 +21,7 @@ Action / Command 配置 `simbinding` 中的消费者声明自动生成，用户�
 
 compiler hooks 为 backend 私有接口；消费者使用上述三个 backend 方法，不访问 compiler properties。
 已声明的模型结果通过 `query.resolve(model, context="task setup")` 读取；此方法只查找已编译值。
-结果以原始声明索引，每次模型编译按字段 Query 类型、有序具体目标与静态参数共享结果。
+结果以原始声明索引，每次模型编译只对相等的原始声明去重；解析为相同具体目标不保证共享结果。
 
 所有带目标的实时 Query 与所有 Write 都必须提供 `selection`，不提供原始目标参数或隐式目标默认值。
 按需使用 entity-local Selector、显式精确 engine Selector，或以 `ActuatorSelector(entity=None)`
@@ -41,7 +41,8 @@ Write hook 接收具体目标而不是整个 Write 对象，各写入声明保�
 
 这些仿真程序与 Manager 的 `torch.compile` 数值 kernel 不同。常规观测发布包含后处理与
 历史组装；reset kernel 包含紧凑输出准备和 scatter。原生仿真 I/O 与动态 host 行选择仍在图外。
-执行器目标延迟使用 backend-local 的编译张量处理，原生控制提交与物理推进仍在其图外。
+执行器目标延迟由 Manager 持有并执行编译张量处理，原生控制提交与物理推进仍在其图外；
+直接 backend 控制写入仍立即生效，DirectEnv 不支持非零延迟配置。
 这些边界不表示整个 `env.step()` 是单个编译图，也不能据此推断性能提升。
 
 ## backend 的选择与注册
