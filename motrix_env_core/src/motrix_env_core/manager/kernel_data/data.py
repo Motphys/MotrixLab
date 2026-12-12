@@ -79,7 +79,7 @@ def _iter_class_leaves(
         annotation = hints[data_field.name]
         field_path = (*path, data_field.name)
         field_value = getattr(value, data_field.name)
-        if annotation is Mapping or get_origin(annotation) is Mapping:
+        if annotation in (Mapping, dict) or get_origin(annotation) in (Mapping, dict):
             if not isinstance(field_value, Mapping):
                 raise TypeError(f"KernelData {declared_type.__name__}.{'.'.join(field_path)} requires a Mapping value.")
             yield from _iter_map_leaves(field_value, field_path, stack)

@@ -9,10 +9,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
 import motrix_env_core.manager.actions as action_types
 import motrix_env_core.manager.commands as command_types
+from motrix_env_core.manager.kernel_data.data import iter_leaves, leaf_value_type
 from motrix_env_core.manager.random import RandomSource
 
 if TYPE_CHECKING:
@@ -28,8 +30,7 @@ class ManagerContext:
     Terms receive this host instance directly: attribute access, ``dict``
     string lookups, and term-state methods trace under Dynamo with guards on
     object identity. Every entry is the live host object — the actual
-    ``CommandTerm``/``ActionState`` dataclass instances, zero-copy tensor
-    views over the simulator read arena, and writable torch views over the
+    ``CommandTerm``/``ActionState`` dataclass instances and writable torch views over the
     per-environment metrics arrays — so kernels and host lifecycle observe one
     state. The class is deliberately not frozen: terms write flags with
     augmented assignment (``ctx.sim_reset_requested |= mask``), whose in-place
@@ -40,7 +41,6 @@ class ManagerContext:
     actions: Mapping[str, action_types.ActionState]
     commands: Mapping[str, command_types.CommandTerm]
     metrics: Mapping[str, torch.Tensor]
-    sim: Mapping[str, torch.Tensor]
     dt: float
     # Writable per-lane flag: a command term sets it inside a fused kernel to
     # request simulator-state rematerialization for that lane after the
@@ -65,6 +65,24 @@ class ManagerContext:
     # accumulators (return-based start sampling) fold it in place.
     reward: torch.Tensor
 
+    def __post_init__(self) -> None:
+        """Establish the kernel leaf-type contract for every constructed context."""
+        for leaf_path, annotation, leaf_value in iter_leaves(self):
+            value_type = leaf_value_type(annotation)
+            if value_type is None:
+                raise TypeError(
+                    f"manager_context KernelData {'.'.join(leaf_path)} "
+                    "expected a tensor, an ndarray, or a numeric scalar."
+                )
+            if value_type in (np.ndarray, torch.Tensor):
+                if not isinstance(leaf_value, value_type):
+                    raise TypeError(f"manager_context field {'.'.join(leaf_path)!r} must be {value_type.__name__}.")
+            elif type(leaf_value) is not value_type:
+                raise TypeError(
+                    f"manager_context field {'.'.join(leaf_path)!r} must return "
+                    f"{value_type.__name__}, got {type(leaf_value).__name__}."
+                )
+
 
 @dataclass(frozen=True, slots=True)
 class BuildContext:
@@ -79,9 +97,9 @@ class BuildContext:
 
     * Command: ``actions`` and ``commands`` are empty. Command factories must
       be independent; runtime hooks receive the complete command mapping later.
-    * Action: ``commands`` is complete and validated; ``actions`` is empty
-      throughout all action factories. Action construction publishes the
-      collection only after every action factory returns.
+    * Action: ``actions`` is empty and ``commands`` is complete. Configs declare
+      simulator inputs before model compilation; factories construct runtimes
+      afterward. Actions are published only after every runtime is bound.
     * Event, reward, termination, and observation: both collections are complete.
 
     Treat dependencies as read-only. These mappings are not a lazy resolver:

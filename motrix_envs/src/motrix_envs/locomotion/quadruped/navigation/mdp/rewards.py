@@ -5,15 +5,8 @@
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager import RewardTerm, RewardTermCfg
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse_components
-from motrix_env_core.sim import (
-    LinkAngularVelocityQuery,
-    LinkLinearVelocityQuery,
-    LinkQuaternionQuery,
-)
 
 
 def navigation_approach_reward(ctx: ManagerContext, command_name: str) -> torch.Tensor:
@@ -40,23 +33,6 @@ def navigation_stop_reward(
     return torch.where(reached, stop, torch.zeros_like(stop))
 
 
-@configclass(kw_only=True)
-class NavigationStopRewardCfg(RewardTermCfg):
-    """Reward low planar speed and yaw rate while the target is reached."""
-
-    command_name: str = "navigation"
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(
-            navigation_stop_reward,
-            self.command_name,
-            LinkLinearVelocityQuery(link=link),
-            LinkAngularVelocityQuery(link=link),
-        )
-
-
 def penalty_termination_reward(ctx: ManagerContext) -> torch.Tensor:
     """Penalize failure-terminated frames so falling cannot escape persistent penalties."""
     return ctx.terminated.to(torch.float32)
@@ -78,31 +54,9 @@ def penalty_lin_vel_z_reward(ctx: ManagerContext, base_lin_vel: torch.Tensor) ->
     return base_lin_vel[:, 2] * base_lin_vel[:, 2]
 
 
-@configclass(kw_only=True)
-class PenaltyLinVelZRewardCfg(RewardTermCfg):
-    """Penalty on the base's vertical linear velocity."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(penalty_lin_vel_z_reward, LinkLinearVelocityQuery(link=link))
-
-
 def penalty_ang_vel_xy_reward(ctx: ManagerContext, base_ang_vel: torch.Tensor) -> torch.Tensor:
     del ctx
     return (base_ang_vel[:, :2] * base_ang_vel[:, :2]).sum(dim=1)
-
-
-@configclass(kw_only=True)
-class PenaltyAngVelXyRewardCfg(RewardTermCfg):
-    """Penalty on the base's roll and pitch angular velocity."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(penalty_ang_vel_xy_reward, LinkAngularVelocityQuery(link=link))
 
 
 def penalty_orientation_reward(ctx: ManagerContext, base_quat: torch.Tensor) -> torch.Tensor:
@@ -113,17 +67,6 @@ def penalty_orientation_reward(ctx: ManagerContext, base_quat: torch.Tensor) -> 
     return gx * gx + gy * gy + (gz + 1.0) * (gz + 1.0)
 
 
-@configclass(kw_only=True)
-class PenaltyOrientationRewardCfg(RewardTermCfg):
-    """Penalty on deviation from upright stance via the projected gravity."""
-
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(penalty_orientation_reward, LinkQuaternionQuery(link=link))
-
-
 def penalty_ctrl_reward(ctx: ManagerContext, ctrl_targets: torch.Tensor) -> torch.Tensor:
     """Penalty on the magnitude of the position-control targets."""
     del ctx
@@ -131,13 +74,13 @@ def penalty_ctrl_reward(ctx: ManagerContext, ctrl_targets: torch.Tensor) -> torc
 
 
 __all__ = [
-    "NavigationStopRewardCfg",
-    "PenaltyAngVelXyRewardCfg",
-    "PenaltyLinVelZRewardCfg",
-    "PenaltyOrientationRewardCfg",
     "navigation_approach_reward",
     "navigation_arrival_reward",
     "navigation_distance_reward",
+    "navigation_stop_reward",
+    "penalty_ang_vel_xy_reward",
     "penalty_ctrl_reward",
+    "penalty_lin_vel_z_reward",
+    "penalty_orientation_reward",
     "penalty_termination_reward",
 ]

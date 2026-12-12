@@ -3,28 +3,38 @@
 
 """The typed model surface, declared model-metadata queries, and dispatch.
 
-The surface types (:class:`SimModel`, :class:`BodyModel`, :class:`ActuatorSpec`,
-...) define what every backend must produce as ``env.model``; the query
-classes declare environment-owned metadata lookups; the compiler base wires
-the two together. Runtime behavior lives in ``sim.backend``.
+The model stores only declared numerical facts and scene routing; query
+classes declare environment-owned metadata lookups and the compiler dispatches
+them through direct typed hooks. Runtime behavior lives in ``sim.backend``.
 
-Naming convention for query targets: ``Link*`` types address a single rigid
-link; ``Body*`` types address one ``BodyCfg`` body tree by its root's name
-and read the whole link subtree in tree order. How a backend maps these two
-namespaces onto its own model representation is backend-private.
+Naming convention for query targets: ``Link*`` types address rigid links;
+``Body*`` types address body trees by their root names. Numerical queries
+preserve scalar or collection target layout; structural queries explicitly
+require scalar targets. Backend mappings remain backend-private.
 """
 
 from __future__ import annotations
 
 import abc
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeAlias, TypeVar
 
 import torch
 
-from motrix_env_core.config.scene import SceneCfg
+from motrix_env_core.math.kinematics import KinematicTree
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.terrain import HeightFieldGrid
+
+if TYPE_CHECKING:
+    from motrix_env_core.config.scene.base import SceneCfg
 
 
 class ActuatorType(str, Enum):
@@ -35,17 +45,6 @@ class ActuatorType(str, Enum):
     MOTOR = "motor"
     GENERAL = "general"
     ADHESION = "adhesion"
-
-
-@dataclass(frozen=True)
-class ActuatorSpec:
-    """Static per-actuator metadata resolved from the simulator model."""
-
-    name: str
-    actuator_type: ActuatorType
-    target_name: str
-    ctrl_range: tuple[float, float] | None
-    force_range: tuple[float, float] | None
 
 
 GeomType: TypeAlias = Literal[
@@ -76,475 +75,513 @@ class GeomSpec:
     geom_type: GeomType
 
 
-@dataclass(frozen=True, slots=True)
-class BodyModel:
-    """Per-body static model data resolved from one ``BodyCfg`` at compile time.
-
-    Two alignment axes govern every array field:
-
-    - **joint axis**: ``joint_names`` lists the body's named joints in the
-      backend's joint-DOF order; the floating base is not a named joint and
-      is not included. ``joint_pos_limits`` and ``init_joint_pos`` are
-      aligned to this order;
-    - **link axis**: ``init_link_positions`` and ``init_link_quats`` are
-      aligned to ``link_names``.
-
-    The joint/link orderings are the backend's own and may differ across
-    backends for the same scene — consumers must resolve joints and links
-    by name, never by hard-coded index (precompute ``.index(name)`` in ``__init__``).
-
-    The container carries only the init snapshot: joint angles come from the
-    key pose designated by the originating ``RobotCfg.init_key_pose``
-    (engine defaults for bodies without key poses), and link poses from one
-    forward-kinematics evaluation of those angles with the body at its
-    default placement, in world frame. Non-init key poses stay in the cfg;
-    consumers that need them read ``RobotCfg.key_pose`` directly.
-
-    Attributes:
-        name: The ``SceneObjsCfg`` field name of the body (e.g. ``"robot"``);
-            identical across backends for the same scene, so it is the stable
-            addressing key into ``SimModel.bodies``.
-        base_link_name: Resolved engine name of the attach root link (after
-            the cfg's prefix/suffix decoration); backend-specific.
-        link_names: All links of the body, including the base link; the
-            alignment axis of the FK arrays.
-        joint_names: The body's named joints in joint-DOF order; the
-            alignment axis of every joint-array field.
-        joint_pos_limits: ``(lower, upper)`` float32 arrays aligned to
-            ``joint_names``, or ``None`` when the body declares no joints.
-        actuators: Body-scoped view of ``SimModel.actuators``: the specs
-            whose ``target_name`` is one of this body's joints, keeping the
-            scene-wide engine model order. Actuators outside every body
-            (e.g. declared in the base scene file) appear only globally.
-        init_base_position: ``(3,)`` float32 world-frame position of the
-            default base placement from the originating ``BodyCfg``.
-        init_base_quat: ``(4,)`` float32 ``(x, y, z, w)`` orientation of the
-            default base placement; a unit quaternion.
-        init_joint_pos: ``(len(joint_names),)`` float32 init joint angles
-            from the designated init key pose (permuted into body order),
-            or zero angles for bodies without key poses.
-        init_link_positions: ``(num_links, 3)`` float32 world-frame link
-            positions from the init-pose FK evaluation.
-        init_link_quats: ``(num_links, 4)`` float32 world-frame link
-            rotations in ``(x, y, z, w)`` order from the init-pose FK
-            evaluation; each row is a unit quaternion.
-    """
-
-    name: str
-    base_link_name: str
-    link_names: tuple[str, ...]
-    joint_names: tuple[str, ...]
-    joint_pos_limits: tuple[torch.Tensor, torch.Tensor] | None
-    actuators: tuple[ActuatorSpec, ...]
-    init_base_position: torch.Tensor
-    init_base_quat: torch.Tensor
-    init_joint_pos: torch.Tensor
-    init_link_positions: torch.Tensor
-    init_link_quats: torch.Tensor
-
-
 @dataclass(frozen=True)
 class SimModel:
-    """Typed model surface every environment consumes as ``env.model``.
+    """Declared numerical facts and borrowed backend-owned scene routing."""
 
-    The typed fields are the required core metadata: backends must fill them,
-    while simulator layout remains encapsulated behind declared queries and
-    programs. ``others`` carries the resolved results of the environment's
-    declared :class:`ModelQuery` set — present keys are exactly what the
-    environment declared.
+    entity_map: SceneEntityMap
+    query_values: Mapping[ModelQuery, Any]
+
+
+DeclarationValue = TypeVar("DeclarationValue")
+QueryValue = TypeVar("QueryValue")
+
+
+@dataclass(frozen=True)
+class SimModelDeclaration(ABC, Generic[DeclarationValue]):
+    """Immutable model-only declaration resolved once during term construction."""
+
+    @abstractmethod
+    def resolve(self, model: SimModel, *, context: str) -> DeclarationValue:
+        """Select model metadata without adding an environment dimension."""
+
+
+class ModelQuery(SimModelDeclaration[QueryValue], abc.ABC):
+    """Immutable, hashable declaration of a static model-metadata result.
+
+    Concrete queries use frozen dataclasses: equality includes their type and
+    ordered selectors, allowing separately constructed equal inputs to share data.
+    ``resolve`` borrows the value that ``compile_with`` produced before compilation.
     """
 
-    actuators: tuple[ActuatorSpec, ...]
-    init_dof_pos: torch.Tensor
-    others: Mapping[str, Any] = field(default_factory=dict)
-    # Keyed by SceneObjsCfg field name; backends assemble entries at compile
-    # time from their engine model plus the originating BodyCfg.
-    bodies: Mapping[str, BodyModel] = field(default_factory=dict)
-
-
-class ModelQuery(abc.ABC):
-    """Base class for declared static model-metadata queries."""
+    def resolve(self, model: SimModel, *, context: str) -> QueryValue:
+        """Borrow the precompiled value of an equal typed declaration."""
+        try:
+            return model.query_values[self]
+        except KeyError as error:
+            raise KeyError(f"{context}: model query {self!r} was not declared before compilation.") from error
 
     @abc.abstractmethod
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        """Record this declaration on the compiler through its typed hook."""
+    def compile_with(self, compiler: SimModelCompiler) -> QueryValue:
+        """Return this declaration's value through its typed compiler hook."""
 
 
 @dataclass(frozen=True)
-class GeomSpecsQuery(ModelQuery):
+class GeomSpecsQuery(ModelQuery[dict[str, GeomSpec]]):
     """Selected ``GeomSpec`` values keyed by geom name."""
 
-    names: tuple[str, ...]
+    selection: GeomSelector
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_geom_specs(key, self.names)
-
-
-@dataclass(frozen=True)
-class BodyJointPositionLimitsQuery(ModelQuery):
-    """``(lower, upper)`` float32 arrays in one body's joint-DOF order."""
-
-    body: str
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_body_joint_position_limits(key, self.body)
+    def compile_with(self, compiler: SimModelCompiler) -> dict[str, GeomSpec]:
+        names = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_geom_specs(names)
 
 
 @dataclass(frozen=True)
-class KinematicTreeQuery(ModelQuery):
+class BodyJointNamesQuery(ModelQuery[tuple[str, ...]]):
+    """Ordered ``tuple[str, ...]`` of one body tree's named joints.
+
+    The selector names the engine body-tree root. Floating bases are
+    excluded; multi-DOF joints are rejected. This order matches the columns
+    of ``BodyJointPositionQuery`` and ``BodyJointVelocityQuery``.
+    """
+
+    selection: BodySelector
+
+    def compile_with(self, compiler: SimModelCompiler) -> tuple[str, ...]:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        if not isinstance(body, str):
+            raise ValueError(f"Model query {self!r}: body selection requires names as a single string.")
+        return compiler.compile_body_joint_names(body)
+
+
+@dataclass(frozen=True)
+class BodyJointPositionLimitsQuery(ModelQuery[torch.Tensor]):
+    """Float32 [lower, upper] bounds, shape ``(D, 2)`` or ``(B, D, 2)`` in body joint-DOF order.
+
+    Tuple targets require equal position-DOF counts across bodies.
+    """
+
+    selection: BodySelector
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_body_joint_position_limits(body)
+
+
+@dataclass(frozen=True)
+class KinematicTreeQuery(ModelQuery[KinematicTree]):
     """Differentiable :class:`~motrix_env_core.math.kinematics.KinematicTree` of one body tree.
 
-    ``body`` names the body tree root; the tree's root row takes the
+    The selector names the body tree root; the tree's root row takes the
     floating-base state and ``tree.joint_names`` gives the q-vector order
     (the backend's own joint order, like every other body-scoped query —
     resolve joints by name). The resolved value is backend-neutral torch
     data, so consumers such as MBRL task models never touch a simulator.
     """
 
-    body: str
-    device: str = "cpu"
+    selection: BodySelector
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_kinematic_tree(key, self.body, self.device)
-
-
-@dataclass(frozen=True)
-class DofPositionLimitsQuery(ModelQuery):
-    """``(lower, upper)`` float32 arrays in global DOF-position order."""
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_dof_position_limits(key)
+    def compile_with(self, compiler: SimModelCompiler) -> KinematicTree:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        if not isinstance(body, str):
+            raise ValueError(f"Model query {self!r}: body selection requires names as a single string.")
+        return compiler.compile_kinematic_tree(body)
 
 
 @dataclass(frozen=True)
-class ActuatorKpQuery(ModelQuery):
-    """Nominal position gains in declared-name or full model order."""
+class DofPositionLimitsQuery(ModelQuery[torch.Tensor]):
+    """Float32 [lower, upper] bounds, shape (D, 2), in global DOF-position order."""
 
-    names: tuple[str, ...] | None = None
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_actuator_kp(key, self.names)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        return compiler.compile_dof_position_limits()
 
 
 @dataclass(frozen=True)
-class ActuatorKdQuery(ModelQuery):
-    """Nominal damping gains in declared-name or full model order."""
+class ActuatorKpQuery(ModelQuery[torch.Tensor]):
+    """Nominal position gains, shape (A,), in selected actuator order."""
 
-    names: tuple[str, ...] | None = None
+    selection: ActuatorSelector = ActuatorSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_actuator_kd(key, self.names)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_kp(actuators)
 
 
 @dataclass(frozen=True)
-class HeightFieldDataQuery(ModelQuery):
-    """Static height-field grid of one named geom, world-aligned.
+class ActuatorDampingQuery(ModelQuery[torch.Tensor]):
+    """Nominal damping gains, shape (A,), in selected actuator order."""
 
-    Resolves to a mapping with:
+    selection: ActuatorSelector = ActuatorSelector()
 
-    - ``heights``: ``(nrow, ncol)`` float32 grid; row 0 is the -Y side.
-    - ``origin``: ``(2,)`` float32 world xy of the grid corner (-extent side).
-    - ``spacing``: ``(2,)`` float32 world step per column (x) and row (y).
-    - ``z0``: float32 world z of the height-field origin plane.
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_damping(actuators)
 
-    The geom must carry a height field and be world-aligned (identity
-    rotation relative to world), which holds for static terrain.
+
+@dataclass(frozen=True)
+class ActuatorControlRangeQuery(ModelQuery[torch.Tensor]):
+    """Nominal control bounds (A, 2); absent bounds become [-inf, inf]."""
+
+    selection: ActuatorSelector = ActuatorSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_control_range(actuators)
+
+
+@dataclass(frozen=True)
+class ActuatorForceRangeQuery(ModelQuery[torch.Tensor]):
+    """Nominal force bounds (A, 2); absent bounds become [-inf, inf]."""
+
+    selection: ActuatorSelector = ActuatorSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_force_range(actuators)
+
+
+@dataclass(frozen=True)
+class ActuatorTypeQuery(ModelQuery[tuple[ActuatorType, ...]]):
+    """Structural actuator control types in selected actuator order."""
+
+    selection: ActuatorSelector = ActuatorSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> tuple[ActuatorType, ...]:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_types(actuators)
+
+
+@dataclass(frozen=True)
+class TerrainHeightQuery(ModelQuery[HeightFieldGrid]):
+    """Shared terrain-height grid of a horizontal plane or aligned height field.
+
+    The backend selects the representation from the geom type. Only a string
+    target is supported; tuple selections are rejected. The compiled grid
+    uses float64 tensors and is not environment-batched. Terrain must
+    be static with no parent transform: the MotrixSim implementation treats
+    ``geom.local_pose`` as world coordinates, requiring identity local rotation
+    for height fields and a horizontal normal for planes.
     """
 
-    geom: str
+    selection: GeomSelector
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_height_field_data(key, self.geom)
-
-
-@dataclass(frozen=True)
-class LinkMassQuery(ModelQuery):
-    """Scalar ``float`` nominal mass of one named link."""
-
-    name: str
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_link_mass(key, self.name)
+    def compile_with(self, compiler: SimModelCompiler) -> HeightFieldGrid:
+        geom = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        if not isinstance(geom, str):
+            raise ValueError(f"Model query {self!r}: terrain selection requires names as a single string.")
+        return compiler.compile_terrain_height(geom)
 
 
 @dataclass(frozen=True)
-class BodyMassesQuery(ModelQuery):
-    """``(L,)`` float32 nominal masses of one body tree's links.
+class LinkMassQuery(ModelQuery[torch.Tensor]):
+    """Float32 nominal masses, shape ``()`` for a name or ``(L,)`` for a tuple."""
 
-    ``body`` names the body tree root (a ``BodyCfg`` base link works, since the
-    root link and the tree share one name); this is a different namespace from
-    :class:`LinkMassQuery`, whose ``name`` addresses a single link. ``links``
-    selects and orders the result: ``None`` returns every link of the tree in
-    tree order, otherwise exactly the named links in the given order.
-    """
+    selection: LinkSelector
 
-    body: str
-    links: tuple[str, ...] | None = None
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_body_masses(key, self.body, self.links)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        targets = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_link_mass(targets)
 
 
 @dataclass(frozen=True)
-class LinkCenterOfMassQuery(ModelQuery):
-    """``(3,)`` float32 nominal center-of-mass offset of one named link."""
+class LinkCenterOfMassQuery(ModelQuery[torch.Tensor]):
+    """Float32 nominal COM offsets, shape ``(3,)`` or ``(L, 3)``."""
 
-    name: str
+    selection: LinkSelector
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_link_center_of_mass(key, self.name)
-
-
-@dataclass(frozen=True)
-class GeomFrictionQuery(ModelQuery):
-    """``(3,)`` float32 nominal friction parameters."""
-
-    name: str
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_geom_friction(key, self.name)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        targets = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_link_center_of_mass(targets)
 
 
 @dataclass(frozen=True)
-class JointArmatureQuery(ModelQuery):
+class GeomFrictionQuery(ModelQuery[torch.Tensor]):
+    """Float32 nominal friction parameters, shape ``(3,)`` or ``(G, 3)``."""
+
+    selection: GeomSelector
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        geom = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_geom_friction(geom)
+
+
+@dataclass(frozen=True)
+class JointArmatureQuery(ModelQuery[torch.Tensor]):
     """Nominal joint_armature values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector = JointSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_joint_armature(key, self.joints)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        joints = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_joint_armature(joints)
 
 
 @dataclass(frozen=True)
-class JointDampingQuery(ModelQuery):
+class JointDampingQuery(ModelQuery[torch.Tensor]):
     """Nominal joint_damping values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector = JointSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_joint_damping(key, self.joints)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        joints = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_joint_damping(joints)
 
 
 @dataclass(frozen=True)
-class JointFrictionLossQuery(ModelQuery):
+class JointFrictionLossQuery(ModelQuery[torch.Tensor]):
     """Nominal joint_friction_loss values: ``(J,)``. One scalar per joint, including multi-DOF joints."""
 
-    joints: tuple[str, ...]
+    selection: JointSelector = JointSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_joint_friction_loss(key, self.joints)
-
-
-@dataclass(frozen=True)
-class ActuatorForceRangeQuery(ModelQuery):
-    """Nominal ``[lower, upper]`` force bounds: ``(A, 2)``.
-
-    Unbounded actuators return ``[-inf, inf]``.
-    """
-
-    actuators: tuple[str, ...]
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_actuator_force_range(key, self.actuators)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        joints = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_joint_friction_loss(joints)
 
 
 @dataclass(frozen=True)
-class LinkInertiaQuery(ModelQuery):
-    """Nominal link inertia: ``(L, 6)``.
+class LinkInertiaQuery(ModelQuery[torch.Tensor]):
+    """Nominal link inertia: ``(6,)`` for a name or ``(L, 6)`` for a tuple.
 
     Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]``, link-local about the nominal COM.
     """
 
-    links: tuple[str, ...]
+    selection: LinkSelector = LinkSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_link_inertia(key, self.links)
-
-
-@dataclass(frozen=True)
-class GeomContactResponseQuery(ModelQuery):
-    """Nominal geom_contact_response values: ``(G, 2)``."""
-
-    geoms: tuple[str, ...]
-
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_geom_contact_response(key, self.geoms)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        links = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_link_inertia(links)
 
 
 @dataclass(frozen=True)
-class GeomContactImpedanceQuery(ModelQuery):
-    """Nominal geom_contact_impedance values: ``(G, 5)``."""
+class GeomContactResponseQuery(ModelQuery[torch.Tensor]):
+    """Nominal geom_contact_response values: ``(2,)`` or ``(G, 2)``."""
 
-    geoms: tuple[str, ...]
+    selection: GeomSelector = GeomSelector()
 
-    def compile_with(self, compiler: SimModelCompiler, *, key: str) -> None:
-        compiler.compile_geom_contact_impedance(key, self.geoms)
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        geoms = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_geom_contact_response(geoms)
+
+
+@dataclass(frozen=True)
+class GeomContactImpedanceQuery(ModelQuery[torch.Tensor]):
+    """Nominal geom_contact_impedance values: ``(5,)`` or ``(G, 5)``."""
+
+    selection: GeomSelector = GeomSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        geoms = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_geom_contact_impedance(geoms)
+
+
+@dataclass(frozen=True)
+class InitialDofPositionQuery(ModelQuery[torch.Tensor]):
+    """Initial canonical DOF-position snapshot."""
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        return compiler.compile_initial_dof_position()
+
+
+@dataclass(frozen=True)
+class InitialBasePositionQuery(ModelQuery[torch.Tensor]):
+    """Initial base world position, shape ``(3,)`` or ``(B, 3)``."""
+
+    selection: BodySelector = BodySelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_initial_base_position(body)
+
+
+@dataclass(frozen=True)
+class InitialBaseQuaternionQuery(ModelQuery[torch.Tensor]):
+    """Initial base world xyzw quaternion, shape ``(4,)`` or ``(B, 4)``."""
+
+    selection: BodySelector = BodySelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_initial_base_quaternion(body)
+
+
+@dataclass(frozen=True)
+class InitialBodyJointPositionQuery(ModelQuery[torch.Tensor]):
+    """Initial joint coordinates excluding the base, shape ``(D,)`` or ``(B, D)``.
+
+    Tuple targets require equal position-DOF counts across bodies.
+    """
+
+    selection: BodySelector = BodySelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        body = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_initial_body_joint_position(body)
+
+
+@dataclass(frozen=True)
+class InitialJointPositionQuery(ModelQuery[torch.Tensor]):
+    """Selected single-DOF init-key-pose positions, shape (J,)."""
+
+    selection: JointSelector = JointSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        joints = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_initial_joint_position(joints)
+
+
+@dataclass(frozen=True)
+class JointPositionLimitsQuery(ModelQuery[torch.Tensor]):
+    """Selected single-DOF position bounds, shape (J, 2), as [lower, upper]."""
+
+    selection: JointSelector = JointSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        joints = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_joint_position_limits(joints)
+
+
+@dataclass(frozen=True)
+class ActuatorJointPositionQuery(ModelQuery[torch.Tensor]):
+    """Selected actuator joint positions from the named key pose."""
+
+    selection: ActuatorSelector = ActuatorSelector()
+    key_pose: str = "default"
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        actuators = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_actuator_joint_position(actuators, self.key_pose)
+
+
+@dataclass(frozen=True)
+class InitialLinkQuaternionQuery(ModelQuery[torch.Tensor]):
+    """Initial world FK xyzw quaternions, shape ``(4,)`` or ``(L, 4)``."""
+
+    selection: LinkSelector = LinkSelector()
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        links = self.selection.resolve(compiler.entity_map, context=f"Model query {self!r}")
+        return compiler.compile_initial_link_quaternion(links)
 
 
 class SimModelCompiler(abc.ABC):
-    """Assemble the backend-neutral model surface for one scene and query set.
+    """Compile only explicitly declared model facts, keyed by public declaration."""
 
-    ``compile`` receives both inputs that meet in :class:`SimModel`: the
-    scene configuration drives the unconditional surface (core facts and
-    ``bodies``), while the declared queries drive ``others``. Backends bind
-    the compiler to their engine model at construction.
-    """
-
-    def compile(self, scene: SceneCfg, queries: Mapping[str, ModelQuery]) -> SimModel:
-        """Compile the scene surface and every named metadata query.
-
-        Args:
-            scene: The scene configuration the bound engine model was
-                compiled from; it drives the unconditional model surface.
-            queries: Model queries keyed by their logical result names.
-
-        Returns:
-            The backend-neutral simulator model and compiled metadata values.
-        """
-        self._begin_compile()
-        for key, query in queries.items():
-            query.compile_with(self, key=key)
-        return self._build_model(scene)
-
-    def _begin_compile(self) -> None:
-        """Reset per-compile accumulation before dispatch; default no-op."""
-
+    @property
     @abc.abstractmethod
-    def _build_model(self, scene: SceneCfg) -> SimModel:
-        """Assemble the model from the scene and the values recorded in dispatch.
+    def entity_map(self) -> SceneEntityMap:
+        """Borrow the backend's scene routing, independent of numerical facts."""
 
-        Returns:
-            The backend-neutral simulator model.
+    def compile(self, scene: SceneCfg, queries: Iterable[ModelQuery]) -> SimModel:
+        """Preserve public declarations and compile each distinct declaration once."""
+        self._begin_compile(scene)
+        values = {query: query.compile_with(self) for query in dict.fromkeys(queries)}
+        return SimModel(entity_map=self.entity_map, query_values=values)
+
+    def _begin_compile(self, scene: SceneCfg) -> None:
+        """Prepare optional backend-private scene data and per-compile caches."""
+
+    def compile_geom_specs(self, geom_names: str | tuple[str, ...]) -> dict[str, GeomSpec]:
+        """Return geom specs in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_geom_specs")
+
+    def compile_terrain_height(self, geom: str) -> HeightFieldGrid:
+        """Return terrain height in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_terrain_height")
+
+    def compile_body_joint_names(self, body: str) -> tuple[str, ...]:
+        """Return body joint names in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_body_joint_names")
+
+    def compile_body_joint_position_limits(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        """Return bounds ``(D, 2)`` or ``(B, D, 2)``; tuple targets require equal DOF counts."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_body_joint_position_limits")
+
+    def compile_kinematic_tree(self, body: str) -> KinematicTree:
+        """Return a CPU kinematic tree; consumers own execution-device placement."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_kinematic_tree")
+
+    def compile_dof_position_limits(self) -> torch.Tensor:
+        """Return float32 [lower, upper] bounds, shape (D, 2), in global DOF-position order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_dof_position_limits")
+
+    def compile_actuator_kp(self, actuator_names: tuple[str, ...]) -> torch.Tensor:
+        """Return actuator kp in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_actuator_kp")
+
+    def compile_actuator_damping(self, actuator_names: tuple[str, ...]) -> torch.Tensor:
+        """Return actuator damping in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_actuator_damping")
+
+    def compile_link_mass(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        """Return link mass in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_link_mass")
+
+    def compile_link_center_of_mass(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        """Return link center of mass in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_link_center_of_mass")
+
+    def compile_geom_friction(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        """Return geom friction in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_geom_friction")
+
+    def compile_joint_armature(self, joints: tuple[str, ...]) -> torch.Tensor:
+        """Return joint armature in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_joint_armature")
+
+    def compile_joint_damping(self, joints: tuple[str, ...]) -> torch.Tensor:
+        """Return joint damping in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_joint_damping")
+
+    def compile_joint_friction_loss(self, joints: tuple[str, ...]) -> torch.Tensor:
+        """Return joint friction loss in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_joint_friction_loss")
+
+    def compile_actuator_control_range(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        """Return actuator control range in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_actuator_control_range")
+
+    def compile_actuator_types(self, actuators: tuple[str, ...]) -> tuple[ActuatorType, ...]:
+        """Return actuator types in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_actuator_types")
+
+    def compile_actuator_force_range(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        """Return actuator force range in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_actuator_force_range")
+
+    def compile_link_inertia(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        """Return link inertia in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_link_inertia")
+
+    def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        """Return geom contact response in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_geom_contact_response")
+
+    def compile_geom_contact_impedance(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        """Return geom contact impedance in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support compile_geom_contact_impedance")
+
+    def compile_initial_dof_position(self) -> torch.Tensor:
+        """Initial canonical DOF-position snapshot."""
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialDofPositionQuery")
+
+    def compile_initial_base_position(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        """Initial base world position, shape ``(3,)`` or ``(B, 3)``."""
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialBasePositionQuery")
+
+    def compile_initial_base_quaternion(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        """Initial base world xyzw quaternion, shape ``(4,)`` or ``(B, 4)``."""
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialBaseQuaternionQuery")
+
+    def compile_initial_body_joint_position(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        """Initial joint coordinates excluding the base, shape ``(D,)`` or ``(B, D)``.
+
+        Tuple targets require equal position-DOF counts across bodies.
         """
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialBodyJointPositionQuery")
 
-    @abc.abstractmethod
-    def compile_geom_specs(self, key: str, geom_names: tuple[str, ...]) -> None:
-        """Compile geometry specifications for an ordered set of geometries.
+    def compile_initial_joint_position(self, joints: tuple[str, ...]) -> torch.Tensor:
+        """Selected single-DOF init-key-pose positions, shape (J,)."""
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialJointPositionQuery")
 
-        Args:
-            key: Logical key under which the result is stored.
-            geom_names: Ordered geometry names to inspect.
-        """
+    def compile_joint_position_limits(self, joints: tuple[str, ...]) -> torch.Tensor:
+        """Selected single-DOF position bounds, shape (J, 2), as [lower, upper]."""
+        raise NotImplementedError(f"{type(self).__name__} does not support JointPositionLimitsQuery")
 
-    @abc.abstractmethod
-    def compile_height_field_data(self, key: str, geom: str) -> None:
-        """Compile the static height-field grid of one geom.
+    def compile_actuator_joint_position(self, actuators: tuple[str, ...], key_pose: str) -> torch.Tensor:
+        """Selected actuator joint positions from the named key pose."""
+        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorJointPositionQuery")
 
-        Args:
-            key: Logical key under which the result is stored.
-            geom: Name of a geom carrying a height field.
-        """
-
-    @abc.abstractmethod
-    def compile_body_joint_position_limits(self, key: str, body: str) -> None:
-        """Compile joint-position limits in one body's joint-DOF order.
-
-        Args:
-            key: Logical key under which the result is stored.
-            body: Name of the body whose joint limits are read.
-        """
-
-    @abc.abstractmethod
-    def compile_kinematic_tree(self, key: str, body: str, device: str) -> None:
-        """Compile the differentiable kinematic tree of one body tree.
-
-        Args:
-            key: Logical key under which the result is stored.
-            body: Name of the body tree root whose links are extracted.
-            device: Device for the tree's constant buffers.
-        """
-
-    @abc.abstractmethod
-    def compile_dof_position_limits(self, key: str) -> None:
-        """Compile position limits in canonical DOF-position order.
-
-        Args:
-            key: Logical key under which the result is stored.
-        """
-
-    @abc.abstractmethod
-    def compile_actuator_kp(self, key: str, actuator_names: tuple[str, ...] | None) -> None:
-        """Compile nominal proportional gains for selected or all actuators.
-
-        Args:
-            key: Logical key under which the result is stored.
-            actuator_names: Ordered actuator names, or ``None`` for all actuators.
-        """
-
-    @abc.abstractmethod
-    def compile_actuator_kd(self, key: str, actuator_names: tuple[str, ...] | None) -> None:
-        """Compile nominal damping gains for selected or all actuators.
-
-        Args:
-            key: Logical key under which the result is stored.
-            actuator_names: Ordered actuator names, or ``None`` for all actuators.
-        """
-
-    @abc.abstractmethod
-    def compile_link_mass(self, key: str, body: str) -> None:
-        """Compile the nominal mass of one body link.
-
-        Args:
-            key: Logical key under which the result is stored.
-            body: Name of the body link whose mass is read.
-        """
-
-    @abc.abstractmethod
-    def compile_body_masses(self, key: str, body: str, links: tuple[str, ...] | None) -> None:
-        """Compile the nominal masses of one body tree's links.
-
-        Unlike :meth:`compile_link_mass` (a single link name), ``body`` names
-        the body tree root. ``links=None`` covers the whole link subtree in
-        tree order; an explicit tuple selects and orders exactly those links.
-
-        Args:
-            key: Logical key under which the result is stored.
-            body: Name of the body tree whose link masses are read.
-            links: Link-name subset to read, or ``None`` for the full tree.
-        """
-
-    @abc.abstractmethod
-    def compile_link_center_of_mass(self, key: str, body: str) -> None:
-        """Compile the nominal center-of-mass offset of one body link.
-
-        Args:
-            key: Logical key under which the result is stored.
-            body: Name of the body link whose center of mass is read.
-        """
-
-    @abc.abstractmethod
-    def compile_geom_friction(self, key: str, geom: str) -> None:
-        """Compile nominal friction parameters for one geometry.
-
-        Args:
-            key: Logical key under which the result is stored.
-            geom: Name of the geometry whose friction is read.
-        """
-
-    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
-        """Compile joint_armature values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support JointArmatureQuery")
-
-    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
-        """Compile joint_damping values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support JointDampingQuery")
-
-    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
-        """Compile joint_friction_loss values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support JointFrictionLossQuery")
-
-    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
-        """Compile actuator_force_range values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeQuery")
-
-    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
-        """Compile link_inertia values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaQuery")
-
-    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
-        """Compile geom_contact_response values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactResponseQuery")
-
-    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
-        """Compile geom_contact_impedance values in declared order."""
-        raise NotImplementedError(f"{type(self).__name__} does not support GeomContactImpedanceQuery")
+    def compile_initial_link_quaternion(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        """Initial world FK xyzw quaternions, shape ``(4,)`` or ``(L, 4)``."""
+        raise NotImplementedError(f"{type(self).__name__} does not support InitialLinkQuaternionQuery")

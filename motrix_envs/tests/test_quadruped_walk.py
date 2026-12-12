@@ -20,6 +20,7 @@ from motrix_env_core.config.scene import (
 from motrix_env_core.config.scene.base import RobotCfg
 from motrix_env_core.sim import BodyAngularVelocityWrite
 from motrix_env_core.sim.model import ActuatorType
+from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 from motrix_envs.locomotion.quadruped.walk.cfg import RewardScales
 from motrix_envs.locomotion.quadruped.walk.velocity_command import RandomPlanarVelocityBinding
@@ -60,15 +61,15 @@ def _read_mass_overrides(env):
 def _nominal_params(env):
     """Nominal model values resolved through the env's declared model queries."""
     return (
-        np.broadcast_to(env.model.others["actuator_kp"], (env.num_envs, len(env.model.actuators))).copy(),
-        np.broadcast_to(env.model.others["actuator_kd"], (env.num_envs, len(env.model.actuators))).copy(),
+        np.broadcast_to(env._actuator_kp, (env.num_envs, env.num_actuators)).copy(),
+        np.broadcast_to(env._actuator_damping, (env.num_envs, env.num_actuators)).copy(),
     )
 
 
 def _nominal_masses(env):
     return (
-        np.full((env.num_envs,), env.model.others["base_mass"], dtype=np.float32),
-        np.broadcast_to(env.model.others["base_com"], (env.num_envs, 3)).copy(),
+        np.full((env.num_envs,), env._base_mass, dtype=np.float32),
+        np.broadcast_to(env._base_com, (env.num_envs, 3)).copy(),
     )
 
 
@@ -244,7 +245,7 @@ def test_go2_randomization_is_enabled_for_training_and_disabled_for_play():
 def test_go2_uses_position_actuators_for_pd_randomization(env_name: str):
     env = registry.make(env_name, num_envs=1, mode="train")
 
-    assert all(spec.actuator_type is ActuatorType.POSITION for spec in env.model.actuators)
+    assert all(kind is ActuatorType.POSITION for kind in env._actuator_types)
 
 
 @pytest.mark.parametrize("env_name", ["go2-walk-flat", "go2-walk-rough"])
@@ -575,7 +576,12 @@ def test_walk_task_gyro_config_compiles_for_each_robot(robot_name):
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     reads = backend.compile_reads({"gyro": _sim_data_queries(cfg)["gyro"]})
     reset = backend.compile_writes(
-        {"angular_velocity": BodyAngularVelocityWrite((robot.resolved_base_link_name,))}, reset=True
+        {
+            "angular_velocity": BodyAngularVelocityWrite(
+                selection=BodySelector(entity=None, names=(robot.resolved_base_link_name,))
+            )
+        },
+        reset=True,
     )
     velocity = np.asarray([0.4, -0.5, 0.6], dtype=np.float32)
     reset.buffer("angular_velocity")[0, 0] = torch.from_numpy(velocity)
@@ -593,7 +599,7 @@ def test_walk_task_gyro_config_is_instance_local():
     first.sensor.gyro = "custom_gyro"
     assert second.sensor.gyro == second_sensor
     assert unitree.sensor.gyro == unitree_sensor
-    assert _sim_data_queries(first)["gyro"].sensors == (first.scene.objs.robot.resolve_name("custom_gyro"),)
+    assert _sim_data_queries(first)["gyro"].selection.names == (first.scene.objs.robot.resolve_name("custom_gyro"),)
 
 
 @pytest.mark.parametrize(("prefix", "suffix"), [("robot_", None), (None, "_instance"), ("robot_", "_instance")])
@@ -620,7 +626,12 @@ def test_walk_gyro_query_reads_renamed_model_sensor_with_scene_affixes(tmp_path,
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     reads = backend.compile_reads({"gyro": queries["gyro"]})
     reset = backend.compile_writes(
-        {"angular_velocity": BodyAngularVelocityWrite((robot.resolved_base_link_name,))}, reset=True
+        {
+            "angular_velocity": BodyAngularVelocityWrite(
+                selection=BodySelector(entity=None, names=(robot.resolved_base_link_name,))
+            )
+        },
+        reset=True,
     )
     velocity = np.asarray([[0.4, -0.5, 0.6], [-0.7, 0.8, -0.9]], dtype=np.float32)
     reset.buffer("angular_velocity")[:, 0] = torch.from_numpy(velocity)
@@ -962,7 +973,7 @@ def test_walk_state_sensor_queries_resolve_model_and_scene_names(robot_name):
     for name in names:
         sensor_name = cfg.sensor.gyro if name == "gyro" else name
         expected = sensor_name if sensor_name in scene_names else robot.resolve_name(sensor_name)
-        assert queries[name].sensors == (expected,)
+        assert queries[name].selection.names == (expected,)
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     reads = backend.compile_reads({name: queries[name] for name in names})
     reads.execute()

@@ -6,8 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 import motrixsim as mtx
 import numpy as np
@@ -16,19 +15,22 @@ import torch
 from motrix_env_core.config import SimCfg
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.scene.base import BodyCfg, RobotCfg
-from motrix_env_core.mdp.terrain import HeightFieldGrid
+from motrix_env_core.config.scene.geometry import GeomCfg
+from motrix_env_core.math.kinematics import KinematicTree
 from motrix_env_core.sim.backend import RenderConfig, SimBackend, SimRenderer
-from motrix_env_core.sim.body import assemble_body_model, resolved_key_pose
+from motrix_env_core.sim.body import resolved_key_pose
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import (
-    ActuatorSpec,
     ActuatorType,
-    BodyModel,
     GeomSpec,
     GeomType,
+    ModelQuery,
     SimModel,
     SimModelCompiler,
 )
 from motrix_env_core.sim.read import ReadProgram, SimDataQuery
+from motrix_env_core.sim.terrain import HeightFieldGrid
+from motrix_env_core.sim.write import SimWrite, WriteProgram
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
 from motrix_env_motrixsim.kinematics import kinematic_tree
 from motrix_env_motrixsim.renderer import MotrixSimRenderer
@@ -36,60 +38,211 @@ from motrix_env_motrixsim.sim_data import compile_read_program
 from motrix_env_motrixsim.write_compiler import MotrixSimWriteCompiler
 
 FloatArray: TypeAlias = np.ndarray
-IntArray: TypeAlias = np.ndarray
 
 
 class MotrixSimModelCompiler(SimModelCompiler):
     """Assemble the neutral model surface against one MotrixSim scene model."""
 
-    def __init__(self, model: mtx.SceneModel) -> None:
+    def __init__(self, model: mtx.SceneModel, entity_map: SceneEntityMap) -> None:
+        super().__init__()
         self._model = model
-        self._others: dict[str, Any] = {}
+        self._entity_map = entity_map
         self._defaults: mtx.SceneData | None = None
+        self._native_dof: FloatArray | None = None
+        self._initial_poses: FloatArray | None = None
+        self._body_configs: dict[str, tuple[str, BodyCfg]] = {}
+        self._joint_bodies: dict[str, str] = {}
+        self._key_poses: dict[tuple[str, str], FloatArray] = {}
 
-    def _begin_compile(self) -> None:
-        self._others = {}
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return self._entity_map
 
-    def _build_model(self, scene: SceneCfg) -> SimModel:
-        actuators = _actuator_specs(self._model.actuators)
-        init_dof_pos = np.asarray(self._model.compute_init_dof_pos(), dtype=np.float32)
-        bodies = _build_body_models(self._model, scene, actuators, init_dof_pos)
-        return SimModel(
-            actuators=actuators,
-            init_dof_pos=torch.from_numpy(init_dof_pos),
-            others=self._others,
-            bodies=bodies,
-        )
+    def _begin_compile(self, scene: SceneCfg) -> None:
+        self._defaults = None
+        self._native_dof = None
+        self._initial_poses = None
+        self._key_poses = {}
+        self._body_configs = {
+            cfg.resolved_base_link_name: (name, cfg) for name, cfg in scene.iter_objs() if isinstance(cfg, BodyCfg)
+        }
+        self._joint_bodies = {
+            joint: root
+            for root, (name, _) in self._body_configs.items()
+            for joint in self._entity_map.entities[name].joints.values()
+        }
 
-    def compile_geom_specs(self, key: str, geom_names: tuple[str, ...]) -> None:
-        self._others[key] = _geom_specs(self._model, geom_names)
+    def _native_initial_dof(self) -> FloatArray:
+        if self._native_dof is None:
+            self._native_dof = np.asarray(self._model.compute_init_dof_pos(), dtype=np.float32)
+        return self._native_dof
 
-    def compile_height_field_data(self, key: str, geom_name: str) -> None:
-        geom = _named_geom(self._model, geom_name)
-        if not isinstance(geom, mtx.GeomHField) or geom.hfield is None:
-            raise ValueError(
-                f"HeightFieldDataQuery requires geom {geom_name!r} to carry a height field, got {type(geom).__name__}."
+    def _configured_pose(self, body: str, key_pose: str) -> FloatArray:
+        cache_key = (body, key_pose)
+        if cache_key not in self._key_poses:
+            entry = self._body_configs.get(body)
+            if entry is None or not isinstance(entry[1], RobotCfg):
+                raise ValueError(f"Body {body!r} has no RobotCfg key poses.")
+            name, cfg = entry
+            joints = tuple(_named_body(self._model, body).joints)
+            for joint in joints:
+                _single_dof_joint(joint)
+            self._key_poses[cache_key] = resolved_key_pose(name, cfg, key_pose, tuple(joint.name for joint in joints))
+        return self._key_poses[cache_key]
+
+    def _initial_body_joint_position(self, body: str) -> FloatArray:
+        entry = self._body_configs.get(body)
+        if entry is not None:
+            cfg = entry[1]
+            if isinstance(cfg, RobotCfg) and cfg.key_pose.poses:
+                return self._configured_pose(body, cfg.init_key_pose)
+        indices = _named_body(self._model, body).get_dof_pos_indices(include_floatingbase=False)
+        return self._native_initial_dof()[indices]
+
+    def _initial_link_poses(self) -> FloatArray:
+        if self._initial_poses is None:
+            dof_pos = self._native_initial_dof().copy()
+            for body, (_, cfg) in self._body_configs.items():
+                if isinstance(cfg, RobotCfg) and cfg.key_pose.poses:
+                    indices = _named_body(self._model, body).get_dof_pos_indices(include_floatingbase=False)
+                    dof_pos[indices] = self._configured_pose(body, cfg.init_key_pose)
+            # Private batch-1 state, separate from nominal parameter getters and
+            # runtime overrides. All configured initial poses share one FK pass.
+            data = mtx.SceneData(self._model, batch=[1])
+            data.reset(
+                self._model,
+                dof_pos=dof_pos,
+                dof_vel=np.zeros(self._model.num_dof_vel, dtype=np.float32),
+                forward_kinematic=True,
             )
-        hfield = geom.hfield
+            # Own the snapshot independently of the temporary native data.
+            self._initial_poses = np.asarray(self._model.get_link_poses(data), dtype=np.float32)[0].copy()
+        return self._initial_poses
+
+    def compile_initial_dof_position(self) -> torch.Tensor:
+        """Native canonical default coordinates, without RobotCfg pose overlays.
+
+        Configured initial joint/base/link queries instead use init_key_pose.
+        """
+        return torch.from_numpy(self._native_initial_dof().copy())
+
+    def compile_initial_base_position(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        indices = [_named_body(self._model, name).base_link.index for name in _parameter_names(body)]
+        values = torch.from_numpy(self._initial_link_poses()[indices, :3].copy())
+        return values[0] if isinstance(body, str) else values
+
+    def compile_initial_base_quaternion(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        indices = [_named_body(self._model, name).base_link.index for name in _parameter_names(body)]
+        values = torch.from_numpy(self._initial_link_poses()[indices, 3:7].copy())
+        return values[0] if isinstance(body, str) else values
+
+    def compile_initial_body_joint_position(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        """Joint coordinates excluding floating base; native defaults retain ball quaternions."""
+        names = _parameter_names(body)
+        values = _stack_body_coordinates(
+            names, [self._initial_body_joint_position(name) for name in names], "initial joint position"
+        )
+        return torch.from_numpy(values[0] if isinstance(body, str) else values)
+
+    def compile_initial_joint_position(self, joints: tuple[str, ...]) -> torch.Tensor:
+        values = []
+        for name in joints:
+            joint = _single_dof_joint(_named_joint(self._model, name))
+            body = self._joint_bodies.get(name)
+            entry = self._body_configs.get(body) if body is not None else None
+            if entry is not None and isinstance(entry[1], RobotCfg) and entry[1].key_pose.poses:
+                body_joints = tuple(_named_body(self._model, body).joints)
+                index = next(index for index, item in enumerate(body_joints) if item.name == name)
+                values.append(self._configured_pose(body, entry[1].init_key_pose)[index])
+            else:
+                values.append(self._native_initial_dof()[joint.dof_pos_index])
+        return torch.as_tensor(np.asarray(values, dtype=np.float32))
+
+    def compile_joint_position_limits(self, joints: tuple[str, ...]) -> torch.Tensor:
+        limits = np.asarray(
+            [_single_dof_joint(_named_joint(self._model, name)).range for name in joints], dtype=np.float32
+        ).reshape(-1, 2)
+        return torch.from_numpy(limits)
+
+    def compile_actuator_joint_position(self, actuators: tuple[str, ...], key_pose: str) -> torch.Tensor:
+        values = []
+        for name in actuators:
+            actuator = _named_actuator(self._model, name)
+            if actuator.target_type != "joint":
+                raise ValueError(f"Actuator {name!r} must target a single-DOF joint for a named key pose.")
+            joint = _single_dof_joint(_named_joint(self._model, actuator.target_name))
+            body = self._joint_bodies.get(joint.name)
+            if body is None:
+                raise ValueError(f"Actuator {name!r} joint {joint.name!r} has no configured RobotCfg key poses.")
+            pose = self._configured_pose(body, key_pose)
+            body_joints = tuple(_named_body(self._model, body).joints)
+            index = next(index for index, item in enumerate(body_joints) if item.name == joint.name)
+            values.append(pose[index])
+        return torch.as_tensor(np.asarray(values, dtype=np.float32))
+
+    def compile_initial_link_quaternion(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        indices = (
+            _named_link(self._model, links).index
+            if isinstance(links, str)
+            else [_named_link(self._model, name).index for name in links]
+        )
+        return torch.from_numpy(self._initial_link_poses()[indices, 3:7].copy())
+
+    def compile_geom_specs(self, geom_names: str | tuple[str, ...]) -> dict[str, GeomSpec]:
+        return _geom_specs(self._model, _parameter_names(geom_names))
+
+    def compile_terrain_height(self, geom_name: str) -> HeightFieldGrid:
+        geom = _named_geom(self._model, geom_name)
+        # Static root terrain only: local_pose is interpreted as world pose,
+        # matching the existing height-field extraction (no parent composition).
         pose = np.asarray(geom.local_pose, dtype=np.float32).reshape(-1)
         quat_ijkw = pose[3:7]
+        if isinstance(geom, (mtx.GeomPlane, mtx.GeomInfinitePlane)):
+            # Rotation about z is harmless. A horizontal normal may point up
+            # or down, but any tilt would make a constant-height grid invalid.
+            qx, qy, qz, qw = quat_ijkw
+            normal_xy = (2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx))
+            if not np.allclose(normal_xy, 0.0, atol=1e-5):
+                raise ValueError(
+                    f"TerrainHeightQuery requires plane geom {geom_name!r} to be horizontal, "
+                    f"got quaternion {tuple(quat_ijkw)}."
+                )
+            return HeightFieldGrid(
+                heights=torch.zeros((1, 1), dtype=torch.float64),
+                origin=torch.zeros(2, dtype=torch.float64),
+                spacing=torch.ones(2, dtype=torch.float64),
+                z0=torch.zeros(1, dtype=torch.float64),
+                constant=float(pose[2]),
+                enabled=False,
+            )
+        if not isinstance(geom, mtx.GeomHField) or geom.hfield is None:
+            raise ValueError(
+                f"TerrainHeightQuery requires geom {geom_name!r} to be a horizontal plane "
+                f"or carry a height field, got {type(geom).__name__}."
+            )
+        hfield = geom.hfield
         if abs(float(quat_ijkw[3])) < 1.0 - 1e-5:
             raise ValueError(
-                f"HeightFieldDataQuery requires geom {geom_name!r} to be world-aligned "
+                f"TerrainHeightQuery requires geom {geom_name!r} to be world-aligned "
                 f"(identity rotation), got quaternion {tuple(quat_ijkw)}."
             )
         heights = np.ascontiguousarray(np.asarray(hfield.height_matrix, dtype=np.float32))
         nrow, ncol = heights.shape
+        if nrow < 2 or ncol < 2:
+            raise ValueError(
+                f"TerrainHeightQuery requires geom {geom_name!r} to have at least 2 rows and 2 columns, "
+                f"got height-field shape {heights.shape}."
+            )
         bound = np.asarray(hfield.bound, dtype=np.float32)
         extent_x, extent_y = float(bound[3]), float(bound[4])
         spacing = np.asarray(
-            [2.0 * extent_x / max(ncol - 1, 1), 2.0 * extent_y / max(nrow - 1, 1)],
+            [2.0 * extent_x / (ncol - 1), 2.0 * extent_y / (nrow - 1)],
             dtype=np.float32,
         )
         origin = np.asarray([float(pose[0]) - extent_x, float(pose[1]) - extent_y], dtype=np.float32)
         # Export one shared, immutable grid: the float64 conversion happens
         # once here instead of in every consuming term.
-        self._others[key] = HeightFieldGrid(
+        return HeightFieldGrid(
             heights=torch.from_numpy(heights).to(torch.float64).contiguous(),
             origin=torch.from_numpy(origin).to(torch.float64).contiguous(),
             spacing=torch.from_numpy(spacing).to(torch.float64).contiguous(),
@@ -98,108 +251,138 @@ class MotrixSimModelCompiler(SimModelCompiler):
             enabled=True,
         )
 
-    def compile_body_joint_position_limits(self, key: str, body: str) -> None:
-        lower, upper = _body_joint_position_limits(self._model, body)
-        self._others[key] = (torch.from_numpy(lower), torch.from_numpy(upper))
+    def compile_body_joint_names(self, body: str) -> tuple[str, ...]:
+        joints = tuple(_named_body(self._model, body).joints)
+        for joint in joints:
+            if joint.num_dof_pos != 1 or joint.num_dof_vel != 1:
+                raise ValueError(
+                    f"BodyJointNamesQuery requires single-DOF joints, but joint {joint.name!r} "
+                    f"of body {body!r} has {joint.num_dof_pos} position and {joint.num_dof_vel} velocity DOFs."
+                )
+        return tuple(joint.name for joint in joints)
 
-    def compile_kinematic_tree(self, key: str, body: str, device: str) -> None:
+    def compile_body_joint_position_limits(self, body: str | tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(body)
+        widths = tuple(_named_body(self._model, name).num_joint_dof_pos for name in names)
+        if len(set(widths)) != 1:
+            raise ValueError(
+                "Body joint position limits requires equal DOF counts to stack tuple targets; "
+                f"got {dict(zip(names, widths, strict=True))}."
+            )
+        values = np.stack([_body_joint_position_limits(self._model, name) for name in names])
+        return torch.from_numpy(values[0] if isinstance(body, str) else values)
+
+    def compile_kinematic_tree(self, body: str) -> KinematicTree:
         scene_body = self._model.get_body(body)
         if scene_body is None:
             raise KeyError(f"Unknown body {body!r}.")
-        self._others[key] = kinematic_tree(self._model, scene_body.base_link.name, device=device)
+        return kinematic_tree(self._model, scene_body.base_link.name)
 
-    def compile_dof_position_limits(self, key: str) -> None:
-        lower, upper = _dof_position_limits(self._model)
-        self._others[key] = (torch.from_numpy(lower), torch.from_numpy(upper))
+    def compile_dof_position_limits(self) -> torch.Tensor:
+        return torch.from_numpy(_dof_position_limits(self._model))
 
-    def compile_actuator_kp(self, key: str, actuator_names: tuple[str, ...] | None) -> None:
-        self._others[key] = torch.from_numpy(_nominal_actuator_kp(self._model, actuator_names))
+    def compile_actuator_kp(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        return torch.from_numpy(_nominal_actuator_kp(self._model, actuators))
 
-    def compile_actuator_kd(self, key: str, actuator_names: tuple[str, ...] | None) -> None:
-        self._others[key] = torch.from_numpy(_nominal_actuator_kd(self._model, actuator_names))
+    def compile_actuator_damping(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        return torch.from_numpy(_nominal_actuator_damping(self._model, actuators))
 
-    def compile_link_mass(self, key: str, body: str) -> None:
-        self._others[key] = float(_named_link(self._model, body).mass)
+    def compile_actuator_control_range(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(actuators)
+        return torch.as_tensor(
+            [
+                actuator.ctrl_range if actuator.ctrl_range is not None else (-float("inf"), float("inf"))
+                for actuator in (_named_actuator(self._model, name) for name in names)
+            ],
+            dtype=torch.float32,
+        )
 
-    def compile_body_masses(self, key: str, body: str, links: tuple[str, ...] | None) -> None:
-        # ``body`` names the body tree root (unlike compile_link_mass, which
-        # addresses a single link); ``links=None`` covers the whole subtree in
-        # tree order, otherwise exactly the named links in the given order.
-        scene_body = self._model.get_body(body)
-        if scene_body is None:
-            raise KeyError(f"Unknown body {body!r}.")
-        body_links = {link.name: link for link in scene_body.links}
-        if links is None:
-            masses = [link.mass for link in scene_body.links]
-        else:
-            try:
-                masses = [body_links[name].mass for name in links]
-            except KeyError as exc:
-                raise KeyError(f"Link {exc.args[0]!r} is not part of body {body!r}.") from None
-        self._others[key] = torch.as_tensor(masses, dtype=torch.float32)
+    def compile_actuator_types(self, actuators: tuple[str, ...]) -> tuple[ActuatorType, ...]:
+        names = _parameter_names(actuators)
+        return tuple(ActuatorType(_named_actuator(self._model, name).typ) for name in names)
 
-    def compile_link_center_of_mass(self, key: str, body: str) -> None:
-        com = np.asarray(_named_link(self._model, body).center_of_mass, dtype=np.float32).reshape(3)
-        self._others[key] = torch.from_numpy(com)
+    def compile_link_mass(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        values = torch.tensor(
+            [_named_link(self._model, name).mass for name in _parameter_names(links)], dtype=torch.float32
+        )
+        return values[0] if isinstance(links, str) else values
 
-    def compile_geom_friction(self, key: str, geom: str) -> None:
-        self._others[key] = torch.as_tensor(_named_geom(self._model, geom).friction, dtype=torch.float32)
+    def compile_link_center_of_mass(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        com = (
+            np.asarray(
+                [_named_link(self._model, name).center_of_mass for name in _parameter_names(links)], dtype=np.float32
+            )
+            .reshape(-1, 3)
+            .copy()
+        )
+        values = torch.from_numpy(com)
+        return values[0] if isinstance(links, str) else values
 
-    def compile_joint_armature(self, key: str, joints: tuple[str, ...]) -> None:
-        names = _parameter_names(key, joints)
-        self._others[key] = torch.as_tensor(
+    def compile_geom_friction(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        values = torch.from_numpy(
+            np.asarray([_named_geom(self._model, name).friction for name in _parameter_names(geoms)], dtype=np.float32)
+        )
+        return values[0] if isinstance(geoms, str) else values
+
+    def compile_joint_armature(self, joints: tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(joints)
+        return torch.as_tensor(
             np.asarray([_named_joint(self._model, name).armature for name in names], dtype=np.float32)
         )
 
-    def compile_joint_damping(self, key: str, joints: tuple[str, ...]) -> None:
-        names = _parameter_names(key, joints)
-        self._others[key] = torch.as_tensor(
+    def compile_joint_damping(self, joints: tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(joints)
+        return torch.as_tensor(
             np.asarray([_named_joint(self._model, name).damping for name in names], dtype=np.float32)
         )
 
-    def compile_joint_friction_loss(self, key: str, joints: tuple[str, ...]) -> None:
-        names = _parameter_names(key, joints)
-        self._others[key] = torch.as_tensor(
+    def compile_joint_friction_loss(self, joints: tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(joints)
+        return torch.as_tensor(
             np.asarray([_named_joint(self._model, name).frictionloss for name in names], dtype=np.float32)
         )
 
-    def compile_actuator_force_range(self, key: str, actuators: tuple[str, ...]) -> None:
-        names = _parameter_names(key, actuators)
-        self._others[key] = torch.as_tensor(
-            np.asarray(
-                [_named_actuator(self._model, name).force_range or (-float("inf"), float("inf")) for name in names],
-                dtype=np.float32,
-            )
+    def compile_actuator_force_range(self, actuators: tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(actuators)
+        return torch.as_tensor(
+            [
+                actuator.force_range if actuator.force_range is not None else (-float("inf"), float("inf"))
+                for actuator in (_named_actuator(self._model, name) for name in names)
+            ],
+            dtype=torch.float32,
         )
 
-    def compile_link_inertia(self, key: str, links: tuple[str, ...]) -> None:
-        names = _parameter_names(key, links)
+    def compile_link_inertia(self, links: str | tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(links)
         defaults = self._parameter_defaults()
-        self._others[key] = torch.as_tensor(
+        values = torch.as_tensor(
             np.asarray(
                 [_named_link(self._model, name).get_inertia_override(defaults)[0] for name in names], dtype=np.float32
             )
         )
+        return values[0] if isinstance(links, str) else values
 
-    def compile_geom_contact_response(self, key: str, geoms: tuple[str, ...]) -> None:
-        names = _parameter_names(key, geoms)
+    def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(geoms)
         defaults = self._parameter_defaults()
-        self._others[key] = torch.as_tensor(
+        values = torch.as_tensor(
             np.asarray(
                 [_named_geom(self._model, name).get_contact_response_override(defaults)[0] for name in names],
                 dtype=np.float32,
             )
         )
+        return values[0] if isinstance(geoms, str) else values
 
-    def compile_geom_contact_impedance(self, key: str, geoms: tuple[str, ...]) -> None:
-        names = _parameter_names(key, geoms)
+    def compile_geom_contact_impedance(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
+        names = _parameter_names(geoms)
         defaults = self._parameter_defaults()
-        self._others[key] = torch.as_tensor(
+        values = torch.as_tensor(
             np.asarray(
                 [_named_geom(self._model, name).get_contact_impedance_override(defaults)[0] for name in names],
                 dtype=np.float32,
             )
         )
+        return values[0] if isinstance(geoms, str) else values
 
     def _parameter_defaults(self) -> mtx.SceneData:
         """Read nominal tensors through public getters on pristine model data."""
@@ -213,11 +396,22 @@ class MotrixSimModelCompiler(SimModelCompiler):
         return self._defaults
 
 
-def _parameter_names(key: str, names: tuple[str, ...]) -> tuple[str, ...]:
+def _stack_body_coordinates(names: tuple[str, ...], values: list[FloatArray], quantity: str) -> FloatArray:
+    widths = tuple(value.shape[0] for value in values)
+    if len(set(widths)) != 1:
+        raise ValueError(
+            f"Body {quantity} requires equal DOF counts to stack tuple targets; "
+            f"got {dict(zip(names, widths, strict=True))}."
+        )
+    return np.stack(values)
+
+
+def _parameter_names(names: str | tuple[str, ...]) -> tuple[str, ...]:
+    names = (names,) if isinstance(names, str) else names
     if not names or any(not isinstance(name, str) or not name for name in names):
-        raise ValueError(f"Model query {key!r} must declare non-empty target names.")
+        raise ValueError("Model query must declare non-empty target names.")
     if len(set(names)) != len(names):
-        raise ValueError(f"Model query {key!r} contains duplicate target names.")
+        raise ValueError("Model query contains duplicate target names.")
     return names
 
 
@@ -228,30 +422,41 @@ def _named_joint(model: mtx.SceneModel, name: str) -> mtx.Joint:
     return joint
 
 
-def _nominal_actuator_kp(model: mtx.SceneModel, actuator_names: tuple[str, ...] | None) -> FloatArray:
+def _single_dof_joint(joint: mtx.Joint) -> mtx.Joint:
+    if joint.num_dof_pos != 1 or joint.num_dof_vel != 1:
+        raise ValueError(
+            f"Model query requires a single-DOF joint, but {joint.name!r} has "
+            f"{joint.num_dof_pos} position and {joint.num_dof_vel} velocity DOFs."
+        )
+    return joint
+
+
+def _nominal_actuator_kp(model: mtx.SceneModel, actuator_names: tuple[str, ...]) -> FloatArray:
     values = []
-    actuators = model.actuators if actuator_names is None else (_named_actuator(model, name) for name in actuator_names)
-    for actuator in actuators:
+    for name in actuator_names:
+        actuator = _named_actuator(model, name)
         if not isinstance(actuator, mtx.PositionActuator):
             raise ValueError(
                 "ActuatorKpQuery requires every actuator to carry kp, "
                 f"but {actuator.name!r} ({type(actuator).__name__}) does not."
             )
+        if actuator.kp is None:
+            raise ValueError(f"ActuatorKpQuery requires actuator {actuator.name!r} to define kp.")
         values.append(float(actuator.kp))
     return np.asarray(values, dtype=np.float32)
 
 
-def _nominal_actuator_kd(model: mtx.SceneModel, actuator_names: tuple[str, ...] | None) -> FloatArray:
+def _nominal_actuator_damping(model: mtx.SceneModel, actuator_names: tuple[str, ...]) -> FloatArray:
     values = []
-    actuators = model.actuators if actuator_names is None else (_named_actuator(model, name) for name in actuator_names)
-    for actuator in actuators:
+    for name in actuator_names:
+        actuator = _named_actuator(model, name)
         if not isinstance(actuator, mtx.PositionActuator):
             raise ValueError(
-                "ActuatorKdQuery requires every actuator to carry kd, "
+                "ActuatorDampingQuery requires every actuator to carry kd, "
                 f"but {actuator.name!r} ({type(actuator).__name__}) does not."
             )
         if actuator.kd is None:
-            raise ValueError(f"ActuatorKdQuery requires actuator {actuator.name!r} to define kd.")
+            raise ValueError(f"ActuatorDampingQuery requires actuator {actuator.name!r} to define kd.")
         values.append(float(actuator.kd))
     return np.asarray(values, dtype=np.float32)
 
@@ -270,138 +475,95 @@ def _named_geom(model: mtx.SceneModel, geom_name: str) -> mtx.Geom:
     return geom
 
 
-def _as_pair(values: Iterable[float] | None) -> tuple[float, float] | None:
-    if values is None:
-        return None
-    lo, hi = (float(value) for value in values)
-    return (lo, hi)
+def _local_name_map(names: tuple[str, ...], cfg: BodyCfg, *, entity: str) -> dict[str, str]:
+    """Remove this attachment's exact decoration from its owned engine names."""
+    prefix, suffix = cfg.prefix or "", cfg.suffix or ""
+    result = {}
+    for engine_name in names:
+        if (
+            not engine_name.startswith(prefix)
+            or not engine_name.endswith(suffix)
+            or len(engine_name) < len(prefix) + len(suffix)
+        ):
+            raise ValueError(f"Entity {entity!r} engine name {engine_name!r} does not match its prefix/suffix.")
+        end = len(engine_name) - len(suffix) if suffix else len(engine_name)
+        local_name = engine_name[len(prefix) : end]
+        if local_name in result:
+            raise ValueError(f"Entity {entity!r} has duplicate local name {local_name!r}.")
+        result[local_name] = engine_name
+    return result
 
 
-def _actuator_specs(actuators: Iterable[mtx.Actuator]) -> tuple[ActuatorSpec, ...]:
-    specs = []
-    for actuator in actuators:
-        if actuator.name is None:
-            raise ValueError("Every actuator must have a name.")
-        specs.append(
-            ActuatorSpec(
-                name=actuator.name,
-                actuator_type=ActuatorType(actuator.typ),
-                target_name=actuator.target_name,
-                ctrl_range=_as_pair(actuator.ctrl_range),
-                force_range=_as_pair(actuator.force_range),
-            )
-        )
-    return tuple(specs)
-
-
-@dataclass(frozen=True)
-class _BodyFacts:
-    """Engine-side facts extracted for one body, before the shared FK pass."""
-
-    name: str
-    cfg: BodyCfg
-    body: mtx.Body
-    joint_names: tuple[str, ...]
-    joint_pos_limits: tuple[FloatArray, FloatArray] | None
-    link_names: tuple[str, ...]
-    link_indices: list[int]
-    joint_dof: IntArray
-    init_joint_pos: FloatArray | None
-
-
-def _body_facts(model: mtx.SceneModel, name: str, cfg: BodyCfg) -> _BodyFacts:
-    body = _named_body(model, cfg.resolved_base_link_name)
-    joints = tuple(body.joints)
-    for joint in joints:
-        if joint.num_dof_pos != 1:
-            raise ValueError(
-                f"BodyModel requires single-dof joints, but joint {joint.name!r} of body {name!r} "
-                f"has {joint.num_dof_pos} position DOFs."
-            )
-    joint_names = tuple(joint.name for joint in joints)
-    robot_cfg = cfg if isinstance(cfg, RobotCfg) else None
-    init_joint_pos = (
-        resolved_key_pose(name, robot_cfg, robot_cfg.init_key_pose, joint_names)
-        if robot_cfg is not None and robot_cfg.key_pose.poses
-        else None
-    )
-    return _BodyFacts(
-        name=name,
-        cfg=cfg,
-        body=body,
-        joint_names=joint_names,
-        joint_pos_limits=_body_joint_position_limits(model, cfg.resolved_base_link_name) if joints else None,
-        link_names=tuple(link.name for link in body.links),
-        link_indices=[link.index for link in body.links],
-        joint_dof=np.asarray(body.get_dof_pos_indices(include_floatingbase=False), dtype=np.int64),
-        init_joint_pos=init_joint_pos,
-    )
-
-
-def _build_body_models(
+def _scene_entity_map(
     model: mtx.SceneModel,
     scene: SceneCfg,
-    scene_actuators: tuple[ActuatorSpec, ...],
-    default_dof: FloatArray,
-) -> dict[str, BodyModel]:
-    """Assemble one ``BodyModel`` per ``BodyCfg`` declared in the scene."""
-    facts = [_body_facts(model, name, cfg) for name, cfg in scene.iter_objs() if isinstance(cfg, BodyCfg)]
-    if not facts:
-        return {}
-
-    # One FK evaluation on batch-1 data: each body's key-pose override
-    # touches only its own joints, so all overrides compose into a single
-    # init configuration.
-    init_dof = default_dof.copy()
-    for fact in facts:
-        if fact.init_joint_pos is not None:
-            init_dof[fact.joint_dof] = fact.init_joint_pos
-    data = mtx.SceneData(model, batch=[1])
-    data.reset(
-        model,
-        dof_pos=init_dof,
-        dof_vel=np.zeros((model.num_dof_vel,), dtype=np.float32),
-        forward_kinematic=True,
+    entity_actuator_names: Mapping[str, Mapping[str, str]],
+) -> SceneEntityMap:
+    """Index owned names using attachment provenance, not transmission targets."""
+    entities = {}
+    root_links = {}
+    actuators = tuple(model.actuators)
+    actuator_names = tuple(actuator.name for actuator in actuators)
+    if any(name is None for name in actuator_names):
+        raise ValueError("Every actuator must have a name.")
+    actuator_joint_targets = {
+        actuator.name: actuator.target_name for actuator in actuators if actuator.target_type == "joint"
+    }
+    for name, cfg in scene.iter_objs():
+        if isinstance(cfg, BodyCfg):
+            body = _named_body(model, cfg.resolved_base_link_name)
+            joint_names = tuple(joint.name for joint in body.joints)
+            link_names = tuple(link.name for link in body.links)
+            link_indices = frozenset(link.index for link in body.links)
+            sites = tuple(
+                site.name
+                for site in model.sites
+                if site.name is not None and site.parent_link is not None and site.parent_link.index in link_indices
+            )
+            geoms = tuple(geom.name for link in body.links for geom in link.geoms if geom.name is not None)
+            local_actuators = entity_actuator_names[name]
+            # Preserve native actuator-axis order while retaining the local names
+            # captured at attachment, including non-joint transmissions.
+            actuator_local_names = {engine: local for local, engine in local_actuators.items()}
+            body_actuators = {
+                actuator_local_names[engine]: engine for engine in actuator_names if engine in actuator_local_names
+            }
+            entities[name] = EntityNames(
+                joints=_local_name_map(joint_names, cfg, entity=name),
+                links=_local_name_map(link_names, cfg, entity=name),
+                geoms=_local_name_map(geoms, cfg, entity=name),
+                sites=_local_name_map(sites, cfg, entity=name),
+                actuators=body_actuators,
+            )
+            root_links[name] = body.base_link.name
+        elif isinstance(cfg, GeomCfg):
+            geom = _named_geom(model, name)
+            entities[name] = EntityNames(geoms={name: geom.name})
+    return SceneEntityMap(
+        entities=entities,
+        root_links=root_links,
+        actuator_names=actuator_names,
+        actuator_joint_targets=actuator_joint_targets,
     )
-    link_poses = np.asarray(model.get_link_poses(data), dtype=np.float32)[0]
-
-    bodies = {}
-    for fact in facts:
-        robot_cfg = fact.cfg if isinstance(fact.cfg, RobotCfg) else None
-        poses = link_poses[fact.link_indices]
-        base_pose = np.asarray(fact.body.get_pose(data), dtype=np.float32).reshape(7)
-        bodies[fact.name] = assemble_body_model(
-            name=fact.name,
-            base_link_name=fact.cfg.resolved_base_link_name,
-            link_names=fact.link_names,
-            joint_names=fact.joint_names,
-            joint_pos_limits=fact.joint_pos_limits,
-            scene_actuators=scene_actuators,
-            init_base_position=base_pose[:3],
-            init_base_quat=base_pose[3:],
-            init_link_positions=poses[:, :3],
-            init_link_quats=poses[:, 3:7],
-            robot_cfg=robot_cfg,
-        )
-    return bodies
 
 
-def _dof_position_limits(model: mtx.SceneModel) -> tuple[FloatArray, FloatArray]:
-    lower = np.full((model.num_dof_pos,), -np.inf, dtype=np.float32)
-    upper = np.full((model.num_dof_pos,), np.inf, dtype=np.float32)
+def _dof_position_limits(model: mtx.SceneModel) -> FloatArray:
+    limits = np.empty((model.num_dof_pos, 2), dtype=np.float32)
+    limits[:, 0] = -np.inf
+    limits[:, 1] = np.inf
     for joint in model.joints:
         position_slice = slice(joint.dof_pos_index, joint.dof_pos_index + joint.num_dof_pos)
-        limits = np.asarray(joint.range, dtype=np.float32).reshape(-1, 2)
-        if limits.shape[0] != joint.num_dof_pos:
+        joint_limits = np.asarray(joint.range, dtype=np.float32).reshape(-1, 2)
+        if joint_limits.shape[0] != joint.num_dof_pos:
             raise RuntimeError(
-                f"Joint {joint.name!r} limits contain {limits.shape[0]} position DOFs, expected {joint.num_dof_pos}."
+                f"Joint {joint.name!r} limits contain {joint_limits.shape[0]} position DOFs, "
+                f"expected {joint.num_dof_pos}."
             )
-        lower[position_slice] = limits[:, 0]
-        upper[position_slice] = limits[:, 1]
-    return lower, upper
+        limits[position_slice] = joint_limits
+    return limits
 
 
-def _body_joint_position_limits(model: mtx.SceneModel, body_name: str) -> tuple[FloatArray, FloatArray]:
+def _body_joint_position_limits(model: mtx.SceneModel, body_name: str) -> FloatArray:
     body = _named_body(model, body_name)
     ranges = [np.asarray(joint.range, dtype=np.float32).reshape(-1, 2) for joint in body.joints]
     limits = np.concatenate(ranges, axis=0) if ranges else np.empty((0, 2), dtype=np.float32)
@@ -410,7 +572,7 @@ def _body_joint_position_limits(model: mtx.SceneModel, body_name: str) -> tuple[
             f"Body {body_name!r} joint limits contain {limits.shape[0]} position DOFs, "
             f"expected {body.num_joint_dof_pos}."
         )
-    return limits[:, 0].copy(), limits[:, 1].copy()
+    return limits
 
 
 _GEOM_TYPES: tuple[tuple[mtx.Shape, GeomType], ...] = (
@@ -445,18 +607,23 @@ class MotrixSimBackend(SimBackend):
 
     def __init__(self, scene: SceneCfg, sim: SimCfg, num_envs: int, *, render: RenderConfig | None = None) -> None:
         super().__init__(scene, sim, num_envs, render=render)
-        self._model: mtx.SceneModel = MotrixSimSceneCompiler().compile(scene, sim, render=render)
+        scene_compiler = MotrixSimSceneCompiler()
+        self._model: mtx.SceneModel = scene_compiler.compile(scene, sim, render=render)
         self._data: mtx.SceneData = mtx.SceneData(self._model, batch=[num_envs])
         self._step_status = np.zeros(num_envs, dtype=np.int32)
-        self._model_compiler = MotrixSimModelCompiler(self._model)
-        self._write_compiler = MotrixSimWriteCompiler(self._model, self._data)
+        self._entity_map = _scene_entity_map(self._model, scene, scene_compiler.entity_actuator_names)
+        self._model_compiler = MotrixSimModelCompiler(self._model, self._entity_map)
+        self._write_compiler = MotrixSimWriteCompiler(self._model, self._data, self.entity_map)
 
     @property
-    def model_compiler(self) -> SimModelCompiler:
-        return self._model_compiler
+    def entity_map(self) -> SceneEntityMap:
+        return self._entity_map
+
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        return self._model_compiler.compile(self._scene, queries)
 
     def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
-        return compile_read_program(self._model, self._data, queries)
+        return compile_read_program(self._model, self._data, queries, entity_map=self.entity_map)
 
     @property
     def num_dof_pos(self) -> int:
@@ -511,9 +678,14 @@ class MotrixSimBackend(SimBackend):
         height = float(geom.local_pose[2])
         return torch.full(xy.shape[:-1], height, dtype=torch.float32)
 
-    @property
-    def write_compiler(self) -> MotrixSimWriteCompiler:
-        return self._write_compiler
+    def _compile_writes(
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool,
+        forward_kinematics: bool,
+    ) -> WriteProgram:
+        return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 
 def _named_body(model: mtx.SceneModel, body_name: str) -> mtx.Body:

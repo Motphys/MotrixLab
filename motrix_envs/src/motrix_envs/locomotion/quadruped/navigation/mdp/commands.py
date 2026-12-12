@@ -14,6 +14,8 @@ from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.math.quaternion import get_yaw
 from motrix_env_core.math.rotation import wrap_to_pi
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.selection.link import RootLinkSelector
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +27,8 @@ class NavigationCommand(CommandTerm):
     derives the navigation state from the declared ``root_pos``/``root_quat``
     snapshot and writes the P-controller desired planar velocity into the
     ``command`` goal vector, so core velocity-tracking reward terms and
-    ``CommandObsCfg`` consume the command without task-specific plumbing.
+    ``FuncObservationCfg`` with ``command_obs`` consume the command without
+    task-specific plumbing.
 
     Attributes:
         spawn_half_width: Half-width of the uniform world-xy spawn range.
@@ -94,7 +97,9 @@ class NavigationCommand(CommandTerm):
     position_reached: torch.Tensor = metric(name="target_position_reached", dtype=torch.float32)
     heading_reached: torch.Tensor = metric(name="target_heading_reached", dtype=torch.float32)
 
-    def update(self: "NavigationCommand", ctx: ManagerContext) -> None:
+    def update(self, ctx: ManagerContext) -> None:
+        root_pos = self.sim["root_pos"]
+        root_quat = self.sim["root_quat"]
         if self.curriculum_seconds > 0.0:
             # Pure tensor math: data-dependent scalar reads (float(item)) or
             # Python branches would break the compiled step/reset kernels.
@@ -103,8 +108,6 @@ class NavigationCommand(CommandTerm):
             start = self.curriculum_start_scale
             self.range_scale.copy_(start + (1.0 - start) * progress)
         self.offset_scale_metric.copy_(self.range_scale)
-        root_pos = ctx.sim["root_pos"]
-        root_quat = ctx.sim["root_quat"]
         self.arrival.zero_()
         self.approach.zero_()
         self._refresh(root_pos[:, :2], get_yaw(root_quat))
@@ -221,6 +224,11 @@ class NavigationCommandCfg(CommandCfg):
     yaw_deadband_deg: float = 8.0
     offset_curriculum_start: float = 1.0
     offset_curriculum_seconds: float = 0.0
+
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        root = RootLinkSelector("robot")
+        return {"root_pos": root.position, "root_quat": root.quaternion}
 
     def __call__(self, ctx: BuildContext) -> NavigationCommand:
         dx_min, dy_min, yaw_min, dx_max, dy_max, yaw_max = self.command_range

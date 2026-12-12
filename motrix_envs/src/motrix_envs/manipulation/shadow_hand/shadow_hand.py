@@ -11,27 +11,15 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BatchLinkAngularVelocityQuery,
-    BatchLinkLinearVelocityQuery,
-    BatchLinkPositionQuery,
-    BatchLinkQuaternionQuery,
-    BodyAngularVelocityWrite,
     BodyJointPositionLimitsQuery,
-    BodyJointPositionWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
 )
-from motrix_env_core.sim.write import (
-    BodyJointVelocityWrite,
-    CtrlTargetsWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 
 from .cfg import ShadowHandReposeEnvCfg
 
@@ -46,15 +34,20 @@ _FINGERTIP_LINKS = (
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "cube_pos": LinkPositionQuery(link="cube"),
-    "cube_quat": LinkQuaternionQuery(link="cube"),
-    "fingertip_pos": BatchLinkPositionQuery(links=_FINGERTIP_LINKS),
-    "fingertip_quat": BatchLinkQuaternionQuery(links=_FINGERTIP_LINKS),
-    "fingertip_lin_vel": BatchLinkLinearVelocityQuery(links=_FINGERTIP_LINKS),
-    "fingertip_ang_vel": BatchLinkAngularVelocityQuery(links=_FINGERTIP_LINKS),
+    "cube_pos": LinkSelector(entity=None, names="cube").position,
+    "cube_quat": LinkSelector(entity=None, names="cube").quaternion,
+    "fingertip_pos": LinkSelector(entity=None, names=_FINGERTIP_LINKS).position,
+    "fingertip_quat": LinkSelector(entity=None, names=_FINGERTIP_LINKS).quaternion,
+    "fingertip_lin_vel": LinkSelector(entity=None, names=_FINGERTIP_LINKS).linear_velocity,
+    "fingertip_ang_vel": LinkSelector(entity=None, names=_FINGERTIP_LINKS).angular_velocity,
 }
 
-_SIM_MODEL_QUERIES = {"hand_joint_position_limits": BodyJointPositionLimitsQuery(body="rh_forearm")}
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_HAND_JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(
+    selection=BodySelector(entity=None, names="rh_forearm")
+)
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="rh_forearm"))
+_SIM_MODEL_QUERIES = (_RESET_JOINT_NAMES_QUERY, _ACTUATOR_CTRL_RANGE_QUERY, _HAND_JOINT_POSITION_LIMITS_QUERY)
 
 
 def _generate_random_shoemake(size: int) -> torch.Tensor:
@@ -108,22 +101,23 @@ class ShadowHandReposeEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._target_writes = self.sim.compile_writes(
             {
-                "target_pos": KinematicBodyPositionWrite(("target",)),
-                "target_rot": KinematicBodyRotationWrite(("target",)),
+                "target_pos": BodySelector(entity=None, names=("target",)).write.kinematic_position,
+                "target_rot": BodySelector(entity=None, names=("target",)).write.kinematic_quaternion,
             }
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "hand_position": BodyJointPositionWrite("rh_forearm"),
-                "hand_velocity": BodyJointVelocityWrite("rh_forearm"),
-                "cube_position": BodyPositionWrite(("cube",)),
-                "cube_rotation": BodyRotationWrite(("cube",)),
-                "cube_linear_velocity": BodyLinearVelocityWrite(("cube",)),
-                "cube_angular_velocity": BodyAngularVelocityWrite(("cube",)),
+                "hand_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "hand_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+                "cube_position": BodySelector(entity=None, names=("cube",)).write.position,
+                "cube_rotation": BodySelector(entity=None, names=("cube",)).write.quaternion,
+                "cube_linear_velocity": BodySelector(entity=None, names=("cube",)).write.linear_velocity,
+                "cube_angular_velocity": BodySelector(entity=None, names=("cube",)).write.angular_velocity,
             },
             reset=True,
         )
@@ -139,17 +133,16 @@ class ShadowHandReposeEnv(DirectEnv):
         )
 
         # Get actuator control ranges from model
-        self._actuator_ctrl_lower = torch.tensor(
-            [spec.ctrl_range[0] for spec in self.model.actuators], dtype=torch.float32
-        )
-        self._actuator_ctrl_upper = torch.tensor(
-            [spec.ctrl_range[1] for spec in self.model.actuators], dtype=torch.float32
-        )
+        actuator_ctrl_range = _ACTUATOR_CTRL_RANGE_QUERY.resolve(self.model, context="Shadow Hand action scaling")
+        if not torch.isfinite(actuator_ctrl_range).all():
+            raise ValueError("Shadow Hand action scaling requires finite actuator control ranges")
+        self._actuator_ctrl_lower = actuator_ctrl_range[:, 0]
+        self._actuator_ctrl_upper = actuator_ctrl_range[:, 1]
 
         # Hand limits use the same articulated-DOF order as the hand position slice.
-        hand_lower, hand_upper = self.model.others["hand_joint_position_limits"]
-        self._hand_dof_lower_limits = hand_lower.to(torch.float32)
-        self._hand_dof_upper_limits = hand_upper.to(torch.float32)
+        position_limits = _HAND_JOINT_POSITION_LIMITS_QUERY.resolve(self.model, context="Shadow Hand joint limits")
+        self._hand_dof_lower_limits = position_limits[:, 0].to(torch.float32)
+        self._hand_dof_upper_limits = position_limits[:, 1].to(torch.float32)
         expected_shape = (self._num_hand_dofs,)
         if self._hand_dof_lower_limits.shape != expected_shape or self._hand_dof_upper_limits.shape != expected_shape:
             raise ValueError(

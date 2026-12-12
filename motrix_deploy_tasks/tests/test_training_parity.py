@@ -17,6 +17,8 @@ from motrix_deploy_tasks.tasks.g1_wbt import G1WbtTaskSpec
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkPolicyProcessor, Go2WalkTaskSpec
 from motrix_env_core import registry
 from motrix_env_core.input import PlanarVelocityCommand
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 
 @pytest.mark.integration
@@ -111,20 +113,21 @@ def test_g1_profile_uses_config_not_environment_and_embeds_named_motion(monkeypa
     monkeypatch.setattr(registry, "make", no_environment)
     profile = build_g1_wbt_profile("g1-wbt-dance")
     cfg = registry.make_env_config("g1-wbt-dance")
-    motion = MotrixMotion(expand_motion_paths(cfg.commands.motion.motion_files)[0])
+    motion_cfg = cfg.command_cfgs()["motion"]
+    motion = MotrixMotion(expand_motion_paths(motion_cfg.motion_files)[0])
     restored = G1WbtTaskSpec.model_validate_json(profile.task.model_dump_json())
     indices = motion.joint_indices(list(profile.robot.joint_names))
-    torso = motion.body_index(cfg.commands.motion.reference_body_name)
+    torso = motion.body_index(motion_cfg.reference_body_name)
     payload = np.load(io.BytesIO(next(iter(profile.payloads.values()))), allow_pickle=False)
     np.testing.assert_array_equal(payload["joint_pos"], motion.joint_pos[:, indices])
     np.testing.assert_array_equal(payload["joint_vel"], motion.joint_vel[:, indices])
     np.testing.assert_array_equal(payload["reference_quaternion_xyzw"], motion.body_quat_w[:, torso])
     assert restored.motion_frames == len(motion.joint_pos)
-    assert restored.termination_ref_orientation_threshold == cfg.terminations.bad_ref_ori.threshold
+    assert restored.termination_ref_orientation_threshold == cfg.termination_cfgs()["bad_ref_ori"].params["threshold"]
     kp = np.asarray(restored.kp)
     expected_scale = np.zeros_like(kp)
     np.divide(profile.robot.torque_limit, kp, out=expected_scale, where=kp != 0)
-    expected_scale *= cfg.actions.joint_position.action_scale
+    expected_scale *= cfg.action_cfgs()["joint_position"].action_scale
     np.testing.assert_allclose(restored.action_scale, expected_scale)
     assert profile.observation_size == 154  # Actor interface, not task tuning.
     assert profile.action_size == profile.robot.joint_count == 29
@@ -138,16 +141,16 @@ def _make_env_probe(env):
 
     return env.sim.compile_reads(
         {
-            "imu_pos": SitePositionQuery(site="imu"),
-            "imu_quat": SiteQuaternionQuery(site="imu"),
-            "actuator_ctrls": ActuatorCtrlQuery(),
+            "imu_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("imu",))),
+            "imu_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("imu",))),
+            "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
         }
     )
 
 
 def _robot_state_from_env(env, state, probe) -> RobotState:
     probe.execute()
-    imu_quat = probe["imu_quat"][0]
+    imu_quat = probe["imu_quat"][:, 0][0]
     return RobotState(
         sample_time_ns=int(state.episode_steps[0]) * 20_000_000,
         receive_time_ns=0,

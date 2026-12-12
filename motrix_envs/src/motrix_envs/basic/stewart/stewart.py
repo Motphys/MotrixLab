@@ -10,32 +10,26 @@ from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
-from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    JointPositionWrite,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-)
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.basic.stewart.cfg import StewartBaseEnvCfg
 
 _STEWART_LEGS = tuple(f"leg{j}{i}" for i in range(3) for j in range(2))
 _STEWART_TOP_CONNECTS = tuple(f"top_connect{j}{i}" for i in range(3) for j in range(2))
 _SIM_DATA_QUERIES = {
-    "actuator_ctrls": ActuatorCtrlQuery(),
-    "top_pos": LinkPositionQuery(link="top"),
-    "top_quat": LinkQuaternionQuery(link="top"),
-    "ball_pos": LinkPositionQuery(link="ball"),
-    "stage_pos": LinkPositionQuery(link="disturb_stage"),
-    "stage_quat": LinkQuaternionQuery(link="disturb_stage"),
-    **{f"{name}_pos": LinkPositionQuery(link=name) for name in _STEWART_LEGS},
-    **{f"{name}_pos": LinkPositionQuery(link=name) for name in _STEWART_TOP_CONNECTS},
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "top_pos": LinkSelector(entity=None, names="top").position,
+    "top_quat": LinkSelector(entity=None, names="top").quaternion,
+    "ball_pos": LinkSelector(entity=None, names="ball").position,
+    "stage_pos": LinkSelector(entity=None, names="disturb_stage").position,
+    "stage_quat": LinkSelector(entity=None, names="disturb_stage").quaternion,
+    **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_LEGS},
+    **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_TOP_CONNECTS},
 }
-_SIM_MODEL_QUERIES = {}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
 def _normalize_actions(actions: torch.Tensor, num_envs: int, action_dim: int) -> torch.Tensor:
@@ -159,38 +153,43 @@ class StewartEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model({})
+        self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         # Body-state writes are per-body programs: the disturbance stage is
         # written every substep during control, the ball once at reset.
         self._body_state_writes = {
             body: self.sim.compile_writes(
                 {
-                    f"{body}_position": BodyPositionWrite((body,)),
-                    f"{body}_rotation": BodyRotationWrite((body,)),
-                    f"{body}_linear_velocity": BodyLinearVelocityWrite((body,)),
-                    f"{body}_angular_velocity": BodyAngularVelocityWrite((body,)),
+                    f"{body}_position": BodySelector(entity=None, names=(body,)).write.position,
+                    f"{body}_rotation": BodySelector(entity=None, names=(body,)).write.quaternion,
+                    f"{body}_linear_velocity": BodySelector(entity=None, names=(body,)).write.linear_velocity,
+                    f"{body}_angular_velocity": BodySelector(entity=None, names=(body,)).write.angular_velocity,
                 }
             )
             for body in ("disturb_stage", "ball")
         }
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "stage_position": BodyPositionWrite(("disturb_stage",)),
-                "stage_rotation": BodyRotationWrite(("disturb_stage",)),
-                "stage_linear_velocity": BodyLinearVelocityWrite(("disturb_stage",)),
-                "stage_angular_velocity": BodyAngularVelocityWrite(("disturb_stage",)),
-                "top_position": BodyPositionWrite(("top",)),
-                "top_rotation": BodyRotationWrite(("top",)),
-                "top_linear_velocity": BodyLinearVelocityWrite(("top",)),
-                "top_angular_velocity": BodyAngularVelocityWrite(("top",)),
-                "ball_position": BodyPositionWrite(("ball",)),
-                "ball_rotation": BodyRotationWrite(("ball",)),
-                "ball_linear_velocity": BodyLinearVelocityWrite(("ball",)),
-                "ball_angular_velocity": BodyAngularVelocityWrite(("ball",)),
-                "legs_position": JointPositionWrite(tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)),
-                "legs_velocity": JointVelocityWrite(tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)),
+                "stage_position": BodySelector(entity=None, names=("disturb_stage",)).write.position,
+                "stage_rotation": BodySelector(entity=None, names=("disturb_stage",)).write.quaternion,
+                "stage_linear_velocity": BodySelector(entity=None, names=("disturb_stage",)).write.linear_velocity,
+                "stage_angular_velocity": BodySelector(entity=None, names=("disturb_stage",)).write.angular_velocity,
+                "top_position": BodySelector(entity=None, names=("top",)).write.position,
+                "top_rotation": BodySelector(entity=None, names=("top",)).write.quaternion,
+                "top_linear_velocity": BodySelector(entity=None, names=("top",)).write.linear_velocity,
+                "top_angular_velocity": BodySelector(entity=None, names=("top",)).write.angular_velocity,
+                "ball_position": BodySelector(entity=None, names=("ball",)).write.position,
+                "ball_rotation": BodySelector(entity=None, names=("ball",)).write.quaternion,
+                "ball_linear_velocity": BodySelector(entity=None, names=("ball",)).write.linear_velocity,
+                "ball_angular_velocity": BodySelector(entity=None, names=("ball",)).write.angular_velocity,
+                "legs_position": JointSelector(
+                    entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)
+                ).write.position,
+                "legs_velocity": JointSelector(
+                    entity=None, names=tuple(f"slide{leg[3:]}" for leg in _STEWART_LEGS)
+                ).write.velocity,
             },
             reset=True,
         )
@@ -207,8 +206,8 @@ class StewartEnv(DirectEnv):
         if self._model_action_dim != 6:
             raise ValueError(f"Stewart model mismatch: expected 6 actuators, got {self._model_action_dim}")
 
-        self._actuator_low = torch.tensor([spec.ctrl_range[0] for spec in self.model.actuators], dtype=torch.float32)
-        self._actuator_high = torch.tensor([spec.ctrl_range[1] for spec in self.model.actuators], dtype=torch.float32)
+        self._actuator_low = self._actuator_ctrl_range[:, 0]
+        self._actuator_high = self._actuator_ctrl_range[:, 1]
 
         # Snapshot the default-pose geometry the same way the legacy env read
         # it from a fresh SceneData: write default rows (reset runs FK) and

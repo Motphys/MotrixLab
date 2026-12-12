@@ -10,23 +10,27 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyJointPositionWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.torch import reward
 from motrix_envs.basic.cheetah.cfg import CheetahEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "torso_pos": LinkPositionQuery(link="torso"),
-    "torso_subtreelinvel": SensorValuesQuery(sensors=("torso_subtreelinvel",)),
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
 }
-_SIM_MODEL_QUERIES = {}
+
+
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 
 
 @registry.env("dm-cheetah")
@@ -42,11 +46,15 @@ class CheetahEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model({})
+        self.model = self.sim.compile_model((_RESET_JOINT_NAMES_QUERY,))
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
-            {"cheetah_position": BodyJointPositionWrite("torso"), "cheetah_velocity": BodyJointVelocityWrite("torso")},
+            {
+                "cheetah_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "cheetah_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+            },
             reset=True,
         )
         self._reset_position = self._reset_program.buffer("cheetah_position")

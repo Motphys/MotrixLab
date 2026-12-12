@@ -17,7 +17,6 @@ def _context() -> ManagerContext:
         actions=dict({}),
         commands=dict({}),
         metrics=dict({}),
-        sim=dict({}),
         dt=0.02,
         sim_reset_requested=torch.zeros(4, dtype=torch.bool),
         terminated=torch.zeros(4, dtype=torch.bool),

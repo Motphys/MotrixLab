@@ -6,24 +6,24 @@ factory、Env 注册和对应的 Hydra Training Task，不需要复制环境实�
 
 ## 1. 定义完整环境配置
 
-从目标机器人的 WBT 配置子类构造顶层配置。编辑
+调用目标机器人的 WBT factory，构造完整配置。编辑
 `motrix_envs/src/motrix_envs/locomotion/wbt/g1/dance.py`：
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.manager import ManagerEnv
 
-from motrix_envs.locomotion.wbt.g1.common import G1WbtEnvCfg, MOTION_DIR
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
 
 
 @registry.envcfg("g1-wbt-dance1-subject1")
-def make_g129dof_wbt_dance1_subject1_cfg() -> G1WbtEnvCfg:
-    return G1WbtEnvCfg(motion_files=(str(MOTION_DIR / "dance1_subject1.npz"),))
+def make_g129dof_wbt_dance1_subject1_cfg() -> WbtEnvCfg:
+    return make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "dance1_subject1.npz"),))
 ```
 
-`G1WbtEnvCfg` 通过继承 `WbtEnvCfg`，提供 G1 的机器人场景、tracked bodies、参考身体、控制缩放、奖励和
-终止条件。新 motion 使用同一机器人和同一跟踪语义时，只需通过构造参数传入新的 `motion_files`。不要为每个 clip
-复制一份 `ManagerEnv`。
+`make_g1_wbt_cfg` 返回完整的 `WbtEnvCfg`，包含 G1 场景、跟踪身体、参考身体、动作、观测、奖励、
+终止和重置事件。新 motion 使用同一机器人和跟踪语义时，只需传入新的 `motion_files`，无需复制 `ManagerEnv`。
 
 ## 2. 准备并 Replay Motion
 
@@ -46,36 +46,57 @@ python scripts/motion/replay.py \
 
 ## 3. 确认配置责任边界
 
-同一机器人上的新 motion 通常可以复用现有配置子类；以下变化才需要新增或调整机器人专用配置子类：
+同一机器人的新 motion 优先复用机器人 factory。模型资产、默认姿态和物理限制由 `RobotCfg` 负责；
+任务 factory 选择参考动作与跟踪语义，并组装 `WbtEnvCfg` 的各个配置字典：
 
-| 配置                                                       | 责任                                                                              |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `scene.objs.robot`                                         | 机器人资产、默认 key pose、base link、joint/actuator 位置范围与物理 `force_range` |
-| `motion_files`                                             | 有序的 MotrixLab Motion NPZ 文件/目录列表                                         |
-| `tracked_body_names`                                       | 参与相对 body 位姿和速度奖励的 link 集合                                          |
-| `reference_body_name`                                      | 全局参考位姿及局部对齐使用的 link                                                 |
-| `control_config.action_scale`                              | 策略动作到 position target 的基础缩放                                             |
-| `control_config.action_scales_by_effort_limit_over_p_gain` | 是否根据 actuator `force_range` 与 `kp` 推导各 position target scale              |
-| `reward_config`                                            | Reward scale、误差核宽度、soft joint range 和允许接触 links                       |
-| `termination_config`                                       | 参考高度/朝向、关键 body 高度、hard joint range 和速度异常阈值                    |
-| `observation_noise`、`reset_noise`                         | Actor 观察噪声和训练初始状态噪声                                                  |
-| `adaptive_timestep_sampler`                                | 基于失败 motion 帧的起始位置采样课程                                              |
-| `diagnostics`                                              | 可选的机器人专用 body 与 actuator 日志                                            |
+| 配置 | 责任 |
+| --- | --- |
+| `scene.objs.robot` | 机器人资产、默认 key pose、base link、joint/actuator 位置范围与物理 `force_range` |
+| `commands["motion"].motion_files` | 有序的 MotrixLab Motion NPZ 文件/目录列表 |
+| `commands["motion"].tracked_body_names` | 参与相对 body 位姿和速度奖励的 link 集合 |
+| `commands["motion"].reference_body_name` | 全局参考位姿及局部对齐使用的 link |
+| `actions["joint_position"].action_scale` | 策略动作到 position target 的基础缩放 |
+| `actions["joint_position"].action_scales_by_effort_limit_over_p_gain` | 是否根据 actuator `force_range` 与 `kp` 推导各 position target scale |
+| `rewards` | 各奖励项的 `weight` 与 `params`：误差核宽度、soft joint range 和接触选择等 |
+| `terminations` | 参考高度/朝向、关键 body 高度的误差阈值与 body 选择 |
+| `observations["policy"].terms` | 各 Actor 观察项的 `noise`；组的 `enable_corruption` 控制是否启用 |
+| `events` | 各重置事件的 `params["noise"]` |
+| `commands["motion"].sampling_mode` | motion 起始帧采样策略，`"adaptive"` 使用失败帧采样课程 |
 
 物理 actuator force limit 属于 RobotCfg/MJCF，不在 WBT config 中重复定义。开启
 `action_scales_by_effort_limit_over_p_gain` 时，每个 position actuator 都必须定义 `force_range`；WBT 取其两个端点
 绝对值的最大值作为 effort，并用于 position target 缩放。关闭时，WBT 直接使用标量 `action_scale`，不读取 force
 range。
 
-现有机器人配置类可作为起点：
+现有机器人 factory 均返回 `WbtEnvCfg`，并接受仅限关键字的 `motion_files=()` 参数：
 
--   G1：`G1WbtEnvCfg(motion_files=...)`
--   Dex-EVT：`DexEvtWbtManagerCfg()`
--   K1：`K1WbtManagerCfg(commands=_k1_commands(...), rewards=...)`
+- G1：`motrix_envs.locomotion.wbt.g1.common.make_g1_wbt_cfg`
+- Dex-EVT：`motrix_envs.locomotion.wbt.dex_evt.make_dex_evt_wbt_cfg`
+- K1：`motrix_envs.locomotion.wbt.k1.make_k1_wbt_cfg`
+
+新增机器人或改变跟踪语义时，从 `motrix_envs.locomotion.wbt.cfg.make_wbt_env_cfg` 组装完整任务：
+
+```python
+from motrix_envs.locomotion.wbt.cfg import make_wbt_env_cfg
+
+cfg = make_wbt_env_cfg(
+    robot,
+    tracked_body_names=tracked_body_names,
+    reference_body_name=reference_body_name,
+    motion_files=motion_files,
+    bad_body_names=bad_body_names,
+    exclude_contact_links=exclude_contact_links,
+)
+```
+
+其中 `robot` 是目标 `RobotCfg`，`tracked_body_names` 是有序的跟踪 link 名 tuple，必须包含机器人 base link
+和 `reference_body_name`；`bad_body_names` 是需要检查高度误差的跟踪 link 子集，`exclude_contact_links` 排除允许接触的 links。
+后三个 tuple 参数 `motion_files`、`bad_body_names`、`exclude_contact_links` 均默认为 `()`。
+factory 会填好 `commands`、`actions`、`observations`、`rewards`、`terminations`、`events`，再按任务需要调整具体项。
 
 ## 4. 绑定共享环境实现
 
-在同一个 `g1.py` 模块中，将 Env ID 绑定到共享实现：
+在同一个 `g1/dance.py` 模块中，将 Env ID 绑定到共享实现：
 
 ```python
 registry.env("g1-wbt-dance1-subject1")(ManagerEnv)

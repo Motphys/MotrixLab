@@ -10,12 +10,11 @@ from motrix_env_core.config import configclass
 class WalkRandomizationCfg:
     """Reset-time dynamics randomization ranges (holosoma ``g1_29dof`` parity).
 
-    Every enabled item is resampled per lane at each episode reset through the
-    sim write program, and the backend keeps the written overrides between
-    resets. A degenerate range (``min == max``, or ``(1.0, 1.0)`` / zero
-    width) disables that item; when randomization is enabled, all write keys
-    are declared so the write map schema remains stable, while disabled items
-    perform no writes.
+    Every enabled item is resampled per lane at each simulator reset through
+    its own event, and the backend keeps the written overrides between resets.
+    A degenerate range (``min == max``) or zero COM noise disables that item:
+    the event factory declares neither its event nor its Write, so it does
+    not sample or overwrite existing simulator parameters.
 
     Attributes:
         enabled: Master switch; ``False`` keeps the reset term free of any

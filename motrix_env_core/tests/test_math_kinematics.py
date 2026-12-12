@@ -248,3 +248,22 @@ def _double(tree: KinematicTree) -> KinematicTree:
     child.off_p = tree.off_p.double()
     child.off_R = tree.off_R.double()
     return child
+
+
+def test_tree_to_preserves_fk_and_does_not_move_source() -> None:
+    tree = planar_arm()
+    moved = tree.to(torch.device("cpu"))
+    p, R, v, w = root_pose(torch.tensor([0.2]))
+    q = torch.tensor([[0.3, -0.4]])
+    qd = torch.tensor([[0.1, 0.2]])
+    for actual, expected in zip(moved.forward(p, R, v, w, q, qd), tree.forward(p, R, v, w, q, qd)):
+        torch.testing.assert_close(actual, expected)
+    assert moved.link_names == tree.link_names
+    assert moved.joint_names == tree.joint_names
+    assert moved.parent == tree.parent
+    assert moved.joint_idx == tree.joint_idx
+    moved.parent[1] = -1
+    assert tree.parent[1] == 0
+    meta = tree.to("meta")
+    assert meta.axes.device.type == meta.off_p.device.type == meta.off_R.device.type == "meta"
+    assert tree.axes.device.type == tree.off_p.device.type == tree.off_R.device.type == "cpu"

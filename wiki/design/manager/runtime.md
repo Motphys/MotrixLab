@@ -7,7 +7,7 @@
 observation 和 episode 状态使用 torch 张量，仿真通过 backend-neutral 的 `SimBackend` 访问。
 
 本文集中说明 Manager 的运行时边界、构造与生命周期、term ownership，以及执行和性能约束。任务配置接口见
-[Manager Task API](./task-authoring.md)，仿真后端边界见
+[编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)，仿真后端边界见
 [SimBackend](./sim-backend.md)。
 
 ## 1. 运行时边界
@@ -29,13 +29,26 @@ ArrayEnv lifecycle
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
 - term dispatch 只接收固定的 `ManagerContext` 视图和 flat tensor/scalar leaves（整批张量）。
 
-`ManagerKernels` 汇集 prephysics、evaluate、observe 和 reset 执行入口及运行期 reward weights；
-`TorchManagerRuntime.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
+`ManagerKernels` 汇集 prephysics、evaluate、observe 和观测发布入口及运行期 reward weights；reset 由 ResetManager 独立执行。
+`TorchManagerExecutor.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
 它不同于 resolver 输出的 `ResolvedManagerProgram`，后者描述已解析的 context、布局与 term 调度。
 
 Manager 不是完整的 `step()` 替代品，也不编译物理推进。物理时间只由 control/training loop 推进一次，reset 不推进物理。
 
 ## 2. 配置到运行时
+
+### 任务配置组装
+
+内置 Manager 任务以完整配置工厂组装 actions、commands、observations、rewards、terminations 与 events。
+工厂显式接收机器人、地面、足部选择及控制周期等真实共享输入，在构造配置时绑定 Selector 和模型声明，
+不从终止项反向推断其他配置组的资源，也不在环境配置的 `__post_init__` 中覆盖调用方提供的 term 参数。
+简单数值项使用 `FuncObservationCfg`、`FuncRewardCfg`、`FuncTerminationCfg` 与 `FuncEventCfg`，
+同一工厂复用一致的目标选择；确需资源构建或自有状态的 Command / Action 配置与 runtime 保留类式实现。
+
+任务变体在完整基础配置上只覆写实际差异。更换地形和出生范围不隐式丢弃其他随机化事件；
+显式关闭的 term 使用 `None` 或从对应配置字典移除。布局、权重、观测后处理与历史、指标及数值函数的
+兼容语义不因配置形式改变；涉及行为修复时使用独立的回归断言说明预期。
+
 
 构造阶段由 `ManagerBasedEnvCfg` 完成：
 
@@ -46,7 +59,7 @@ ManagerBasedEnvCfg
   -> canonicalize kernel-data dataclass terms
   -> compile model/read/write/reset programs
   -> construct ManagerContext layout
-  -> warm up generated kernels
+  -> bind executor dependencies; specialize lazily on first execution
 ```
 
 配置只描述 term 及其参数，不保存 environment-local 的运行期数组。每个 concrete term 在环境构造时创建并 canonicalize 一次；
@@ -65,30 +78,33 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 `observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `initialize()` 返回后构建网络、normalizer 与 replay。FastSAC/SKRL wrapper 的构造不初始化环境；其 `reset()` 调用 `env.initialize()`，owner 在读取规格前显式 reset，不缓存或特殊消费首帧状态。APPO collector 则只消费 worker 已初始化的环境。ArrayEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
 
+观测构建分为四步：`assemble_observation_terms()` 创建原始 `ObsTerm`；
+`resolve_observation_calls()` 使用 Query 路由与 `sim_model_params` 解析参数，得到 `ObservationTermCall`，不执行 dispatch；
+`create_observation_groups()` 只接收已解析 calls 和当前 `sim_states`，推导维度、校验 history 与后处理配置，并组装条目；
+program resolver 根据条目生成布局并复用 `entry.call`，不重复解析参数。
+
 形状探测在 `no_grad` 和 Torch RNG 保存/恢复范围内执行，不运行公共 noise/clip/scale，不推进 history。观测函数必须只读输入、返回固定 `(N, D)`，其 Python 或外部副作用不由框架回滚；不要求 FakeTensor 支持。正常 step、auto-reset 和已构建 kernel 的调度、buffer 身份保持不变。
 
-1. backend 构造并完成 scene 编译；
-2. 解析并编译 model、read、write 和 reset declarations；
-3. 创建 action、command、observation、reward 和 termination terms；
+1. backend 构造并完成 scene 编译，在 model 编译前读取、复制并校验一次各 `ActionCfg.simbinding` 声明快照，不构造 Action runtime；
+2. 从快照与函数式 params 收集模型依赖并编译 model；
+3. 创建 Command terms 并物化指标，再调用一次各 action 的 `cfg(ctx)`（`ctx.actions` 为空、`ctx.commands` 完整）；绑定模型 leaves、读取 action space 并分配公共两帧 raw history。创建其他数值 terms 后编译 read、write 和 reset declarations，最后向 action 实例绑定 read/write views；
 4. 为每个 term 执行一次 `canonicalize_kernel_data`；
-5. resolver（`ManagerProgramResolver`）构造 `ManagerContext` layout、read plan 和
+5. 环境组装并校验 `ManagerContext`；resolver（`ManagerProgramResolver`）仅接收显式依赖，构造 layout、read plan 和
    per-term-kind typed call records：term dispatch 以签名校验（`inspect` + 类型标注），不做任何
    代码生成或 dispatcher 编译；
-6. Torch 执行器按元数据调度；首次真实调用完成惰性 specialization，`warmup()` 用克隆
-   输入执行一次 evaluate/observe 预热。
+6. Torch 执行器借用 program、权重及动作、事件、观测 manager，不持有环境，按元数据调度；首次真实调用完成惰性 specialization。
 
 ### Step
 
-1. Manager 按 action layout 切片并分发给 action terms（fused pre-physics kernel，
-   含 step events 的 dispatch），按 actuator route 填入合并 write program 的 buffer；
-2. `physics_step()` 开始时，合并 write program 单次 `execute()` 写入 backend（一次 simulator 跨界），
-   随后处理到期的 interval events；
-3. backend 推进 `sim_substeps`；
-4. command term 在 host 侧更新 persistent state；
-5. read program 刷新 simulator snapshot；
-6. Torch 执行器执行 command evaluation、observation、termination 和 reward（一次整批调用/term；
-   termination 先于 reward 求值，reward 可读 `ctx.terminated` 本转移终止）；
-7. `ArrayEnv` 处理 truncation 和 done reset；`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
+1. `apply_action()` 完成 action shape 校验后，先执行到期 interval events；随后 Manager 按 action layout 切片，
+   fused pre-physics kernel 依次执行 process → step events，填入合并 write program 的 buffer；
+2. `physics_step()` 在启用延迟时推进一次 control history，将 step 状态写入与 applied controls 合并提交；
+3. backend 通过 `backend.step(sim_substeps)` 推进物理；process 每控制步一次，不是每 physics substep 回调；
+4. read program 刷新 simulator snapshot；
+5. Torch 执行器按 `command.update → termination → reward → command.advance` 求值；
+   reward 可读 `ctx.terminated` 本转移终止，各数值项接收整批输入；
+6. `ArrayEnv` 更新回合记账与 truncation，按需捕获 final observation，再处理 done/sim-only reset；
+7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
 
 ### Interval events（pre-physics）
 
@@ -98,41 +114,69 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
 在每个控制步对全部环境触发；`mode="reset"` 在初始化、显式/自动回合重置以及 sim-only
-reset 时对选中行触发。step/reset 不使用 `interval_range_s`。配置构造
-`EventTerm(dispatch, *static, mode=self.mode, sim_writes=...)`；reset 事件的 mode 为 `"reset"`。
+reset 时对选中行触发。step/reset 不使用 `interval_range_s`。自定义配置构造
+`EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`；函数式配置在 `params` 中声明依赖。
+写入仅从完整参数树统一收集一次，reset 事件的 mode 为 `"reset"`。
 调度模式以 `EventCfg.mode` 为准，由 manager
 绑定到运行期 descriptor。interval/step 不参与 evaluate/observe/reset 数值调度；reset 事件
 复用现有 reset 数值调度。不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
-持有 dispatch、静态参数、触发模式和独立复制的写声明映射，不以 frozen 机制绕过初始化。
+持有 dispatch、完整 args/kwargs 参数树和触发模式；所有事件均在参数树中显式声明 Write，
+不保存第二套写声明。框架统一收集写入并复用编译计划。
 `ManagerContext` 由环境的 resolved program 持有，每次通过
-`EventManager.apply_interval(ctx, dt)` 显式传入；事件管理器不保存构造或执行 context。
+`EventManager.apply_interval(ctx, dt, sim_states=map)` 显式传入；事件管理器不保存构造或执行 context。
 step 模式事件由 pre-physics fused kernel 驱动（见下节），context 同样来自 resolved program。
+所有 Event mode（reset、step、interval）均禁止在参数树中声明 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；
+执行器 controls 仅由 ActionTerm 声明和填写。
+
+Observation、reward、termination、event 配置由框架直接调用 `cfg(ctx)` 创建数值 term，不经过
+`build_term`，也不提供 `model_inputs()`。模型 Input 在函数式 `params` 或 native term 数值参数中
+声明，由框架收集、解析并绑定为 Tensor 或合法 kernel-data。模型编译查询唯一来自函数式
+`params`（含嵌套 Mapping 与函数默认参数）和 Action `simbinding` 构建快照中直接声明的
+`ModelQuery`，由框架在环境构建时收集并按声明值去重。普通 `SimModelDeclaration` 只读取已编译 metadata，
+不通过方法隐藏查询依赖；框架不提前执行数值工厂探测依赖，也不增加第二套查询声明或 alias。
+Action 配置通过 `ActionCfg.simbinding: dict[str, SimModelDeclaration | SimDataQuery | SimWrite]` property 唯一声明模型 Input、实时 Query 与显式 Write，默认返回 `{}`，可按配置字段生成。框架在模型编译前读取、复制并校验一次各配置的声明快照（非空字符串 key 与合法叶子），收集直接声明的 ModelQuery 并编译模型，不构造 Action runtime 探测依赖。编译后先正常调用 command 的 `cfg(ctx)`、物化指标并验证 kernel-data，再调用一次 `ActionCfg.__call__(ctx: BuildContext) -> ActionTerm`；此时 `ctx.actions` 为空，`ctx.commands` 完整。随后向 runtime 绑定模型 leaves、读取 `action_space` 并分配公共两帧 raw history，最后绑定 read/write views。`ActionTerm` 与 `FuncActionTerm` 均不接受 `simbinding` 构造参数，也不持有声明属性，只持有绑定结果 `self.sim: dict[str, torch.Tensor]`；绑定后 key 固定，term 只读输入或原地写声明的输出，不修改映射结构。不添加 `FuncActionTermCfg`、第二套声明或兼容入口。框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，不创建 runtime；收集与绑定复用同一份 Action 快照，不再读取 property。CommandManager 正常调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证 kernel-data，不通过 Input resolver 或 identity cache 构造 command，也不向配置注入 kwargs；EventManager 直接调用 `cfg(ctx)`；模型编译前递归收集 FuncEventCfg 的 params（含函数默认值）中的 Input、Query、Write 声明，不提前执行自定义 event 工厂。诊断路径、解析和构建内共享缓存由框架负责。
+环境持有唯一的已解析模型输入表，Action 与后续数值 term 共用按声明值去重的绑定结果；BuildContext 仅传递构建信息，不持有解析缓存或提供 resolver。
+MDP 不手动解析 Input/Selector；实时信号直接声明 Query。
+具体类型与边界见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
+静态地形通过 `sim.model.TerrainHeightQuery(selection=GeomSelector(entity=None, names=...))` 绑定 `sim.terrain.HeightFieldGrid`，
+同一声明同时承担 ModelQuery 编译依赖与 SimModelDeclaration 解析；不进入实时 read program。
+reward 与 walk state reset 均在 `params["heightfield"]` 中直接声明同一 Query，
+不通过任务专用整体参数 Input 中转。共享 float64 网格、常数平地与 `heightfield_lookup` 都属于只读 sim
+事实，reset/reward 只负责消费。backend 自动识别水平 plane 或 world-aligned height field；
+模型配置声明 ground geom，数值层不读取模型。MotrixSim 仅按静态根地形 local pose 提取坐标，
+不合成父级世界变换或支持任意旋转 height field，见[地形高度数据](./terrain-data.md)。
 
 无需自定义配置 factory 时，可使用
-`FuncEventCfg(func=event, params={...}, sim_writes={...}, mode="reset")`；也支持 step/interval 模式。
-函数签名为 `event(ctx, env_ids, sim_writes, **params)`，前三个运行期参数由框架提供，不可在
-`params` 中覆写。命名参数、keyword-only 参数及省略的默认值均在构造 runtime term 时绑定；
-静态参数支持标量、标量 tuple、tensor 和 kernel-data dataclass；事件不自动绑定 `SimDataQuery`，
-读取仿真 tensor 应通过 `ctx.sim`，直接传 query 参数会在 manager 构造期报错。
+`FuncEventCfg(func=event, params={...}, mode="reset")`；也支持 step/interval 模式。
+函数签名为 `event(ctx, env_ids, **params)`，前两个运行期参数由框架提供，不可在 `params` 中覆写。
+命名参数、keyword-only 参数及省略的默认值均在构造 runtime term 时绑定。参数支持标量、标量
+tuple、tensor、kernel-data dataclass 与嵌套字符串 key Mapping；Input、Query 与仅 event 允许的
+SimWrite 叶子由框架绑定。Mapping 参数需按值类型注解，如 `Mapping[str, torch.Tensor]`；更深层
+Mapping 同样逐层注解。Query 绑定最近 refresh 的全批 N 行快照，reset/interval Write 叶子绑定紧凑
+K 行输出，step Write 叶子为全批 N 行。事件不额外 refresh，也不把执行用的输入／输出路由映射
+整体透传给数值函数；函数只接收其参数树指定的叶子。
 执行阶段直接调用原函数，reset/step 不增加独立 dispatch
 wrapper 或后端提交，继续参与原有融合 kernel。
 
 ```text
-apply_action（action 处理 + step events，fused kernel，只填 buffers）
-  → physics_step（合并写执行 → interval events → physics）
+apply_action（shape 校验 → due interval events → fused process + step events，只填 buffers）
+  → physics_step（merged step-state + applied-controls submit → physics）
   → read → evaluate → done reset → observe
 ```
 
-`EventManager` 为每个 interval term 独立编译 `WriteProgram(reset=False)`，不提供事件专用读取。
-到期时调用以下普通 Torch 函数：
+`EventManager` 不依赖 control manager，直接通过 `SimBackend.compile_writes` 为每个 interval term
+独立编译原生 `WriteProgram(reset=False)`，不提供事件专用读取。
+所有 event dispatch 的前两个运行期参数均为 `ctx: ManagerContext` 与 `env_ids: torch.Tensor`，
+其余输入和输出按完整参数树显式绑定。例如：
 
 ```python
-def event(ctx: ManagerContext, env_ids: torch.Tensor,
-          sim_writes: Mapping[str, torch.Tensor], *static) -> None: ...
+def event(ctx: ManagerContext, env_ids: torch.Tensor, *,
+          delta: torch.Tensor, writes: Mapping[str, torch.Tensor]) -> None: ...
 ```
 
-`ctx` 保持 N 行布局；`ctx.sim` 是普通任务快照，不会因事件写入刷新。interval 事件的
-`sim_writes` 为独立的紧凑 K 行 scratch，第 j 行对应 `env_ids[j]`，term 必须填满所有声明的输出。
+`writes` 或 `sim_writes` 可以是普通 Mapping 参数名，但名称不会触发任何特殊注入。
+`ctx` 保持 N 行布局；Query 参数是最近一次 refresh 的全批任务快照，不会因事件写入刷新。interval 事件的
+Write 叶子为独立的紧凑 K 行 scratch，第 j 行对应 `env_ids[j]`，term 必须填满所有声明的输出。
 runtime 按原始行号 scatter 到 backend-owned write buffers，再执行选中行。事件按声明顺序写入；
 两个同时到期的原生增量 velocity kick 会累加，不需要读取中间状态。下一次普通 physics 后读取
 自然刷新 reward/termination/observation，无需额外刷新整个任务 read arena。
@@ -145,45 +189,55 @@ sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由�
 
 ### Reset events（fused reset kernel）
 
-reset 事件沿用相同 dispatch 签名：`ctx` 仍为完整 N 行，`env_ids` 为 K 个原始行号，
-`sim_writes` 为按 ids 顺序排列的紧凑 K 行输出。执行顺序为 command reset hooks → reset events；
+reset 事件统一使用前两个运行期参数 `(ctx, env_ids)`，通过显式参数树绑定输入和输出；
+`ctx` 为完整 N 行，`env_ids` 为 K 个原始行号，
+Write 叶子为按 ids 顺序排列的紧凑 K 行输出。执行顺序为 command reset hooks → reset events；
 reset 事件按 `events` 声明顺序执行。reset 事件不接收 `episode_reset`，
 对回合级和仅 simulator 重置均执行，也不改变 interval deadline 的重采样规则。
 
 事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `ResetManager`；
 command reset hooks 与全部 reset 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
-统一 scatter 紧凑输出后只提交一次后端 reset。所有 reset 写路由必须互不重叠，由 write compiler
-校验；不能通过事件声明顺序覆盖同一路由。dispatch 读取的 `ctx.sim` 始终是 reset 前的快照，
+由 `ResetManager` 直接通过 `SimBackend.compile_writes(..., reset=True)` 编译原生 plan，
+统一 scatter 紧凑输出后只提交一次后端 reset。执行后 `controls.reset(ids)` 只读取 actual controls，
+回填内部 requested/applied/history 并重采样所选行 lag，不推进控制时钟，绝不再次 native 提交。
+若未来其他合法来源提供显式 reset controls，必须与状态写入放在同一个原生 reset plan 中；
+Manager reset Events 仍禁止 controls。所有 reset 写路由必须互不重叠，由 write compiler
+校验；不能通过事件声明顺序覆盖同一路由。dispatch 的 Query 参数始终是 reset 前最近一次 refresh 的快照，
 不会看到前一 reset 事件尚未提交的输出；写入完成后才按选中行刷新 simulator reads。
 
 ### Pre-physics fused kernel（action + step events）
 
 `mode="step"` 事件没有 deadline 与 per-lane 时钟：每控制步对全部环境触发一次。环境把
-action ctrl 写（`ActionManager` 不再自行编译 WriteProgram，只声明 `CtrlTargetsWrite`）
-与全部 step 事件的写声明合并为**一个** `WriteProgram(reset=False)`，直接使用声明的 write key，
-不添加命名空间前缀。action 写键（action term 名）与所有 step 事件的 write key 必须全局唯一，
+action 显式 `SimWrite` 输出
+与全部 step 事件的状态写声明合并，通过 `ActuatorControlManager.bind_prephysics_writes(merged)`
+一次性绑定为**一个** `WriteProgram(reset=False)`。此入口仅负责该 pre-physics plan，
+control manager 不提供通用 `compile_writes`，也不编译 interval/reset programs。Action 的 local key
+映射为 `actions[<term name>].<local key>`；step 事件统一映射为
+`events[<term name>].<local key>`。合并后的 key 必须全局唯一，
 重复时在编译前报错。interval 事件使用独立 program，不受此全局唯一约束。
-环境持有 action 的 program-owned 全批 buffer 映射，调用
-`ActionManager.process(actions, buffers)` 时显式传入；action manager 不保存 buffer，也不需要事后绑定。
-环境同样持有 step 事件的 buffer 映射，通过 `EventManager.apply_step(ctx, buffers)` 显式传入。
+环境将 program-owned 全批输出 views 绑定到各 ActionTerm 的 `self.sim`；
+`ActionManager.process_actions(actions)` 切片、记录公共两帧 raw history 并调用常驻 term 的 `_process`，`_process(actions)` 直接填充声明的 `self.sim` Write views。
+环境通过 `EventManager.bind_step_buffers(...)` 一次性绑定 program-owned step 输出；EventManager 借用该映射，
+执行时调用 `apply_step(ctx, sim_states=map)`，不再逐步传递或重新绑定 buffer。
 step 事件的 dispatch 使用 `ctx.env_id` 作为全批环境索引，直接写传入的 buffer
 （K=N 恒定，无紧凑 scratch、无 scatter）；
 reset 对 step 事件不做任何事，调度本身不消耗事件随机数，dispatch 内部仍可使用 `ctx.rand`。
 
-执行点在 `apply_action` 生命周期阶段（`_post_action` hook 之前）：Torch executor 的
-prephysics kernel 将 `ActionManager.process(actions, buffers)`（环推指针张量化，无 host 标量同步）
-与 `EventManager.apply_step`（按声明顺序逐事件 dispatch）合入**一个**
+执行点在 `apply_action` 生命周期阶段（`_post_action` hook 之前）：动作 shape 校验通过后，
+先执行到期 interval events，各自通过独立 write program 提交，再运行 Torch executor 的
+prephysics kernel，将 `ActionManager.process_actions(actions)`（环推指针张量化，无 host 标量同步）
+→ `EventManager.apply_step`（按声明顺序逐事件 dispatch）合入**一个**
 `torch.compile(dynamic=False)` 图，只填输出 buffer，不提交 simulator 写入。
-`_post_action` hook 可读更新后的 action state，此时 backend 尚未接收本步写入；
-合并 program 在 `physics_step()` 开始时单次 `execute()` 全批写回，随后执行 interval events。
-初始化前单独调用 `apply_action()` 只处理 action，不派发 step events，也不执行 simulator 写入。
-由此每控制步的
-action + step-events 阶段的 simulator 跨界与 sim 侧线程 dispatch 都只有一次，而不是 action
-一次加每 step 事件一次；随后到期的 interval 事件仍各自执行独立的 write program。
-step 事件先于 interval 事件执行（分属 apply_action 与 physics_step 两个阶段），
-与二者在 `events` 字典中的声明顺序无关。step 事件的 actuator ctrl 写不得与 action term
-拥有的路由重叠：合并 program 在编译期拒绝重复 ctrl 路由；未被 action term 占用的路由可以由
-step 事件写入。合并 program 同样遵循 backend 的 DOF 写路由互斥规则：多个 step 事件不能
+interval 写入不隐式 refresh；action 与 step 事件的 Query 仍读取最近 refresh 的快照，
+不会看到刚提交的 interval 状态。`_post_action` hook 可读更新后的 action state，
+此时 backend 已接收本步到期 interval 写入，但尚未接收 action/step 输出。
+合并 program 在 `physics_step()` 中将 step 状态与 applied controls 一次全批写回，再推进物理。
+初始化前单独调用 `apply_action()` 只处理 action，不派发事件，也不执行 simulator 写入。
+由此每控制步的 action + step-events 输出只需一次 simulator 提交，而不是 action
+一次加每 step 事件一次；到期 interval 事件仍各自执行独立 write program。
+interval 事件先于 action process 与 step 事件执行，与二者在 `events` 字典中的声明顺序无关。
+所有事件模式均禁止 actuator ctrl 写，controls 仅由 ActionTerm 提供。
+合并 program 遵循 backend 的 DOF 写路由互斥规则：多个 step 事件不能
 在同一 program 中重叠写入相同位置或速度 DOF（含 additive velocity 写）；需要顺序累加的
 interval 事件仍使用各自独立的 program。
 
@@ -194,7 +248,8 @@ interval 事件仍使用各自独立的 program。
 及动态 K specialization 成本，是否编译应由具体负载测量决定，不与每步 evaluate/observe 图
 融合；step 事件形状静态（全批、每步一次），已并入 fused kernel。
 
-`motrix_env_core.mdp.events.RootVelocityKickCfg` 提供世界坐标 XYZ 速度增量，
+`motrix_env_core.mdp.events.root_velocity_kick` 是普通数值函数，通过 `FuncEventCfg` 的 `params` 显式声明
+`max_velocity` 和 `AddBodyLinearVelocityWrite`，由 `mode` 与 `interval_range_s` 配置触发方式，提供世界坐标 XYZ 速度增量，
 不是力或冲量；幅度为零的轴保持不变。G1 walk preset 启用 5–10 秒间隔、XY 各 1 m/s
 幅度的 push；设置 `cfg.events.push = None` 可单独关闭 push，保留 reset 事件。其他 humanoid preset 不隐式启用 push。
 该 term 仅采样 delta，使用 backend-neutral `AddBodyLinearVelocityWrite` 映射到 MotrixSim
@@ -239,33 +294,49 @@ batch 级 gauge 通过 0-d scalar metric（`metric(scalar=True)`）发布——k
 （如 `probabilities[top_bin]`）——这些是数据依赖图断点，会拆碎 reset 图并触发
 recompile；用 `gather`/`where`/masked reduction 表达。
 
+
+CommandManager 在模型编译后先读取 `CommandCfg.simbinding` property，复制并校验本次构建的实时 Query 声明快照，再正常调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证
+kernel-data。property 默认返回空字典，是 Command 查询的唯一声明入口；快照在调用工厂之前固定，不受工厂对配置字典的修改影响。配置直接返回完整 runtime，不返回 SimModelDeclaration，不通过 Input resolver 或 identity cache
+构造 command；不向配置注入 kwargs，也不递归绑定 term 的 Tensor 字段。model-free 构建照常工作。
+框架不在编译前调用 command cfg 探测依赖，也不自动补编译；需要的 ModelQuery 必须已在真实消费者的
+函数式 params 或 Action simbinding 中直接预声明。普通 SimModelDeclaration 仍只读取模型事实。
+
+WBT cfg 先检查 `self.joint_names` 等于 `robot.key_pose.joint_names` 按配置顺序经
+`robot.resolve_name` 得到的 engine 名，再加载 MotionLibrary、创建 sampler，并分配
+`(N, 2 * motion_J)` command 及其他状态缓冲。该配置轴不要求等于 compiled body joint 轴；
+reset 的 Query/Input/Write 使用同一显式名称选择和 `preserve_order=True`，保持 motion 声明顺序。
+构造不读取 `ctx.model`，不手工 resolve，不新增 BuildContext API、lifecycle 或依赖注入。
+实时查询由 WBT cfg 的 `simbinding` property 根据 `tracked_body_names` 创建 `LinkSelector` 声明，导航 cfg 对应声明 root 查询；框架绑定到 `self.sim` 的全批视图，
+`update(self, ctx)` 直接读取；构建职责不移入 update。
+
 ## 4. Term 协议
 
-Term 不要求继承统一实现基类，但必须遵循对应 protocol：
+Action runtime 继承 `ActionTerm`；其他 term 遵循各自的 descriptor 或 kernel-data protocol：
 
 ```python
 from collections.abc import Mapping
 
 
-@dataclass(frozen=True, slots=True)
-class BaseActionState:
-    action_queue: torch.Tensor  # host (N, W, A), lane (W, A); W >= 2
-    action_ptr: torch.Tensor    # one shared cursor, advanced once per control step
+class ActionCfg:
+    @property
+    def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+        return {}
+
+    def __call__(self, ctx: BuildContext) -> ActionTerm: ...
 
 
-@dataclass(frozen=True)
 class ActionTerm:
     action_space: gym.spaces.Box
-    state: BaseActionState
-    process: Callable  # process(state, actions_batch) -> controls_batch | None
-    reset: Callable    # reset(state, env_ids) -> None
+    state: ActionState  # framework-owned raw history, current()/previous()
+    sim: dict[str, torch.Tensor]  # bound model/read/write leaves
 
+    def _process(self, actions: torch.Tensor) -> None: ...
+    def _reset(self, env_ids: torch.Tensor) -> None: ...
 
 class ManagerContext:
     env_id: torch.Tensor
     actions: Mapping[str, ActionState]
     commands: Mapping[str, CommandTerm]
-    sim: Mapping[str, torch.Tensor]
     metrics: Mapping[str, torch.Tensor]
 
 
@@ -292,22 +363,42 @@ class TerminationTerm:
     # dispatch(ctx, *args) -> (N,) bool tensor; metrics written via ctx.metrics
 
 
+class CommandCfg:
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        return {}
+
+    def __call__(self, ctx: BuildContext) -> CommandTerm: ...
+
+
 class CommandTerm:
+    sim: dict[str, torch.Tensor]
+
     def reset(self, ctx: ManagerContext, env_ids: torch.Tensor,
               episode_reset: torch.Tensor) -> None: ...
     def advance(self, ctx: ManagerContext) -> None: ...
     def update(self, ctx: ManagerContext) -> None: ...
 
 
-# Simulator reset dispatch: ctx/query inputs stay whole-batch; writes are compact K rows.
-def sim_reset(ctx: ManagerContext, env_ids: torch.Tensor,
-              sim_writes: Mapping[str, torch.Tensor], *static) -> None: ...
+# Explicit parameter-tree bindings: ctx/query inputs stay whole-batch; writes are compact K rows.
+def sim_reset(ctx: ManagerContext, env_ids: torch.Tensor, *,
+              default_position: torch.Tensor, writes: Mapping[str, torch.Tensor]) -> None: ...
 ```
 
-`ManagerContext` 的上述映射与 `sim_writes` 运行时均为普通 `dict`，构造后 key 固定；
+`ManagerContext` 的上述映射与绑定后的 Mapping 参数运行时均为普通 `dict`，构造后 key 固定；
 term 只读取条目或原地更新 tensor，不修改映射结构。
 
 Command term 的三个 hooks 都是常驻实例上的数值实例方法，无 host reset 钩子。
+配置通过 `CommandCfg.simbinding` property 唯一声明实时查询，默认返回 `{}`，可根据配置字段生成。
+Manager 在调用 `cfg(ctx)` 前复制并校验字典快照，只接受非空字符串 key 和 `SimDataQuery`；不从 term 读取声明。
+Term 仅保存 kw-only `sim: dict[str, torch.Tensor]` 绑定结果。metrics 物化保留同一个 sim 字典，
+read program 编译后向其中填入全批稳定视图，共享读取去重不变；`sim` 是普通 kernel-data 字段，绑定后 key 固定。
+kernel-data 对所有字段统一校验，不提供 sim 声明专用 metadata 或跳过规则。
+`update(self, ctx)` 只通过 `self.sim` 读取查询；`advance`/`reset` 也不增加查询参数。
+Command 在模型编译后由 cfg 直接构造完整 runtime，绑定仅支持实时 Query；紧凑 reset 写入由 reset events 声明。
+`ManagerContext` 不含 simulator 数据映射。resolver 把 Query 参数准备为 read key 引用；
+执行器调用 `TermCall.invoke(ctx, ..., sim_states=map, sim_writes=map)` 时独立传入执行读写映射，
+仅显式参数树绑定出的值到达数值 dispatch，内部路由映射本身不自动传入用户函数。
 `advance(self, ctx)` 在 evaluate 末尾推进整批状态，
 `reset(self, ctx, env_ids, episode_reset)` 在 reset 路径开头、reset 事件之前按原始行号重采样状态。
 lane 在 `advance` 中置 `ctx.sim_reset_requested`（Manager 常驻 buffer，每次 physics step 前清零）
@@ -315,20 +406,16 @@ lane 在 `advance` 中置 `ctx.sim_reset_requested`（Manager 常驻 buffer，�
 （command `reset` 重采样 → reset 事件重写仿真状态 → 按行重读 kernel inputs），但不会
 触发 episode bookkeeping（`episode_steps`、truncation）或 action reset，也不清 action history。
 WBT 在 motion clip wrap 时使用该机制。sim-reset dispatch 通过 `env_ids` 从全批 context/query 输入 gather，
-直接填紧凑 `(K, *write_shape)` 的 `sim_writes`；第 j 个写入行对应 `env_ids[j]`，不能再按原始行号索引写入缓冲。
+直接填参数树中紧凑 `(K, *write_shape)` 的 Write 叶子；第 j 个写入行对应 `env_ids[j]`，不能再按原始行号索引写入缓冲。
 per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `advance` 图内。
 
-ActionTerm 是 host 侧描述对象：静态 action space、canonicalized state 和批量 process/reset callback。
-只有 `term.state` 进入 kernel ABI，`ctx.actions[name]` 直接取得 lane-scoped state；host 通过
-`env.action_terms[name].state` 访问同一份 backing。callback 不进入 kernel data，不要求 `@dispatch`。
+`FuncActionTerm` 从 `motrix_env_core.manager.actions` 导入，必需 `action_space`，可选 `process=None`、`reset=None`，不接收 `params`。普通同步函数签名为 `process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`、`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`；空间函数为 `space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box`，也可直接提供 Box。`Mapping` 从 `collections.abc` 导入。process 接收借用只读的当前策略动作与 runtime sim 映射；空间函数在 read/write views 绑定前只读取模型 leaves。依赖只由 ActionCfg 的 `simbinding` property 声明，runtime 仅持有 `sim` 绑定结果。此入口不要求 runtime 子类、State 或 initializer。
 
-Manager 在调用 `process(state, actions)` 前推进共享 cursor 一次并写入 raw policy actions；处理回调只计算
-route-local controls，不重复推进 history，也不直接写 simulator state。每个 state 的 queue 至少保留两帧，
-当前和上一帧分别为 `queue[ptr]` 与 `queue[(ptr - 1) % W]`，observation 和 action-rate reward 均读取 raw history。
-延迟 action 可增加 queue 宽度。episode reset 时 Manager 先清空选中 lanes 的整个 queue，再调用
-`reset(state, env_ids)`；共享 cursor 和其他 lanes 的 history 不变，sim-only reset 不清 action history。
-Manager 根据 actuator route 合并 controls 后写入 backend。Term 不应调用其他 term 的行为方法，跨 term
-依赖通过 `ManagerContext` 的数据 store 表达。
+ActionTerm 是继承式 host runtime，`process_actions()` / `reset()` 包装可覆写的 `_process(actions)` / `_reset(env_ids)` 回调，两个回调默认均为空操作。下游不需要声明 State 子类、initializer 或绑定钩子。基类持有公共 `ActionState`，`ctx.actions[name]` 与 `env.action_terms[name].state` 访问同一 raw history；`current()` / `previous()` 读取当前与上一帧原始策略动作。
+
+基类在调用 `_process` 前推进 cursor 一次并写入 raw actions，回调接收借用只读的当前策略动作，不得原地修改调用方 Tensor 或 raw history。基类不克隆动作、不持有 processed 暂存；有实际处理状态需求的组件自行持有其数据。raw history 固定保存两帧原始策略动作。episode reset 清空选中 lanes 的 history，再执行 `_reset`；共享 cursor 和其他 lanes 不变，sim-only reset 不清 raw history。执行器目标延迟通过 `ActuatorCfg.delay_min_lag/delay_max_lag` 声明，由 Manager 的 control 组件路由 ActionTerm 的控制请求；所有 Event mode 禁止 `CtrlTargetsWrite`。history 每控制 tick 在物理推进前前进一次，不在 backend.step 内推进。reset 初值读取实际原生 controls，不按 joint/position/motor 类型或 reset 后的 q 推导。ResetManager 直接执行原生 reset write program 后，`controls.reset(ids)` 只读取 actual controls 回填内部 requested/applied/history 并采样 lag，绝不再次 native 提交；若未来其他合法来源提供显式 reset controls，须加入同一个原生 reset plan，Manager reset Event 仍禁止 controls。所需控制目标由 Action 负责，不存在特殊的 ActionTerm reset-controls API；DirectEnv 不接入。详见[执行器命令延迟](./actuator-delay.md)。
+
+所有 Action 输出都必须在 `ActionCfg.simbinding` 中显式声明 `SimWrite`。处理回调原地填充 `self.sim[key]` 的 write buffer，返回 `None`；框架不消费返回的 targets，也不按配置路由隐式创建输出。Query 绑定最近 refresh 的全批快照，不因 Action 回调额外 refresh。`JointPositionActionCfg.__call__(ctx: BuildContext)` 创建具体 `JointPositionActionTerm`。普通模式的 `simbinding` 仅声明 `ctrl_range` 和 `ctrl` Write，`use_default_offset=True` 时额外声明 `default_position: ActuatorJointPositionQuery(key_pose="default")`；effort-normalized 模式额外声明 `kp`（`self.actuators.default_kp`）与 `force_range`（`self.actuators.force_range`），不声明 joint limits。`ctrl_range` 直接使用 `self.actuators.range`，读取原始名义控制范围；`None` 返回 `(-inf, inf)`，两种模式均不增加 POSITION 类型或范围已定义的限制。普通 scale 为静态 `action_scale`；effort 模式计算 `action_scale * max(abs(force_range)) / kp`，zero kp 对应 zero scale。模型 leaves 绑定后的首次 cached `action_space` 访问在具体 action 内确定 `self._offset`、推导 `self._scales` 并缓存空间；不逐 step 推导，不向 key 固定的 `self.sim` 放入动作偏移或派生 scale，不新增 initializer 或绑定框架。绑定后只读 property `action_offsets` / `action_scales` 暴露这两个 `(A,)` Tensor。`_process(actions)` 直接计算 `actions * self._scales + self._offset` 并按 actuator `ctrl_range` clamp，不按 joint limits clamp。`use_default_offset=True`（默认）时以绑定的 `self.sim["default_position"]` 作为 `self._offset`，忽略配置标量 offset，不读取 `init_joint_pos`，为 reset 选择其他 `init_key_pose` 不改变 action offset；False 时不声明姿态 Input，不依赖 default pose，runtime 在首次 `action_space` 访问时按 `ctrl_range` 的 actuator 数量将 `offset: float = 0.0` 广播为 `(A,)` 的 `self._offset`。reward/reset 自行声明关节限位数值输入，不从 action state 或 action sim 读取限位；G1 walk deploy 仍要求解析后的 offset 等于 `RobotSpec.default_joint_position`，artifact schema 不扩展。跨 term 数据依赖仍通过 `ManagerContext` 表达。
 
 Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``initialize()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Reward terms use the analogous ``RewardTerm(dispatch, *args)`` form and return one float32 tensor per environment batch. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, rewards and terminations.
 
@@ -340,6 +427,10 @@ Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` for
 - 单个环境实例不修改进程级 Torch 线程数，线程策略由训练 runtime 管理；
 - 首次调用（惰性 specialization）、warm-up 和稳态 step latency 分开统计；绝对性能门槛属于 benchmark，不属于环境行为测试；
 - CI 验证数值行为、reset/step 生命周期和 buffer identity。
+
+观测 raw term、后处理与历史发布属于同一数值执行边界；current-only 输出直接发布已有 frame，不二次拼接复制。带 history 的正常 step 发布与观测计算共同编译；preview/显式 reset 保留独立快照与部分行语义，不推进普通 history。reset term 的 compact 输出写入独立持久 scratch，按原始行号 scatter 到 native 输出缓冲；数值生成与 scatter 纳入同一 reset 内核，避免动态 compact view 与 native arena 别名进入 AOT。native reset/write/FK 在图外执行。
+
+执行器目标延迟由 Manager 控制时钟拥有；纯 Tensor 的请求路由、history 推进与输出准备采用局部编译边界，原生提交仍在图外。cursor 使用稳定 Tensor 状态，避免按 Python 环形位置反复 specialization。动态行选择、host 分支与 native simulator I/O 不强行纳入整步图。覆盖率以实际 fullgraph/graph-break/recompile 验证为证据，不以配置 compile=True 代替。
 
 ## 6. 不变量
 

@@ -11,6 +11,7 @@ import torch
 
 from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.read import (
     ActuatorDampingQuery,
     ActuatorKpQuery,
@@ -19,6 +20,10 @@ from motrix_env_core.sim.read import (
     LinkCenterOfMassQuery,
     LinkMassQuery,
 )
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.write import (
     ActuatorDampingWrite,
     ActuatorKpWrite,
@@ -52,17 +57,23 @@ def backend(tmp_path: Path) -> MotrixSimBackend:
 
 def queries():
     return {
-        "kp": ActuatorKpQuery(actuators=("a2", "a1")),
-        "damping": ActuatorDampingQuery(actuators=("a2", "a1")),
-        "friction": GeomFrictionQuery(geoms=("g2", "g1")),
-        "mass": LinkMassQuery(links=("second", "first")),
-        "com": LinkCenterOfMassQuery(links=("second", "first")),
+        "kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+        "damping": ActuatorDampingQuery(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+        "friction": GeomFrictionQuery(selection=GeomSelector(entity=None, names=("g2", "g1"))),
+        "mass": LinkMassQuery(selection=LinkSelector(entity=None, names=("second", "first"))),
+        "com": LinkCenterOfMassQuery(selection=LinkSelector(entity=None, names=("second", "first"))),
     }
 
 
 def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: MotrixSimBackend) -> None:
     declared = queries()
-    reads = backend.compile_reads({**declared, "alias": declared["kp"], "q": JointPositionQuery(joints=("j1",))})
+    reads = backend.compile_reads(
+        {
+            **declared,
+            "alias": declared["kp"],
+            "q": JointPositionQuery(selection=JointSelector(entity=None, names=("j1", "j2"))),
+        }
+    )
     reads.execute()
     assert reads["kp"] is reads["alias"]
     torch.testing.assert_close(reads["kp"], torch.tensor([[20.0, 10.0]]).expand(3, -1))
@@ -75,11 +86,11 @@ def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: 
     before = {key: value.clone() for key, value in views.items()}
     writes = backend.compile_writes(
         {
-            "kp": ActuatorKpWrite(("a2", "a1")),
-            "damping": ActuatorDampingWrite(("a2", "a1")),
-            "friction": GeomFrictionWrite(("g2", "g1")),
-            "mass": LinkMassWrite(("second", "first")),
-            "com": LinkComWrite(("second", "first")),
+            "kp": ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+            "damping": ActuatorDampingWrite(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+            "friction": GeomFrictionWrite(selection=GeomSelector(entity=None, names=("g2", "g1"))),
+            "mass": LinkMassWrite(selection=LinkSelector(entity=None, names=("second", "first"))),
+            "com": LinkComWrite(selection=LinkSelector(entity=None, names=("second", "first"))),
         }
     )
     expected = {}
@@ -113,7 +124,7 @@ def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: 
     for key, query in declared.items():
         assert reads.query(key) == query
     # A clean parameter cache must not suppress live state in the same program.
-    positions = backend.compile_writes({"q": JointPositionWrite(("j1",))})
+    positions = backend.compile_writes({"q": JointPositionWrite(selection=JointSelector(entity=None, names=("j1",)))})
     positions.buffer("q").fill_(0.25)
     positions.execute()
     reads.execute(torch.tensor([2, 0]))
@@ -133,7 +144,10 @@ def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: 
 @pytest.mark.parametrize("targets", [(), ("missing",), ("missing", "missing")])
 def test_effective_queries_reject_invalid_targets(backend, kind, field, targets) -> None:
     with pytest.raises((ValueError, KeyError)):
-        backend.compile_reads({"parameter": kind(**{field: targets})})
+        selection = {"actuators": ActuatorSelector, "geoms": GeomSelector, "links": LinkSelector}[field](
+            entity=None, names=targets
+        )
+        backend.compile_reads({"parameter": kind(selection=selection)})
 
 
 def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkeypatch) -> None:
@@ -146,8 +160,8 @@ def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkey
         return original(actuator, data)
 
     monkeypatch.setattr(mtx.PositionActuator, "get_kp_override", counted)
-    first = backend.compile_reads({"kp": ActuatorKpQuery(actuators=("a1",))})
-    second = backend.compile_reads({"kp": ActuatorKpQuery(actuators=("a1",))})
+    first = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
+    second = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
     first.execute(torch.tensor([2, 0]))
     assert batches == [2]
     first.execute(torch.tensor([0, 2]))
@@ -158,16 +172,16 @@ def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkey
     assert batches == [2, 1, 3]
     second_before = second["kp"].clone()
 
-    actions = backend.compile_writes({"ctrl": CtrlTargetsWrite()})
+    actions = backend.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
     actions.execute()
-    poses = backend.compile_writes({"q": JointPositionWrite(("j1",))})
+    poses = backend.compile_writes({"q": JointPositionWrite(selection=JointSelector(entity=None, names=("j1",)))})
     poses.execute()
     backend.step(1)
     first.execute()
     second.execute()
     assert batches == [2, 1, 3]
 
-    writes = backend.compile_writes({"kp": ActuatorKpWrite(("a1",))})
+    writes = backend.compile_writes({"kp": ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("a1",)))})
     writes.buffer("kp").fill_(37)
     writes.execute(torch.tensor([2, 0]))
     first.execute(torch.tensor([2]))
@@ -183,18 +197,25 @@ def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkey
     assert batches == [2, 1, 3, 1, 1, 2]
 
 
-@pytest.mark.parametrize("reset_fields", [{}, {"q": JointPositionWrite(("j1",))}, {"ctrl": CtrlTargetsWrite()}])
+@pytest.mark.parametrize(
+    "reset_fields",
+    [
+        {},
+        {"q": JointPositionWrite(selection=JointSelector(entity=None, names=("j1",)))},
+        {"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))},
+    ],
+)
 def test_reset_refreshes_effective_parameters_for_selected_rows(backend, reset_fields) -> None:
     reads = backend.compile_reads(queries())
     reads.execute()
     defaults = {key: reads[key].clone() for key in reads.keys}
     writes = backend.compile_writes(
         {
-            "kp": ActuatorKpWrite(("a2", "a1")),
-            "damping": ActuatorDampingWrite(("a2", "a1")),
-            "friction": GeomFrictionWrite(("g2", "g1")),
-            "mass": LinkMassWrite(("second", "first")),
-            "com": LinkComWrite(("second", "first")),
+            "kp": ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+            "damping": ActuatorDampingWrite(selection=ActuatorSelector(entity=None, names=("a2", "a1"))),
+            "friction": GeomFrictionWrite(selection=GeomSelector(entity=None, names=("g2", "g1"))),
+            "mass": LinkMassWrite(selection=LinkSelector(entity=None, names=("second", "first"))),
+            "com": LinkComWrite(selection=LinkSelector(entity=None, names=("second", "first"))),
         }
     )
     for key in reads.keys:
@@ -208,7 +229,7 @@ def test_reset_refreshes_effective_parameters_for_selected_rows(backend, reset_f
     # Native 1.0.0 restores link/material overrides but retains actuator gains.
     # Cache correctness follows actual native readback rather than inventing a
     # model-default result for overrides the engine retains.
-    live = compile_read_program(backend._model, backend._data, queries())
+    live = compile_read_program(backend._model, backend._data, queries(), entity_map=backend.entity_map)
     live.execute()
     for key in reads.keys:
         torch.testing.assert_close(reads[key], live[key])
@@ -218,9 +239,9 @@ def test_reset_refreshes_effective_parameters_for_selected_rows(backend, reset_f
 
 
 def test_native_rejections_and_outliers_use_actual_readbacks(backend) -> None:
-    reads = backend.compile_reads({"kp": ActuatorKpQuery(actuators=("a1",))})
+    reads = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
     reads.execute()
-    writes = backend.compile_writes({"kp": ActuatorKpWrite(("a1",))})
+    writes = backend.compile_writes({"kp": ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("a1",)))})
     writes.buffer("kp")[:, 0] = torch.tensor([1e12, -1.0, float("nan")])
     writes.execute()
     reads.execute()
@@ -233,8 +254,8 @@ def test_native_rejections_and_outliers_use_actual_readbacks(backend) -> None:
 
 
 def test_standalone_native_reads_are_live_and_backend_requires_invalidation(backend) -> None:
-    declared = {"kp": ActuatorKpQuery(actuators=("a1",))}
-    live = compile_read_program(backend._model, backend._data, declared)
+    declared = {"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))}
+    live = compile_read_program(backend._model, backend._data, declared, entity_map=backend.entity_map)
     cached = backend.compile_reads(declared)
     live.execute()
     cached.execute()
@@ -249,3 +270,25 @@ def test_standalone_native_reads_are_live_and_backend_requires_invalidation(back
     backend.invalidate_effective_parameters(torch.tensor([1]))
     cached.execute()
     torch.testing.assert_close(cached["kp"], live["kp"])
+
+
+def test_distinct_host_declarations_alias_resolved_targets(backend: MotrixSimBackend) -> None:
+    local = ActuatorKpQuery(selection=ActuatorSelector(names=("second", "first")))
+    exact = ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a2", "a1")))
+    declarations = {"read:0": local, "parameter": exact}
+    reads = compile_read_program(
+        backend._model,
+        backend._data,
+        declarations,
+        entity_map=SceneEntityMap(
+            entities={"robot": EntityNames(actuators={"first": "a1", "second": "a2"})},
+            actuator_names=("a1", "a2"),
+        ),
+    )
+    reads.execute()
+    assert local != exact
+    assert reads["read:0"] is reads["parameter"]
+    assert reads.arena_bytes == 3 * 2 * 4
+    torch.testing.assert_close(reads["parameter"], torch.tensor([[20.0, 10.0]]).expand(3, -1))
+    for key, declaration in declarations.items():
+        assert reads.query(key) is declaration

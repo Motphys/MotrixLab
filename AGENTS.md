@@ -36,6 +36,12 @@ MotrixLab 是构建在 MotrixSim 仿真后端之上的强化学习框架，提�
 内置环境由环境 package 注册并通过项目 registry 暴露；simulator backend 通过项目 backend registry 选择，
 core package 不依赖任何具体 simulator 实现。
 
+## 本文件维护准则
+
+- 只记录长期稳定、跨任务适用的核心原则、职责边界与必要工作流程，保持精简。
+- 具体 API、字段与类型清单、shape、数值公式、内部时序及任务特例应维护在代码、`wiki/` 设计文档或 `docs/` 用户文档中；本文件仅概括原则并链接权威说明，不重复维护细节。
+- 不因每次实现调整追加规则，不记录修改历史或一次性迁移验收；更新前先确认是否属于长期规范，并优先合并、精简已有内容。
+
 ## 编码规范
 
 框架接口在实现单个功能时可以保持通用，但实现范围必须由当前具体需求驱动。不要为未提出的未来场景添加投机性的
@@ -86,22 +92,29 @@ README 或教程；插件与任务 package 的 README 不重复这些内容，�
 检查项、结果分类与复查要求以该 skill 的“Independent review before submission”为准。
 若无法使用子 agent，明确报告审查未执行，不得以作者自查冒充独立审查。
 
-### Manager term 入口方法
+### Manager term 与运行时边界
 
-Manager 数值 term 是普通 Python 函数，契约由签名注解表达并由 resolver 校验（首参数注解
-`ManagerContext`，observation 返回注解 `torch.Tensor`，输出为 `(N, D)`，不接收 `out`；`ObsTerm(dispatch, *args)` 的 D 在首次 `initialize()` 的正式 reset 和 command 更新后通过真实调用推导，不由用户声明；初始化前不读取观测规格或 state）；sim-reset dispatch 签名为
-`(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor], *static)`。
-数值执行由 Torch 执行器按整批张量调度；reset 时 ctx 仍为全批 N，`env_ids` 是 K 个原始环境行号，
-`sim_writes` 为紧凑 K 行。kernel_data 类上的钩子方法由 resolver 按方法名与签名注解解析：
-`ActionState.current/previous` 为实例方法；CommandTerm 的 `update`/`advance` 签名为
-`(self, ctx: ManagerContext)`，`reset` 签名为
-`(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor)`，
-其中 `episode_reset` 为与 `env_ids` 对齐的 bool `(K,)`：True 表示回合级重置（含初始化与显式重开），
-False 表示仅 sim reset、当前回合继续；它不等于 `terminated`，也不必然表示上一回合已经结束。
-`Mapping` 从 `collections.abc` 导入；`ctx.actions` 为 `Mapping[str, ActionState]`，
-`ctx.commands` 为 `Mapping[str, CommandTerm]`，`ctx.sim`/`ctx.metrics` 为 `Mapping[str, torch.Tensor]`。
-这些映射与 `sim_writes` 运行时均为普通 `dict`，构造后 key 固定；term 只读取条目或原地更新 tensor，不修改映射结构。
-运行时契约见 `wiki/design/manager/runtime.md`。
+- 简单数值项优先使用函数式配置，显式绑定参数；仅在任务需要构建期组装或自有状态时新增配置类与 runtime，不为参数转发增加薄包装。
+- 数值 term 使用明确的类型注解和整批 Torch 张量接口。框架负责初始化、观测规格推导、调度、history 与 reset 生命周期；term 不重复实现这些机制，也不在初始化前读取观测规格或 state。
+- reset 的 context 与读取保持全批，`env_ids` 表示选中的原始环境行号，写入 buffer 只包含对应的紧凑行。读取时按原始行号 gather，写入时不得再次按原始行号索引；区分回合重置与仅重置仿真的语义。
+- Action 配置声明仿真依赖，runtime 只持有绑定结果与自身加工状态；公共 action history 表达原始策略动作，与执行器目标及其延迟独立。动作输入是借用的只读数据，输出必须通过显式 Write 原地填写，不靠返回值或路由推断写入。
+- Command 配置负责资源与完整 runtime 的构造，只声明实时读取；term 负责命令状态推进、重置与指标，不通过模型输入 resolver 构造 runtime，也不将构建工作推迟到数值回调。
+- 绑定映射构建后结构固定，term 只读借用输入或原地更新声明的输出，不增删替换映射条目。查询读取最近 refresh 的快照，不因 term 执行隐式刷新。
+
+具体签名、批次布局与执行时序见 [Manager Runtime](wiki/design/manager/runtime.md)；
+执行器配置与目标延迟的所有权、支持范围见[执行器命令延迟](wiki/design/manager/actuator-delay.md)。
+
+### Manager 模型依赖与 Selector
+
+- MDP 与 term 工厂不读取 `ctx.model`，不手动调用 Input/Selector 的 `resolve()`。框架统一收集、解析、去重和绑定依赖，共享解析结果；不在 BuildContext 增加 resolver 或第二份缓存。
+- 模型 Query 必须在编译前由消费者显式声明：Manager 使用函数式参数或 Action 配置的依赖快照，Direct 使用模型编译查询列表。普通 Input 仅读取已编译事实，不隐藏查询依赖；不提前执行工厂探测依赖，也不自动补编译或新增平行登记入口。
+- 模型名义值与运行时 effective 参数读取严格区分。模型输入只读，不修改模型或借用的名义张量；动作推导、随机化等操作专用数据由消费组件负责，不塞入通用模型事实。
+- Selector 表达目标选择，Query/Input 表达所需数据，Write 表达输出。实体内选择使用不含场景装饰的 local 名，通过 backend 持有的场景映射解析到 engine 名；全场或精确 engine 目标须使用相应接口的显式入口，不做名称 fallback，也不把解析后的 engine 名重新作为 local 名匹配。
+- 名称路由与数值模型事实分离；Selector 和实时读写解析不依赖数值模型编译。数值回调只绑定 Tensor 或合法 kernel-data，不传完整模型、结构元数据大包或 simulator handle；结构信息留在构建层。
+- core 保持 backend 无关，不引入具体 simulator 类型或隐式 backend 访问；模型能力与支持限制由对应 backend 的显式契约定义。
+
+选择规则、模型字段与输入绑定细节见[构建期实体选择与 Sim Query](wiki/design/manager/typed-sim-inputs.md)；
+地形事实与坐标支持范围见[地形高度数据](wiki/design/manager/terrain-data.md)。
 
 ### 环境配置与注册规范
 

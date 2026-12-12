@@ -9,7 +9,7 @@ row-scoped reset writes; it does not depend on an installed physics engine.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -17,13 +17,13 @@ import torch
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg, ImaginationTerm
 from motrix_rl_supermimic.reference_command import ReferenceCommand
-from motrix_rl_supermimic.world_state import EuclideanState, WorldStateTermCfg
+from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, StateTermCfg
 
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.sim import SimCfg
-from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
@@ -31,11 +31,15 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Obs
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
 from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.backend import RenderConfig, SimBackend
-from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, ModelQuery, SimModel
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
+from motrix_env_core.sim.model import ModelQuery, SimModel
 from motrix_env_core.sim.read import DofPositionQuery, DofVelocityQuery, ReadProgram, SimDataQuery
-from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite, SimWrite, WriteProgram
 
 TARGETS = (0.0, 0.5, -0.5, 1.0)
+POSITION = DofPositionQuery()
+VELOCITY = DofVelocityQuery()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,27 +48,27 @@ class ToyReference:
     context: torch.Tensor
 
 
-def _policy_term(ctx: ManagerContext) -> torch.Tensor:
-    theta, velocity = ctx.sim["position"], ctx.sim["velocity"]
+def _policy_term(ctx: ManagerContext, theta: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
     return torch.cat((theta.sin(), theta.cos(), velocity, ctx.actions["velocity"].current()), -1)
 
 
-def _value_term(ctx: ManagerContext, targets: torch.Tensor) -> torch.Tensor:
-    theta = ctx.sim["position"]
+def _value_term(
+    ctx: ManagerContext, theta: torch.Tensor, velocity: torch.Tensor, targets: torch.Tensor
+) -> torch.Tensor:
     target = targets[ctx.commands["reference"].frame % len(TARGETS)][:, None]
-    return torch.cat((theta, ctx.sim["velocity"], target - theta), -1)
+    return torch.cat((theta, velocity, target - theta), -1)
 
 
-def _reward_term(ctx: ManagerContext, targets: torch.Tensor) -> torch.Tensor:
+def _reward_term(ctx: ManagerContext, position: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
     action = ctx.actions["velocity"]
     target = targets[ctx.commands["reference"].frame % len(TARGETS)]
-    error = (target - ctx.sim["position"][:, 0]).square()
+    error = (target - position[:, 0]).square()
     rate = (action.current() - action.previous()).square().sum(-1)
     return (torch.exp(-error / 0.25) - 0.1 * rate) / ctx.dt
 
 
-def _soft_term(ctx: ManagerContext) -> torch.Tensor:
-    return torch.sigmoid(ctx.sim["position"][:, 0].abs() - 1.5)
+def _soft_term(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+    return torch.sigmoid(position[:, 0].abs() - 1.5)
 
 
 def _goal(frame: torch.Tensor, horizon: int, targets: torch.Tensor) -> torch.Tensor:
@@ -98,24 +102,22 @@ def _flat_state(position: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
 
 
 class ToyJointState(EuclideanState):
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        out.copy_(_flat_state(sim["position"], sim["velocity"]))
-
-    def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-        return {"position": state[..., 0:1], "velocity": state[..., 1:2]}
+    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+        return {POSITION: state[..., 0:1], VELOCITY: state[..., 1:2]}
 
 
 @configclass
-class ToyWorldStateCfg(WorldStateTermCfg):
-    def __call__(self, ctx: BuildContext) -> ToyJointState:
-        return ToyJointState(size=2)
+class ToyWorldStateCfg(StateTermCfg):
+    def __call__(self, ctx: BuildContext) -> StateTerm:
+        return StateTerm(_flat_state, POSITION, VELOCITY, representation=ToyJointState(size=2))
 
 
 class _ToyReads(ReadProgram):
     def __init__(self, backend: _ToyBackend, queries: Mapping[str, SimDataQuery]) -> None:
         self.backend = backend
         self.queries = dict(queries)
-        self.views = {key: torch.zeros_like(backend.position) for key in queries}
+        query_views = {query: torch.zeros_like(backend.position) for query in queries.values()}
+        self.views = {key: query_views[query] for key, query in queries.items()}
         for query in queries.values():
             if not isinstance(query, (DofPositionQuery, DofVelocityQuery)):
                 raise ValueError(f"Unsupported Manager toy read: {query!r}")
@@ -145,11 +147,16 @@ class _ToyWrites(WriteProgram):
     def __init__(self, backend: _ToyBackend, writes: Mapping[str, SimWrite], reset: bool) -> None:
         self.backend = backend
         self.reset = reset
-        self.buffers = {}
+        self.buffers: dict[str, torch.Tensor] = {}
+        self.targets: dict[str, torch.Tensor] = {}
         for key, write in writes.items():
-            if not isinstance(write, CtrlTargetsWrite) or write.actuators not in (None, ("joint",)):
+            if not isinstance(write, (CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite)):
                 raise ValueError(f"Unsupported Manager toy write: {write!r}")
-            self.buffers[key] = torch.zeros_like(backend.velocity)
+            if write.selection.resolve(backend.entity_map) != ("joint",):
+                raise ValueError(f"Unsupported Manager toy write: {write!r}")
+            target = backend.position if isinstance(write, JointPositionWrite) else backend.velocity
+            self.targets[key] = target
+            self.buffers[key] = torch.zeros_like(target)
 
     def buffer(self, name: str) -> torch.Tensor:
         return self.buffers[name]
@@ -160,8 +167,8 @@ class _ToyWrites(WriteProgram):
             self.backend.position[rows] = 0.0
             self.backend.velocity[rows] = 0.0
             self.backend.reset_rows.append(torch.arange(self.backend.position.shape[0])[rows].clone())
-        for buffer in self.buffers.values():
-            self.backend.velocity[rows] = buffer[rows]
+        for key, buffer in self.buffers.items():
+            self.targets[key][rows] = buffer[rows]
 
 
 class _ToyBackend(SimBackend):
@@ -172,6 +179,14 @@ class _ToyBackend(SimBackend):
         self.position = torch.zeros(num_envs, 1)
         self.velocity = torch.zeros(num_envs, 1)
         self.reset_rows: list[torch.Tensor] = []
+        self._entity_map = SceneEntityMap(
+            entities={"robot": EntityNames(joints={"joint": "joint"}, actuators={"joint": "joint"})},
+            actuator_names=("joint",),
+        )
+
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return self._entity_map
 
     @property
     def num_dof_pos(self) -> int:
@@ -185,24 +200,15 @@ class _ToyBackend(SimBackend):
     def num_actuators(self) -> int:
         return 1
 
-    @property
-    def model_compiler(self) -> _ToyBackend:
-        return self
-
-    def compile(self, scene: SceneCfg, queries: Mapping[str, ModelQuery]) -> SimModel:
-        if queries:
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        if tuple(queries):
             raise ValueError("Manager toy has no model queries")
-        return SimModel(
-            actuators=(ActuatorSpec("joint", ActuatorType.VELOCITY, "joint", (-1.0, 1.0), None),),
-            init_dof_pos=torch.zeros(1),
-        )
+        return SimModel(entity_map=self.entity_map, query_values={})
 
     def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         return _ToyReads(self, queries)
 
-    def compile_writes(
-        self, writes: Mapping[str, SimWrite], *, reset: bool = False, forward_kinematics: bool = True
-    ) -> WriteProgram:
+    def _compile_writes(self, writes: Mapping[str, SimWrite], *, reset: bool, forward_kinematics: bool) -> WriteProgram:
         return _ToyWrites(self, writes, reset)
 
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
@@ -212,8 +218,12 @@ class _ToyBackend(SimBackend):
 
 
 class _VelocityAction(ActionTerm):
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return actions
+    def __init__(self) -> None:
+        super().__init__()
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,))
+
+    def _process(self, actions: torch.Tensor) -> None:
+        self.sim["ctrl"].copy_(actions)
 
     def _reset(self, env_ids: torch.Tensor) -> None:
         pass
@@ -221,14 +231,12 @@ class _VelocityAction(ActionTerm):
 
 @configclass(kw_only=True)
 class _VelocityActionCfg(ActionCfg):
-    def __call__(self, ctx: BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> ActionTerm:
-        return _VelocityAction(
-            gym.spaces.Box(-1.0, 1.0, (1,)),
-            ActionState(
-                torch.zeros(ctx.num_envs, 2, 1),
-                torch.zeros(1, dtype=torch.long),
-            ),
-        )
+    @property
+    def simbinding(self) -> dict[str, SimWrite]:
+        return {"ctrl": CtrlTargetsWrite(selection=self.actuators)}
+
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        return _VelocityAction()
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,14 +281,14 @@ class _ToyObservationCfg(ObservationTermCfg):
         if not isinstance(reference, _ToyCommand):
             raise TypeError("Toy observations require a toy reference command")
         if self.critic:
-            return ObsTerm(_value_term, reference.targets)
+            return ObsTerm(_value_term, DofPositionQuery(), DofVelocityQuery(), reference.targets)
         if not self.add_noise:
-            return ObsTerm(_policy_term)
+            return ObsTerm(_policy_term, DofPositionQuery(), DofVelocityQuery())
 
-        def observe(ctx: ManagerContext) -> torch.Tensor:
-            return _noise(_policy_term(ctx))
+        def observe(ctx: ManagerContext, position: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
+            return _noise(_policy_term(ctx, position, velocity))
 
-        return ObsTerm(observe)
+        return ObsTerm(observe, DofPositionQuery(), DofVelocityQuery())
 
 
 def _goal_term(ctx: ManagerContext, horizon: int, targets: torch.Tensor) -> torch.Tensor:
@@ -302,17 +310,17 @@ class _ToyRewardCfg(RewardTermCfg):
         reference = ctx.commands["reference"]
         if not isinstance(reference, _ToyCommand):
             raise TypeError("Toy reward requires a toy reference command")
-        return RewardTerm(_reward_term, reference.targets)
+        return RewardTerm(_reward_term, DofPositionQuery(), reference.targets)
 
 
-def _terminated(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["position"][:, 0].abs() > 2.0
+def _terminated(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+    return position[:, 0].abs() > 2.0
 
 
 @configclass(kw_only=True)
 class _ToyTerminationCfg(TerminationTermCfg):
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(_terminated)
+        return TerminationTerm(_terminated, DofPositionQuery())
 
 
 @configclass
@@ -320,10 +328,12 @@ class _ToyResetCfg(EventCfg):
     mode: str = "reset"
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
-        def reset(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor]) -> None:
-            sim_writes["velocity"].zero_()
+        def reset(ctx: ManagerContext, env_ids: torch.Tensor, position: torch.Tensor, velocity: torch.Tensor) -> None:
+            position.zero_()
+            velocity.zero_()
 
-        return EventTerm(reset, mode=self.mode, sim_writes={"velocity": CtrlTargetsWrite(actuators=("joint",))})
+        joint = JointSelector(names=("joint",))
+        return EventTerm(reset, JointPositionWrite(joint), JointVelocityWrite(joint), mode=self.mode)
 
 
 @configclass
@@ -334,13 +344,15 @@ class _ToyEventsCfg(ManagerEventsCfg):
 @configclass(kw_only=True)
 class _ToySoftCfg(TerminationTermCfg):
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(_soft_term)
+        return TerminationTerm(_soft_term, DofPositionQuery())
 
 
 @configclass
 class _ToyPolicyGroupCfg(ManagerObservationGroupCfg):
     history_length: int = 2
-    task: ObservationTermCfg = _ToyObservationCfg()
+    terms: dict[str, ObservationTermCfg] = {
+        "task": _ToyObservationCfg(),
+    }
 
 
 @configclass
@@ -348,14 +360,13 @@ class ToyEnvCfg(SuperMimicEnvCfg):
     backend: str | None = _ToyBackend.name
     scene: SceneCfg = SceneCfg()
     events: _ToyEventsCfg = _ToyEventsCfg()
-    world_model_state: dict[str, WorldStateTermCfg] = {"joint": ToyWorldStateCfg()}
+    world_model_state: dict[str, StateTermCfg] = {"joint": ToyWorldStateCfg()}
     imagination: ToyImaginationCfg = ToyImaginationCfg()
     soft_termination: TerminationTermCfg = _ToySoftCfg()
 
     def __post_init__(self) -> None:
         self.commands = {"reference": _ToyCommandCfg()}
         self.actions = {"velocity": _VelocityActionCfg()}
-        self.queries.data = {"position": DofPositionQuery(), "velocity": DofVelocityQuery()}
         self.observations = {
             "policy": _ToyPolicyGroupCfg(),
             "value": {"task": _ToyObservationCfg(critic=True)},

@@ -10,40 +10,51 @@ from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyJointPositionQuery,
-    BodyJointPositionWrite,
-    BodyJointVelocityQuery,
-    BodyJointVelocityWrite,
     DofPositionQuery,
-    GeomLinearVelocityQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
-    SitePositionQuery,
 )
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
     JointAngularVelocityWrite,
-    JointPositionWrite,
     JointQuaternionWrite,
-    JointVelocityWrite,
 )
 
 from .cfg import PegInsertEnvCfg
 
+_ROBOT_JOINTS = (
+    "joint_1",
+    "joint_2",
+    "joint_3",
+    "joint_4",
+    "joint_5",
+    "joint_6",
+    "gripper_Left_1_Joint",
+    "gripper_Left_Support_Joint",
+    "gripper_Left_2_Joint",
+    "gripper_Right_2_Joint",
+    "gripper_Right_1_Joint",
+    "gripper_Right_Support_Joint",
+)
+
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
-    "robot_joint_pos": BodyJointPositionQuery(body="base_link"),
-    "robot_joint_vel": BodyJointVelocityQuery(body="base_link"),
-    "peg_pos": GeomPositionQuery(geom="peg"),
-    "peg_quat": GeomQuaternionQuery(geom="peg"),
-    "peg_lin_vel": GeomLinearVelocityQuery(geom="peg"),
-    "socket_pos": GeomPositionQuery(geom="socket"),
-    "hand_pos": SitePositionQuery(site="gripper"),
-    "left_finger_pos": SitePositionQuery(site="left_finger_pad"),
-    "right_finger_pos": SitePositionQuery(site="right_finger_pad"),
+    "robot_joint_pos": JointSelector(entity=None, names=_ROBOT_JOINTS).position,
+    "robot_joint_vel": JointSelector(entity=None, names=_ROBOT_JOINTS).velocity,
+    "peg_pos": GeomSelector(entity=None, names=("peg",)).position,
+    "peg_quat": GeomSelector(entity=None, names=("peg",)).quaternion,
+    "peg_lin_vel": GeomSelector(entity=None, names=("peg",)).linear_velocity,
+    "socket_pos": GeomSelector(entity=None, names=("socket",)).position,
+    "hand_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "left_finger_pos": SiteSelector(entity=None, names=("left_finger_pad",)).position,
+    "right_finger_pos": SiteSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
-_SIM_MODEL_QUERIES = {}
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="base_link"))
+_SIM_MODEL_QUERIES = (_RESET_JOINT_NAMES_QUERY,)
 
 _Z_AXIS = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
 
@@ -71,16 +82,21 @@ class PegInsertEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs=num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": BodyJointPositionWrite("base_link"),
-                "robot_velocity": BodyJointVelocityWrite("base_link"),
-                "peg_translation": JointPositionWrite(("peg_x", "peg_y", "peg_z")),
-                "peg_translation_velocity": JointVelocityWrite(("peg_x", "peg_y", "peg_z")),
-                "peg_orientation": JointQuaternionWrite(("peg_rot",)),
-                "peg_angular_velocity": JointAngularVelocityWrite(("peg_rot",)),
+                "robot_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "robot_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+                "peg_translation": JointSelector(entity=None, names=("peg_x", "peg_y", "peg_z")).write.position,
+                "peg_translation_velocity": JointSelector(
+                    entity=None, names=("peg_x", "peg_y", "peg_z")
+                ).write.velocity,
+                "peg_orientation": JointQuaternionWrite(selection=JointSelector(entity=None, names=("peg_rot",))),
+                "peg_angular_velocity": JointAngularVelocityWrite(
+                    selection=JointSelector(entity=None, names=("peg_rot",))
+                ),
             },
             reset=True,
         )
@@ -195,11 +211,11 @@ class PegInsertEnv(DirectEnv):
         new_joint_pos = actions[:, : self._action_dim - 1] * self.action_scale + old_joint_pos
 
         inputs = self.sim_data
-        peg_pos = inputs["peg_pos"]
-        peg_quat = inputs["peg_quat"]
+        peg_pos = inputs["peg_pos"][:, 0]
+        peg_quat = inputs["peg_quat"][:, 0]
 
-        left_finger_pos = inputs["left_finger_pos"]
-        right_finger_pos = inputs["right_finger_pos"]
+        left_finger_pos = inputs["left_finger_pos"][:, 0]
+        right_finger_pos = inputs["right_finger_pos"][:, 0]
 
         finger_midpoint = 0.5 * (left_finger_pos + right_finger_pos)
 
@@ -271,14 +287,14 @@ class PegInsertEnv(DirectEnv):
         dof_vel_rel = dof_vel[:, : self._num_dof_vel]
 
         inputs = self.sim_data
-        peg_pos = inputs["peg_pos"][rows]
-        peg_axis = _rotate_vector(inputs["peg_quat"][rows], _Z_AXIS)
+        peg_pos = inputs["peg_pos"][:, 0][rows]
+        peg_axis = _rotate_vector(inputs["peg_quat"][:, 0][rows], _Z_AXIS)
 
         socket_pos = self._socket_pos[rows]
 
-        hand_pos = inputs["hand_pos"][rows]
-        left_finger_pos = inputs["left_finger_pos"][rows]
-        right_finger_pos = inputs["right_finger_pos"][rows]
+        hand_pos = inputs["hand_pos"][:, 0][rows]
+        left_finger_pos = inputs["left_finger_pos"][:, 0][rows]
+        right_finger_pos = inputs["right_finger_pos"][:, 0][rows]
         finger_midpoint = 0.5 * (left_finger_pos + right_finger_pos)
 
         hand_to_peg = peg_pos - hand_pos
@@ -371,7 +387,7 @@ class PegInsertEnv(DirectEnv):
         self.sim_data.execute(env_ids)
 
         peg_init = self._cfg.peg_init_config
-        socket_pos = self.sim_data["socket_pos"][env_ids].clone()
+        socket_pos = self.sim_data["socket_pos"][:, 0][env_ids].clone()
         peg_xy = self._sample_peg_xy(socket_pos[:, :2])
         peg_x = peg_xy[:, 0]
         peg_y = peg_xy[:, 1]
@@ -389,11 +405,11 @@ class PegInsertEnv(DirectEnv):
         self.sim_data.execute(env_ids)
 
         inputs = self.sim_data
-        socket_pos = inputs["socket_pos"][env_ids].clone()
-        peg_pos = inputs["peg_pos"][env_ids].clone()
-        hand_pos = inputs["hand_pos"][env_ids].clone()
-        left_finger_pos = inputs["left_finger_pos"][env_ids].clone()
-        right_finger_pos = inputs["right_finger_pos"][env_ids].clone()
+        socket_pos = inputs["socket_pos"][:, 0][env_ids].clone()
+        peg_pos = inputs["peg_pos"][:, 0][env_ids].clone()
+        hand_pos = inputs["hand_pos"][:, 0][env_ids].clone()
+        left_finger_pos = inputs["left_finger_pos"][:, 0][env_ids].clone()
+        right_finger_pos = inputs["right_finger_pos"][:, 0][env_ids].clone()
 
         finger_midpoint = 0.5 * (left_finger_pos + right_finger_pos)
         midpoint_to_peg_xy_dist = torch.linalg.norm(peg_pos[:, :2] - finger_midpoint[:, :2], dim=-1)
@@ -438,13 +454,13 @@ class PegInsertEnv(DirectEnv):
 
     def _check_termination(self, state: ArrayEnvState):
         inputs = self.sim_data
-        peg_pos = inputs["peg_pos"]
+        peg_pos = inputs["peg_pos"][:, 0]
 
         terminated = peg_pos[:, 2] < -0.15
 
         prev_grasp = self._grasp_success
         if bool(prev_grasp.any()):
-            hand_pos = inputs["hand_pos"]
+            hand_pos = inputs["hand_pos"][:, 0]
             hand_to_peg_dist = torch.linalg.norm(peg_pos - hand_pos, dim=-1)
             dropped_after_grasp = prev_grasp & (hand_to_peg_dist > 0.12) & (peg_pos[:, 2] < 0.09)
             terminated = terminated | dropped_after_grasp
@@ -452,7 +468,7 @@ class PegInsertEnv(DirectEnv):
         joint_vel = self.get_dof_vel(slice(None))
         terminated = terminated | (joint_vel.abs().amax(dim=-1) > 30)
 
-        peg_vel = inputs["peg_lin_vel"]
+        peg_vel = inputs["peg_lin_vel"][:, 0]
         terminated = terminated | (peg_vel.abs().amax(dim=-1) > 15)
 
         return terminated
@@ -460,12 +476,12 @@ class PegInsertEnv(DirectEnv):
     def _collect_reward_features(self) -> dict:
         """Collect the current geometry and gripper state shared by all reward terms."""
         inputs = self.sim_data
-        peg_pos = inputs["peg_pos"]
-        peg_quat = inputs["peg_quat"]
+        peg_pos = inputs["peg_pos"][:, 0]
+        peg_quat = inputs["peg_quat"][:, 0]
         socket_pos = self._socket_pos
-        hand_pos = inputs["hand_pos"]
-        left_finger_pos = inputs["left_finger_pos"]
-        right_finger_pos = inputs["right_finger_pos"]
+        hand_pos = inputs["hand_pos"][:, 0]
+        left_finger_pos = inputs["left_finger_pos"][:, 0]
+        right_finger_pos = inputs["right_finger_pos"][:, 0]
 
         hand_to_peg = peg_pos - hand_pos
         hand_to_peg_dist = torch.linalg.norm(hand_to_peg, dim=-1)
@@ -517,7 +533,7 @@ class PegInsertEnv(DirectEnv):
         peg_drop_height = torch.clamp(initial_peg_pos[:, 2] - peg_pos[:, 2], min=0.0)
         peg_axis = _rotate_vector(peg_quat, _Z_AXIS)
         peg_uprightness = peg_axis[:, 2].clamp(-1.0, 1.0)
-        peg_linear_vel = inputs["peg_lin_vel"]
+        peg_linear_vel = inputs["peg_lin_vel"][:, 0]
         peg_speed = torch.linalg.norm(peg_linear_vel, dim=-1)
 
         return {

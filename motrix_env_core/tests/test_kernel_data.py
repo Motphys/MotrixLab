@@ -153,6 +153,21 @@ def test_iter_leaves_rejects_mapping_annotation_without_mapping_value() -> None:
         list(iter_leaves(_HoldsMapping([1.0])))  # type: ignore[arg-type]
 
 
+def test_kernel_data_validates_sim_named_fields_as_ordinary_mappings() -> None:
+    @dataclass(frozen=True, slots=True)
+    class _SimState:
+        sim: dict[str, torch.Tensor]
+        sim_status: str
+
+    tensor = torch.ones(2, 3)
+    value = _SimState({"position": tensor}, "invalid")
+    leaves = list(iter_leaves(value))
+    assert [path for path, _, _ in leaves] == [("sim", "position"), ("sim_status",)]
+    assert leaves[0][2] is tensor
+    with pytest.raises(TypeError, match="sim_status expected a tensor"):
+        validate_kernel_data(value, context="sim state")
+
+
 def test_kernel_data_rejects_unsupported_leaf() -> None:
     @dataclass(frozen=True, slots=True)
     class _Invalid:
@@ -203,3 +218,24 @@ def test_kernel_data_base_class_field_accepts_subclass_instance() -> None:
 
     with pytest.raises(TypeError, match="must be _CurriculumBase, got _Impostor"):
         list(iter_leaves(_Command(_Impostor(torch.zeros(1)))))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field,value", [("dt", "invalid"), ("reward", [0.0]), ("metrics", {"bad": "invalid"})])
+def test_manager_context_rejects_invalid_leaves_at_construction(field: str, value) -> None:
+    from motrix_env_core.manager.context import ManagerContext
+    from motrix_env_core.manager.random import RandomSource
+
+    fields = dict(
+        env_id=torch.arange(2),
+        actions={},
+        commands={},
+        metrics={},
+        dt=0.02,
+        sim_reset_requested=torch.zeros(2, dtype=torch.bool),
+        terminated=torch.zeros(2, dtype=torch.bool),
+        rand=RandomSource(),
+        reward=torch.zeros(2),
+    )
+    fields[field] = value
+    with pytest.raises(TypeError, match="manager_context|KernelData"):
+        ManagerContext(**fields)

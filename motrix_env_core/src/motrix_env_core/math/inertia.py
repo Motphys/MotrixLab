@@ -16,7 +16,7 @@ def prepare_inertia_randomization(inertia: torch.Tensor) -> torch.Tensor:
     Components are ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]``: actual symmetric
     tensor entries, expressed in link-local axes about the current COM.
     Validation and conversion use float64; the result retains the input dtype
-    and device. This build-time boundary rejects non-finite inputs and the
+    and device. This validation boundary rejects non-finite inputs and the
     semidefinite boundary (including ideal planar or linear mass distributions).
 
     For ``C = tr(I) / 2 * eye - I``, strict ``C > 0`` is equivalent to strict
@@ -27,8 +27,7 @@ def prepare_inertia_randomization(inertia: torch.Tensor) -> torch.Tensor:
         raise ValueError("Inertia must have shape (..., 6).")
     if not inertia.is_floating_point():
         raise ValueError("Inertia must have a floating-point dtype.")
-    if not torch.isfinite(inertia).all().item():
-        raise ValueError("Nominal inertia must contain only finite values.")
+    torch._assert_async(torch.isfinite(inertia).all(), "Nominal inertia must contain only finite values.")
     xx, yy, zz, xy, xz, yz = inertia.to(dtype=torch.float64).unbind(-1)
     second_moment = torch.stack(
         (
@@ -44,11 +43,11 @@ def prepare_inertia_randomization(inertia: torch.Tensor) -> torch.Tensor:
         ),
         dim=-1,
     ).reshape(inertia.shape[:-1] + (3, 3))
-    if not (torch.linalg.eigvalsh(second_moment) > 0).all().item():
-        raise ValueError(
-            "Nominal inertia must have a positive-definite central second moment "
-            "(strict principal-moment triangle inequalities)."
-        )
+    torch._assert_async(
+        (torch.linalg.eigvalsh(second_moment) > 0).all(),
+        "Nominal inertia must have a positive-definite central second moment "
+        "(strict principal-moment triangle inequalities).",
+    )
     return second_moment.to(dtype=inertia.dtype)
 
 
@@ -66,7 +65,7 @@ def validate_inertia_randomization_ranges(
     conditioning (even identity ranges have ``B*H=3``); rejection does not
     mean every sample would fail. A 64-epsilon margin protects strict physical
     inequalities against roundoff, and eigenvalue bounds avoid overflow and
-    subnormal values. This is a build-time policy, not a runtime projection.
+    subnormal values. This is validation, not a projection of sampled values.
     """
     if any(not math.isfinite(v) for v in (*log_range, *shear_range)):
         raise ValueError("Inertia randomization ranges must be finite.")
@@ -90,16 +89,16 @@ def validate_inertia_randomization_ranges(
     largest = eigenvalues[..., -1]
     limits = torch.finfo(second_moment.dtype)
     condition_bound = condition_factor * largest / smallest
-    if not (64 * limits.eps * condition_bound < 1).all().item():
-        raise ValueError(
-            "Inertia randomization ranges are too large or nominal inertia is "
-            "ill-conditioned for the runtime dtype (conservative SPD margin)."
-        )
+    torch._assert_async(
+        (64 * limits.eps * condition_bound < 1).all(),
+        "Inertia randomization ranges are too large or nominal inertia is "
+        "ill-conditioned for the runtime dtype (conservative SPD margin).",
+    )
     representable = (smallest / inverse_bound**2 >= limits.tiny) & (bound**2 * largest <= limits.max / 64)
-    if not representable.all().item():
-        raise ValueError(
-            "Inertia randomization ranges or nominal scale exceed the runtime dtype's stable normal-value range."
-        )
+    torch._assert_async(
+        representable.all(),
+        "Inertia randomization ranges or nominal scale exceed the runtime dtype's stable normal-value range.",
+    )
 
 
 def randomize_inertia(

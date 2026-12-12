@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import copy
 
 import torch
@@ -15,12 +16,15 @@ from motrix_env_core.manager.actions import ActionState
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg
+from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
+from motrix_env_core.manager.resolver import ManagerTermResolver
 from motrix_env_core.manager.terminations import TerminationTermCfg
+from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.imagination import ImaginationCfg
 from motrix_rl_supermimic.recorder import TransitionRecorder
 from motrix_rl_supermimic.reference_command import ReferenceCommand
 from motrix_rl_supermimic.world_context import WorldContext, WorldContextTermCfg
-from motrix_rl_supermimic.world_state import WorldStateManager, WorldStateTermCfg
+from motrix_rl_supermimic.world_state import StateTermCfg, WorldStateManager
 
 
 @configclass
@@ -34,7 +38,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
 
     reference_command: str = "reference"
     world_model_context: dict[str, WorldContextTermCfg] = {}
-    world_model_state: dict[str, WorldStateTermCfg] = {}
+    world_model_state: dict[str, StateTermCfg] = {}
     imagination: ImaginationCfg | None = None
     soft_termination: TerminationTermCfg | None = None
     goal_frames: int = 10
@@ -63,6 +67,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
         policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]
         if isinstance(source, ManagerObservationGroupCfg):
             policy = copy(source)
+            policy.terms = source.terms.copy()
         else:
             policy = {}
         if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
@@ -77,8 +82,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
                 # otherwise-unused flatten_history_dim setting is False.
                 frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
                 if isinstance(policy, ManagerObservationGroupCfg):
-                    # Preserve group options while replacing declared term fields.
-                    setattr(policy, name, frame)
+                    policy.terms[name] = frame
                 else:
                     policy[name] = frame
         cfg.observations = {"policy": policy, "goal": groups["goal"]}
@@ -95,6 +99,8 @@ class TransitionCapture:
     def __init__(
         self,
         ctx: ManagerContext,
+        sim_states: Mapping[str, torch.Tensor],
+        context_sim_states: Mapping[SimDataQuery, torch.Tensor],
         world_state: WorldStateManager,
         world_context: WorldContext,
         recorder: TransitionRecorder,
@@ -102,6 +108,8 @@ class TransitionCapture:
         action_states: tuple[tuple[ActionState, slice], ...],
     ) -> None:
         self._ctx = ctx
+        self._sim_states = sim_states
+        self._context_sim_states = context_sim_states
         self._world_state = world_state
         self._world_context = world_context
         self._recorder = recorder
@@ -112,8 +120,8 @@ class TransitionCapture:
         self.end = torch.compile(self._capture_end, dynamic=False)
 
     def _capture_begin(self) -> None:
-        self._world_state.capture(self._ctx.sim, self._recorder.s)
-        self._world_context.capture(self._ctx, self._recorder.context)
+        self._world_state.capture(self._recorder.s, sim_states=self._sim_states)
+        self._world_context.capture(self._ctx, self._recorder.context, sim_states=self._context_sim_states)
         self._recorder.frame.copy_(self._reference.frame)
 
     def _capture_actions(self) -> None:
@@ -122,7 +130,7 @@ class TransitionCapture:
             self._recorder.previous[:, action_slice].copy_(state.previous())
 
     def _capture_end(self) -> None:
-        self._world_state.capture(self._ctx.sim, self._recorder.s1)
+        self._world_state.capture(self._recorder.s1, sim_states=self._sim_states)
 
 
 class SuperMimicEnv(ManagerEnv):
@@ -147,10 +155,22 @@ class SuperMimicEnv(ManagerEnv):
         if reference.frame.shape != (num_envs,) or reference.frame.dtype != torch.long:
             raise ValueError("ReferenceCommand.frame must be an int64 tensor with shape (num_envs,)")
         self._reference_command = reference
-        build = self.build_context()
+        self._transition_capture: TransitionCapture | None = None
+
+    def _build_managers(self, cfg: SuperMimicEnvCfg) -> None:
+        super()._build_managers(cfg)
+        build = self._build_context()
         self._world_state = WorldStateManager({name: term(build) for name, term in cfg.world_model_state.items()})
         self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
-        self._transition_capture: TransitionCapture | None = None
+
+    def _additional_simulator_inputs(self) -> tuple[SimDataQuery, ...]:
+        return tuple(
+            leaf
+            for term in self.world_state.terms.values()
+            for value in (*term.args, term.kwargs)
+            for _, leaf in iter_parameter_leaves(value, path="world_state")
+            if isinstance(leaf, SimDataQuery)
+        ) + tuple(query for term in self.world_context.terms.values() for query in term.sim_queries.values())
 
     @property
     def world_state(self) -> WorldStateManager:
@@ -169,7 +189,7 @@ class SuperMimicEnv(ManagerEnv):
         super()._finalize_initial_state()
         goal = self.observation_spec["goal"]
         if len(goal.space.shape) != 1 or any(
-            term.history_length > 1 for term in self.observation_manager.groups["goal"].terms
+            term.history_length > 1 for term in self._observation_manager.groups["goal"].terms
         ):
             raise ValueError("MBRL goal observation must be flat without temporal history")
         self._recorder = TransitionRecorder.create(
@@ -179,13 +199,20 @@ class SuperMimicEnv(ManagerEnv):
             context_dim=self.world_context.size,
             action_dim=self.action_space.shape[0],
         )
+        self.world_state.resolve_capture(ManagerTermResolver(self._term_query_keys, self._resolved_sim_model_params))
         self._transition_capture = TransitionCapture(
             self._compiled_manager_program.context,
+            self._compiled_manager_program.sim_states,
+            {
+                query: self._sim_reads.view(self._term_query_keys[query])
+                for term in self.world_context.terms.values()
+                for query in term.sim_queries.values()
+            },
             self.world_state,
             self.world_context,
             self._recorder,
             self._reference_command,
-            tuple((term.state, self.action_slices[name]) for name, term in self.action_terms.items()),
+            tuple((term.state, self._action_manager.slices[name]) for name, term in self.action_terms.items()),
         )
 
     def _pre_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:

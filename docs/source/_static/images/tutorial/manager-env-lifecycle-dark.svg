@@ -5,11 +5,11 @@
 <!-- Main row -->
 <g stroke-width="1.3">
 <rect x="20" y="42" width="220" height="36" rx="8" fill="#1d2a40" stroke="#5b93e0"/><text x="130" y="65" text-anchor="middle" class="stage" fill="#ffffff">apply_action</text>
-<rect x="20" y="86" width="220" height="22" rx="6" fill="#251d38" stroke="#9775fa"/><text x="30" y="101" class="chip" fill="#c5b3ff">action terms &#183; process()</text>
-<rect x="20" y="114" width="220" height="22" rx="6" fill="#1d2a40" stroke="#5b93e0"/><text x="30" y="129" class="chip" fill="#8ab8f0">write ctrl targets</text>
+<rect x="20" y="86" width="220" height="22" rx="6" fill="#251d38" stroke="#9775fa"/><text x="30" y="101" class="chip" fill="#c5b3ff">process_actions &#183; fill writes</text>
+<rect x="20" y="114" width="220" height="22" rx="6" fill="#1d2a40" stroke="#5b93e0"/><text x="30" y="129" class="chip" fill="#8ab8f0">step events &#183; fill write buffers</text>
 
 <rect x="280" y="42" width="220" height="36" rx="8" fill="#1d2a40" stroke="#5b93e0"/><text x="390" y="65" text-anchor="middle" class="stage" fill="#ffffff">physics_step</text>
-<rect x="280" y="86" width="220" height="22" rx="6" fill="#1d2a40" stroke="#5b93e0"/><text x="290" y="101" class="chip" fill="#8ab8f0">sim.step &#215; substeps</text>
+<rect x="280" y="86" width="220" height="22" rx="6" fill="#1d2a40" stroke="#5b93e0"/><text x="290" y="101" class="chip" fill="#8ab8f0">commit writes &#183; sim.step(substeps)</text>
 
 <rect x="540" y="42" width="220" height="36" rx="8" fill="#1d2a40" stroke="#5b93e0"/><text x="650" y="65" text-anchor="middle" class="stage" fill="#ffffff">compute_transition</text>
 <rect x="540" y="86" width="220" height="36" rx="6" fill="#1a2e21" stroke="#3fb950"/><text x="550" y="101" class="chip" fill="#63d47e">evaluate kernel</text>

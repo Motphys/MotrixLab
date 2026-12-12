@@ -10,29 +10,37 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
     BodyJointPositionLimitsQuery,
-    BodyJointPositionWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.torch import reward
 from motrix_envs.basic.hopper.cfg import HopperStandCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(),
-    "torso_pos": LinkPositionQuery(link="torso"),
-    "foot_pos": LinkPositionQuery(link="foot"),
-    "torso_subtreelinvel": SensorValuesQuery(sensors=("torso_subtreelinvel",)),
-    "touch_toe": SensorValuesQuery(sensors=("touch_toe",)),
-    "touch_heel": SensorValuesQuery(sensors=("touch_heel",)),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "foot_pos": LinkSelector(entity=None, names="foot").position,
+    "torso_subtreelinvel": SensorSelector(names=("torso_subtreelinvel",)).values,
+    "touch_toe": SensorSelector(names=("touch_toe",)).values,
+    "touch_heel": SensorSelector(names=("touch_heel",)).values,
 }
-_SIM_MODEL_QUERIES = {"joint_position_limits": BodyJointPositionLimitsQuery(body="torso")}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names="torso"))
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
+_SIM_MODEL_QUERIES = (
+    _RESET_JOINT_NAMES_QUERY,
+    _ACTUATOR_CONTROL_RANGE_QUERY,
+    _JOINT_POSITION_LIMITS_QUERY,
+)
 
 
 @registry.env("dm-hopper-stand")
@@ -50,10 +58,15 @@ class HopperEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
-            {"hopper_position": BodyJointPositionWrite("torso"), "hopper_velocity": BodyJointVelocityWrite("torso")},
+            {
+                "hopper_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "hopper_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+            },
             reset=True,
         )
         self._reset_position = self._reset_program.buffer("hopper_position")
@@ -63,7 +76,7 @@ class HopperEnv(DirectEnv):
 
         self._stand_height = cfg.stand_height
         self._hop_speed = cfg.hop_speed
-        self._joint_pos_lower, self._joint_pos_upper = self.model.others["joint_position_limits"]
+        self._joint_position_limits = _JOINT_POSITION_LIMITS_QUERY.resolve(self.model, context=type(self).__name__)
 
     def _init_observation_spec(self) -> None:
         num = 0
@@ -75,7 +88,7 @@ class HopperEnv(DirectEnv):
         )
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = self._actuator_ctrl_range.cpu().numpy()
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0],
             ctrl_ranges[:, 1],
@@ -217,8 +230,8 @@ class HopperEnv(DirectEnv):
         dof_pos[:, 2] = 0
 
         if self._reset_position.shape[1] > 3:
-            lower = self._joint_pos_lower[3:]
-            upper = self._joint_pos_upper[3:]
+            lower = self._joint_position_limits[3:, 0]
+            upper = self._joint_position_limits[3:, 1]
             dof_pos[:, 3:] = (
                 torch.rand((num_reset, self._reset_position.shape[1] - 3), dtype=torch.float32) * (upper - lower)
                 + lower

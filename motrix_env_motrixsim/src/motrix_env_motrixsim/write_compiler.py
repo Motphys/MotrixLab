@@ -10,37 +10,8 @@ import numpy as np
 import torch
 from motrixsim import write as mtx_write
 
-from motrix_env_core.sim.write import (
-    ActuatorDampingWrite,
-    ActuatorForceRangeWrite,
-    ActuatorKpWrite,
-    AddBodyLinearVelocityWrite,
-    BodyAngularVelocityWrite,
-    BodyJointPositionWrite,
-    BodyJointVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    CtrlTargetsWrite,
-    GeomContactImpedanceWrite,
-    GeomContactResponseWrite,
-    GeomFrictionWrite,
-    GeomSizeWrite,
-    JointAngularVelocityWrite,
-    JointArmatureWrite,
-    JointDampingWrite,
-    JointFrictionLossWrite,
-    JointPositionWrite,
-    JointQuaternionWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-    LinkComWrite,
-    LinkInertiaWrite,
-    LinkMassWrite,
-    SimWriteCompiler,
-    WriteProgram,
-)
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.write import SimWriteCompiler, WriteProgram
 
 
 @dataclass(frozen=True)
@@ -50,19 +21,29 @@ class _CompiledWrite:
     refresh_kinematics: bool = False
     native: mtx_write.WriteSource | None = None
     ctrl_indices: np.ndarray | None = None
+    scalar_target: bool = False
 
 
 class MotrixSimWriteCompiler(SimWriteCompiler):
     """Compile neutral write declarations against one MotrixSim model and data batch.
 
-    Every write compiles into one native write plan; reset and
-    forward-kinematics behavior are baked into the plan at compile time.
+    All writes compile into a native plan with reset and FK behavior baked in.
     """
 
-    def __init__(self, model: mtx.SceneModel, data: mtx.SceneData) -> None:
+    def __init__(
+        self,
+        model: mtx.SceneModel,
+        data: mtx.SceneData,
+        entity_map: SceneEntityMap,
+    ) -> None:
         self._model = model
+        self._entity_map = entity_map
         self._data = data
         self._pending: list[tuple[str, _CompiledWrite]] = []
+
+    @property
+    def entity_map(self) -> SceneEntityMap:
+        return self._entity_map
 
     def _begin_compile(self) -> None:
         self._pending = []
@@ -82,6 +63,7 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 self._claim(name, compiled.vel_indices, claimed_vel, "velocity")
             native_fields[name] = compiled.native
             refresh_kinematics |= compiled.refresh_kinematics
+        scalar_targets = {name for name, compiled in self._pending if compiled.scalar_target}
         buffers: dict[str, torch.Tensor] = {}
         native_program = None
         if native_fields or reset:
@@ -92,94 +74,64 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 self._data
             )
             for name in native_fields:
-                buffers[name] = torch.from_numpy(native_program[name])
+                values = torch.from_numpy(native_program[name])
+                # Native setters still address a singleton target list. Expose
+                # its zero-copy scalar view without changing the native layout.
+                buffers[name] = values[:, 0] if name in scalar_targets else values
         return _MotrixSimWriteProgram(self._data, buffers, native_program)
 
-    def compile_body_joint_position(self, name: str, write: BodyJointPositionWrite) -> None:
-        body = _named_body(self._model, write.body)
-        joints = list(body.joints)
-        indices = np.asarray(body.get_dof_pos_indices(False), dtype=np.int64)
-        self._require_single_dof_body(name, write.body, joints, "position")
+    def compile_joint_position(self, name: str, joints: tuple[str, ...]) -> None:
+        selected_joints = self._joints(name, joints)
+        indices = np.asarray([joint.dof_pos_index for joint in selected_joints], dtype=np.int64)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
-                    native=mtx_write.BodyJointPosition([joint.name for joint in joints]),
+                    native=mtx_write.BodyJointPosition([joint.name for joint in selected_joints]),
                     pos_indices=indices,
                     refresh_kinematics=True,
                 ),
             )
         )
 
-    def compile_body_joint_velocity(self, name: str, write: BodyJointVelocityWrite) -> None:
-        body = _named_body(self._model, write.body)
-        joints = list(body.joints)
-        indices = np.asarray(body.get_dof_vel_indices(False), dtype=np.int64)
-        self._require_single_dof_body(name, write.body, joints, "velocity")
+    def compile_joint_velocity(self, name: str, joints: tuple[str, ...]) -> None:
+        selected_joints = self._joints(name, joints)
+        indices = np.asarray([joint.dof_vel_index for joint in selected_joints], dtype=np.int64)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
-                    native=mtx_write.BodyJointVelocity([joint.name for joint in joints]),
+                    native=mtx_write.BodyJointVelocity([joint.name for joint in selected_joints]),
                     vel_indices=indices,
                 ),
             )
         )
 
-    def compile_joint_position(self, name: str, write: JointPositionWrite) -> None:
-        joints = self._joints(name, write.joints)
-        indices = np.asarray([joint.dof_pos_index for joint in joints], dtype=np.int64)
+    def compile_joint_quaternion(self, name: str, joints: tuple[str, ...]) -> None:
+        self._ball_joints(name, joints)
         self._pending.append(
-            (
-                name,
-                _CompiledWrite(
-                    native=mtx_write.BodyJointPosition([joint.name for joint in joints]),
-                    pos_indices=indices,
-                    refresh_kinematics=True,
-                ),
-            )
+            (name, _CompiledWrite(native=mtx_write.JointQuaternion(list(joints)), refresh_kinematics=True))
         )
 
-    def compile_joint_velocity(self, name: str, write: JointVelocityWrite) -> None:
-        joints = self._joints(name, write.joints)
-        indices = np.asarray([joint.dof_vel_index for joint in joints], dtype=np.int64)
-        self._pending.append(
-            (
-                name,
-                _CompiledWrite(
-                    native=mtx_write.BodyJointVelocity([joint.name for joint in joints]),
-                    vel_indices=indices,
-                ),
-            )
-        )
+    def compile_joint_angular_velocity(self, name: str, joints: tuple[str, ...]) -> None:
+        self._ball_joints(name, joints)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointAngularVelocity(list(joints)))))
 
-    def compile_joint_quaternion(self, name: str, write: JointQuaternionWrite) -> None:
-        self._ball_joints(name, write.joints)
-        self._pending.append(
-            (name, _CompiledWrite(native=mtx_write.JointQuaternion(list(write.joints)), refresh_kinematics=True))
-        )
-
-    def compile_joint_angular_velocity(self, name: str, write: JointAngularVelocityWrite) -> None:
-        self._ball_joints(name, write.joints)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.JointAngularVelocity(list(write.joints)))))
-
-    def compile_ctrl_targets(self, name: str, write: CtrlTargetsWrite) -> None:
-        if write.actuators is None:
+    def compile_ctrl_targets(self, name: str, actuators: tuple[str, ...] | None) -> None:
+        if actuators is None:
             indices = np.arange(self._model.num_actuators, dtype=np.int64)
             selection = None
         else:
-            if not write.actuators:
-                raise ValueError(f"CtrlTargetsWrite {name!r} actuator names must not be empty.")
-            if len(set(write.actuators)) != len(write.actuators):
+            if len(set(actuators)) != len(actuators):
                 raise ValueError(f"CtrlTargetsWrite {name!r} actuator names must be unique.")
             indices = np.asarray(
-                [_named_actuator(self._model, actuator).index for actuator in write.actuators], dtype=np.int64
+                [_named_actuator(self._model, actuator).index for actuator in actuators], dtype=np.int64
             )
-            selection = list(write.actuators)
+            selection = list(actuators)
         self._pending.append((name, _CompiledWrite(native=mtx_write.ActuatorCtrls(selection), ctrl_indices=indices)))
 
-    def compile_body_position(self, name: str, write: BodyPositionWrite) -> None:
-        bases = self._floating_bases(name, write.bodies, type(write).__name__)
+    def compile_body_position(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        bases = self._floating_bases(name, bodies, "BodyPositionWrite")
         indices = np.asarray([base.dof_pos_indices[:3] for base in bases], dtype=np.int64)
         self._pending.append(
             (
@@ -187,13 +139,14 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 _CompiledWrite(
                     pos_indices=indices.ravel(),
                     refresh_kinematics=True,
-                    native=mtx_write.BodyPosition(list(write.bodies)),
+                    native=mtx_write.BodyPosition([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
                 ),
             )
         )
 
-    def compile_body_rotation(self, name: str, write: BodyRotationWrite) -> None:
-        bases = self._floating_bases(name, write.bodies, type(write).__name__)
+    def compile_body_rotation(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        bases = self._floating_bases(name, bodies, "BodyRotationWrite")
         indices = np.asarray([base.dof_pos_indices[3:] for base in bases], dtype=np.int64)
         self._pending.append(
             (
@@ -201,105 +154,137 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 _CompiledWrite(
                     pos_indices=indices.ravel(),
                     refresh_kinematics=True,
-                    native=mtx_write.BodyRotation(list(write.bodies)),
+                    native=mtx_write.BodyRotation([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
                 ),
             )
         )
 
-    def compile_body_linear_velocity(self, name: str, write: BodyLinearVelocityWrite) -> None:
-        bases = self._floating_bases(name, write.bodies, type(write).__name__)
+    def compile_body_linear_velocity(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        bases = self._floating_bases(name, bodies, "BodyLinearVelocityWrite")
         indices = np.asarray([base.dof_vel_indices[:3] for base in bases], dtype=np.int64)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
                     vel_indices=indices.ravel(),
-                    native=mtx_write.BodyLinearVelocity(list(write.bodies)),
+                    native=mtx_write.BodyLinearVelocity([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
                 ),
             )
         )
 
-    def compile_body_angular_velocity(self, name: str, write: BodyAngularVelocityWrite) -> None:
-        bases = self._floating_bases(name, write.bodies, type(write).__name__)
+    def compile_body_angular_velocity(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        bases = self._floating_bases(name, bodies, "BodyAngularVelocityWrite")
         indices = np.asarray([base.dof_vel_indices[3:] for base in bases], dtype=np.int64)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
                     vel_indices=indices.ravel(),
-                    native=mtx_write.BodyAngularVelocity(list(write.bodies)),
+                    native=mtx_write.BodyAngularVelocity([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
                 ),
             )
         )
 
-    def compile_add_body_linear_velocity(self, name: str, write: AddBodyLinearVelocityWrite) -> None:
-        bases = self._floating_bases(name, write.bodies, type(write).__name__)
+    def compile_add_body_linear_velocity(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        bases = self._floating_bases(name, bodies, "AddBodyLinearVelocityWrite")
         indices = np.asarray([base.dof_vel_indices[:3] for base in bases], dtype=np.int64)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
                     vel_indices=indices.ravel(),
-                    native=mtx_write.AddBodyLinearVelocity(list(write.bodies)),
+                    native=mtx_write.AddBodyLinearVelocity([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
                 ),
             )
         )
 
-    def compile_kinematic_body_position(self, name: str, write: KinematicBodyPositionWrite) -> None:
-        self._mocaps(name, write.bodies)
-        self._pending.append(
-            (name, _CompiledWrite(native=mtx_write.BodyPosition(list(write.bodies)), refresh_kinematics=True))
-        )
-
-    def compile_kinematic_body_rotation(self, name: str, write: KinematicBodyRotationWrite) -> None:
-        self._mocaps(name, write.bodies)
-        self._pending.append(
-            (name, _CompiledWrite(native=mtx_write.BodyRotation(list(write.bodies)), refresh_kinematics=True))
-        )
-
-    def compile_actuator_kp(self, name: str, write: ActuatorKpWrite) -> None:
-        self._targets(name, write.actuators, "actuator", _named_actuator)
+    def compile_kinematic_body_position(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        self._mocaps(name, bodies)
         self._pending.append(
             (
                 name,
-                _CompiledWrite(native=mtx_write.ActuatorKpOverride(list(write.actuators))),
+                _CompiledWrite(
+                    native=mtx_write.BodyPosition([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
+                    refresh_kinematics=True,
+                ),
             )
         )
 
-    def compile_actuator_damping(self, name: str, write: ActuatorDampingWrite) -> None:
-        self._targets(name, write.actuators, "actuator", _named_actuator)
+    def compile_kinematic_body_rotation(self, name: str, bodies: str | tuple[str, ...]) -> None:
+        self._mocaps(name, bodies)
         self._pending.append(
             (
                 name,
-                _CompiledWrite(native=mtx_write.ActuatorDampingOverride(list(write.actuators))),
+                _CompiledWrite(
+                    native=mtx_write.BodyRotation([bodies] if isinstance(bodies, str) else list(bodies)),
+                    scalar_target=isinstance(bodies, str),
+                    refresh_kinematics=True,
+                ),
             )
         )
 
-    def compile_link_mass(self, name: str, write: LinkMassWrite) -> None:
-        self._targets(name, write.links, "link", _named_link)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.LinkMassOverride(list(write.links)))))
-
-    def compile_link_com(self, name: str, write: LinkComWrite) -> None:
-        self._targets(name, write.links, "link", _named_link)
+    def compile_actuator_kp(self, name: str, actuators: tuple[str, ...]) -> None:
+        self._targets(name, actuators, "actuator", _named_actuator)
         self._pending.append(
             (
                 name,
-                _CompiledWrite(native=mtx_write.LinkCenterOfMassOverride(list(write.links))),
+                _CompiledWrite(native=mtx_write.ActuatorKpOverride(list(actuators))),
             )
         )
 
-    def compile_geom_friction(self, name: str, write: GeomFrictionWrite) -> None:
-        self._targets(name, write.geoms, "geom", _named_geom)
+    def compile_actuator_damping(self, name: str, actuators: tuple[str, ...]) -> None:
+        self._targets(name, actuators, "actuator", _named_actuator)
         self._pending.append(
             (
                 name,
-                _CompiledWrite(native=mtx_write.GeomFrictionOverride(list(write.geoms))),
+                _CompiledWrite(native=mtx_write.ActuatorDampingOverride(list(actuators))),
             )
         )
 
-    def compile_geom_size(self, name: str, write: GeomSizeWrite) -> None:
-        geoms = self._targets(name, write.geoms, "geom", _named_geom)
-        for geom in geoms:
+    def compile_link_mass(self, name: str, links: str | tuple[str, ...]) -> None:
+        self._targets(name, links, "link", _named_link)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.LinkMassOverride([links] if isinstance(links, str) else list(links)),
+                    scalar_target=isinstance(links, str),
+                ),
+            )
+        )
+
+    def compile_link_com(self, name: str, links: str | tuple[str, ...]) -> None:
+        self._targets(name, links, "link", _named_link)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.LinkCenterOfMassOverride([links] if isinstance(links, str) else list(links)),
+                    scalar_target=isinstance(links, str),
+                ),
+            )
+        )
+
+    def compile_geom_friction(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._targets(name, geoms, "geom", _named_geom)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.GeomFrictionOverride([geoms] if isinstance(geoms, str) else list(geoms)),
+                    scalar_target=isinstance(geoms, str),
+                ),
+            )
+        )
+
+    def compile_geom_size(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        selected_geoms = self._targets(name, geoms, "geom", _named_geom)
+        for geom in selected_geoms:
             if geom.shape not in (
                 mtx.Shape.Sphere,
                 mtx.Shape.Capsule,
@@ -308,35 +293,67 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 mtx.Shape.Ellipsoid,
             ):
                 raise ValueError(f"GeomSizeWrite {name!r} requires resizable primitives, got geom {geom.name!r}.")
-        self._pending.append((name, _CompiledWrite(native=mtx_write.GeomSizeOverride(list(write.geoms)))))
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.GeomSizeOverride([geoms] if isinstance(geoms, str) else list(geoms)),
+                    scalar_target=isinstance(geoms, str),
+                ),
+            )
+        )
 
-    def compile_joint_armature(self, name: str, write: JointArmatureWrite) -> None:
-        self._targets(name, write.joints, "joint", _named_joint)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.JointArmatureOverride(list(write.joints)))))
+    def compile_joint_armature(self, name: str, joints: tuple[str, ...]) -> None:
+        self._targets(name, joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointArmatureOverride(list(joints)))))
 
-    def compile_joint_damping(self, name: str, write: JointDampingWrite) -> None:
-        self._targets(name, write.joints, "joint", _named_joint)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.JointDampingOverride(list(write.joints)))))
+    def compile_joint_damping(self, name: str, joints: tuple[str, ...]) -> None:
+        self._targets(name, joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointDampingOverride(list(joints)))))
 
-    def compile_joint_friction_loss(self, name: str, write: JointFrictionLossWrite) -> None:
-        self._targets(name, write.joints, "joint", _named_joint)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.JointFrictionLossOverride(list(write.joints)))))
+    def compile_joint_friction_loss(self, name: str, joints: tuple[str, ...]) -> None:
+        self._targets(name, joints, "joint", _named_joint)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.JointFrictionLossOverride(list(joints)))))
 
-    def compile_actuator_force_range(self, name: str, write: ActuatorForceRangeWrite) -> None:
-        self._targets(name, write.actuators, "actuator", _named_actuator)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.ActuatorForceRangeOverride(list(write.actuators)))))
+    def compile_actuator_force_range(self, name: str, actuators: tuple[str, ...]) -> None:
+        self._targets(name, actuators, "actuator", _named_actuator)
+        self._pending.append((name, _CompiledWrite(native=mtx_write.ActuatorForceRangeOverride(list(actuators)))))
 
-    def compile_link_inertia(self, name: str, write: LinkInertiaWrite) -> None:
-        self._targets(name, write.links, "link", _named_link)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.LinkInertiaOverride(list(write.links)))))
+    def compile_link_inertia(self, name: str, links: str | tuple[str, ...]) -> None:
+        self._targets(name, links, "link", _named_link)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.LinkInertiaOverride([links] if isinstance(links, str) else list(links)),
+                    scalar_target=isinstance(links, str),
+                ),
+            )
+        )
 
-    def compile_geom_contact_response(self, name: str, write: GeomContactResponseWrite) -> None:
-        self._targets(name, write.geoms, "geom", _named_geom)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.GeomContactResponseOverride(list(write.geoms)))))
+    def compile_geom_contact_response(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._targets(name, geoms, "geom", _named_geom)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.GeomContactResponseOverride([geoms] if isinstance(geoms, str) else list(geoms)),
+                    scalar_target=isinstance(geoms, str),
+                ),
+            )
+        )
 
-    def compile_geom_contact_impedance(self, name: str, write: GeomContactImpedanceWrite) -> None:
-        self._targets(name, write.geoms, "geom", _named_geom)
-        self._pending.append((name, _CompiledWrite(native=mtx_write.GeomContactImpedanceOverride(list(write.geoms)))))
+    def compile_geom_contact_impedance(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._targets(name, geoms, "geom", _named_geom)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.GeomContactImpedanceOverride([geoms] if isinstance(geoms, str) else list(geoms)),
+                    scalar_target=isinstance(geoms, str),
+                ),
+            )
+        )
 
     def _joints(self, name: str, joint_names: tuple[str, ...]):
         if not joint_names:
@@ -365,32 +382,22 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             if joint.num_dof_pos != 4 or joint.num_dof_vel != 3:
                 raise ValueError(f"Simulator write joint {joint_name!r} in {name!r} must be a ball joint.")
 
-    def _require_single_dof_body(self, name: str, body_name: str, joints, channel: str) -> None:
-        if joints and all(joint.num_dof_pos == 1 and joint.num_dof_vel == 1 for joint in joints):
-            return
-        multi = [joint.name for joint in joints if joint.num_dof_pos != 1 or joint.num_dof_vel != 1]
-        orientation = "JointQuaternionWrite" if channel == "position" else "JointAngularVelocityWrite"
-        raise ValueError(
-            f"Simulator write {name!r} body {body_name!r} has multi-DoF joints {multi}; declare per-quantity "
-            f"writes instead (JointPositionWrite/{orientation} for position, "
-            "JointVelocityWrite/JointAngularVelocityWrite for velocity)."
-        )
-
-    def _floating_bases(self, name: str, body_names: tuple[str, ...], write_type: str):
+    def _floating_bases(self, name: str, body_names: str | tuple[str, ...], write_type: str):
         bodies = self._targets(name, body_names, "body", _named_body)
         bases = []
-        for body_name, body in zip(body_names, bodies):
+        for body in bodies:
             if body.floatingbase is None:
-                raise ValueError(f"{write_type} {name!r} body {body_name!r} has no floating base.")
+                raise ValueError(f"{write_type} {name!r} body {body.name!r} has no floating base.")
             bases.append(body.floatingbase)
         return bases
 
-    def _mocaps(self, name: str, body_names: tuple[str, ...]) -> None:
-        for body_name in body_names:
-            if _named_body(self._model, body_name).mocap is None:
-                raise ValueError(f"Kinematic body write target {body_name!r} in {name!r} is not a mocap body.")
+    def _mocaps(self, name: str, body_names: str | tuple[str, ...]) -> None:
+        for body in self._targets(name, body_names, "body", _named_body):
+            if body.mocap is None:
+                raise ValueError(f"Kinematic body write target {body.name!r} in {name!r} is not a mocap body.")
 
-    def _targets(self, name: str, names: tuple[str, ...], target_type: str, resolver):
+    def _targets(self, name: str, names: str | tuple[str, ...], target_type: str, resolver):
+        names = (names,) if isinstance(names, str) else names
         if not names:
             raise ValueError(f"Simulator write {name!r} must declare at least one {target_type}.")
         if len(set(names)) != len(names):
@@ -426,8 +433,7 @@ class _MotrixSimWriteProgram(WriteProgram):
         native_program: mtx_write.WriteProgram | None = None,
     ) -> None:
         self._data = data
-        # The tensors alias the native program's numpy buffer storage; writes
-        # through them reach the native side directly.
+        # Tensors alias the native program-owned value buffers.
         self._tensors = dict(buffers)
         self._native_program = native_program
 

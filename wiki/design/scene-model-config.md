@@ -13,7 +13,7 @@
 - 原始测量与图像预处理分离。`outputs` 启用光轴深度、射线距离、世界坐标命中点/法线；至少启用一个距离字段。near/far 限制光轴深度，近处遮挡物不会被穿透跳过。
 - 自身排除与几何白名单独立于接触响应；具体后端不支持配置时显式报错。MuJoCo compiler 支持 link site，但不支持该原生相机。
 
-`RaycastCameraImageQuery(sensor=...,field=...)` 从一次原生像素交错读取建立只读视图：距离为 `(N,H,W)`，点/法线为 `(N,H,W,3)`。同一相机多个字段共享原生读取；既有 `SensorValuesQuery` 继续提供扁平布局。距离单位米，miss 为 -1，miss 点/法线为零；validity 可由距离非负得到，但不能据此判定是否已经采样。相机的宽高和投影参数直接由场景配置提供，不额外建立未被读取路径使用的 spec 对象。
+`RaycastCameraImageQuery(selection=SensorSelector(names=...), field=...)` 从一次原生像素交错读取建立只读视图：距离为 `(N,H,W)`，点/法线为 `(N,H,W,3)`。同一相机多个字段共享原生读取；既有 `SensorValuesQuery` 继续提供扁平布局。距离单位米，miss 为 -1，miss 点/法线为零；validity 可由距离非负得到，但不能据此判定是否已经采样。相机的宽高和投影参数直接由场景配置提供，不额外建立未被读取路径使用的 spec 对象。
 
 ### 当前原生生命周期边界
 

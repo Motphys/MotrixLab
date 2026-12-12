@@ -2,7 +2,7 @@
 
 ## 摘要
 
-本设计定义一个面向 IsaacLab manager-based 任务配置的薄适配层，目标是尽量保留用户熟悉的 ManagerCfg 分组、`func + params`、term 命名、嵌套覆写和 selector 表达。Torch 批量自定义 MDP 函数在程序构建时被特化为私有 concrete kernel-data dataclass Term，selector 被归一化为显式 `SimDataQuery`。适配层不直接执行任意 IsaacLab Torch callback，也不改变 [Manager Task API](./task-authoring.md) 和 [Manager Runtime](./runtime.md) 中的 Torch 执行器边界。
+本设计定义一个面向 IsaacLab manager-based 任务配置的薄适配层，目标是尽量保留用户熟悉的 ManagerCfg 分组、`func + params`、term 命名、嵌套覆写和 selector 表达。Torch 批量自定义 MDP 函数在程序构建时被特化为私有 concrete kernel-data dataclass Term，selector 被归一化为显式 `SimDataQuery`。适配层不直接执行任意 IsaacLab Torch callback，也不改变 [Manager Runtime](./runtime.md) 中的 Torch 执行器边界。
 
 本文是目标设计，不表示下述 API 均已实现。兼容基线参考本地 IsaacLab 快照 `21bcb476b2`；该快照检查时落后 `origin/main` 202 个 commit，因此不声称覆盖所有上游版本。
 
@@ -24,7 +24,7 @@ IsaacLab-like ManagerCfg
 - 用户可以继续按 action、command、observation、reward、termination 和 event 组织配置。
 - 配置层可接受 IsaacLab 常见的嵌套属性修改和以 `None` 删除 term。
 - 每个被接受的 term 最终必须成为 concrete runtime term；native typed cfg 直接创建，functional cfg 由框架在构建期生成。
-- kernel-data dataclass、`ManagerContext` 和 [SimDataQuery 读侧编译](./sim-read-program.md) 的契约保持不变。
+- kernel-data dataclass、`ManagerContext` 和 [SimBackend](./sim-backend.md) 的契约保持不变。
 
 非目标：
 
@@ -42,7 +42,7 @@ IsaacLab-like ManagerCfg
 | Term 定义 | `func` + `params` + 通用 term cfg | concrete typed `*TermCfg.__call__()` | Torch 批量函数自动特化为 concrete Term；foreign callback 通过注册 adapter 映射 |
 | 禁用 term | 继承配置中常设为 `None` | term group 目前期望有效 cfg 实例 | normalization 时过滤 `None` |
 | Reward 权重 | 常通过 `.weight` 嵌套覆写，0 通常表示关闭 | typed reward cfg，运行时统一加权 | 保留 `.weight` 覆写；`weight == 0` 在 program 构建前裁剪 |
-| Scene selector | `SceneEntityCfg` 将 asset/body/joint/sensor 选择放在 term params 内 | `queries.data` 中集中声明 `SimDataQuery` | 解析 backend-neutral selector，产生并去重 `SimDataQuery` |
+| Scene selector | `SceneEntityCfg` 将 asset/body/joint/sensor 选择放在 term params 内 | 消费者参数中显式声明 `SimDataQuery` | 构造不可变 `SimDataQuery` 声明并按值收集；编译时 Selector 纯解析目标后直接调用 typed hook |
 | Observation group | 任意命名 group，常用 `policy`/`critic`；group 可配 concat/noise/clip/history | 只接受 `policy` 和可选 `value` | 显式处理名称别名和支持子集，其余 fail fast |
 | 配置字段 | IsaacLab 存量 group 可不带 MotrixLab 需要的类型标注 | native [`@configclass`](../configclass.md) 要求字段类型标注 | 首阶段接受带明确字段的结构化配置，不承诺无改动加载所有无标注上游类 |
 
@@ -93,26 +93,27 @@ MotrixLab 用户应能继续编写普通、无状态函数：
 ```python
 def track_lin_vel_xy_exp(
     ctx: ManagerContext,
+    velocity: torch.Tensor,
     std: float,
     command_name: str,
-) -> float:
-    command = ctx.commands[command_name]
-    velocity = ctx.sim["robot_root_lin_vel_b"]
-    error_x = command[0] - velocity[0]
-    error_y = command[1] - velocity[1]
-    return math.exp(-(error_x * error_x + error_y * error_y) / (std * std))
+) -> torch.Tensor:
+    command = ctx.commands[command_name].command
+    error = command[:, :2] - velocity[:, :2]
+    return torch.exp(-error.square().sum(dim=-1) / (std * std))
 ```
 
-`func + params` normalizer 使用函数签名绑定 keyword params，再按参数值的实际类型生成 concrete Term。对上述配置，等价的内部结果是：
+`func + params` normalizer 使用函数签名绑定 keyword params，再按参数值的实际类型生成 concrete Term。速度必须由配置中的 `SimDataQuery` 参数显式声明，normalizer 不从 `ManagerContext`
+读取 simulator 映射。对上述函数，目标内部调用形态是：
 
 ```python
 @dataclass(frozen=True, slots=True)
 class _GeneratedTrackLinVelXYExp:
     std: np.float32
 
-    def compute(self, ctx: ManagerContext) -> float:
+    def compute(self, ctx: ManagerContext, velocity: torch.Tensor) -> torch.Tensor:
         return _compiled_track_lin_vel_xy_exp(
             ctx,
+            velocity,
             self.std,
             "base_velocity",
         )

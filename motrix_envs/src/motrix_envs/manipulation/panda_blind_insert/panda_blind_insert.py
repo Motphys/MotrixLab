@@ -17,22 +17,15 @@ from motrix_env_core.renderer import RecordConfig
 from motrix_env_core.sim import (
     BodyJointPositionLimitsQuery,
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
-    BodyJointVelocityWrite,
-    GeomPairCollidingQuery,
-    LinkLinearVelocityQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 from .cfg import PandaBlindInsertEnvCfg
 
@@ -57,21 +50,20 @@ _CONTACT_PAIRS = (
 )
 
 _SIM_DATA_QUERIES = {
-    "robot_joint_pos": BodyJointPositionQuery(body="link0"),
-    "robot_joint_vel": BodyJointVelocityQuery(body="link0"),
-    "gripper_pos": SitePositionQuery(site="gripper"),
-    "gripper_quat": SiteQuaternionQuery(site="gripper"),
-    "gripper_lin_vel": LinkLinearVelocityQuery(link="hand"),
-    "peg_pos": LinkPositionQuery(link="peg"),
-    "peg_quat": LinkQuaternionQuery(link="peg"),
-    "socket_pos": LinkPositionQuery(link="blind_socket"),
-    "contact": GeomPairCollidingQuery(pairs=_CONTACT_PAIRS),
-    "wall_distance": SensorValuesQuery(sensors=_WALL_SENSORS),
+    "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+    "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "gripper_lin_vel": LinkSelector(entity=None, names="hand").linear_velocity,
+    "peg_pos": LinkSelector(entity=None, names="peg").position,
+    "peg_quat": LinkSelector(entity=None, names="peg").quaternion,
+    "socket_pos": LinkSelector(entity=None, names="blind_socket").position,
+    "contact": GeomPairSelector(pairs=_CONTACT_PAIRS).colliding,
+    "wall_distance": SensorSelector(names=_WALL_SENSORS).values,
 }
 
-_SIM_MODEL_QUERIES = {
-    "joint_limits": BodyJointPositionLimitsQuery(body="link0"),
-}
+_JOINT_LIMITS_QUERY = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names="link0"))
+_SIM_MODEL_QUERIES = (_JOINT_LIMITS_QUERY,)
 
 
 @registry.env("panda-blind-insertion")
@@ -98,21 +90,23 @@ class PandaBlindInsertEnv(DirectEnv):
             self._rng.manual_seed(cfg.seed)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite(_ACTUATORS)})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes(
+            {"ctrl": ActuatorSelector(entity=None, names=_ACTUATORS).write.ctrl}
+        )
+        self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": BodyJointPositionWrite("link0"),
-                "robot_velocity": BodyJointVelocityWrite("link0"),
-                "socket_position": KinematicBodyPositionWrite(("blind_socket",)),
-                "socket_rotation": KinematicBodyRotationWrite(("blind_socket",)),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "socket_position": BodySelector(entity=None, names=("blind_socket",)).write.kinematic_position,
+                "socket_rotation": BodySelector(entity=None, names=("blind_socket",)).write.kinematic_quaternion,
             },
             reset=True,
         )
 
         self._default_joint_pos = torch.tensor(cfg.init_state.default_joint_pos, dtype=torch.float32)
         self._settled_joint_pos = torch.tensor(cfg.init_state.settled_joint_pos, dtype=torch.float32)
-        self._joint_limits = self.model.others["joint_limits"]
-        self._arm_limits = tuple(limit[:_NUM_ARM] for limit in self._joint_limits)
+        self._joint_limits = _JOINT_LIMITS_QUERY.resolve(self.model, context="Panda blind insertion joint limits")
+        self._arm_limits = self._joint_limits[:_NUM_ARM]
         self._vertical = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
         self._socket_rotation = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
         self._action_dim = _NUM_ARM
@@ -172,7 +166,7 @@ class PandaBlindInsertEnv(DirectEnv):
         )
         robot_pos = self._settled_joint_pos.expand(count, -1).clone()
         robot_pos[:, :_NUM_ARM] += noise
-        robot_pos.clamp_(*self._joint_limits)
+        robot_pos.clamp_(min=self._joint_limits[:, 0], max=self._joint_limits[:, 1])
 
         # Refresh the settled pose before centering the socket distribution on the peg.
         socket_pos = robot_pos.new_zeros((count, 3))
@@ -191,7 +185,9 @@ class PandaBlindInsertEnv(DirectEnv):
         offset = radii[:, None] * torch.stack((angles.cos(), angles.sin()), dim=-1)
         socket_pos[:, :2] = peg_pos[:, :2] - offset
         self._write_rows(env_ids, robot_pos, socket_pos)
-        target = (self._default_joint_pos[:_NUM_ARM] + noise).clamp(*self._arm_limits)
+        target = (self._default_joint_pos[:_NUM_ARM] + noise).clamp(
+            min=self._arm_limits[:, 0], max=self._arm_limits[:, 1]
+        )
         self._joint_targets[env_ids] = target
         self._write_controls(target, env_ids)
         self.sim_data.execute(env_ids)
@@ -204,8 +200,8 @@ class PandaBlindInsertEnv(DirectEnv):
         self._history_needs_reset[env_ids] = True
 
         metrics = self._insertion_metrics(env_ids)
-        gripper_pos = self.sim_data["gripper_pos"][env_ids]
-        gripper_quat = self.sim_data["gripper_quat"][env_ids]
+        gripper_pos = self.sim_data["gripper_pos"][:, 0][env_ids]
+        gripper_quat = self.sim_data["gripper_quat"][:, 0][env_ids]
         peg_quat = self.sim_data["peg_quat"][env_ids]
         self._initial_peg_ee_rel[env_ids] = quaternion.rotate_inverse(gripper_quat, metrics["peg"] - gripper_pos)
         self._initial_peg_ee_quat[env_ids] = quaternion.mul(quaternion.inverse(gripper_quat), peg_quat)
@@ -226,7 +222,7 @@ class PandaBlindInsertEnv(DirectEnv):
         # Accumulating the target allows the PD controller to maintain force
         # against the socket, with a bound on the tracking error.
         target = self._joint_targets + self._cfg.action.action_scale * acts
-        target.clamp_(*self._arm_limits)
+        target.clamp_(min=self._arm_limits[:, 0], max=self._arm_limits[:, 1])
         q = self.sim_data["robot_joint_pos"][:, :_NUM_ARM]
         max_err = self._cfg.action.max_tracking_error
         target.clamp_(q - max_err, q + max_err)
@@ -267,8 +263,8 @@ class PandaBlindInsertEnv(DirectEnv):
     def compute_transition(self, state: ArrayEnvState) -> None:
         self.sim_data.execute()
         metrics = self._insertion_metrics()
-        gripper_pos = self.sim_data["gripper_pos"]
-        gripper_quat = self.sim_data["gripper_quat"]
+        gripper_pos = self.sim_data["gripper_pos"][:, 0]
+        gripper_quat = self.sim_data["gripper_quat"][:, 0]
         peg_quat = self.sim_data["peg_quat"]
         peg_ee_rel = quaternion.rotate_inverse(gripper_quat, metrics["peg"] - gripper_pos)
         peg_ee_quat = quaternion.mul(quaternion.inverse(gripper_quat), peg_quat)
@@ -364,8 +360,8 @@ class PandaBlindInsertEnv(DirectEnv):
     def _observation_frames(self, rows: slice | torch.Tensor = slice(None)) -> tuple[torch.Tensor, torch.Tensor]:
         joints = self.sim_data["robot_joint_pos"][rows]
         velocities = self.sim_data["robot_joint_vel"][rows]
-        gripper_pos = self.sim_data["gripper_pos"][rows]
-        gripper_quat = self.sim_data["gripper_quat"][rows]
+        gripper_pos = self.sim_data["gripper_pos"][:, 0][rows]
+        gripper_quat = self.sim_data["gripper_quat"][:, 0][rows]
         ee_vel = self.sim_data["gripper_lin_vel"][rows]
         tracking_residual = self._joint_targets[rows] - joints[:, :_NUM_ARM]
         frame = torch.cat(

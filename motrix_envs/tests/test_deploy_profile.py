@@ -3,8 +3,10 @@
 
 """Deployment profile compilation for built-in environments."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+import gymnasium as gym
 import numpy as np
 import pytest
 import torch
@@ -13,15 +15,21 @@ from motrix_robots.unitree import UnitreeGo2Robot
 from motrix_deploy.profile import build_deployment_profile, registered_profile_compilers
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkTaskSpec
 from motrix_env_core import registry
-from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm, FuncActionTerm
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
-from motrix_envs.deploy.g1_walk import _validate_gait_phase_observation
+from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_envs.deploy.g1_walk import _single_joint_position_action_term, _validate_gait_phase_observation
+from motrix_envs.deploy.g1_wbt import build_g1_wbt_profile
 from motrix_envs.deploy.robot import (
     build_robot_model,
     build_robot_spec,
     resolve_joint_actuators_in_canonical_order,
+    validate_position_joint_control_bounds,
 )
-from motrix_envs.locomotion.humanoid.cfg import WalkObservationsCfg
+from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
 
 
@@ -55,10 +63,55 @@ def test_go2_walk_environments_compile_shared_deployment_profiles(
     assert profile.task.command_scale == command_scale
 
 
+def _other_action_process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
+    sim["ctrl"].copy_(actions)
+
+
+@configclass(kw_only=True)
+class _OtherActionCfg(ActionCfg):
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        return FuncActionTerm(
+            process=_other_action_process,
+            action_space=gym.spaces.Box(-1.0, 1.0, shape=(2,)),
+        )
+
+
+@pytest.mark.parametrize("env_name", ["k1-wbt-freekick", "dex-evt-wbt-dance"])
+def test_g1_wbt_deploy_rejects_other_wbt_robot_configs(env_name: str) -> None:
+    # WBT tasks share a config type, but G1 hardware joints/gains are not a
+    # valid deployment contract for the other robots.
+    with pytest.raises(TypeError, match="Unitree G1 29-DoF"):
+        build_g1_wbt_profile(env_name)
+
+
+def test_g1_deploy_requires_joint_position_action_semantics() -> None:
+    cfg = JointPositionActionCfg()
+    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
+    term = cfg(ctx)
+    assert _single_joint_position_action_term({"joint_position": term}, {"joint_position": cfg}) is term
+
+    # A generic functional term may have the same simulator keys without
+    # performing the reference/scale/clamp operation exported by this compiler.
+    other_cfg = _OtherActionCfg()
+    other_term = other_cfg(ctx)
+    other_term.sim = {key: torch.zeros(2) for key in cfg.simbinding}
+    with pytest.raises(TypeError, match="Expected JointPositionActionCfg"):
+        _single_joint_position_action_term({"joint_position": other_term}, {"joint_position": other_cfg})
+
+
+@pytest.mark.parametrize("names", [(), ("other",), ("joint_position", "other")])
+def test_g1_deploy_requires_one_joint_position_action(names: tuple[str, ...]) -> None:
+    cfg = JointPositionActionCfg()
+    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
+    terms: dict[str, ActionTerm] = {name: cfg(ctx) for name in names}
+    with pytest.raises(ValueError, match="requires exactly one"):
+        _single_joint_position_action_term(terms, {name: cfg for name in names})
+
+
 def test_g1_deploy_phase_validation_accepts_task_defaults_and_explicit_params() -> None:
-    policy = WalkObservationsCfg.PolicyCfg()
-    _validate_gait_phase_observation(policy.sin_phase, offset=0, label="sine-phase")
-    _validate_gait_phase_observation(policy.cos_phase, offset=2, label="cosine-phase")
+    policy = make_g129dof_walk_flat_cfg().observation_cfgs()["policy"]
+    _validate_gait_phase_observation(policy["sin_phase"], offset=0, label="sine-phase")
+    _validate_gait_phase_observation(policy["cos_phase"], offset=2, label="cosine-phase")
     for offset in (0, 2):
         cfg = FuncObservationCfg(func=gait_phase_obs, params={"offset": offset, "size": 2})
         _validate_gait_phase_observation(cfg, offset=offset, label="phase")
@@ -89,6 +142,23 @@ def test_robot_spec_is_built_without_an_environment_config() -> None:
     assert spec.joint_count == 12
     actuators = resolve_joint_actuators_in_canonical_order(model.actuators, spec.joint_names)
     np.testing.assert_array_equal(spec.torque_limit, [actuator.force_range[1] for actuator in actuators])
+
+
+@pytest.mark.parametrize("bound", ["lower", "upper"])
+def test_deploy_position_bounds_must_match_native_joint_limits(bound: str) -> None:
+    robot_cfg = registry.make_env_config("g1-walk-flat").scene.objs.robot
+    model = build_robot_model(robot_cfg)
+    spec = build_robot_spec(robot_cfg, key_pose_name="default", model=model)
+    validate_position_joint_control_bounds(model, spec.joint_names, spec.position_lower, spec.position_upper)
+
+    # Exported position bounds come from actuator controls. Validation must
+    # independently compare them to joint limits, not reread the same controls.
+    lower = np.asarray(spec.position_lower).copy()
+    upper = np.asarray(spec.position_upper).copy()
+    changed = lower if bound == "lower" else upper
+    changed[0] += 0.1
+    with pytest.raises(ValueError, match=f"{bound} joint limits"):
+        validate_position_joint_control_bounds(model, spec.joint_names, lower, upper)
 
 
 def test_joint_actuator_resolution_is_canonical_and_strict() -> None:

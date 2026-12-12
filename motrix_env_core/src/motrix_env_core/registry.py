@@ -425,7 +425,7 @@ def make(
         mode: Rollout mode, "train" or "play". "play" selects the config's
             ``for_play()`` variant; the environment itself never sees the mode.
         sim: Simulator name resolved through the SimBackend registry
-            (:func:`motrix_env_core.sim.registry.create_sim_backend`) and
+            (:func:`motrix_env_core.sim.registry.get_sim_backend_type`) and
             injected into manager-based environments.
         seed: Override the direct task seed or pass a seed to the manager runtime.
         headless: Disable window output independently of the rollout config.

@@ -3,12 +3,11 @@
 
 """Return-style observations share native publication and ownership contracts."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import pytest
 import torch
-from omegaconf import OmegaConf
 from test_functional_terms import _build_context, _context
 from test_manager_env import _CounterCommandCfg, _ManagerEnvCfg, _TestActionCfg
 from test_manager_sim_backend import _FakeManagerCfg
@@ -19,11 +18,21 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.observations import FuncObservationCfg, ObsTerm
 from motrix_env_core.manager.resolver import ManagerTermResolver, ObservationTermCall, infer_observation_size
-from motrix_env_core.sim.config import SimQueriesCfg
-from motrix_env_core.sim.read import BodyJointPositionQuery, JointPositionQuery
-from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
+from motrix_env_core.mdp.observations import (
+    actions_obs,
+    body_angular_velocity_obs,
+    body_joint_pos_rel_obs,
+    body_joint_vel_obs,
+    body_linear_velocity_obs,
+    body_projected_gravity_obs,
+    command_obs,
+)
+from motrix_env_core.sim.read import BodyJointPositionQuery, JointPositionQuery, SimDataQuery
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
 
 
 @pytest.fixture(params=[False, True], ids=["eager", "fullgraph-eager"])
@@ -73,7 +82,7 @@ def test_mixed_native_functional_history_preview_and_alias_safety(cheap_compile:
     original = source.clone()
     second = torch.tensor([[-0.75, 1.5], [0.75, -1.5]])
     held = env.state.obs.policy.clone()
-    preview = env.observation_manager.preview(torch.tensor([1]))
+    preview = env._observation_manager.preview(torch.tensor([1]))
     torch.testing.assert_close(preview.obs.policy[:, 2:6], torch.cat((first[[1]], second[[1]]), dim=1))
     torch.testing.assert_close(env.state.obs.policy, held)
     state = env.step(torch.zeros(2, 1))
@@ -88,25 +97,25 @@ def test_mixed_native_functional_history_preview_and_alias_safety(cheap_compile:
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_keyword_query_rebinds_live_context_without_mutating_query_input(compiled: bool) -> None:
-    query = JointPositionQuery(joints=("joint",))
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     term = FuncObservationCfg(func=_alias, params={"source": query})(_build_context())
     call = ManagerTermResolver({query: "position"}).resolve_observation("policy", "query", term)
     observe = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
     context = _context()
-    out = observe(context)
+    inputs = {"position": torch.tensor([[1.0], [3.0]])}
+    out = observe(context, sim_states=inputs)
     torch.testing.assert_close(out, torch.tensor([[1.0], [3.0]]))
-    context.sim["position"].copy_(torch.tensor([[4.0], [-2.0]]))
-    out = observe(context)
+    inputs["position"].copy_(torch.tensor([[4.0], [-2.0]]))
+    out = observe(context, sim_states=inputs)
     torch.testing.assert_close(out, torch.tensor([[4.0], [-2.0]]))
 
 
 def test_environment_collects_queries_from_functional_keyword_params(cheap_compile: None) -> None:
-    query = BodyJointPositionQuery(body="robot")
+    query = BodyJointPositionQuery(selection=BodySelector("robot"))
     cfg = _FakeManagerCfg(
         observations={"policy": {"returned": FuncObservationCfg(func=_alias, params={"source": query}, scale=2.0)}},
         rewards={},
         terminations={},
-        queries=SimQueriesCfg(),
     )
     env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
     env.initialize()
@@ -142,10 +151,62 @@ def test_default_tensors_and_params_are_independent_per_build() -> None:
     torch.testing.assert_close(out, torch.tensor([[1.0], [3.0]]))
 
 
-def test_structured_functional_config_roundtrip_executes_postprocessing(cheap_compile: None) -> None:
+def test_named_action_and_command_observations_follow_live_state(cheap_compile: None) -> None:
+    env = _make_env(
+        {
+            "action": FuncObservationCfg(func=actions_obs, params={"action_name": "test"}),
+            "command": FuncObservationCfg(func=command_obs, params={"command_name": "counter"}),
+        }
+    )
+    torch.testing.assert_close(env.state.obs.policy[:, 0], torch.zeros(2))
+    torch.testing.assert_close(env.state.obs.policy[:, 1], torch.full((2,), -1.0))
+    actions = torch.tensor([[0.25], [-0.5]])
+    state = env.step(actions)
+    torch.testing.assert_close(state.obs.policy[:, :1], actions)
+    torch.testing.assert_close(state.obs.policy[:, 1:], env.command_terms["counter"].command)
+    env.reset(torch.tensor([1]))
+    env.reset_observation(env.state, env_ids=torch.tensor([1]))
+    torch.testing.assert_close(env.state.obs.policy[1], torch.tensor([0.0, -1.0]))
+    torch.testing.assert_close(env.state.obs.policy[0, :1], actions[0])
+
+
+@pytest.mark.parametrize(
+    "func,params,expected",
+    [
+        (body_joint_vel_obs, {"dof_vel": torch.tensor([[1.0, -2.0]])}, [[1.0, -2.0]]),
+        (
+            body_joint_pos_rel_obs,
+            {"joint_pos": torch.tensor([[1.0, -2.0]]), "defaults": torch.tensor([0.5, -1.0], dtype=torch.float64)},
+            [[0.5, -1.0]],
+        ),
+        (
+            body_linear_velocity_obs,
+            {"base_quat": torch.tensor([[0.0, 0.0, 1.0, 0.0]]), "linear_velocity": torch.tensor([[1.0, 2.0, 3.0]])},
+            [[-1.0, -2.0, 3.0]],
+        ),
+        (
+            body_angular_velocity_obs,
+            {"base_quat": torch.tensor([[0.0, 0.0, 1.0, 0.0]]), "angular_velocity": torch.tensor([[1.0, 2.0, 3.0]])},
+            [[-1.0, -2.0, 3.0]],
+        ),
+        (body_projected_gravity_obs, {"base_quat": torch.tensor([[0.0, 1.0, 0.0, 0.0]])}, [[0.0, 0.0, 1.0]]),
+    ],
+)
+def test_robot_observation_functions_bind_numeric_inputs(
+    func: Callable, params: dict[str, torch.Tensor], expected: list[list[float]]
+) -> None:
+    originals = {name: value.clone() for name, value in params.items()}
+    term = FuncObservationCfg(func=func, params=params)(_build_context())
+    call = ManagerTermResolver().resolve_observation("policy", "robot", term)
+    output = call.invoke(_context())
+    torch.testing.assert_close(output, torch.tensor(expected))
+    for name, value in params.items():
+        torch.testing.assert_close(value, originals[name])
+
+
+def test_functional_config_executes_postprocessing(cheap_compile: None) -> None:
     cfg = FuncObservationCfg(func=_affine, params={"gain": 4.0, "bias": -1.0}, clip=(-0.5, 2.0), scale=2.0)
-    restored = OmegaConf.to_object(OmegaConf.structured(cfg, flags={"allow_objects": True}))
-    env = _make_env({"signal": restored})
+    env = _make_env({"signal": cfg})
     torch.testing.assert_close(env.state.obs.policy, torch.tensor([[-1.0], [4.0]]))
 
 
@@ -156,15 +217,18 @@ def _bound_inputs(ctx: ManagerContext, static: torch.Tensor, *, position: torch.
 def test_inference_uses_bound_queries_action_command_and_static_tensor_dimensions() -> None:
     context = _context()
     build = _build_context()
-    context.actions = {"test": _TestActionCfg()(build, None).state}
+    action = _TestActionCfg()(build)
+    action._bind({}, build.num_envs, build.seed)
+    context.actions = {"test": action.state}
     context.commands = {"counter": _CounterCommandCfg()(build)}
-    query = JointPositionQuery(joints=("joint",))
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     static = torch.zeros(2, 4)
     call = ManagerTermResolver({query: "position"}).resolve_observation(
         "policy", "bound", ObsTerm(_bound_inputs, static, kwargs={"position": query})
     )
-    assert infer_observation_size(call, context) == 7
-    assert call.invoke(context).shape == (2, 7)
+    inputs = {"position": torch.tensor([[1.0], [3.0]])}
+    assert infer_observation_size(call, context, sim_states=inputs) == 7
+    assert call.invoke(context, sim_states=inputs).shape == (2, 7)
 
 
 def test_inference_uses_real_tensors_without_grad_or_consuming_rng() -> None:
@@ -172,36 +236,44 @@ def test_inference_uses_real_tensors_without_grad_or_consuming_rng() -> None:
     # A non-leaf closure tensor cannot be deep-copied, and must remain usable.
     source = torch.ones(2, 3, requires_grad=True) * 2.0
 
-    def observe(ctx: ManagerContext) -> torch.Tensor:
+    def observe(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
         assert not torch.is_grad_enabled()
         assert ctx is context
-        assert type(ctx.sim["position"]) is torch.Tensor
+        assert type(position) is torch.Tensor
         assert type(source) is torch.Tensor
-        return torch.cat((ctx.sim["position"], source), dim=1) + torch.rand_like(source[:, :1])
+        return torch.cat((position, source), dim=1) + torch.rand_like(source[:, :1])
 
-    call = ManagerTermResolver().resolve_observation("policy", "random", ObsTerm(observe))
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
+    inputs = {"position": torch.tensor([[1.0], [3.0]])}
+    call = ManagerTermResolver({query: "position"}).resolve_observation("policy", "random", ObsTerm(observe, query))
     rng = torch.get_rng_state().clone()
-    assert infer_observation_size(call, context) == 4
+    assert infer_observation_size(call, context, sim_states=inputs) == 4
     assert torch.equal(torch.get_rng_state(), rng)
     assert torch.is_grad_enabled()
     torch.testing.assert_close(source, torch.full((2, 3), 2.0))
 
 
-def _data_dependent_shape(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["position"][ctx.sim["position"][:, 0] > 0]
+def _data_dependent_shape(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+    return position[position[:, 0] > 0]
 
 
 def test_inference_accepts_data_dependent_operations_when_output_obeys_batch_contract() -> None:
-    call = ManagerTermResolver().resolve_observation("policy", "dynamic", ObsTerm(_data_dependent_shape))
-    assert infer_observation_size(call, _context()) == 1
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
+    call = ManagerTermResolver({query: "position"}).resolve_observation(
+        "policy", "dynamic", ObsTerm(_data_dependent_shape, query)
+    )
+    assert infer_observation_size(call, _context(), sim_states={"position": torch.tensor([[1.0], [3.0]])}) == 1
 
 
 def test_inference_rejects_data_dependent_output_with_wrong_batch_size() -> None:
     context = _context()
-    context.sim["position"][0] = -1.0
-    call = ManagerTermResolver().resolve_observation("policy", "dynamic", ObsTerm(_data_dependent_shape))
+    inputs = {"position": torch.tensor([[-1.0], [3.0]])}
+    query = JointPositionQuery(selection=JointSelector(names=("joint",)))
+    call = ManagerTermResolver({query: "position"}).resolve_observation(
+        "policy", "dynamic", ObsTerm(_data_dependent_shape, query)
+    )
     with pytest.raises(ValueError, match="policy.dynamic"):
-        infer_observation_size(call, context)
+        infer_observation_size(call, context, sim_states=inputs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +284,7 @@ class _ResetCommand(CommandTerm):
         self.command[env_ids] = torch.rand(len(env_ids), 1)
 
     def update(self, ctx: ManagerContext) -> None:
-        self.derived.copy_(self.command + ctx.sim["dof_pos"][:, :1])
+        self.derived.copy_(self.command + self.sim["dof_pos"][:, :1])
 
     def advance(self, ctx: ManagerContext) -> None:
         pass
@@ -220,8 +292,15 @@ class _ResetCommand(CommandTerm):
 
 @configclass
 class _ResetCommandCfg(CommandCfg):
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        return {"dof_pos": BodyJointPositionQuery(selection=BodySelector("robot"))}
+
     def __call__(self, ctx: BuildContext) -> CommandTerm:
-        return _ResetCommand(command=torch.zeros(ctx.num_envs, 1), derived=torch.zeros(ctx.num_envs, 1))
+        return _ResetCommand(
+            command=torch.zeros(ctx.num_envs, 1),
+            derived=torch.zeros(ctx.num_envs, 1),
+        )
 
 
 def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
@@ -231,15 +310,17 @@ def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
 
     closure = torch.ones(2, 1, requires_grad=True) * 2.0
 
-    def observe(ctx: ManagerContext) -> torch.Tensor:
-        return torch.cat((ctx.commands["sample"].derived, ctx.sim["dof_pos"], closure), dim=1)
+    def observe(ctx: ManagerContext, dof_pos: torch.Tensor) -> torch.Tensor:
+        return torch.cat((ctx.commands["sample"].derived, dof_pos, closure), dim=1)
 
     probed: list[torch.Tensor] = []
     infer = resolver.infer_observation_size
 
-    def capture_probe(call: ObservationTermCall, context: ManagerContext) -> int:
+    def capture_probe(
+        call: ObservationTermCall, context: ManagerContext, *, sim_states: Mapping[str, torch.Tensor] | None = None
+    ) -> int:
         probed.append(context.commands["sample"].derived.clone())
-        return infer(call, context)
+        return infer(call, context, sim_states=sim_states)
 
     monkeypatch.setattr(resolver, "infer_observation_size", capture_probe)
     rng = torch.get_rng_state().clone()
@@ -248,7 +329,15 @@ def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
     torch.set_rng_state(rng)
     cfg = _FakeManagerCfg(
         commands={"sample": _ResetCommandCfg()},
-        observations={"policy": {"reset": FuncObservationCfg(func=observe, history_length=3)}},
+        observations={
+            "policy": {
+                "reset": FuncObservationCfg(
+                    func=observe,
+                    params={"dof_pos": BodyJointPositionQuery(selection=BodySelector("robot"))},
+                    history_length=3,
+                )
+            }
+        },
         rewards={},
         terminations={},
     )
@@ -348,7 +437,13 @@ def test_real_inductor_mixed_group_alias_and_inplace_updates_compile_once(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=backend, fullgraph=True, dynamic=False)
     )
-    runtime = TorchManagerRuntime(env, env._compiled_manager_program)
+    runtime = TorchManagerExecutor(
+        env._compiled_manager_program,
+        reward_weights=env._torch_executor.reward_weights,
+        action_manager=env._action_manager,
+        event_manager=env._event_manager,
+        observation_manager=env._observation_manager,
+    )
     output = EnvObs({"policy": torch.empty(2, 4)})
     for shift in (0.0, 0.2, -0.5, 0.7):
         source.add_(shift)

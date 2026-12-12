@@ -6,14 +6,19 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
+from motrix_env_core.manager.resolver import FunctionCall, ManagerTermResolver
+from motrix_env_core.manager.terms import BaseTerm
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
 
 
 class StateStatistics(NamedTuple):
@@ -24,12 +29,11 @@ class StateStatistics(NamedTuple):
     delta: torch.Tensor
 
 
-class WorldStateTerm(ABC):
-    """One named state slice: its capture dispatch and numerical semantics.
+class StateRepresentation(ABC):
+    """Pure numerical representation of one named state slice.
 
-    :meth:`capture` fills the term's trailing slice of ``out`` from simulator
-    reads alone; the remaining methods define the slice's dynamics encoding
-    while preserving arbitrary leading batch dimensions.
+    Methods define the slice's dynamics encoding while preserving arbitrary
+    leading batch dimensions. Capture dependencies belong to :class:`StateTerm`.
 
     Three widths describe one term and may differ: ``size`` is the term's
     width inside a captured state tensor, ``feature_dim`` the width of its
@@ -41,11 +45,6 @@ class WorldStateTerm(ABC):
     """
 
     size: int
-
-    @abstractmethod
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        """Fill this term's trailing slice of ``out`` from simulator reads."""
-        raise NotImplementedError
 
     @property
     @abstractmethod
@@ -106,19 +105,21 @@ class WorldStateTerm(ABC):
         """
         raise NotImplementedError
 
-    def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
+    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
         """Present one flat state slice as simulator views for imagination.
 
         The default empty mapping serves tasks whose terms read the canonical
         snapshot (``ReferenceView.physical_state``); tasks whose numerical
-        terms read ``ctx.sim`` keys override this with the inverse of
-        :meth:`capture`.
+        terms declare simulator query inputs override this with an explicit reverse
+        binding. It is independent of capture and never inferred from it.
+        Query keys are fixed declarations owned by the representation,
+        created at construction rather than during numerical evaluation.
         """
         return {}
 
 
 @dataclass(frozen=True)
-class EuclideanState(WorldStateTerm):
+class EuclideanState(StateRepresentation):
     """Additive dynamics for task state with no robot-specific geometry."""
 
     size: int
@@ -161,10 +162,29 @@ class EuclideanState(WorldStateTerm):
         return torch.full((self.size,), self.error_scale, device=device)
 
 
+class StateTerm(BaseTerm):
+    """Pure capture function, explicit input declarations, and a representation.
+
+    Capture receives only the resolved positional/keyword values, without a manager
+    context, and returns its complete flat state slice as a Tensor. Simulator query
+    declarations resolve against each invocation's explicit read mapping.
+    """
+
+    def __init__(
+        self,
+        func: Callable[..., torch.Tensor],
+        *args: Any,
+        representation: StateRepresentation,
+        kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(func, *args, kwargs=kwargs)
+        self.representation = representation
+
+
 @configclass
-class WorldStateTermCfg(ABC):
+class StateTermCfg(ABC):
     @abstractmethod
-    def __call__(self, ctx: BuildContext) -> WorldStateTerm:
+    def __call__(self, ctx: BuildContext) -> StateTerm:
         raise NotImplementedError
 
 
@@ -179,16 +199,18 @@ class WorldStateManager:
     tensors; the manager composes those results without shared decoded state.
     """
 
-    def __init__(self, terms: Mapping[str, WorldStateTerm]) -> None:
+    def __init__(self, terms: Mapping[str, StateTerm]) -> None:
         if not terms:
             raise ValueError("World-state manager requires at least one term")
         self.terms = dict(terms)
+        self._capture_calls: tuple[FunctionCall, ...] | None = None
         self.slices: dict[str, slice] = {}
         self._prediction_slices: dict[str, slice] = {}
         self.size = 0
         self.feature_dim = 0
         self.prediction_dim = 0
-        for name, term in self.terms.items():
+        for name, declaration in self.terms.items():
+            term = declaration.representation
             if min(term.size, term.feature_dim, term.prediction_dim) <= 0:
                 raise ValueError(f"World state term {name!r} requires positive representation widths")
             self.slices[name] = slice(self.size, self.size + term.size)
@@ -197,34 +219,62 @@ class WorldStateManager:
             self.feature_dim += term.feature_dim
             self.prediction_dim += term.prediction_dim
 
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
+    def resolve_capture(self, resolver: ManagerTermResolver) -> None:
+        """Prepare capture calls without retaining live simulator maps or query tensors."""
+        calls = []
         for name, term in self.terms.items():
-            term.capture(sim, out[..., self.slices[name]])
+            # State factories run after model compilation, so they cannot introduce
+            # model declarations into the compiled model dependency plan.
+            for value in (*term.args, term.kwargs):
+                for path, leaf in iter_parameter_leaves(value, path=f"world_state.{name}"):
+                    if isinstance(leaf, SimModelDeclaration):
+                        raise TypeError(f"World state capture {path}: model declarations are not supported.")
+            calls.append(
+                resolver.resolve_function(term.dispatch, term.args, term.kwargs, context=f"World state capture {name}")
+            )
+        self._capture_calls = tuple(calls)
 
-    def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-        """Merge the per-term simulator views of one flat state (capture's inverse).
+    def capture(self, out: torch.Tensor, *, sim_states: Mapping[str, torch.Tensor]) -> None:
+        """Resolve this invocation's inputs and copy returned Tensors into state slices."""
+        if self._capture_calls is None:
+            raise RuntimeError("World state capture calls must be resolved before capture.")
+        for name, call in zip(self.terms, self._capture_calls):
+            value = call.invoke(sim_states=sim_states)
+            target = out[..., self.slices[name]]
+            if value.shape != target.shape:
+                raise ValueError(
+                    f"World state capture {name!r} returned shape {tuple(value.shape)}, expected {tuple(target.shape)}."
+                )
+            target.copy_(value)
+
+    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+        """Merge explicit per-representation reverse bindings of one flat state.
 
         Each term owns a disjoint set of sim keys; a duplicate key means two
         terms claim the same view over different state slices, which capture
         never produced — reject it instead of letting the later term win.
         """
-        merged: dict[str, torch.Tensor] = {}
+        merged: dict[SimDataQuery, torch.Tensor] = {}
         for name, term in self.terms.items():
-            for key, view in term.views(state[..., self.slices[name]]).items():
+            for key, view in term.representation.views(state[..., self.slices[name]]).items():
                 if key in merged:
                     raise ValueError(f"World-state terms declare duplicate sim view {key!r}.")
                 merged[key] = view
         return merged
 
     def features(self, state: torch.Tensor) -> torch.Tensor:
-        return torch.cat([term.features(state[..., self.slices[name]]) for name, term in self.terms.items()], -1)
+        return torch.cat(
+            [term.representation.features(state[..., self.slices[name]]) for name, term in self.terms.items()], -1
+        )
 
     def integrate(
         self, state: torch.Tensor, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
     ) -> torch.Tensor:
         return torch.cat(
             [
-                term.integrate(state[..., self.slices[name]], prediction[..., part], structured=structured, dt=dt)
+                term.representation.integrate(
+                    state[..., self.slices[name]], prediction[..., part], structured=structured, dt=dt
+                )
                 for (name, term), part in zip(self.terms.items(), self._prediction_slices.values())
             ],
             -1,
@@ -234,7 +284,7 @@ class WorldStateManager:
         self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
     ) -> StateStatistics:
         samples = [
-            term.statistics(
+            term.representation.statistics(
                 state[..., self.slices[name]], next_state[..., self.slices[name]], structured=structured, dt=dt
             )
             for name, term in self.terms.items()
@@ -248,7 +298,7 @@ class WorldStateManager:
     def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
         return torch.cat(
             [
-                term.delta(state[..., self.slices[name]], next_state[..., self.slices[name]])
+                term.representation.delta(state[..., self.slices[name]], next_state[..., self.slices[name]])
                 for name, term in self.terms.items()
             ],
             -1,
@@ -259,7 +309,7 @@ class WorldStateManager:
     ) -> torch.Tensor:
         return torch.cat(
             [
-                term.targets(
+                term.representation.targets(
                     state[..., self.slices[name]], next_state[..., self.slices[name]], structured=structured, dt=dt
                 )
                 for name, term in self.terms.items()
@@ -270,11 +320,11 @@ class WorldStateManager:
     def error(self, pred: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
         return torch.cat(
             [
-                term.error(pred[..., self.slices[name]], truth[..., self.slices[name]])
+                term.representation.error(pred[..., self.slices[name]], truth[..., self.slices[name]])
                 for name, term in self.terms.items()
             ],
             -1,
         )
 
     def error_floor(self, device: str | torch.device) -> torch.Tensor:
-        return torch.cat([term.error_floor(device) for term in self.terms.values()], -1)
+        return torch.cat([term.representation.error_floor(device) for term in self.terms.values()], -1)

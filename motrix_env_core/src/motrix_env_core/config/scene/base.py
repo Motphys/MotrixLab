@@ -271,10 +271,13 @@ class BodyCfg(SceneObjCfg):
     Holds the backend-neutral contract for attaching an external MJCF/URDF
     model (a free-floating body tree): which file, which link is the attach
     root, placement/name decoration, and optional actuator declarations.
-    ``actuators=None`` preserves the imported model; an explicit dict replaces
-    its actuators, and an empty dict removes them. Dict keys own actuator names. Names refer to the imported
-    model before prefix/suffix decoration. Replacement resets actuator control
-    and activation keyframe state, while preserving joint pose/velocity state.
+    ``actuators=None`` preserves imported actuators; an empty dict removes them.
+    New-only declarations replace imported actuators. Including RefActuatorCfg
+    retains all imported actuators and appends new declarations. XML wrapper keys
+    identify groups without renaming actuators; new declaration keys own actuator
+    names. Names are entity-local, before prefix/suffix decoration. Wrapper-only
+    configuration preserves keyframes; structural changes reset actuator control
+    and activation keyframe state while preserving joint pose/velocity state.
     Robots extend this with key-pose semantics; props use it directly.
     """
 
@@ -284,7 +287,7 @@ class BodyCfg(SceneObjCfg):
     rotation: Vec4 | None = None
     prefix: str | None = None
     suffix: str | None = None
-    # None preserves imported actuators; a dict replaces them (empty removes all).
+    # XML wrappers preserve imported actuators; new-only declarations replace them.
     actuators: dict[str, ActuatorCfg] | None = None
 
     def validate(self, name: str) -> None:
@@ -319,8 +322,8 @@ class RobotCfg(BodyCfg):
     ``init_key_pose`` designates which declared key pose provides the body's
     initial joint state. Shared robot assets default to ``"default"``; envs
     express task-level init choices by overriding the field on their scene's
-    robot instance, and the designation is resolved into the ``BodyModel``
-    init snapshot at model compile time.
+    robot instance. Initial-state model queries resolve that designated pose
+    at model compile time.
     """
 
     key_pose: KeyPoseCfg = KeyPoseCfg()

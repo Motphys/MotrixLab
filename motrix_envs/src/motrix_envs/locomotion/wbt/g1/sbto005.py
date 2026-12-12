@@ -4,6 +4,7 @@
 """Robot-only SBTO carrying with reset-time physical parameter randomization."""
 
 from collections.abc import Mapping
+from functools import cached_property
 
 import torch
 from gymnasium.spaces import Box
@@ -12,21 +13,25 @@ from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
-from motrix_env_core.manager.events import EventCfg, EventTerm
+from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
-from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionState, JointPositionActionTerm
-from motrix_env_core.mdp.randomization import LinkInertiaRandomizationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
+from motrix_env_core.mdp.randomization import randomize_link_inertia
 from motrix_env_core.sim.model import (
-    ActuatorSpec,
-    BodyMassesQuery,
     GeomFrictionQuery,
+    JointPositionLimitsQuery,
     LinkCenterOfMassQuery,
-    ModelQuery,
+    LinkMassQuery,
+    SimModelDeclaration,
 )
-from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkMassWrite
-from motrix_envs.locomotion.wbt.cfg import ActionsCfg, EventsCfg, RewardsCfg, TerminationsCfg
-from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, G1WbtEnvCfg
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkMassWrite, SimWrite
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
 
 _ROOT_LINK = "pelvis"
 _TORSO_LINK = "torso_link"
@@ -70,24 +75,32 @@ _CARRY_LINKS = (
 class CarryJointPositionActionTerm(JointPositionActionTerm):
     """Keep the affine targets within 95% of the physical joint range."""
 
-    def __init__(self, space: Box, state: JointPositionActionState) -> None:
-        super().__init__(space, state)
-        midpoint = (state.joint_lower + state.joint_upper) * 0.5
-        half_range = (state.joint_upper - state.joint_lower) * (0.5 * 0.95)
+    @cached_property
+    def action_space(self) -> Box:
+        space = super().action_space
+        limits = self.sim["joint_limits"]
+        midpoint = limits.mean(dim=-1)
+        half_range = (limits[:, 1] - limits[:, 0]) * (0.5 * 0.95)
         self.target_lower = midpoint - half_range
         self.target_upper = midpoint + half_range
+        return space
 
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return torch.clamp(super()._process(actions), min=self.target_lower, max=self.target_upper)
+    def _process(self, actions: torch.Tensor) -> None:
+        super()._process(actions)
+        targets = self.sim["ctrl"]
+        targets.copy_(torch.clamp(targets, min=self.target_lower, max=self.target_upper))
 
 
 @configclass(kw_only=True)
 class CarryJointPositionActionCfg(JointPositionActionCfg):
-    def __call__(self, ctx: BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> CarryJointPositionActionTerm:
-        base = super().__call__(ctx, actuators)
-        term = CarryJointPositionActionTerm(base.action_space, base.state)
-        term.generator = base.generator
-        return term
+    joints: JointSelector = JointSelector()
+
+    @property
+    def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+        return {**super().simbinding, "joint_limits": JointPositionLimitsQuery(selection=self.joints)}
+
+    def __call__(self, ctx: BuildContext) -> CarryJointPositionActionTerm:
+        return CarryJointPositionActionTerm(self)
 
 
 def randomize_carry_dynamics(
@@ -117,68 +130,21 @@ def randomize_carry_dynamics(
     com.copy_(nominal_com + (2.0 * ctx.rand.uniform_like(com) - 1.0) * com_offset)
 
 
-@configclass(kw_only=True)
-class CarryDynamicsRandomizationCfg(EventCfg):
-    mode: str = "reset"
-    ground_sliding_friction: tuple[float, float] = (0.3, 1.2)
-    link_mass_scale: tuple[float, float] = (0.8, 1.2)
-    torso_com_offset: tuple[float, float, float] = (0.02, 0.02, 0.02)
-
-    def model_queries(self) -> dict[str, ModelQuery]:
-        return {
-            "carry_floor_friction": GeomFrictionQuery(name=_FLOOR_GEOM),
-            "carry_link_masses": BodyMassesQuery(body=_ROOT_LINK, links=_CARRY_LINKS),
-            "carry_torso_com": LinkCenterOfMassQuery(name=_TORSO_LINK),
-        }
-
-    def __call__(self, ctx: BuildContext) -> EventTerm:
-        if ctx.model is None:
-            raise ValueError("Carry dynamics randomization requires a compiled scene model.")
-        nominal = ctx.model.others
-        com = nominal["carry_torso_com"]
-        return EventTerm(
-            randomize_carry_dynamics,
-            nominal["carry_floor_friction"],
-            nominal["carry_link_masses"],
-            com,
-            self.ground_sliding_friction,
-            self.link_mass_scale,
-            com.new_tensor(self.torso_com_offset),
-            mode=self.mode,
-            sim_writes={
-                "friction": GeomFrictionWrite((_FLOOR_GEOM,)),
-                "mass": LinkMassWrite(_CARRY_LINKS),
-                "com": LinkComWrite((_TORSO_LINK,)),
-            },
-        )
-
-
-@configclass
-class CarryEventsCfg(EventsCfg):
-    carry_dynamics: CarryDynamicsRandomizationCfg | None = CarryDynamicsRandomizationCfg()
-    link_inertia: LinkInertiaRandomizationCfg | None = LinkInertiaRandomizationCfg(
-        links=_CARRY_LINKS,
-        log_scale_range=(-0.1, 0.1),
-        shear_range=(-0.05, 0.05),
-    )
-
-
-def joint_position_reward(ctx: ManagerContext, sigma: float) -> torch.Tensor:
+def joint_position_reward(ctx: ManagerContext, sigma: float, position: torch.Tensor) -> torch.Tensor:
     motion = ctx.commands["motion"]
-    error = motion.clip.joint_pos[motion.steps[:, 0]] - ctx.sim["robot_dof_pos"]
+    error = motion.clip.joint_pos[motion.steps[:, 0]] - position
     return torch.exp(-error.square().mean(dim=-1) / (sigma * sigma))
 
 
-@configclass
-class CarryRewardsCfg(RewardsCfg):
-    motion_joint_pos: FuncRewardCfg = FuncRewardCfg(func=joint_position_reward, weight=2.0, params={"sigma": 0.4472})
-
-
-def bad_joint_state(ctx: ManagerContext, position_margin: float, velocity_limit: float) -> torch.Tensor:
-    position = ctx.sim["robot_dof_pos"]
-    velocity = ctx.sim["robot_dof_vel"]
-    action = ctx.actions["joint_position"]
-    violation = torch.maximum(action.joint_lower - position, position - action.joint_upper).clamp_min(0).amax(dim=-1)
+def bad_joint_state(
+    ctx: ManagerContext,
+    position_margin: float,
+    velocity_limit: float,
+    position: torch.Tensor,
+    velocity: torch.Tensor,
+    limits: torch.Tensor,
+) -> torch.Tensor:
+    violation = torch.maximum(limits[:, 0] - position, position - limits[:, 1]).clamp_min(0).amax(dim=-1)
     speed = velocity.abs().amax(dim=-1)
     ctx.metrics["dof_limit_violation_max"][:, 0] = violation
     ctx.metrics["dof_vel_abs_max"][:, 0] = speed
@@ -191,53 +157,13 @@ def bad_joint_state(ctx: ManagerContext, position_margin: float, velocity_limit:
 
 
 @configclass(kw_only=True)
-class CarryJointStateTerminationCfg(TerminationTermCfg):
-    position_margin: float = 0.5
-    velocity_limit: float = 100.0
-
-    def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(
-            bad_joint_state,
-            self.position_margin,
-            self.velocity_limit,
-            metric_names=("dof_limit_violation_max", "dof_vel_abs_max"),
-        )
-
-
-@configclass
-class CarryTerminationsCfg(TerminationsCfg):
-    bad_joint_state: CarryJointStateTerminationCfg = CarryJointStateTerminationCfg()
-
-
-@configclass(kw_only=True)
-class Sbto005MassComEnvCfg(G1WbtEnvCfg):
-    """Train G1 to track the robot-only SBTO clip under randomized dynamics."""
-
-    max_episode_seconds: float = 495 / 50
-    events: CarryEventsCfg = CarryEventsCfg()
-    actions: ActionsCfg = ActionsCfg(
-        joint_position=CarryJointPositionActionCfg(action_scales_by_effort_limit_over_p_gain=True)
-    )
-    rewards: CarryRewardsCfg = CarryRewardsCfg()
-    terminations: CarryTerminationsCfg = CarryTerminationsCfg()
-
-    def __post_init__(self, motion_files: tuple[str, ...] | None) -> None:
-        super().__post_init__(motion_files)
-        self.terminations.bad_body_z.body_names = (
-            "left_ankle_roll_link",
-            "right_ankle_roll_link",
-            "left_wrist_yaw_link",
-            "right_wrist_yaw_link",
-        )
-        self.scene.objs.floor.priority = 2
-        self.rewards.motion_global_ref_position_error_exp.weight = 0.5
-        self.rewards.motion_relative_body_position_error_exp.weight = 1.0
-        self.rewards.action_rate_l2.weight = -0.1
+class Sbto005MassComEnvCfg(WbtEnvCfg):
+    """Carry task playback disables reset-time dynamics randomization."""
 
     def for_play(self) -> "Sbto005MassComEnvCfg":
         cfg = super().for_play()
-        cfg.events.carry_dynamics = None
-        cfg.events.link_inertia = None
+        cfg.events["carry_dynamics"] = None
+        cfg.events["link_inertia"] = None
         return cfg
 
 
@@ -247,7 +173,69 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
 
     zh_CN: Unitree G1 空手跟踪搬箱动作，随机化连杆质量和惯量、躯干质心及地面滑动摩擦。
     """
-    return Sbto005MassComEnvCfg(motion_files=(str(MOTION_DIR / "sub3_realbox_dummy_hands_robot_only_sbto.npz"),))
+    base = make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "sub3_realbox_dummy_hands_robot_only_sbto.npz"),))
+    cfg = Sbto005MassComEnvCfg(
+        scene=base.scene,
+        sim=base.sim,
+        commands=base.commands,
+        actions=base.actions,
+        observations=base.observations,
+        rewards=base.rewards,
+        terminations=base.terminations,
+        events=base.events,
+    )
+    cfg.max_episode_seconds = 495 / 50
+    joints = JointSelector(names=tuple(cfg.scene.objs.robot.key_pose.joint_names), preserve_order=True)
+    cfg.actions["joint_position"] = CarryJointPositionActionCfg(
+        joints=joints,
+        action_scales_by_effort_limit_over_p_gain=True,
+    )
+    cfg.events["carry_dynamics"] = FuncEventCfg(
+        func=randomize_carry_dynamics,
+        mode="reset",
+        params={
+            "sim_writes": {
+                "friction": GeomFrictionWrite(selection=GeomSelector(entity="floor", names=(_FLOOR_GEOM,))),
+                "mass": LinkMassWrite(selection=LinkSelector(names=_CARRY_LINKS, preserve_order=True)),
+                "com": LinkComWrite(selection=LinkSelector(names=(_TORSO_LINK,))),
+            },
+            "nominal_friction": GeomFrictionQuery(selection=GeomSelector(entity="floor", names=(_FLOOR_GEOM,))),
+            "nominal_mass": LinkMassQuery(selection=LinkSelector(names=_CARRY_LINKS, preserve_order=True)),
+            "nominal_com": LinkCenterOfMassQuery(selection=LinkSelector(names=(_TORSO_LINK,))),
+            "friction_range": (0.3, 1.2),
+            "mass_scale_range": (0.8, 1.2),
+            "com_offset": torch.tensor((0.02, 0.02, 0.02), dtype=torch.float32),
+        },
+    )
+    cfg.events["link_inertia"] = FuncEventCfg(
+        func=randomize_link_inertia,
+        mode="reset",
+        params={
+            "output": LinkSelector(names=_CARRY_LINKS, preserve_order=True).write.inertia,
+            "nominal": LinkSelector(names=_CARRY_LINKS, preserve_order=True).inertia,
+            "log_range": (-0.1, 0.1),
+            "shear_range": (-0.05, 0.05),
+        },
+    )
+    cfg.rewards["motion_joint_pos"] = FuncRewardCfg(
+        func=joint_position_reward, weight=2.0, params={"sigma": 0.4472, "position": joints.position}
+    )
+    cfg.terminations["bad_joint_state"] = FuncTerminationCfg(
+        func=bad_joint_state,
+        params={
+            "position_margin": 0.5,
+            "velocity_limit": 100.0,
+            "position": joints.position,
+            "velocity": joints.velocity,
+            "limits": JointPositionLimitsQuery(selection=joints),
+        },
+        metric_names=("dof_limit_violation_max", "dof_vel_abs_max"),
+    )
+    cfg.scene.objs.floor.priority = 2
+    cfg.rewards["motion_global_ref_position_error_exp"].weight = 0.5
+    cfg.rewards["motion_relative_body_position_error_exp"].weight = 1.0
+    cfg.rewards["action_rate_l2"].weight = -0.1
+    return cfg
 
 
 registry.env("g1-29dof-wbt-sbto005")(ManagerEnv)

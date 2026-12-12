@@ -15,10 +15,13 @@ from motrix_rl_supermimic.networks import Policy
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
+from motrix_env_core.sim.read import DofPositionQuery, DofVelocityQuery
 
 
-def _policy_part(ctx: ManagerContext, start: int, stop: int) -> torch.Tensor:
-    return _policy_term(ctx)[:, start:stop]
+def _policy_part(
+    ctx: ManagerContext, position: torch.Tensor, velocity: torch.Tensor, start: int, stop: int
+) -> torch.Tensor:
+    return _policy_term(ctx, position, velocity)[:, start:stop]
 
 
 @configclass(kw_only=True)
@@ -27,14 +30,16 @@ class _PolicyPartCfg(ObservationTermCfg):
     stop: int
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(_policy_part, self.start, self.stop)
+        return ObsTerm(_policy_part, DofPositionQuery(), DofVelocityQuery(), self.start, self.stop)
 
 
 @configclass
 class _FramePolicyCfg(ManagerObservationGroupCfg):
     flatten_history_dim: bool = False
-    position: ObservationTermCfg = _PolicyPartCfg(start=0, stop=2)
-    velocity_action: ObservationTermCfg = _PolicyPartCfg(start=2, stop=4)
+    terms: dict[str, ObservationTermCfg] = {
+        "position": _PolicyPartCfg(start=0, stop=2),
+        "velocity_action": _PolicyPartCfg(start=2, stop=4),
+    }
 
 
 @pytest.mark.parametrize("history_length", [1, 3])

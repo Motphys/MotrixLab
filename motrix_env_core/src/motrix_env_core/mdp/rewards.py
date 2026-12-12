@@ -5,43 +5,18 @@
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager import RewardTerm, RewardTermCfg
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse_components
-from motrix_env_core.sim import (
-    LinkAngularVelocityQuery,
-    LinkLinearVelocityQuery,
-    LinkQuaternionQuery,
-)
 
 
 def alive_reward(ctx: ManagerContext) -> torch.Tensor:
     return torch.ones_like(ctx.env_id, dtype=torch.float32)
 
 
-@configclass(kw_only=True)
-class AliveRewardCfg(RewardTermCfg):
-    """Constant alive bonus; zero weight disables it."""
-
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(alive_reward)
-
-
 def action_rate_reward(ctx: ManagerContext, action_name: str) -> torch.Tensor:
     action = ctx.actions[action_name]
     delta = action.current() - action.previous()
     return (delta * delta).sum(dim=1)
-
-
-@configclass(kw_only=True)
-class ActionRateRewardCfg(RewardTermCfg):
-    """L2 penalty on the per-step change of one named action term."""
-
-    action_name: str = "joint_position"
-
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(action_rate_reward, self.action_name)
 
 
 def tracking_lin_vel_xy_reward(
@@ -57,25 +32,6 @@ def tracking_lin_vel_xy_reward(
     return torch.exp(-error / sigma)
 
 
-@configclass(kw_only=True)
-class TrackingLinVelXyRewardCfg(RewardTermCfg):
-    """Exponential reward for tracking a command's xy linear velocity in the base frame."""
-
-    command_name: str
-    sigma: float = 0.25
-    body: str = "robot"
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(
-            tracking_lin_vel_xy_reward,
-            float(self.sigma),
-            LinkQuaternionQuery(link=link),
-            LinkLinearVelocityQuery(link=link),
-            self.command_name,
-        )
-
-
 def tracking_ang_vel_z_reward(
     ctx: ManagerContext,
     sigma: float,
@@ -89,32 +45,37 @@ def tracking_ang_vel_z_reward(
     return torch.exp(-error / sigma)
 
 
-@configclass(kw_only=True)
-class TrackingAngVelZRewardCfg(RewardTermCfg):
-    """Exponential reward for tracking a command's yaw angular velocity in the base frame."""
+def dof_limit_reward(
+    ctx: ManagerContext,
+    soft_limit: float,
+    cap: float,
+    position_limits: torch.Tensor,
+    robot_dof_pos: torch.Tensor,
+) -> torch.Tensor:
+    """Sum joint-position excursions beyond soft limits, capped per environment."""
+    joint_lower, joint_upper = position_limits[:, 0], position_limits[:, 1]
+    midpoint = (joint_lower + joint_upper) * 0.5
+    half_range = (joint_upper - joint_lower) * 0.5
+    violation = torch.abs(robot_dof_pos - midpoint) - half_range * soft_limit
+    total = torch.sum(torch.where(violation > 0.0, violation, 0.0), dim=-1)
+    return torch.where(total > cap, cap, total)
 
-    command_name: str
-    sigma: float = 0.25
-    body: str = "robot"
 
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        link = ctx.model.bodies[self.body].base_link_name
-        return RewardTerm(
-            tracking_ang_vel_z_reward,
-            float(self.sigma),
-            LinkQuaternionQuery(link=link),
-            LinkAngularVelocityQuery(link=link),
-            self.command_name,
-        )
+def undesired_contacts_reward(
+    ctx: ManagerContext, threshold: float, undesired_contact_forces: torch.Tensor
+) -> torch.Tensor:
+    """Count selected contacts whose linear-force norm strictly exceeds the threshold."""
+    contact_forces = undesired_contact_forces
+    forces = contact_forces[..., :3]
+    norm = torch.sqrt(torch.sum(forces * forces, dim=-1))
+    return torch.sum((norm > threshold).to(contact_forces.dtype), dim=-1)
 
 
 __all__ = [
-    "ActionRateRewardCfg",
-    "AliveRewardCfg",
-    "TrackingAngVelZRewardCfg",
-    "TrackingLinVelXyRewardCfg",
     "action_rate_reward",
     "alive_reward",
+    "dof_limit_reward",
+    "undesired_contacts_reward",
     "tracking_ang_vel_z_reward",
     "tracking_lin_vel_xy_reward",
 ]

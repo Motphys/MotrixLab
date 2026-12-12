@@ -10,22 +10,16 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionLimitsQuery,
-    GeomPairCollidingQuery,
     GeomSpecsQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    LinkPositionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
 )
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_envs.basic.finger.cfg import FingerBaseCfg
 
 _FINGER_COLLIDABLE_GEOMS = (
@@ -44,27 +38,27 @@ _FINGER_COLLISION_PAIRS = tuple(
 )
 
 _SIM_DATA_QUERIES = {
-    "joint_pos": JointPositionQuery(joints=("proximal", "distal", "hinge")),
-    "joint_vel": JointVelocityQuery(joints=("proximal", "distal", "hinge")),
-    "actuator_ctrls": ActuatorCtrlQuery(),
-    "spinner_pos": LinkPositionQuery(link="spinner"),
-    "tip_pos": SitePositionQuery(site="tip"),
-    "touchtop_pos": SitePositionQuery(site="touchtop"),
-    "touchbottom_pos": SitePositionQuery(site="touchbottom"),
-    "touch": SensorValuesQuery(sensors=("touchtop", "touchbottom")),
-    "colliding": GeomPairCollidingQuery(pairs=_FINGER_COLLISION_PAIRS),
+    "finger_joint_pos": JointSelector(entity=None, names=("proximal", "distal")).position,
+    "spinner_joint_pos": JointSelector(entity=None, names=("hinge",)).position,
+    "finger_joint_vel": JointSelector(entity=None, names=("proximal", "distal")).velocity,
+    "spinner_joint_vel": JointSelector(entity=None, names=("hinge",)).velocity,
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "spinner_pos": LinkSelector(entity=None, names="spinner").position,
+    "tip_pos": SiteSelector(entity=None, names=("tip",)).position,
+    "touchtop_pos": SiteSelector(entity=None, names=("touchtop",)).position,
+    "touchbottom_pos": SiteSelector(entity=None, names=("touchbottom",)).position,
+    "touch": SensorSelector(names=("touchtop", "touchbottom")).values,
+    "colliding": GeomPairSelector(pairs=_FINGER_COLLISION_PAIRS).colliding,
 }
 
 
-def _sim_model_queries(cfg: FingerBaseCfg):
-    geom_names = ("cap1",) if cfg.task == "spin" else ("cap1", "target_geom")
-    return {
-        "dof_position_limits": DofPositionLimitsQuery(),
-        "geoms": GeomSpecsQuery(names=geom_names),
-    }
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
+_TURN_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("cap1", "target_geom")))
 
 
-def _sanitize_joint_limits(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _sanitize_joint_limits(position_limits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    low, high = position_limits[:, 0], position_limits[:, 1]
     low = torch.where(torch.isfinite(low), low, torch.full_like(low, -np.pi))
     high = torch.where(torch.isfinite(high), high, torch.full_like(high, np.pi))
     return low, high
@@ -83,31 +77,39 @@ class FingerEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model(_sim_model_queries(cfg))
+        model_queries = (_ACTUATOR_CONTROL_RANGE_QUERY, _DOF_POSITION_LIMITS_QUERY)
+        if cfg.task != "spin":
+            model_queries += (_TURN_GEOM_SPECS_QUERY,)
+        self.model = self.sim.compile_model(model_queries)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context="finger.action_space")
+        if cfg.task != "spin":
+            geom_specs = _TURN_GEOM_SPECS_QUERY.resolve(self.model, context="finger.geometry")
+            # Capsule radius + half-length determines the target orbit.
+            self._target_orbit_radius = float(sum(geom_specs["cap1"].size[:2]))
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._cfg = cfg
 
-        dof_lower, dof_upper = self.model.others["dof_position_limits"]
-        self._joint_limit_low, self._joint_limit_high = _sanitize_joint_limits(dof_lower, dof_upper)
+        position_limits = _DOF_POSITION_LIMITS_QUERY.resolve(self.model, context="finger.joint_limits")
+        self._joint_limit_low, self._joint_limit_high = _sanitize_joint_limits(position_limits)
 
         self._joint_resets = self.sim.compile_writes(
             {
-                "joints_position": JointPositionWrite(("proximal", "distal", "hinge")),
-                "joints_velocity": JointVelocityWrite(("proximal", "distal", "hinge")),
+                "joints_position": JointSelector(entity=None, names=("proximal", "distal", "hinge")).write.position,
+                "joints_velocity": JointSelector(entity=None, names=("proximal", "distal", "hinge")).write.velocity,
             },
             reset=True,
         )
         self._target_reset = (
             self.sim.compile_writes(
                 {
-                    "target_position": BodyPositionWrite(("target_vis",)),
-                    "target_rotation": BodyRotationWrite(("target_vis",)),
-                    "target_linear_velocity": BodyLinearVelocityWrite(("target_vis",)),
-                    "target_angular_velocity": BodyAngularVelocityWrite(("target_vis",)),
+                    "target_position": BodySelector(entity=None, names=("target_vis",)).write.position,
+                    "target_rotation": BodySelector(entity=None, names=("target_vis",)).write.quaternion,
+                    "target_linear_velocity": BodySelector(entity=None, names=("target_vis",)).write.linear_velocity,
+                    "target_angular_velocity": BodySelector(entity=None, names=("target_vis",)).write.angular_velocity,
                 }
             )
-            if "target_geom" in self.model.others["geoms"]
+            if cfg.task != "spin" and "target_geom" in geom_specs
             else None
         )
 
@@ -118,11 +120,17 @@ class FingerEnv(DirectEnv):
         self._init_observation_spec()
         self._init_action_space()
 
+    def _joint_position(self) -> torch.Tensor:
+        return torch.cat((self.sim_data["finger_joint_pos"], self.sim_data["spinner_joint_pos"]), dim=-1)
+
+    def _joint_velocity(self) -> torch.Tensor:
+        return torch.cat((self.sim_data["finger_joint_vel"], self.sim_data["spinner_joint_vel"]), dim=-1)
+
     def _init_observation_spec(self) -> None:
         raise NotImplementedError
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = self._actuator_ctrl_range.cpu().numpy()
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0], ctrl_ranges[:, 1], (self.num_actuators,), dtype=np.float32
         )
@@ -150,7 +158,7 @@ class FingerEnv(DirectEnv):
 
     def _dist_to_target(self, rows) -> torch.Tensor:
         # Signed distance to the target surface. Negative means inside.
-        tip_xyz = self.sim_data["tip_pos"][rows]
+        tip_xyz = self.sim_data["tip_pos"][:, 0][rows]
         dist = torch.linalg.norm((self._target_xyz[rows] - tip_xyz)[:, [0, 2]], dim=-1)
         return dist - self._target_radius
 
@@ -212,10 +220,10 @@ class FingerSpinEnv(FingerEnv):
 
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
-        joint_pos = inputs["joint_pos"]
-        tip_xz = (inputs["tip_pos"] - inputs["spinner_pos"])[:, [0, 2]]
+        joint_pos = self._joint_position()
+        tip_xz = (inputs["tip_pos"][:, 0] - inputs["spinner_pos"])[:, [0, 2]]
         position = torch.cat([joint_pos[:, :2], tip_xz], dim=-1)
-        velocity = inputs["joint_vel"]
+        velocity = self._joint_velocity()
         touch = torch.log1p(inputs["touch"])
         obs = torch.cat([position, velocity, touch], dim=-1)
         state.obs.policy.copy_(obs)
@@ -223,9 +231,14 @@ class FingerSpinEnv(FingerEnv):
     def compute_transition(self, state: ArrayEnvState) -> None:
         self.sim_data.execute()
         inputs = self.sim_data
-        terminated = inputs["joint_pos"].isnan().any(dim=-1) | inputs["joint_vel"].isnan().any(dim=-1)
+        terminated = (
+            inputs["finger_joint_pos"].isnan().any(dim=-1)
+            | inputs["spinner_joint_pos"].isnan().any(dim=-1)
+            | inputs["finger_joint_vel"].isnan().any(dim=-1)
+            | inputs["spinner_joint_vel"].isnan().any(dim=-1)
+        )
 
-        hinge_velocity = inputs["joint_vel"][:, 2]
+        hinge_velocity = inputs["spinner_joint_vel"][:, 0]
         spin_sparse = (hinge_velocity <= -self._spin_vel_threshold).float()
 
         if self._cfg.reward_mode == "shaped":
@@ -252,8 +265,8 @@ class FingerSpinEnv(FingerEnv):
 
             if float(getattr(self._cfg, "spin_approach_reward_scale", 0.0)) > 0.0:
                 spinner_xyz = inputs["spinner_pos"]
-                top_xyz = inputs["touchtop_pos"]
-                bottom_xyz = inputs["touchbottom_pos"]
+                top_xyz = inputs["touchtop_pos"][:, 0]
+                bottom_xyz = inputs["touchbottom_pos"][:, 0]
                 top_dist = torch.linalg.norm((top_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
                 bottom_dist = torch.linalg.norm((bottom_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
                 approach_dist = torch.minimum(top_dist, bottom_dist)
@@ -300,10 +313,10 @@ class FingerTurnEnv(FingerEnv):
 
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
-        joint_pos = inputs["joint_pos"]
-        tip_xz = (inputs["tip_pos"] - inputs["spinner_pos"])[:, [0, 2]]
+        joint_pos = self._joint_position()
+        tip_xz = (inputs["tip_pos"][:, 0] - inputs["spinner_pos"])[:, [0, 2]]
         position = torch.cat([joint_pos[:, :2], tip_xz], dim=-1)
-        velocity = inputs["joint_vel"]
+        velocity = self._joint_velocity()
         touch = torch.log1p(inputs["touch"])
         target_position = (self._target_xyz - inputs["spinner_pos"])[:, [0, 2]]
         dist_to_target = self._dist_to_target(slice(None)).reshape(-1, 1)
@@ -313,7 +326,12 @@ class FingerTurnEnv(FingerEnv):
     def compute_transition(self, state: ArrayEnvState) -> None:
         self.sim_data.execute()
         inputs = self.sim_data
-        terminated = inputs["joint_pos"].isnan().any(dim=-1) | inputs["joint_vel"].isnan().any(dim=-1)
+        terminated = (
+            inputs["finger_joint_pos"].isnan().any(dim=-1)
+            | inputs["spinner_joint_pos"].isnan().any(dim=-1)
+            | inputs["finger_joint_vel"].isnan().any(dim=-1)
+            | inputs["spinner_joint_vel"].isnan().any(dim=-1)
+        )
 
         dist_to_target = self._dist_to_target(slice(None))
         turn_sparse = (dist_to_target <= 0.0).float()
@@ -328,8 +346,8 @@ class FingerTurnEnv(FingerEnv):
         if self._cfg.reward_mode == "shaped":
             # Encourage approaching the spinner so the agent actually makes contact and can rotate it.
             spinner_xyz = inputs["spinner_pos"]
-            top_xyz = inputs["touchtop_pos"]
-            bottom_xyz = inputs["touchbottom_pos"]
+            top_xyz = inputs["touchtop_pos"][:, 0]
+            bottom_xyz = inputs["touchbottom_pos"][:, 0]
             top_dist = torch.linalg.norm((top_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
             bottom_dist = torch.linalg.norm((bottom_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
             approach_dist = torch.minimum(top_dist, bottom_dist)
@@ -404,8 +422,7 @@ class FingerTurnEnv(FingerEnv):
         self.sim_data.execute(env_ids)
         hinge_xyz = self.sim_data["spinner_pos"][env_ids]
         # Match dm_control: radius = cap1.geom_size.sum() for capsule (radius + half-length).
-        cap1_size = self.model.others["geoms"]["cap1"].size
-        radius = float(sum(cap1_size[:2]))
+        radius = self._target_orbit_radius
         target_angle = (torch.rand(num, dtype=torch.float32) * 2.0 - 1.0) * np.pi
         target_x = hinge_xyz[:, 0] + radius * torch.sin(target_angle)
         target_z = hinge_xyz[:, 2] + radius * torch.cos(target_angle)

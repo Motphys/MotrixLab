@@ -4,19 +4,23 @@
 """Compiled normalizer math preserves sequential updates and borrowed state."""
 
 import copy
-from collections.abc import Mapping
 
 import pytest
 import torch
 from motrix_rl_supermimic.actor_graph import NormalizerSnapshots
 from motrix_rl_supermimic.networks import NormStatsView, RunningNorm, WorldModel
-from motrix_rl_supermimic.world_state import EuclideanState, StateStatistics, WorldStateManager
+from motrix_rl_supermimic.world_state import EuclideanState, StateStatistics, StateTerm, WorldStateManager
+
+from motrix_env_core.sim.read import DofPositionQuery
+
+STATE_QUERY = DofPositionQuery()
+
+
+def capture_state(state: torch.Tensor) -> torch.Tensor:
+    return state
 
 
 class DriftState(EuclideanState):
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        out.copy_(sim["state"])
-
     def targets(
         self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
     ) -> torch.Tensor:
@@ -34,7 +38,12 @@ class DriftState(EuclideanState):
 
 
 def make_model(structured: bool = False) -> WorldModel:
-    world = WorldStateManager({"drift": DriftState(3), "other": DriftState(2)})
+    world = WorldStateManager(
+        {
+            "drift": StateTerm(capture_state, STATE_QUERY, representation=DriftState(3)),
+            "other": StateTerm(capture_state, STATE_QUERY, representation=DriftState(2)),
+        }
+    )
     return WorldModel(world, context_dim=2, hidden=(8,), structured=structured, action_dim=2)
 
 

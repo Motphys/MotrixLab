@@ -7,21 +7,25 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 
 import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.sim.read import SimDataQuery
 
 
 @dataclass(frozen=True)
 class WorldContextTerm:
     size: int
-    function: Callable[[ManagerContext, torch.Tensor], None]
+    function: Callable[..., None]
     center: tuple[float, ...]
     scale: tuple[float, ...]
+    # Capture parameter names map to their simulator queries; tensors remain
+    # per-execution inputs rather than persistent term constants.
+    sim_queries: Mapping[str, SimDataQuery] = field(default_factory=dict)
 
 
 @configclass
@@ -61,9 +65,12 @@ class WorldContext:
         self.center = torch.tensor(centers, dtype=torch.float32)
         self.scale = torch.tensor(scales, dtype=torch.float32)
 
-    def capture(self, ctx: ManagerContext, out: torch.Tensor) -> None:
+    def capture(
+        self, ctx: ManagerContext, out: torch.Tensor, *, sim_states: Mapping[SimDataQuery, torch.Tensor]
+    ) -> None:
         for name, term in self.terms.items():
-            term.function(ctx, out[..., self.slices[name]])
+            inputs = {parameter: sim_states[key] for parameter, key in term.sim_queries.items()}
+            term.function(ctx, out[..., self.slices[name]], **inputs)
 
     def normalize(self, value: torch.Tensor) -> torch.Tensor:
         return (value - self.center) / self.scale

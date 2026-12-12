@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+
 """MotrixSim backend: scene compilation, SimCfg plumbing, and reset behavior."""
 
 import motrixsim as mtx
@@ -10,14 +11,15 @@ import torch
 
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import SceneCfg, SceneCompiler
+from motrix_env_core.config.scene.base import BodyCfg, SceneObjsCfg
+from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
-    ActuatorKdQuery,
+    ActuatorDampingQuery,
     ActuatorKpQuery,
     BodyAngularVelocityWrite,
     BodyJointPositionLimitsQuery,
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
     BodyLinearVelocityWrite,
     BodyPositionWrite,
@@ -34,9 +36,13 @@ from motrix_env_core.sim import (
     LinkPositionQuery,
     LinkQuaternionQuery,
 )
-from motrix_env_core.sim.model import SimModel
-from motrix_env_core.sim.registry import create_sim_backend, list_sim_backends
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.registry import get_sim_backend_type, list_sim_backends
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 
@@ -44,10 +50,6 @@ from motrix_env_motrixsim.runtime import MotrixSimBackend
 def _make_backend(scene: SceneCfg, sim: SimCfg, *, num_envs: int) -> MotrixSimBackend:
     """Construction compiles the scene inside the backend."""
     return MotrixSimBackend(scene, sim, num_envs)
-
-
-def _resolve_core(scene: SceneCfg, sim: SimCfg) -> SimModel:
-    return MotrixSimBackend(scene, sim, 1).model_compiler.compile(scene, {})
 
 
 def test_scene_compiler_is_an_abstract_backend_boundary():
@@ -63,7 +65,7 @@ def test_motrixsim_backend_is_registered():
     assert set(list_sim_backends()) >= {"motrixsim"}
 
     with pytest.raises(ValueError, match="Unknown sim backend 'unknown'"):
-        create_sim_backend("unknown")
+        get_sim_backend_type("unknown")
 
 
 def test_sim_cfg_configures_msd_world_before_build():
@@ -93,16 +95,23 @@ class _ResettableSceneData:
 
 def test_motrixsim_runtime_reset_restores_default_state():
     backend = _make_backend(SceneCfg(), SimCfg(), num_envs=2)
-    model = _resolve_core(SceneCfg(), SimCfg())
+    model = backend.compile_model([])
+    assert model.entity_map is backend.entity_map
 
     assert backend.num_dof_pos == 0
     assert backend.num_dof_vel == 0
     assert backend.num_actuators == 0
-    assert model.actuators == ()
+    assert model.entity_map.actuator_names == ()
 
     # A scene without DOF resets to backend defaults without any value channels.
-    program = backend.compile_writes({"ctrl": CtrlTargetsWrite()}, reset=True)
+    program = backend.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))}, reset=True)
+    assert program.buffer("ctrl").shape == (2, 0)
     program.execute(torch.tensor([0, 1], dtype=torch.int64))
+    reads = backend.compile_reads({"ctrl": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None))})
+    reads.execute()
+    assert reads["ctrl"].shape == (2, 0)
+    reads.execute(torch.tensor([1], dtype=torch.int64))
+    assert reads["ctrl"].numel() == 0
 
 
 def test_body_joint_position_limits_follow_body_joint_dof_order():
@@ -111,8 +120,11 @@ def test_body_joint_position_limits_follow_body_joint_dof_order():
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     body_name = cfg.scene.objs.robot.resolved_base_link_name
-    model = backend.model_compiler.compile(cfg.scene, {"limits": BodyJointPositionLimitsQuery(body=body_name)})
-    lower, upper = model.others["limits"]
+    query = BodyJointPositionLimitsQuery(selection=BodySelector(entity=None, names=body_name))
+    model = backend.compile_model([query])
+    limits = query.resolve(model, context="body limits")
+    assert limits.shape[-1] == 2
+    lower, upper = limits.unbind(-1)
     body = backend._model.get_body(body_name)
 
     expected = np.concatenate(
@@ -124,41 +136,34 @@ def test_body_joint_position_limits_follow_body_joint_dof_order():
     assert lower.shape == (body.num_joint_dof_pos,)
 
 
-def test_bodies_bake_init_snapshot():
+def test_initial_queries_bake_configured_snapshot():
     from motrix_env_core import registry
+    from motrix_env_core.sim.model import (
+        InitialBasePositionQuery,
+        InitialBaseQuaternionQuery,
+        InitialBodyJointPositionQuery,
+        InitialLinkQuaternionQuery,
+    )
+    from motrix_env_core.sim.selection.link import LinkSelector
 
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
     robot = cfg.scene.objs.robot
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    model = backend.model_compiler.compile(cfg.scene, {})
-
-    body = model.bodies["robot"]
+    joints = InitialBodyJointPositionQuery(BodySelector("robot"))
+    links = InitialLinkQuaternionQuery(LinkSelector("robot"))
+    position = InitialBasePositionQuery(BodySelector("robot"))
+    rotation = InitialBaseQuaternionQuery(BodySelector("robot"))
+    model = backend.compile_model([joints, links, position, rotation])
     engine_body = backend._model.get_body(robot.resolved_base_link_name)
-    assert body.base_link_name == robot.resolved_base_link_name
-    assert body.joint_names == tuple(joint.name for joint in engine_body.joints)
-    assert body.link_names == tuple(link.name for link in engine_body.links)
-    # Single-robot scene: the body scope covers the full actuator set.
-    assert body.actuators == model.actuators
-
-    # The init joint angles are the designated key pose permuted into the
-    # engine body joint order.
     by_joint = dict(zip(robot.key_pose.joint_names, robot.key_pose.poses[robot.init_key_pose]))
-    np.testing.assert_allclose(body.init_joint_pos, [by_joint[name] for name in body.joint_names])
-    assert len(body.joint_pos_limits[0]) == len(body.joint_names)
-
-    # FK snapshot: link-aligned arrays and unit quaternions at the default placement.
-    assert body.init_link_positions.shape == (len(body.link_names), 3)
-    assert body.init_link_quats.shape == (len(body.link_names), 4)
-    np.testing.assert_allclose(np.linalg.norm(body.init_link_quats, axis=-1), 1.0, rtol=1e-5)
-    assert body.init_base_position.shape == (3,)
-    assert body.init_base_quat.shape == (4,)
-    np.testing.assert_allclose(np.linalg.norm(body.init_base_quat), 1.0, rtol=1e-5)
-
-
-def test_bodies_stay_empty_for_scene_without_body_objs():
-    model = _resolve_core(SceneCfg(), SimCfg())
-
-    assert model.bodies == {}
+    np.testing.assert_allclose(
+        joints.resolve(model, context="init joints"), [by_joint[j.name] for j in engine_body.joints]
+    )
+    quats = links.resolve(model, context="init links")
+    assert quats.shape == (len(engine_body.links), 4)
+    np.testing.assert_allclose(np.linalg.norm(quats, axis=-1), 1.0, rtol=1e-5)
+    assert position.resolve(model, context="init base").shape == (3,)
+    np.testing.assert_allclose(np.linalg.norm(rotation.resolve(model, context="init rotation")), 1.0, rtol=1e-5)
 
 
 def test_dof_position_limits_follow_global_dof_position_order():
@@ -166,8 +171,11 @@ def test_dof_position_limits_follow_global_dof_position_order():
 
     cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    model = backend.model_compiler.compile(cfg.scene, {"limits": DofPositionLimitsQuery()})
-    lower, upper = model.others["limits"]
+    query = DofPositionLimitsQuery()
+    model = backend.compile_model([query])
+    limits = query.resolve(model, context="dof limits")
+    assert limits.shape == (backend.num_dof_pos, 2)
+    lower, upper = limits.unbind(-1)
 
     assert lower.shape == upper.shape == (backend.num_dof_pos,)
     assert bool(torch.isneginf(lower[:7]).all())
@@ -204,14 +212,16 @@ def test_geom_specs_include_only_declared_names_in_order():
 
     cfg = registry.make_env_config("dm-finger-turn-easy", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    model = backend.model_compiler.compile(cfg.scene, {"geoms": GeomSpecsQuery(names=("target_geom", "cap1"))})
+    query = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("target_geom", "cap1")))
+    model = backend.compile_model([query])
+    specs = query.resolve(model, context="geometry")
 
-    assert tuple(model.others["geoms"]) == ("target_geom", "cap1")
-    assert len(model.others["geoms"]["target_geom"].local_pose) == 7
-    assert model.others["geoms"]["cap1"].size
+    assert tuple(specs) == ("target_geom", "cap1")
+    assert len(specs["target_geom"].local_pose) == 7
+    assert specs["cap1"].size
 
     with pytest.raises(KeyError, match="Unknown geom 'missing'"):
-        backend.model_compiler.compile(cfg.scene, {"geoms": GeomSpecsQuery(names=("missing",))})
+        backend.compile_model([GeomSpecsQuery(selection=GeomSelector(entity=None, names=("missing",)))])
 
 
 def test_actuator_params_support_declared_names_or_full_model_order():
@@ -221,49 +231,46 @@ def test_actuator_params_support_declared_names_or_full_model_order():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     all_names = tuple(actuator.name for actuator in backend._model.actuators)
     selected_names = (all_names[-1], all_names[0])
-    model = backend.model_compiler.compile(
-        cfg.scene,
-        {
-            "all_kp": ActuatorKpQuery(),
-            "selected_kp": ActuatorKpQuery(names=selected_names),
-            "selected_kd": ActuatorKdQuery(names=selected_names),
-        },
-    )
+    all_kp = ActuatorKpQuery()
+    selected_kp = ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=selected_names))
+    selected_damping = ActuatorDampingQuery(selection=ActuatorSelector(entity=None, names=selected_names))
+    model = backend.compile_model([all_kp, selected_kp, selected_damping])
 
     np.testing.assert_array_equal(
-        model.others["all_kp"],
+        all_kp.resolve(model, context="all_kp"),
         np.asarray([actuator.kp for actuator in backend._model.actuators], dtype=np.float32),
     )
     np.testing.assert_array_equal(
-        model.others["selected_kp"],
+        selected_kp.resolve(model, context="selected_kp"),
         np.asarray([backend._model.actuators[-1].kp, backend._model.actuators[0].kp], dtype=np.float32),
     )
     np.testing.assert_array_equal(
-        model.others["selected_kd"],
+        selected_damping.resolve(model, context="selected_damping"),
         np.asarray([backend._model.actuators[-1].kd, backend._model.actuators[0].kd], dtype=np.float32),
     )
 
-    with pytest.raises(KeyError, match="Unknown actuator 'missing'"):
-        backend.model_compiler.compile(cfg.scene, {"kp": ActuatorKpQuery(names=("missing",))})
+    with pytest.raises(ValueError, match="unknown name 'missing'"):
+        backend.compile_model([ActuatorKpQuery(selection=ActuatorSelector(names=("missing",)))])
 
 
 def test_named_joint_queries_follow_declared_order():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
+    joints = tuple(joint.name for joint in backend._model.joints)[-3:][::-1]
     program = backend.compile_reads(
         {
             "all_pos": DofPositionQuery(),
             "all_vel": DofVelocityQuery(),
-            "joint_pos": JointPositionQuery(joints=("hinge", "proximal", "distal")),
-            "joint_vel": JointVelocityQuery(joints=("hinge", "proximal", "distal")),
+            "joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=joints)),
+            "joint_vel": JointVelocityQuery(selection=JointSelector(entity="robot", names=joints)),
         }
     )
     program.execute()
 
-    position_indices = [backend._model.get_joint(name).dof_pos_index for name in ("hinge", "proximal", "distal")]
-    velocity_indices = [backend._model.get_joint(name).dof_vel_index for name in ("hinge", "proximal", "distal")]
+    position_indices = [backend._model.get_joint(name).dof_pos_index for name in joints]
+    velocity_indices = [backend._model.get_joint(name).dof_vel_index for name in joints]
     np.testing.assert_array_equal(program["joint_pos"], program["all_pos"][:, position_indices])
     np.testing.assert_array_equal(program["joint_vel"], program["all_vel"][:, velocity_indices])
 
@@ -271,16 +278,20 @@ def test_named_joint_queries_follow_declared_order():
 def test_named_joint_reset_follows_declared_order_and_partial_selection():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
-    joints = ("hinge", "proximal", "distal")
+    joints = tuple(joint.name for joint in backend._model.joints)[-3:][::-1]
     reset = backend.compile_writes(
-        {"joints_position": JointPositionWrite(joints), "joints_velocity": JointVelocityWrite(joints)}, reset=True
+        {
+            "joints_position": JointPositionWrite(selection=JointSelector(entity=None, names=joints)),
+            "joints_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=joints)),
+        },
+        reset=True,
     )
     read = backend.compile_reads(
         {
-            "position": JointPositionQuery(joints=joints),
-            "velocity": JointVelocityQuery(joints=joints),
+            "position": JointPositionQuery(selection=JointSelector(entity="robot", names=joints)),
+            "velocity": JointVelocityQuery(selection=JointSelector(entity="robot", names=joints)),
         }
     )
     reset.buffer("joints_position")[1] = torch.tensor([0.1, 0.2, 0.3])
@@ -300,7 +311,10 @@ def test_full_dof_reset_preserves_unsorted_environment_id_values():
     cfg = registry.make_env_config("dm-finger-spin", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 3)
     reset = backend.compile_writes(
-        {"joint_position": JointPositionWrite(("hinge",)), "joint_velocity": JointVelocityWrite(("hinge",))},
+        {
+            "joint_position": JointPositionWrite(selection=JointSelector(entity=None, names=("hinge",))),
+            "joint_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("hinge",))),
+        },
         reset=True,
     )
     read = backend.compile_reads({"position": DofPositionQuery()})
@@ -320,15 +334,18 @@ def test_body_dof_reset_matches_body_query_layout():
     from motrix_env_core import registry
 
     cfg = registry.make_env_config("g1-wbt-dance", mode="play")
-    body = cfg.scene.objs.robot.resolved_base_link_name
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     reset = backend.compile_writes(
-        {"body_position": BodyJointPositionWrite(body), "body_velocity": BodyJointVelocityWrite(body)}, reset=True
+        {
+            "body_position": JointPositionWrite(selection=JointSelector("robot")),
+            "body_velocity": JointVelocityWrite(selection=JointSelector("robot")),
+        },
+        reset=True,
     )
     read = backend.compile_reads(
         {
-            "position": BodyJointPositionQuery(body=body),
-            "velocity": BodyJointVelocityQuery(body=body),
+            "position": BodyJointPositionQuery(selection=BodySelector("robot")),
+            "velocity": BodyJointVelocityQuery(selection=BodySelector("robot")),
         }
     )
     position = reset.buffer("body_position")
@@ -351,8 +368,8 @@ def test_reset_compilation_rejects_conflicting_targets():
     with pytest.raises(ValueError, match="conflict"):
         backend.compile_writes(
             {
-                "joint_position": JointPositionWrite(("hinge",)),
-                "joint_position_again": JointPositionWrite(("hinge",)),
+                "joint_position": JointPositionWrite(selection=JointSelector(entity=None, names=("hinge",))),
+                "joint_position_again": JointPositionWrite(selection=JointSelector(entity=None, names=("hinge",))),
             },
             reset=True,
         )
@@ -366,19 +383,19 @@ def test_body_state_reset_is_visible_to_link_queries():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     reset = backend.compile_writes(
         {
-            "body_position": BodyPositionWrite((body,)),
-            "body_rotation": BodyRotationWrite((body,)),
-            "body_linear_velocity": BodyLinearVelocityWrite((body,)),
-            "body_angular_velocity": BodyAngularVelocityWrite((body,)),
+            "body_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(body,))),
+            "body_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(body,))),
+            "body_linear_velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=(body,))),
+            "body_angular_velocity": BodyAngularVelocityWrite(selection=BodySelector(entity=None, names=(body,))),
         },
         reset=True,
     )
     read = backend.compile_reads(
         {
-            "position": LinkPositionQuery(link=body),
-            "rotation": LinkQuaternionQuery(link=body),
-            "linear_velocity": LinkLinearVelocityQuery(link=body),
-            "angular_velocity": LinkAngularVelocityQuery(link=body),
+            "position": LinkPositionQuery(selection=LinkSelector(entity=None, names=body)),
+            "rotation": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=body)),
+            "linear_velocity": LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names=body)),
+            "angular_velocity": LinkAngularVelocityQuery(selection=LinkSelector(entity=None, names=body)),
         }
     )
     assert reset.buffer("body_position").shape == (1, 1, 3)
@@ -400,15 +417,30 @@ def test_body_state_reset_is_visible_to_link_queries():
 def test_named_joint_queries_reject_unknown_joints():
     from motrix_env_core import registry
 
+    cfg = registry.make_env_config("franka-open-cabinet", mode="play")
+    backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
+    with pytest.raises(ValueError, match="unknown name 'missing'"):
+        backend.compile_reads(
+            {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("missing",)))}
+        )
+    # A globally existing cabinet joint is not owned by the robot entity.
+    assert backend._model.get_joint("drawer_top_joint") is not None
+    with pytest.raises(ValueError, match="unknown name 'drawer_top_joint'"):
+        backend.compile_reads(
+            {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("drawer_top_joint",)))}
+        )
+    # File-only finger bodies do not implicitly acquire a robot entity.
     finger_cfg = registry.make_env_config("dm-finger-spin", mode="play")
     finger = MotrixSimBackend(finger_cfg.scene, finger_cfg.sim, 1)
-    with pytest.raises(KeyError, match="unknown joint"):
-        finger.compile_reads({"joint_pos": JointPositionQuery(joints=("missing",))})
+    with pytest.raises(ValueError, match="unknown entity 'robot'"):
+        finger.compile_reads(
+            {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("proximal",)))}
+        )
 
 
 def test_motrixsim_reset_program_validates_environment_ids():
     backend = _make_backend(SceneCfg(), SimCfg(), num_envs=2)
-    program = backend.compile_writes({"ctrl": CtrlTargetsWrite()}, reset=True)
+    program = backend.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))}, reset=True)
 
     with pytest.raises(TypeError, match="integer tensor"):
         program.execute(np.asarray([0], dtype=np.int32))
@@ -437,13 +469,13 @@ def test_ctrl_targets_write_routes_named_actuators_through_native_plan():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 3)
     actuator_names = tuple(actuator.name for actuator in backend._model.actuators)
     reordered = (actuator_names[-1], actuator_names[0])
-    ctrl = backend.compile_writes({"ctrl": CtrlTargetsWrite(reordered)})
+    ctrl = backend.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None, names=reordered))})
 
     assert ctrl.buffer("ctrl").shape == (3, 2)
     ctrl.buffer("ctrl")[:] = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
     ctrl.execute(torch.tensor([1], dtype=torch.int64))
 
-    read = backend.compile_reads({"ctrl_values": ActuatorCtrlQuery()})
+    read = backend.compile_reads({"ctrl_values": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None))})
     read.execute()
     # The declared order defines the buffer layout: column 0 goes to the last
     # declared actuator, column 1 to the first. Full model order is read back.
@@ -461,11 +493,16 @@ def test_partial_env_ids_leave_other_rows_untouched_with_native_writes():
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     program = backend.compile_writes(
         {
-            "body_position": BodyPositionWrite((body,)),
-            "body_rotation": BodyRotationWrite((body,)),
+            "body_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(body,))),
+            "body_rotation": BodyRotationWrite(selection=BodySelector(entity=None, names=(body,))),
         }
     )
-    read = backend.compile_reads({"position": LinkPositionQuery(link=body), "rotation": LinkQuaternionQuery(link=body)})
+    read = backend.compile_reads(
+        {
+            "position": LinkPositionQuery(selection=LinkSelector(entity=None, names=body)),
+            "rotation": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=body)),
+        }
+    )
     program.buffer("body_position")[1, 0] = torch.tensor([1.0, 2.0, 3.0])
     program.buffer("body_rotation")[1, 0] = torch.tensor([0.0, 0.0, 0.0, 1.0])
 
@@ -486,8 +523,8 @@ def test_ctrl_targets_reject_duplicated_actuators_with_stable_message():
     with pytest.raises(ValueError, match="both target actuator"):
         backend.compile_writes(
             {
-                "first": CtrlTargetsWrite((name,)),
-                "second": CtrlTargetsWrite((name,)),
+                "first": CtrlTargetsWrite(selection=ActuatorSelector(entity=None, names=(name,))),
+                "second": CtrlTargetsWrite(selection=ActuatorSelector(entity=None, names=(name,))),
             }
         )
 
@@ -497,15 +534,19 @@ def test_mixed_dof_and_native_writes_execute_in_one_program():
 
     cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
     body = "torso"
-    backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
+    scene = SceneCfg(objs=SceneObjsCfg(robot=BodyCfg(model=MjcfFileCfg(file=cfg.scene.file), base_link_name=body)))
+    backend = MotrixSimBackend(scene, cfg.sim, 2)
     program = backend.compile_writes(
         {
-            "joint_position": BodyJointPositionWrite(body),
-            "base_position": BodyPositionWrite((body,)),
+            "joint_position": JointPositionWrite(selection=JointSelector("robot")),
+            "base_position": BodyPositionWrite(selection=BodySelector(entity=None, names=(body,))),
         }
     )
     read = backend.compile_reads(
-        {"joint_pos": BodyJointPositionQuery(body=body), "position": LinkPositionQuery(link=body)}
+        {
+            "joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+            "position": LinkPositionQuery(selection=LinkSelector(entity=None, names=body)),
+        }
     )
     program.buffer("joint_position")[0] = 0.0
     program.buffer("base_position")[0, 0] = torch.tensor([0.5, -0.5, 1.5])
@@ -513,7 +554,7 @@ def test_mixed_dof_and_native_writes_execute_in_one_program():
     program.execute(torch.tensor([0], dtype=torch.int64))
     read.execute(torch.tensor([0], dtype=torch.int64))
 
-    # Legacy DOF-channel scatter and the native body write land in the same
+    # Joint scatter and the native body write land in the same
     # step, and forward kinematics still refreshes link poses once.
     np.testing.assert_allclose(read["position"][0], [0.5, -0.5, 1.5])
     np.testing.assert_allclose(read["joint_pos"][0], program.buffer("joint_position")[0])
@@ -528,7 +569,7 @@ def test_read_views_alias_arena_and_stay_conventionally_read_only():
     program.execute()
 
     tensor = program.view("all_pos")
-    arena = program._read.program.buffer
+    arena = program._native.program.buffer
     # Zero-copy contract: the public tensor aliases the private arena storage
     # (the read program rewrites it in place), never a copy.
     arena_start = arena.__array_interface__["data"][0]
@@ -536,4 +577,4 @@ def test_read_views_alias_arena_and_stay_conventionally_read_only():
     assert arena_start <= tensor.data_ptr() < arena_end
     # The backing numpy views stay non-writeable; torch cannot carry that
     # flag, so the read-only contract is documented on ``view``.
-    assert not program._views["all_pos"].flags.writeable
+    assert all(not view.flags.writeable for view in program._native_views.values())

@@ -133,16 +133,22 @@ class MotrixMotion:
 
 ### WBT view
 
-`WbtMotion` 通过组合已加载的 `MotrixMotion` 提供 WBT 任务数据，并在初始化时一次性完成所有名称索引与重排：
+WBT 任务通过 MotionLibrary 按显式声明的 joint/body 顺序组装参考数据。command cfg 检查
+engine-resolved joint 名与 robot key-pose 的配置顺序一致，再加载数据、创建 sampler 和分配 term。
+该顺序不要求等于 compiled body joint 顺序；reset 的 Query/Input/Write 使用同一显式 local 名称
+选择和 `preserve_order=True` 与 motion 列对齐。模型 Input 只读模型事实，不构造 command。
+
+下面的 `WbtMotion` 组合示意表达按名称索引与重排；其中的 joint 参数指任务声明顺序，
+不是 backend 的 compiled body joint 轴：
 
 ```python
 class WbtMotion:
     """WBT-specific computed properties over a MotrixMotion."""
 
-    def __init__(self, motion, joint_names_model, tracked_body_names, reference_body_name, root_body_name):
+    def __init__(self, motion, joint_names_task, tracked_body_names, reference_body_name, root_body_name):
         self.motion = motion
-        # name-based index 重建:env model 的 joint order -> motion joint order
-        joint_idx = motion.joint_indices(joint_names_model)
+        # name-based index 重建:任务声明的 joint order -> motion 文件列索引
+        joint_idx = motion.joint_indices(joint_names_task)
         tracked_idx = motion.body_indices(tracked_body_names)
 
         # 派生数组在构造时一次性建立，runtime 只需按 frame 索引
@@ -154,14 +160,14 @@ class WbtMotion:
         self.num_frames = motion.num_frames
 ```
 
-`G129dofWbtTask.__init__` 把 `self.motion = G1WbtMotionLoader(...)` 改成 `self.motion = WbtMotion(...)`。task 其它代码通过 motion 的派生数组取数，改动面小。`WbtMotion` 的字段名直接表达消费侧语义：`joint_pos / joint_vel` 已按 model joint order 排列，`body_*_w` 仅包含 tracked-body 子集。原始 schema 数据可通过 `motion.motion` 访问。
+`G129dofWbtTask.__init__` 把 `self.motion = G1WbtMotionLoader(...)` 改成 `self.motion = WbtMotion(...)`。task 其它代码通过 motion 的派生数组取数，改动面小。`WbtMotion` 的字段名直接表达消费侧语义：`joint_pos / joint_vel` 已按任务声明的 joint order 排列，`body_*_w` 仅包含 tracked-body 子集。原始 schema 数据可通过 `motion.motion` 访问。
 
 **Task callsite 改名清单** (语义不变,只是 property 名变了):
 
 | 原 (`G1WbtMotionLoader`) | 新 (`WbtMotion`) |
 |---|---|
-| `motion.joint_pos` | `motion.joint_pos`（按 model joint order） |
-| `motion.joint_vel` | `motion.joint_vel`（按 model joint order） |
+| `motion.joint_pos` | `motion.joint_pos`（按任务声明的 joint order） |
+| `motion.joint_vel` | `motion.joint_vel`（按任务声明的 joint order） |
 | `motion.body_pos_w` | `motion.body_pos_w`（tracked-body 子集） |
 | `motion.body_quat_w` | `motion.body_quat_w`（tracked-body 子集） |
 | `motion.body_lin_vel_w` | `motion.body_lin_vel_w`（tracked-body 子集） |

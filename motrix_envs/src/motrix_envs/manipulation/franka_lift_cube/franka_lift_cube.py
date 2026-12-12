@@ -10,33 +10,27 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyAngularVelocityWrite,
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    GeomLinearVelocityQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 from .cfg import FrankaLiftCubeEnvCfg
 
 _SIM_DATA_QUERIES = {
-    "robot_joint_pos": BodyJointPositionQuery(body="link0"),
-    "robot_joint_vel": BodyJointVelocityQuery(body="link0"),
-    "gripper_pos": SitePositionQuery(site="gripper"),
-    "gripper_quat": SiteQuaternionQuery(site="gripper"),
-    "cube_pos": GeomPositionQuery(geom="cube"),
-    "cube_quat": GeomQuaternionQuery(geom="cube"),
-    "cube_lin_vel": GeomLinearVelocityQuery(geom="cube"),
+    "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+    "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "cube_pos": GeomSelector(entity=None, names=("cube",)).position,
+    "cube_quat": GeomSelector(entity=None, names=("cube",)).quaternion,
+    "cube_lin_vel": GeomSelector(entity=None, names=("cube",)).linear_velocity,
 }
-_SIM_MODEL_QUERIES = {}
+_SIM_MODEL_QUERIES = ()
 
 # Decay parameters (constants, can be defined during class initialization)
 START_EPSILON = 1.0  # Initial value
@@ -57,17 +51,17 @@ class FrankaLiftCubeEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs=num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model({})
+        self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": BodyJointPositionWrite("link0"),
-                "robot_velocity": BodyJointVelocityWrite("link0"),
-                "cube_position": BodyPositionWrite(("free_cube",)),
-                "cube_rotation": BodyRotationWrite(("free_cube",)),
-                "cube_linear_velocity": BodyLinearVelocityWrite(("free_cube",)),
-                "cube_angular_velocity": BodyAngularVelocityWrite(("free_cube",)),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "cube_position": BodySelector(entity=None, names=("free_cube",)).write.position,
+                "cube_rotation": BodySelector(entity=None, names=("free_cube",)).write.quaternion,
+                "cube_linear_velocity": BodySelector(entity=None, names=("free_cube",)).write.linear_velocity,
+                "cube_angular_velocity": BodySelector(entity=None, names=("free_cube",)).write.angular_velocity,
             },
             reset=True,
         )
@@ -231,13 +225,13 @@ class FrankaLiftCubeEnv(DirectEnv):
         truncated = truncated | (joint_vel.abs().amax(dim=-1) > 10)
 
         # Check cube velocity
-        cube_vel = self.sim_data["cube_lin_vel"]  # shape = (*data.shape, 3).
+        cube_vel = self.sim_data["cube_lin_vel"][:, 0]  # shape = (*data.shape, 3).
         truncated = truncated | (cube_vel.abs().amax(dim=-1) > 10)
         return truncated
 
     def _compute_reward(self, state: ArrayEnvState, truncated: torch.Tensor):
-        hand_pos = self.sim_data["gripper_pos"]
-        cube_pos = self.sim_data["cube_pos"]
+        hand_pos = self.sim_data["gripper_pos"][:, 0]
+        cube_pos = self.sim_data["cube_pos"][:, 0]
 
         # reach reward
         hand_cube_distance = torch.linalg.norm(cube_pos - hand_pos, dim=-1)
@@ -310,7 +304,7 @@ class FrankaLiftCubeEnv(DirectEnv):
         return self.sim_data["robot_joint_vel"][rows]
 
     def get_cube_pose(self, rows):
-        return torch.cat((self.sim_data["cube_pos"][rows], self.sim_data["cube_quat"][rows]), dim=-1)
+        return torch.cat((self.sim_data["cube_pos"][:, 0][rows], self.sim_data["cube_quat"][:, 0][rows]), dim=-1)
 
     def _get_joint_pos_rel(self, dof_pos: torch.Tensor):
         return dof_pos - self.default_joint_pos

@@ -4,22 +4,15 @@
 """Generic manager-based quadruped navigation task family and robot presets."""
 
 from motrix_robots.anymal import AnymalC
-from motrix_robots.quadruped import QuadrupedRobotCfg
 from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_env_core import registry
 from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_envs.locomotion.quadruped.navigation.cfg import (
-    NavigationSceneCfg,
-    NavigationSceneObjsCfg,
     QuadrupedNavigationEnvCfg,
+    make_navigation_cfg,
 )
-
-
-def _make_navigation_cfg(robot: QuadrupedRobotCfg) -> QuadrupedNavigationEnvCfg:
-    return QuadrupedNavigationEnvCfg(
-        scene=NavigationSceneCfg(objs=NavigationSceneObjsCfg(robot=robot)),
-    )
 
 
 @registry.envcfg("anymalc-navigation-flat")
@@ -28,7 +21,10 @@ def make_anymalc_navigation_flat_cfg() -> QuadrupedNavigationEnvCfg:
 
     zh_CN: 控制 ANYmal-C 在平地上朝目标位置导航。
     """
-    return _make_navigation_cfg(AnymalC())
+    return make_navigation_cfg(
+        AnymalC(),
+        termination_geoms=GeomSelector(entity="robot", names=("base",)),
+    )
 
 
 @registry.envcfg("go2-navigation-flat")
@@ -37,9 +33,12 @@ def make_go2_navigation_flat_cfg() -> QuadrupedNavigationEnvCfg:
 
     zh_CN: 控制 Unitree Go2 在平地上朝目标位置导航。
     """
-    cfg = _make_navigation_cfg(UnitreeGo2Robot())
-    cfg.terminations.colliding.termination_geoms = ("base_collision_0", "base_collision_1", "base_collision_2")
-    return cfg
+    return make_navigation_cfg(
+        UnitreeGo2Robot(),
+        termination_geoms=GeomSelector(
+            entity="robot", names=("base_collision_0", "base_collision_1", "base_collision_2")
+        ),
+    )
 
 
 __all__ = ["make_anymalc_navigation_flat_cfg", "make_go2_navigation_flat_cfg"]

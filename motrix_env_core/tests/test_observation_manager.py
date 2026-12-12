@@ -9,8 +9,8 @@ from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
-    ObsTerm,
 )
+from motrix_env_core.manager.resolver import ObservationTermCall
 
 
 def _unused_observe() -> None:
@@ -19,7 +19,9 @@ def _unused_observe() -> None:
 
 @pytest.mark.parametrize("history_length", [0, 1, 3])
 def test_observation_manager_owns_commit_reset_and_preview(history_length: int) -> None:
-    term = ObservationTermEntry("state", ObsTerm(_unused_observe), 2, history_length)
+    term = ObservationTermEntry(
+        "state", ObservationTermCall(_unused_observe, (), group="policy", name="state"), 2, history_length
+    )
     manager = ObservationManager({"policy": ObservationGroupEntry("policy", (term,), 2)}, 2)
     history_length = max(1, history_length)
     source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
@@ -30,7 +32,14 @@ def test_observation_manager_owns_commit_reset_and_preview(history_length: int) 
         evaluations += 1
         outputs.policy.copy_(source)
 
-    manager.bind_observe_kernel(observe)
+    publisher = manager.group_publisher("policy")
+
+    def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+        values = source.split(tuple(term.size for term in manager.groups["policy"].terms), dim=-1)
+        publisher(values, outputs.policy, reset_mask)
+        reset_mask.fill_(False)
+
+    manager.bind_observe_kernel(observe, publish_kernel=publish)
     initial = manager.observation
     manager.publish_reset(torch.arange(2))
     expected = source[:, None].expand(-1, history_length, -1).clone()
@@ -61,8 +70,20 @@ def test_observation_manager_owns_commit_reset_and_preview(history_length: int) 
 @pytest.mark.parametrize("history_length", [1, 3])
 def test_uniform_unflattened_terms_publish_chronological_frames(history_length: int) -> None:
     terms = (
-        ObservationTermEntry("position", ObsTerm(_unused_observe), 2, history_length, False),
-        ObservationTermEntry("velocity", ObsTerm(_unused_observe), 1, history_length, False),
+        ObservationTermEntry(
+            "position",
+            ObservationTermCall(_unused_observe, (), group="policy", name="position"),
+            2,
+            history_length,
+            False,
+        ),
+        ObservationTermEntry(
+            "velocity",
+            ObservationTermCall(_unused_observe, (), group="policy", name="velocity"),
+            1,
+            history_length,
+            False,
+        ),
     )
     group = ObservationGroupEntry("policy", terms, 3)
     manager = ObservationManager({"policy": group}, 2)
@@ -75,7 +96,14 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
     def observe(outputs: EnvObs) -> None:
         outputs.policy.copy_(source)
 
-    manager.bind_observe_kernel(observe)
+    publisher = manager.group_publisher("policy")
+
+    def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+        values = source.split(tuple(term.size for term in manager.groups["policy"].terms), dim=-1)
+        publisher(values, outputs.policy, reset_mask)
+        reset_mask.fill_(False)
+
+    manager.bind_observe_kernel(observe, publish_kernel=publish)
     manager.publish_reset(torch.arange(2))
     expected = source[:, None].expand(-1, history_length, -1).clone()
     initial = manager.observation.policy

@@ -11,24 +11,18 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
-    BodyJointPositionWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    GeomPairCollidingQuery,
-    GeomPositionQuery,
-    GeomQuaternionQuery,
     GeomSpecsQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.model import BodyJointNamesQuery, InitialDofPositionQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.torch import reward
 from motrix_envs.basic.quadruped.cfg import _LEG_BODY_GEOM_NAMES, QuadrupedBaseCfg
 
@@ -67,8 +61,8 @@ def _leg_geom_queries():
         key: query
         for name in _LEG_GEOM_NAMES
         for key, query in (
-            (f"{name}__pos", GeomPositionQuery(geom=name)),
-            (f"{name}__quat", GeomQuaternionQuery(geom=name)),
+            (f"{name}__pos", GeomSelector(entity=None, names=(name,)).position),
+            (f"{name}__quat", GeomSelector(entity=None, names=(name,)).quaternion),
         )
     }
 
@@ -76,36 +70,38 @@ def _leg_geom_queries():
 _BASE_SIM_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "actuator_ctrls": ActuatorCtrlQuery(),
-    "torso_pos": LinkPositionQuery(link="torso"),
-    "torso_quat": LinkQuaternionQuery(link="torso"),
-    "velocimeter": SensorValuesQuery(sensors=("velocimeter",)),
-    "imu": SensorValuesQuery(sensors=("imu_accel", "imu_gyro")),
+    "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+    "torso_pos": LinkSelector(entity=None, names="torso").position,
+    "torso_quat": LinkSelector(entity=None, names="torso").quaternion,
+    "velocimeter": SensorSelector(names=("velocimeter",)).values,
+    "imu": SensorSelector(names=("imu_accel", "imu_gyro")).values,
 }
 
 
 _LOCOMOTION_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(pairs=_collision_pairs(_WALK_GEOMS)),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_WALK_GEOMS)).colliding,
 }
-_LOCOMOTION_MODEL_QUERIES = {"geoms": GeomSpecsQuery(names=("floor",))}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
+_INITIAL_DOF_POSITION_QUERY = InitialDofPositionQuery()
+_FLOOR_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("floor",)))
+_FETCH_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("floor", "ball", *_LEG_GEOM_NAMES)))
 
 _ESCAPE_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(pairs=_collision_pairs(_ESCAPE_GEOMS)),
-    "workspace_pos": SitePositionQuery(site="workspace"),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_ESCAPE_GEOMS)).colliding,
+    "workspace_pos": SiteSelector(entity=None, names=("workspace",)).position,
 }
-_ESCAPE_MODEL_QUERIES = {"geoms": GeomSpecsQuery(names=("floor",))}
 
 _FETCH_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
-    "colliding": GeomPairCollidingQuery(pairs=_collision_pairs(_FETCH_GEOMS)),
-    "target_pos": SitePositionQuery(site="target"),
-    "ball_pos": LinkPositionQuery(link="ball"),
-    "ball_geom_pos": GeomPositionQuery(geom="ball"),
+    "colliding": GeomPairSelector(pairs=_collision_pairs(_FETCH_GEOMS)).colliding,
+    "target_pos": SiteSelector(entity=None, names=("target",)).position,
+    "ball_pos": LinkSelector(entity=None, names="ball").position,
+    "ball_geom_pos": GeomSelector(entity=None, names=("ball",)).position,
     **_leg_geom_queries(),
 }
-_FETCH_MODEL_QUERIES = {"geoms": GeomSpecsQuery(names=("floor", "ball", *_LEG_GEOM_NAMES))}
 
 
 def _quat_to_rotation_mats(quats: torch.Tensor) -> torch.Tensor:
@@ -147,29 +143,34 @@ class QuadrupedEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         if cfg.include_ball:
-            data_queries, model_queries = _FETCH_DATA_QUERIES, _FETCH_MODEL_QUERIES
+            data_queries, geom_specs_query = _FETCH_DATA_QUERIES, _FETCH_GEOM_SPECS_QUERY
         elif cfg.include_origin:
-            data_queries, model_queries = _ESCAPE_DATA_QUERIES, _ESCAPE_MODEL_QUERIES
+            data_queries, geom_specs_query = _ESCAPE_DATA_QUERIES, _FLOOR_GEOM_SPECS_QUERY
         else:
-            data_queries, model_queries = _LOCOMOTION_DATA_QUERIES, _LOCOMOTION_MODEL_QUERIES
-        self.model = self.sim.compile_model(model_queries)
+            data_queries, geom_specs_query = _LOCOMOTION_DATA_QUERIES, _FLOOR_GEOM_SPECS_QUERY
+        self.model = self.sim.compile_model(
+            (_ACTUATOR_CONTROL_RANGE_QUERY, _INITIAL_DOF_POSITION_QUERY, geom_specs_query, _RESET_JOINT_NAMES_QUERY)
+        )
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context="quadruped.action_space")
+        geom_specs = geom_specs_query.resolve(self.model, context="quadruped.geometry")
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(data_queries)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         resets = {
-            "torso_position": BodyPositionWrite(("torso",)),
-            "torso_rotation": BodyRotationWrite(("torso",)),
-            "torso_linear_velocity": BodyLinearVelocityWrite(("torso",)),
-            "torso_angular_velocity": BodyAngularVelocityWrite(("torso",)),
-            "joints_position": BodyJointPositionWrite("torso"),
-            "joints_velocity": BodyJointVelocityWrite("torso"),
+            "torso_position": BodySelector(entity=None, names=("torso",)).write.position,
+            "torso_rotation": BodySelector(entity=None, names=("torso",)).write.quaternion,
+            "torso_linear_velocity": BodySelector(entity=None, names=("torso",)).write.linear_velocity,
+            "torso_angular_velocity": BodySelector(entity=None, names=("torso",)).write.angular_velocity,
+            "joints_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+            "joints_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
         }
         if cfg.include_ball:
             resets.update(
                 {
-                    "ball_position": BodyPositionWrite(("ball",)),
-                    "ball_rotation": BodyRotationWrite(("ball",)),
-                    "ball_linear_velocity": BodyLinearVelocityWrite(("ball",)),
-                    "ball_angular_velocity": BodyAngularVelocityWrite(("ball",)),
+                    "ball_position": BodySelector(entity=None, names=("ball",)).write.position,
+                    "ball_rotation": BodySelector(entity=None, names=("ball",)).write.quaternion,
+                    "ball_linear_velocity": BodySelector(entity=None, names=("ball",)).write.linear_velocity,
+                    "ball_angular_velocity": BodySelector(entity=None, names=("ball",)).write.angular_velocity,
                 }
             )
         self._reset_program = self.sim.compile_writes(resets, reset=True)
@@ -192,7 +193,7 @@ class QuadrupedEnv(DirectEnv):
             for leg_geoms in _LEG_BODY_GEOM_NAMES:
                 start = len(self._leg_geom_names)
                 for name in leg_geoms:
-                    if name not in self.model.others["geoms"]:
+                    if name not in geom_specs:
                         continue
                     self._leg_geom_names.append(name)
                 self._leg_geom_slices.append(slice(start, len(self._leg_geom_names)))
@@ -205,20 +206,22 @@ class QuadrupedEnv(DirectEnv):
         self._dof_vel_slice = slice(6, 6 + self._body_dof_vel)
         self._ball_pos_slice = None
         self._ball_vel_slice = None
-        self._floor_geom_size0 = float(self.model.others["geoms"]["floor"].size[0])
+        self._floor_geom_size0 = float(geom_specs["floor"].size[0])
         if cfg.include_ball:
             self._ball_pos_slice = slice(self.num_dof_pos - 7, self.num_dof_pos)
             self._ball_vel_slice = slice(self.num_dof_vel - 6, self.num_dof_vel)
-            self._ball_geom_size0 = float(self.model.others["geoms"]["ball"].size[0])
+            self._ball_geom_size0 = float(geom_specs["ball"].size[0])
             # Leg geoms are capsules (two-entry size) or spheres (one-entry
             # size) in every quadruped asset, so the capsule branch of the
             # legacy shape check reduces to the size tuple length.
             self._leg_geom_sizes = {
-                name: torch.as_tensor(self.model.others["geoms"][name].size, dtype=torch.float32).flatten()
+                name: torch.as_tensor(geom_specs[name].size, dtype=torch.float32).flatten()
                 for name in self._leg_geom_names
             }
 
-        self._init_dof_pos = self.model.init_dof_pos.clone()
+        self._init_dof_pos = _INITIAL_DOF_POSITION_QUERY.resolve(
+            self.model, context="quadruped.initial_dof_position"
+        ).clone()
         self._default_body_dof_pos = self._init_dof_pos[self._dof_pos_slice].clone()
         # The legacy constructor took max(cfg.terrain_size, |hfield bound[3]|)
         # when the scene defined height fields. Only quadruped_escape.xml has
@@ -249,7 +252,7 @@ class QuadrupedEnv(DirectEnv):
         )
 
     def _init_action_space(self):
-        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
+        ctrl_ranges = self._actuator_ctrl_range
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0].cpu().numpy(), ctrl_ranges[:, 1].cpu().numpy(), (self.num_actuators,), dtype=np.float32
         )
@@ -312,7 +315,7 @@ class QuadrupedEnv(DirectEnv):
         return -torch.einsum("ni,nij->nj", torso_pos, torso_frame)
 
     def _origin_distance(self, rows) -> torch.Tensor:
-        workspace_pos = self.sim_data["workspace_pos"][rows]
+        workspace_pos = self.sim_data["workspace_pos"][:, 0][rows]
         return torch.norm(workspace_pos, dim=-1)
 
     def _ball_state(self, rows) -> torch.Tensor:
@@ -334,12 +337,12 @@ class QuadrupedEnv(DirectEnv):
     def _target_position(self, rows) -> torch.Tensor:
         torso_pos = self.sim_data["torso_pos"][rows]
         torso_frame = self._torso_frame(rows)
-        to_target = self.sim_data["target_pos"][rows] - torso_pos
+        to_target = self.sim_data["target_pos"][:, 0][rows] - torso_pos
         return torch.einsum("ni,nij->nj", to_target, torso_frame)
 
     def _ball_to_target_distance(self, rows) -> torch.Tensor:
         ball_pos = self.sim_data["ball_pos"][rows]
-        target_pos = self.sim_data["target_pos"][rows]
+        target_pos = self.sim_data["target_pos"][:, 0][rows]
         return torch.norm((target_pos - ball_pos)[:, :2], dim=-1)
 
     def _aggregate_leg_ball_proximity(self, geom_penalties: torch.Tensor) -> torch.Tensor:
@@ -391,14 +394,14 @@ class QuadrupedEnv(DirectEnv):
             return torch.zeros((self._num_envs,), dtype=torch.float32)
 
         inputs = self.sim_data
-        ball_pos = inputs["ball_geom_pos"][rows]
+        ball_pos = inputs["ball_geom_pos"][:, 0][rows]
         ball_radius = self._ball_geom_size0
         geom_penalties = []
         for geom_name in self._leg_geom_names:
             clearance = self._geom_ball_surface_clearance(
                 geom_name,
-                inputs[f"{geom_name}__pos"][rows],
-                inputs[f"{geom_name}__quat"][rows],
+                inputs[f"{geom_name}__pos"][:, 0][rows],
+                inputs[f"{geom_name}__quat"][:, 0][rows],
                 ball_pos,
                 ball_radius,
             )
@@ -797,7 +800,7 @@ class QuadrupedFetchEnv(QuadrupedEnv):
             target_radius = _FETCH_TARGET_SITE_RADIUS
 
         ball_pos = inputs["ball_pos"]
-        target_pos = inputs["target_pos"]
+        target_pos = inputs["target_pos"][:, 0]
         torso_pos = inputs["torso_pos"]
         to_target = target_pos[:, :2] - ball_pos[:, :2]
         to_target_norm = torch.norm(to_target, dim=-1, keepdim=True)

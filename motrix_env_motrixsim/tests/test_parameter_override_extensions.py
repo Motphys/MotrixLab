@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+
 """Public parameter contracts on real native writes, getters and cache invalidation."""
 
 from pathlib import Path
@@ -12,7 +13,7 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.events import EventManager
+from motrix_env_core.manager.events import EventManager, FuncEventCfg
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.resolver import (
     ManagerTermResolver,
@@ -22,15 +23,16 @@ from motrix_env_core.manager.resolver import (
 )
 from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.mdp.randomization import (
-    ActuatorForceRangeRandomizationCfg,
-    GeomContactImpedanceRandomizationCfg,
-    GeomContactResponseRandomizationCfg,
-    JointArmatureRandomizationCfg,
-    JointDampingRandomizationCfg,
-    JointFrictionLossRandomizationCfg,
-    LinkInertiaRandomizationCfg,
+    randomize_contact_impedance,
+    randomize_link_inertia,
+    randomize_parameter,
 )
 from motrix_env_core.sim import model, read, write
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 
 pytestmark = pytest.mark.integration
@@ -66,12 +68,23 @@ CASES = [
 
 @pytest.mark.parametrize("name,field,targets,value", CASES)
 def test_nominal_effective_write_order_and_partial_cache(backend, name, field, targets, value) -> None:
-    nominal_query = getattr(model, name + "Query")(**{field: targets})
-    effective_query = getattr(read, name + "Query")(**{field: targets})
-    declaration = getattr(write, name + "Write")(targets)
+    nominal_query = (
+        model.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=targets))
+        if name == "ActuatorForceRange"
+        else getattr(model, name + "Query")(
+            selection={"joints": JointSelector, "links": LinkSelector, "geoms": GeomSelector}[field](
+                entity=None, names=targets
+            )
+        )
+    )
+    selection = {"joints": JointSelector, "actuators": ActuatorSelector, "links": LinkSelector, "geoms": GeomSelector}[
+        field
+    ](entity=None, names=targets)
+    effective_query = getattr(read, name + "Query")(selection=selection)
+    declaration = getattr(write, name + "Write")(selection=selection)
     assert isinstance(declaration, write.ParameterOverrideWrite)
     assert isinstance(effective_query, read.OverrideParameterQuery)
-    nominal = backend.compile_model({"parameter": nominal_query}).others["parameter"]
+    nominal = nominal_query.resolve(backend.compile_model([nominal_query]), context="nominal parameter")
     reads = backend.compile_reads({"parameter": effective_query, "alias": effective_query})
     second_reader = backend.compile_reads({"parameter": effective_query})
     reads.execute()
@@ -94,7 +107,9 @@ def test_nominal_effective_write_order_and_partial_cache(backend, name, field, t
     torch.testing.assert_close(reads["parameter"][1], initial[1])
     torch.testing.assert_close(second_reader["parameter"], reads["parameter"])
     # Nominal metadata must not accidentally use the mutated runtime data.
-    torch.testing.assert_close(backend.compile_model({"parameter": nominal_query}).others["parameter"], nominal)
+    torch.testing.assert_close(
+        nominal_query.resolve(backend.compile_model([nominal_query]), context="nominal parameter"), nominal
+    )
     # A rejected request must not become a cached effective value.
     program.buffer("parameter").fill_(float("nan"))
     program.execute()
@@ -110,28 +125,42 @@ def test_nominal_effective_write_order_and_partial_cache(backend, name, field, t
 @pytest.mark.parametrize("name,field,targets,value", CASES)
 @pytest.mark.parametrize("selection", [(), ("missing",), ("missing", "missing")])
 def test_parameter_target_validation(backend, name, field, targets, value, selection) -> None:
+    selector = {"joints": JointSelector, "actuators": ActuatorSelector, "links": LinkSelector, "geoms": GeomSelector}[
+        field
+    ](entity=None, names=selection)
     with pytest.raises((ValueError, KeyError)):
-        backend.compile_writes({"p": getattr(write, name + "Write")(selection)})
+        backend.compile_writes({"p": getattr(write, name + "Write")(selection=selector)})
     with pytest.raises((ValueError, KeyError)):
-        backend.compile_reads({"p": getattr(read, name + "Query")(**{field: selection})})
+        backend.compile_reads({"p": getattr(read, name + "Query")(selection=selector)})
     with pytest.raises((ValueError, KeyError)):
-        backend.compile_model({"p": getattr(model, name + "Query")(**{field: selection})})
+        query = (
+            model.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=selection))
+            if name == "ActuatorForceRange"
+            else getattr(model, name + "Query")(
+                selection={"joints": JointSelector, "links": LinkSelector, "geoms": GeomSelector}[field](
+                    entity=None, names=selection
+                )
+            )
+        )
+        backend.compile_model([query])
 
 
 def test_inertia_write_preserves_mass_and_current_com(backend) -> None:
     reads = backend.compile_reads(
         {
-            "mass": read.LinkMassQuery(links=("first",)),
-            "com": read.LinkCenterOfMassQuery(links=("first",)),
-            "inertia": read.LinkInertiaQuery(links=("first",)),
+            "mass": read.LinkMassQuery(selection=LinkSelector(entity=None, names=("first",))),
+            "com": read.LinkCenterOfMassQuery(selection=LinkSelector(entity=None, names=("first",))),
+            "inertia": read.LinkInertiaQuery(selection=LinkSelector(entity=None, names=("first",))),
         }
     )
-    com = backend.compile_writes({"com": write.LinkComWrite(("first",))})
+    com = backend.compile_writes({"com": write.LinkComWrite(selection=LinkSelector(entity=None, names=("first",)))})
     com.buffer("com").copy_(torch.tensor([0.1, 0.2, 0.3]))
     com.execute()
     reads.execute()
     mass, center = reads["mass"].clone(), reads["com"].clone()
-    inertia = backend.compile_writes({"inertia": write.LinkInertiaWrite(("first",))})
+    inertia = backend.compile_writes(
+        {"inertia": write.LinkInertiaWrite(selection=LinkSelector(entity=None, names=("first",)))}
+    )
     tensor = torch.tensor([0.3, 0.4, 0.5, 0.01, 0.02, 0.03])
     inertia.buffer("inertia").copy_(tensor)
     inertia.execute()
@@ -145,24 +174,25 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
     # Keep the generic scene (including a ball joint), not a complete task fixture.
     joints, links, geoms = ("ball", "hinge"), ("second", "first"), ("g2", "g1")
     nominal_queries = {
-        "armature": model.JointArmatureQuery(joints),
-        "damping": model.JointDampingQuery(joints),
-        "friction": model.JointFrictionLossQuery(joints),
-        "force": model.ActuatorForceRangeQuery(("bounded",)),
-        "inertia": model.LinkInertiaQuery(links),
-        "response": model.GeomContactResponseQuery(geoms),
-        "impedance": model.GeomContactImpedanceQuery(geoms),
+        "armature": model.JointArmatureQuery(selection=JointSelector(entity=None, names=joints)),
+        "damping": model.JointDampingQuery(selection=JointSelector(entity=None, names=joints)),
+        "friction": model.JointFrictionLossQuery(selection=JointSelector(entity=None, names=joints)),
+        "force": model.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=("bounded",))),
+        "inertia": model.LinkInertiaQuery(selection=LinkSelector(entity=None, names=links)),
+        "response": model.GeomContactResponseQuery(selection=GeomSelector(entity=None, names=geoms)),
+        "impedance": model.GeomContactImpedanceQuery(selection=GeomSelector(entity=None, names=geoms)),
     }
-    nominal = backend.compile_model(nominal_queries).others
+    metadata = backend.compile_model(nominal_queries.values())
+    nominal = {name: query.resolve(metadata, context=name) for name, query in nominal_queries.items()}
     reads = backend.compile_reads(
         {
-            "armature": read.JointArmatureQuery(joints=joints),
-            "damping": read.JointDampingQuery(joints=joints),
-            "friction": read.JointFrictionLossQuery(joints=joints),
-            "force": read.ActuatorForceRangeQuery(actuators=("bounded",)),
-            "inertia": read.LinkInertiaQuery(links=links),
-            "response": read.GeomContactResponseQuery(geoms=geoms),
-            "impedance": read.GeomContactImpedanceQuery(geoms=geoms),
+            "armature": read.JointArmatureQuery(selection=JointSelector(entity=None, names=joints)),
+            "damping": read.JointDampingQuery(selection=JointSelector(entity=None, names=joints)),
+            "friction": read.JointFrictionLossQuery(selection=JointSelector(entity=None, names=joints)),
+            "force": read.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=("bounded",))),
+            "inertia": read.LinkInertiaQuery(selection=LinkSelector(entity=None, names=links)),
+            "response": read.GeomContactResponseQuery(selection=GeomSelector(entity=None, names=geoms)),
+            "impedance": read.GeomContactImpedanceQuery(selection=GeomSelector(entity=None, names=geoms)),
         }
     )
     ctx = ManagerContext(
@@ -170,7 +200,6 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
         actions={},
         commands={},
         metrics={},
-        sim={},
         dt=0.02,
         sim_reset_requested=torch.zeros(3, dtype=torch.bool),
         terminated=torch.zeros(3, dtype=torch.bool),
@@ -181,39 +210,109 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
     def reset_manager(scale: float) -> ResetManager:
         impedance = nominal["impedance"][0]
         configs = {
-            "armature": JointArmatureRandomizationCfg(joints=joints, scale_range=(scale, scale)),
-            "damping": JointDampingRandomizationCfg(joints=joints, scale_range=(scale, scale)),
-            "friction": JointFrictionLossRandomizationCfg(joints=joints, scale_range=(scale, scale)),
-            "force": ActuatorForceRangeRandomizationCfg(actuators=("bounded",), scale_range=(scale, scale)),
-            "inertia": LinkInertiaRandomizationCfg(links=links),
-            "response": GeomContactResponseRandomizationCfg(geoms=geoms, scale_range=(scale, scale)),
-            "impedance": GeomContactImpedanceRandomizationCfg(
-                geoms=geoms,
-                d0_range=(float(impedance[0]),) * 2,
-                dmax_range=(float(impedance[1]),) * 2,
-                width_range=(float(impedance[2]),) * 2,
-                middle_range=(float(impedance[3]),) * 2,
-                power_range=(float(impedance[4]),) * 2,
+            "armature": FuncEventCfg(
+                mode="reset",
+                func=randomize_parameter,
+                params={
+                    "output": write.JointArmatureWrite(selection=JointSelector(entity=None, names=joints)),
+                    "nominal": nominal_queries["armature"],
+                    "ranges": (scale, scale),
+                },
+            ),
+            "damping": FuncEventCfg(
+                mode="reset",
+                func=randomize_parameter,
+                params={
+                    "output": write.JointDampingWrite(selection=JointSelector(entity=None, names=joints)),
+                    "nominal": nominal_queries["damping"],
+                    "ranges": (scale, scale),
+                },
+            ),
+            "friction": FuncEventCfg(
+                mode="reset",
+                func=randomize_parameter,
+                params={
+                    "output": write.JointFrictionLossWrite(selection=JointSelector(entity=None, names=joints)),
+                    "nominal": nominal_queries["friction"],
+                    "ranges": (scale, scale),
+                },
+            ),
+            "force": FuncEventCfg(
+                mode="reset",
+                func=randomize_parameter,
+                params={
+                    "output": write.ActuatorForceRangeWrite(
+                        selection=ActuatorSelector(entity=None, names=("bounded",))
+                    ),
+                    "nominal": nominal_queries["force"],
+                    "ranges": (scale, scale),
+                },
+            ),
+            "inertia": FuncEventCfg(
+                mode="reset",
+                func=randomize_link_inertia,
+                params={
+                    "output": write.LinkInertiaWrite(selection=LinkSelector(entity=None, names=links)),
+                    "nominal": nominal_queries["inertia"],
+                    "log_range": (0.0, 0.0),
+                    "shear_range": (0.0, 0.0),
+                },
+            ),
+            "response": FuncEventCfg(
+                mode="reset",
+                func=randomize_parameter,
+                params={
+                    "output": write.GeomContactResponseWrite(selection=GeomSelector(entity=None, names=geoms)),
+                    "nominal": nominal_queries["response"],
+                    "ranges": (scale, scale),
+                },
+            ),
+            "impedance": FuncEventCfg(
+                mode="reset",
+                func=randomize_contact_impedance,
+                params={
+                    "output": write.GeomContactImpedanceWrite(selection=GeomSelector(entity=None, names=geoms)),
+                    "lower": impedance,
+                    "upper": impedance,
+                },
             ),
         }
-        queries = {key: query for config in configs.values() for key, query in config.model_queries().items()}
-        metadata = backend.compile_model(queries)
+        declarations = [
+            value
+            for config in configs.values()
+            for value in config.params.values()
+            if isinstance(value, SimModelDeclaration)
+        ]
+        queries = {
+            str(index): query
+            for index, query in enumerate(
+                declaration for declaration in declarations if isinstance(declaration, model.ModelQuery)
+            )
+        }
+        metadata = backend.compile_model(queries.values())
         build = BuildContext(cfg=EnvCfg(), actions={}, commands={}, model=metadata, num_envs=3, seed=7)
         events = EventManager(configs, build, backend)
+        sim_model_params = {
+            declaration: declaration.resolve(metadata, context="parameter reset") for declaration in declarations
+        }
+        events.bind_calls({}, sim_model_params)
         terms = events.reset_terms()
-        resolver = ManagerTermResolver()
+        resolver = ManagerTermResolver(sim_model_params=sim_model_params)
         resolved = []
         output_offset = 0
         for name, term in terms.items():
             call = SimResetTermCall(
                 function=term.dispatch,
                 args=tuple(resolver._resolve_term_arg(arg) for arg in term.args),
-                kwargs={key: resolver._resolve_term_arg(value) for key, value in term.kwargs.items()},
+                kwargs={
+                    key: resolver._resolve_term_arg(value, path=f"params[{key!r}]")
+                    for key, value in term.kwargs.items()
+                },
             )
             resolved.append(ResolvedSimReset(call, f"sim_reset_{name}_writes", output_offset, len(term.writes)))
             output_offset += len(term.writes)
         program = ResolvedResetProgram(
-            context=ctx, command_updates=(), command_reset_hooks=(), sim_reset_terms=tuple(resolved)
+            context=ctx, sim_states={}, command_updates=(), command_reset_hooks=(), sim_reset_terms=tuple(resolved)
         )
         return ResetManager(terms, backend, program, compile=False)
 

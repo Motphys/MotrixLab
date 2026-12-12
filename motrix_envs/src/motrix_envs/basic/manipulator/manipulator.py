@@ -11,20 +11,14 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionLimitsQuery,
-    GeomPairCollidingQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    SensorValuesQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.torch import reward as reward_utils
 from motrix_envs.basic.manipulator.cfg import BringBallCfg
 
@@ -58,22 +52,36 @@ _HAND_GEOMS = (
 _HAND_OBJECT_PAIRS = tuple((name, "ball") for name in _HAND_GEOMS)
 
 _SIM_DATA_QUERIES = {
-    "arm_pos": JointPositionQuery(joints=_ARM_JOINTS),
-    "arm_vel": JointVelocityQuery(joints=_ARM_JOINTS),
-    "grasp_pos": SitePositionQuery(site="grasp"),
-    "grasp_quat": SiteQuaternionQuery(site="grasp"),
-    "ball_pos": SitePositionQuery(site="ball"),
-    "target_pos": SitePositionQuery(site="target_ball"),
-    "fingertip_pos": SitePositionQuery(site="fingertip_touch"),
-    "thumbtip_pos": SitePositionQuery(site="thumbtip_touch"),
+    "arm_pos": JointSelector(
+        entity=None,
+        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
+    ).position,
+    "arm_vel": JointSelector(
+        entity=None,
+        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
+    ).velocity,
+    "grasp_pos": SiteSelector(entity=None, names=("grasp",)).position,
+    "grasp_quat": SiteSelector(entity=None, names=("grasp",)).quaternion,
+    "ball_pos": SiteSelector(entity=None, names=("ball",)).position,
+    "target_pos": SiteSelector(entity=None, names=("target_ball",)).position,
+    "fingertip_pos": SiteSelector(entity=None, names=("fingertip_touch",)).position,
+    "thumbtip_pos": SiteSelector(entity=None, names=("thumbtip_touch",)).position,
     # Columns follow the declared sensors order (_TOUCH_SENSORS).
-    "touch": SensorValuesQuery(sensors=_TOUCH_SENSORS),
-    "hand_object_colliding": GeomPairCollidingQuery(pairs=_HAND_OBJECT_PAIRS),
+    "touch": SensorSelector(names=_TOUCH_SENSORS).values,
+    "hand_object_colliding": GeomPairSelector(pairs=_HAND_OBJECT_PAIRS).colliding,
 }
-_SIM_MODEL_QUERIES = {"dof_position_limits": DofPositionLimitsQuery()}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
+_ARM_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="upper_arm"))
+_SIM_MODEL_QUERIES = (
+    _ACTUATOR_CONTROL_RANGE_QUERY,
+    _DOF_POSITION_LIMITS_QUERY,
+    _ARM_JOINT_NAMES_QUERY,
+)
 
 
-def _sanitize_joint_limits(low: torch.Tensor, high: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _sanitize_joint_limits(position_limits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    low, high = position_limits[:, 0], position_limits[:, 1]
     low = torch.where(torch.isfinite(low), low, torch.full_like(low, -torch.pi))
     high = torch.where(torch.isfinite(high), high, torch.full_like(high, torch.pi))
     return low.to(torch.float32), high.to(torch.float32)
@@ -119,21 +127,22 @@ class ManipulatorBase(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._target_writes = self.sim.compile_writes(
             {
-                "target_pos": KinematicBodyPositionWrite(("target_ball",)),
-                "target_rot": KinematicBodyRotationWrite(("target_ball",)),
+                "target_pos": BodySelector(entity=None, names=("target_ball",)).write.kinematic_position,
+                "target_rot": BodySelector(entity=None, names=("target_ball",)).write.kinematic_quaternion,
             }
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         object_joints = ("ball_x", "ball_z", "ball_y")
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(_ARM_JOINTS),
-                "arm_velocity": JointVelocityWrite(_ARM_JOINTS),
-                "object_position": JointPositionWrite(object_joints),
-                "object_velocity": JointVelocityWrite(object_joints),
+                "arm_position": JointSelector(entity=None, names=_ARM_JOINTS).write.position,
+                "arm_velocity": JointSelector(entity=None, names=_ARM_JOINTS).write.velocity,
+                "object_position": JointSelector(entity=None, names=object_joints).write.position,
+                "object_velocity": JointSelector(entity=None, names=object_joints).write.velocity,
             },
             reset=True,
         )
@@ -141,13 +150,15 @@ class ManipulatorBase(DirectEnv):
         self._arm_reset_velocity = self._reset_program.buffer("arm_velocity")
         self._object_reset_position = self._reset_program.buffer("object_position")
         self._object_reset_velocity = self._reset_program.buffer("object_velocity")
+        arm_joint_names = _ARM_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
+        self._arm_joint_order = tuple(arm_joint_names.index(name) for name in _ARM_JOINTS)
         self._cfg = cfg
 
-        dof_lower, dof_upper = self.model.others["dof_position_limits"]
-        self._joint_limit_low, self._joint_limit_high = _sanitize_joint_limits(dof_lower, dof_upper)
+        position_limits = _DOF_POSITION_LIMITS_QUERY.resolve(self.model, context=type(self).__name__)
+        self._joint_limit_low, self._joint_limit_high = _sanitize_joint_limits(position_limits)
 
-        # Canonical actuator order comes straight from the declared specs.
-        actuator_indices = {spec.name: index for index, spec in enumerate(self.model.actuators)}
+        # Canonical actuator order comes from the scene routing.
+        actuator_indices = {name: index for index, name in enumerate(self.model.entity_map.actuator_names)}
         self._grasp_act_i = int(actuator_indices["grasp"])
 
         self._init_action_space()
@@ -160,7 +171,7 @@ class ManipulatorBase(DirectEnv):
         self._prev_move_dist = torch.zeros(self._num_envs, dtype=torch.float32)
 
     def _init_action_space(self):
-        ctrl_ranges = torch.tensor([spec.ctrl_range for spec in self.model.actuators], dtype=torch.float32)
+        ctrl_ranges = self._actuator_ctrl_range
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0].cpu().numpy(), ctrl_ranges[:, 1].cpu().numpy(), (self.num_actuators,), dtype=np.float32
         )
@@ -199,13 +210,13 @@ class ManipulatorBase(DirectEnv):
         return torch.log1p(self._touch_raw(rows))
 
     def _hand_pos(self, rows) -> torch.Tensor:
-        return self.sim_data["grasp_pos"][rows]
+        return self.sim_data["grasp_pos"][:, 0][rows]
 
     def _object_pos(self, rows) -> torch.Tensor:
-        return self.sim_data["ball_pos"][rows]
+        return self.sim_data["ball_pos"][:, 0][rows]
 
     def _target_pos(self, rows) -> torch.Tensor:
-        return self.sim_data["target_pos"][rows]
+        return self.sim_data["target_pos"][:, 0][rows]
 
     def _contact_with_object(self, rows) -> torch.Tensor:
         colliding = self.sim_data["hand_object_colliding"][rows]
@@ -213,9 +224,9 @@ class ManipulatorBase(DirectEnv):
 
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
-        qpos = inputs["arm_pos"]
+        qpos = inputs["arm_pos"][:, self._arm_joint_order]
         arm_pos = torch.stack([torch.sin(qpos), torch.cos(qpos)], dim=-1).reshape(-1, 16)
-        arm_vel = inputs["arm_vel"]
+        arm_vel = inputs["arm_vel"][:, self._arm_joint_order]
         touch = self._touch_log(slice(None))
 
         hand_pos = self._hand_pos(slice(None))
@@ -348,7 +359,7 @@ class ManipulatorBase(DirectEnv):
         self.sim_data.execute(env_ids)
 
         target_x, target_z, target_angle = self._sample_target_pose(num)
-        grasp_pos = self.sim_data["grasp_pos"][env_ids].clone()
+        grasp_pos = self.sim_data["grasp_pos"][:, 0][env_ids].clone()
         self._set_object_state(object_pos, object_vel, target_x, target_z, target_angle, grasp_pos)
         self._object_reset_position[env_ids] = object_pos
         self._object_reset_velocity[env_ids] = object_vel
@@ -375,12 +386,12 @@ class BringBall(ManipulatorBase):
 
     def _compute_hand_direction(self, rows) -> torch.Tensor:
         """Calculates the Z-axis vector of the hand (grasp site)."""
-        grasp_quat = self.sim_data["grasp_quat"][rows]
+        grasp_quat = self.sim_data["grasp_quat"][:, 0][rows]
         return _quat_to_z_axis(grasp_quat)
 
     def _get_tip_positions(self, rows) -> tuple[torch.Tensor, torch.Tensor]:
-        fingertip_pos = self.sim_data["fingertip_pos"][rows]
-        thumbtip_pos = self.sim_data["thumbtip_pos"][rows]
+        fingertip_pos = self.sim_data["fingertip_pos"][:, 0][rows]
+        thumbtip_pos = self.sim_data["thumbtip_pos"][:, 0][rows]
         return fingertip_pos, thumbtip_pos
 
     def _compute_aim_direction(self, object_pos: torch.Tensor, grasp_pos: torch.Tensor) -> torch.Tensor:

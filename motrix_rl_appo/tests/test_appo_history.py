@@ -17,8 +17,8 @@ from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
-    ObsTerm,
 )
+from motrix_env_core.manager.resolver import ObservationTermCall
 from motrix_rl.transport.ring import HostTransitionRing
 
 
@@ -27,7 +27,8 @@ def _unused_observe() -> None:
 
 
 def _history_group(name: str, size: int, history: int) -> ObservationGroupEntry:
-    entry = ObservationTermEntry("state", ObsTerm(_unused_observe), size, history)
+    call = ObservationTermCall(_unused_observe, (), group=name, name="state")
+    entry = ObservationTermEntry("state", call, size, history)
     return ObservationGroupEntry(name, (entry,), size)
 
 
@@ -56,13 +57,21 @@ class NoisyHistoryEnv:
         self.manager = ObservationManager(groups, self.num_envs)
         self.observation_spec = self.manager.spec
         self.generator = torch.Generator().manual_seed(315)
-        self.manager.bind_observe_kernel(self.observe)
+        self.publishers = {name: self.manager.group_publisher(name) for name in groups}
+        self.frames = EnvObs({name: torch.empty(self.num_envs, group.size) for name, group in groups.items()})
+        self.manager.bind_observe_kernel(self.observe, publish_kernel=self.publish)
         self.index = 0
         self.critic_inputs: list[torch.Tensor] = []
 
     def observe(self, output: EnvObs) -> None:
         for value in output.groups.values():
             value.copy_(torch.randn(value.shape, generator=self.generator))
+
+    def publish(self, output: EnvObs, reset_mask: torch.Tensor) -> None:
+        self.observe(self.frames)
+        for name, publisher in self.publishers.items():
+            publisher((self.frames[name],), output[name], reset_mask)
+        reset_mask.fill_(False)
 
     def _make_state(self, done: torch.Tensor) -> ArrayEnvState:
         return ArrayEnvState(
@@ -224,7 +233,7 @@ def test_appo_rejects_nonflattened_history_before_inferring_network_dimensions(n
     group = _history_group(name, 2, 3)
     entry = group.terms[0]
     env.observation_spec.groups[name] = ObservationGroupEntry(
-        name, (ObservationTermEntry(entry.name, entry.term, entry.size, 3, False),), 2
+        name, (ObservationTermEntry(entry.name, entry.call, entry.size, 3, False),), 2
     ).observation_spec
     with pytest.raises(ValueError, match="flat vector observations"):
         collector_metadata(env)

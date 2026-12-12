@@ -17,6 +17,8 @@ from motrix_env_core.manager import (
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.math.quaternion import align_targets
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.motion import MotionLibrary, WbtMotionClip
 from motrix_envs.motion.sampler import (
     AdaptiveTimestepsSampler,
@@ -95,12 +97,14 @@ class WbtMotionCommand(CommandTerm):
     # Per-lane state is written in place through the context tensors, so
     # host-visible buffers stay authoritative.
 
-    def update(self: "WbtMotionCommand", ctx: ManagerContext) -> None:
+    def update(self, ctx: ManagerContext) -> None:
         """Yaw-align the clip to each lane."""
+        tracked_body_pos = self.sim["tracked_body_pos"]
+        tracked_body_quat = self.sim["tracked_body_quat"]
         steps = self.steps[:, 0]
         reference_index = self.reference_index
-        robot_position = ctx.sim["tracked_body_pos"][:, reference_index]
-        robot_quat = ctx.sim["tracked_body_quat"][:, reference_index]
+        robot_position = tracked_body_pos[:, reference_index]
+        robot_quat = tracked_body_quat[:, reference_index]
         target_position, target_quat = align_targets(
             robot_position,
             robot_quat,
@@ -188,6 +192,11 @@ class WbtMotionCommandCfg(CommandCfg):
     sampling_gamma: float = 0.99
     return_ema: float = 0.2
 
+    @property
+    def simbinding(self) -> dict[str, SimDataQuery]:
+        tracked = LinkSelector("robot", names=self.tracked_body_names)
+        return {"tracked_body_pos": tracked.position, "tracked_body_quat": tracked.quaternion}
+
     def _build_sampler(self, ctx: BuildContext, source: WbtMotionClip, env_fps: int) -> MotionStartSampler:
         if self.sampling_mode == "uniform":
             return UniformTimestepsSampler(num_frames=source.joint_pos.shape[0])
@@ -222,44 +231,43 @@ class WbtMotionCommandCfg(CommandCfg):
             )
         raise ValueError(f"commands.motion sampling_mode must be one of {_SAMPLING_MODES}, got {self.sampling_mode!r}.")
 
-    def __call__(self, ctx: BuildContext) -> CommandTerm:
+    def __call__(self, ctx: BuildContext) -> WbtMotionCommand:
         robot = ctx.cfg.scene.objs.robot
         if not isinstance(robot, RobotCfg):
             raise TypeError(f"WBT scene robot must be RobotCfg, got {type(robot).__name__}")
         if not self.joint_names or len(set(self.joint_names)) != len(self.joint_names):
             raise ValueError("WBT motion joint_names must be non-empty and unique.")
-        body_joint_names = ctx.model.bodies["robot"].joint_names
-        if body_joint_names != tuple(self.joint_names):
-            raise ValueError("WBT robot body joint order must match commands.motion.joint_names order.")
-        if robot.resolved_base_link_name not in self.tracked_body_names:
-            raise ValueError(f"tracked_body_names must include the robot base link {robot.resolved_base_link_name!r}")
+        if robot.base_link_name not in self.tracked_body_names:
+            raise ValueError(f"tracked_body_names must include the robot base link {robot.base_link_name!r}")
         try:
             reference_index = self.tracked_body_names.index(self.reference_body_name)
         except ValueError:
             raise ValueError(
                 f"tracked_body_names must include the reference body {self.reference_body_name!r}"
             ) from None
+        robot_joint_names = tuple(robot.resolve_name(name) for name in robot.key_pose.joint_names)
+        if tuple(self.joint_names) != robot_joint_names:
+            raise ValueError("WBT motion joint_names must match the robot key-pose joint order.")
         env_fps = max(int(round(1.0 / ctx.cfg.ctrl_dt)), 1)
         source = MotionLibrary(
             self.motion_files,
-            joint_names=list(self.joint_names),
+            joint_names=list(robot.key_pose.joint_names),
             tracked_body_names=self.tracked_body_names,
             reference_body_name=self.reference_body_name,
             root_body_name=robot.base_link_name,
             fps=env_fps,
             extension_channels=self.extension_channels,
         ).assemble()
-        num_envs = ctx.num_envs
-        tracked_shape = (len(self.tracked_body_names), 3)
+        tracked_count = source.tracked_bodies_pos_w.shape[1]
         return WbtMotionCommand(
             clip=source,
-            reference_index=int(reference_index),
-            steps=torch.zeros((num_envs, 1), dtype=torch.int64),
-            clip_ended=torch.zeros((num_envs, 1), dtype=torch.bool),
-            command=torch.empty((num_envs, 2 * len(ctx.model.actuators)), dtype=torch.float32),
-            target_body_position_relative=torch.empty((num_envs, *tracked_shape), dtype=torch.float32),
-            target_body_orientation_relative=torch.empty((num_envs, tracked_shape[0], 4), dtype=torch.float32),
+            steps=torch.zeros((ctx.num_envs, 1), dtype=torch.int64),
+            clip_ended=torch.zeros((ctx.num_envs, 1), dtype=torch.bool),
+            command=torch.empty((ctx.num_envs, 2 * source.joint_pos.shape[1]), dtype=torch.float32),
+            target_body_position_relative=torch.empty((ctx.num_envs, tracked_count, 3), dtype=torch.float32),
+            target_body_orientation_relative=torch.empty((ctx.num_envs, tracked_count, 4), dtype=torch.float32),
             sampler=self._build_sampler(ctx, source, env_fps),
+            reference_index=reference_index,
             start_at_timestep_zero_prob=float(self.start_at_timestep_zero_prob),
             hold_at_clip_end=self.hold_at_clip_end,
             sequential_clips=self.sequential_clips,

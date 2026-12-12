@@ -89,6 +89,26 @@ def build_robot_spec(
     )
 
 
+def validate_position_joint_control_bounds(
+    model: mtx.SceneModel,
+    joint_names: Sequence[str],
+    position_lower: Sequence[float],
+    position_upper: Sequence[float],
+) -> None:
+    """Require deployment control bounds to match canonical native joint limits."""
+    limits = []
+    for name in joint_names:
+        joint = model.get_joint(name)
+        if joint is None or joint.num_dof_pos != 1:
+            raise ValueError(f"Deployment requires a one-DOF canonical joint {name!r}")
+        limits.append(joint.range.reshape(2))
+    joint_limits = np.asarray(limits, dtype=np.float32)
+    if not np.allclose(joint_limits[:, 0], position_lower, atol=1e-6, rtol=0.0):
+        raise ValueError("Robot lower joint limits do not match deployment position_lower")
+    if not np.allclose(joint_limits[:, 1], position_upper, atol=1e-6, rtol=0.0):
+        raise ValueError("Robot upper joint limits do not match deployment position_upper")
+
+
 def read_position_servo_gains(
     model: mtx.SceneModel,
     joint_names: Sequence[str],
@@ -125,4 +145,5 @@ __all__ = [
     "build_robot_spec",
     "read_position_servo_gains",
     "resolve_joint_actuators_in_canonical_order",
+    "validate_position_joint_control_bounds",
 ]

@@ -4,23 +4,23 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Mapping
+import inspect
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Any, get_type_hints
 
 import gymnasium as gym
 import numpy as np
 import torch
 
-import motrix_env_core.manager.context as context
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.kernel_data import validate_kernel_data
-from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite
-
-if TYPE_CHECKING:
-    from motrix_env_core.sim.model import ActuatorSpec
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.write import SimWrite
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,22 +63,40 @@ class ActionState:
         return queue.gather(1, index).squeeze(1)
 
 
+@dataclass(frozen=True)
+class ActionTermLayout:
+    """Resolved action term placement in the merged action vector."""
+
+    name: str
+    input_slice: slice
+    actuator_names: tuple[str, ...] | None
+
+
 class ActionTerm(abc.ABC):
     """Extensible host-side action pipeline with kernel-bound state."""
 
-    def __init__(self, action_space: gym.spaces.Box, state: ActionState) -> None:
-        if not isinstance(action_space, gym.spaces.Box):
-            raise TypeError("ActionTerm action_space must be a gym.spaces.Box.")
-        if not isinstance(state, ActionState):
-            raise TypeError("ActionTerm state must be an ActionState.")
-        self.action_space = action_space
-        self.state = validate_kernel_data(state, context="ActionTerm state")
+    action_space: gym.spaces.Box
+    state: ActionState
 
-    def process(self, actions: torch.Tensor) -> torch.Tensor | None:
+    def __init__(self) -> None:
+        self.sim: dict[str, torch.Tensor] = {}
+
+    def _bind(self, sim: dict[str, torch.Tensor], num_envs: int, seed: int) -> None:
+        """Framework-owned raw policy action history allocation."""
+        self.sim = sim
+        size = self.action_space.shape[0]
+        self.state = ActionState(
+            torch.zeros((num_envs, 2, size)),
+            torch.zeros(1, dtype=torch.int64),
+        )
+
+    def process_actions(self, actions: torch.Tensor) -> None:
         """Record raw tensor actions and process one batched action slice.
 
         Cursor arithmetic and the history write stay on tensors so compiled
-        pre-physics kernels trace the ring push without a host sync.
+        pre-physics kernels trace the ring push without a host sync. Actions
+        are borrowed read-only: callbacks must not mutate the caller tensor.
+        Components own any processed state they actually need.
         """
         state = self.state
         queue = state.action_queue
@@ -87,32 +105,103 @@ class ActionTerm(abc.ABC):
         state.action_ptr.copy_(ptr)
         index = ptr.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
         state.action_queue.scatter_(1, index, actions.unsqueeze(1))
-        return self._process(actions)
+        self._process(actions)
 
-    @abc.abstractmethod
-    def _process(self, actions: torch.Tensor) -> torch.Tensor | None:
-        """Process one batched tensor action slice into route-local controls."""
+    def _process(self, actions: torch.Tensor) -> None:
+        """Fill declared simulator writes once per policy step from read-only actions."""
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Clear raw history and reset action-specific state for selected rows."""
         self.state.action_queue[env_ids] = 0.0
         self._reset(env_ids)
 
-    @abc.abstractmethod
     def _reset(self, env_ids: torch.Tensor) -> None:
         """Reset action-specific state for selected environment rows."""
+
+
+def _validate_action_function(
+    function: Callable[..., None | gym.spaces.Box], *, name: str, is_space: bool = False
+) -> None:
+    """Validate functional callbacks once, before simulator dependencies bind."""
+    if not inspect.isfunction(function):
+        raise TypeError(f"{name} must be an ordinary Python function, not a callable class or bound method.")
+    if (
+        inspect.iscoroutinefunction(function)
+        or inspect.isgeneratorfunction(function)
+        or inspect.isasyncgenfunction(function)
+    ):
+        raise TypeError(f"{name} must be a synchronous function, not a coroutine or generator.")
+    parameters = tuple(inspect.signature(function).parameters.values())
+    expected = (Mapping[str, torch.Tensor],) if is_space else (torch.Tensor, Mapping[str, torch.Tensor])
+    if len(parameters) != len(expected) or any(
+        parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        for parameter in parameters
+    ):
+        signature = "(sim)" if is_space else "(actions_or_env_ids, sim)"
+        raise TypeError(f"{name} must take exactly the positional parameters {signature}.")
+    annotations = get_type_hints(function, include_extras=True)
+    for parameter, annotation in zip(parameters, expected, strict=True):
+        if annotations.get(parameter.name) != annotation:
+            raise TypeError(f"{name} parameter {parameter.name!r} must be annotated as {annotation}.")
+    return_type = gym.spaces.Box if is_space else type(None)
+    if annotations.get("return") is not return_type:
+        raise TypeError(f"{name} must annotate its return as {'gym.spaces.Box' if is_space else 'None'}.")
+
+
+class FuncActionTerm(ActionTerm):
+    """Compose typed numerical functions with manager-owned raw action history.
+
+    Functions receive the same fixed-key simulator mapping as native action
+    terms. Space functions run after model leaves bind, before read/write views.
+    """
+
+    def __init__(
+        self,
+        *,
+        process: Callable[[torch.Tensor, Mapping[str, torch.Tensor]], None] | None = None,
+        action_space: gym.spaces.Box | Callable[[Mapping[str, torch.Tensor]], gym.spaces.Box],
+        reset: Callable[[torch.Tensor, Mapping[str, torch.Tensor]], None] | None = None,
+    ) -> None:
+        super().__init__()
+        if process is not None:
+            _validate_action_function(process, name="FuncActionTerm.process")
+        if reset is not None:
+            _validate_action_function(reset, name="FuncActionTerm.reset")
+        if not isinstance(action_space, gym.spaces.Box):
+            _validate_action_function(action_space, name="FuncActionTerm.action_space", is_space=True)
+        self._process_function = process
+        self._reset_function = reset
+        self._space = action_space
+
+    @property
+    def action_space(self) -> gym.spaces.Box:
+        if not isinstance(self._space, gym.spaces.Box):
+            self._space = self._space(self.sim)
+        return self._space
+
+    def _process(self, actions: torch.Tensor) -> None:
+        if self._process_function is not None:
+            self._process_function(actions, self.sim)
+
+    def _reset(self, env_ids: torch.Tensor) -> None:
+        if self._reset_function is not None:
+            self._reset_function(env_ids, self.sim)
 
 
 @configclass(kw_only=True)
 class ActionCfg(abc.ABC):
     """Configuration that creates one environment-local action term."""
 
-    # Actuator route: ``None`` selects all actuators; ``()`` selects none.
-    actuator_names: tuple[str, ...] | None = None
+    actuators: ActuatorSelector | None = ActuatorSelector("robot")
+
+    @property
+    def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+        """Declare model inputs, live reads, and writes for this action."""
+        return {}
 
     @abc.abstractmethod
-    def __call__(self, ctx: context.BuildContext, actuators: tuple[ActuatorSpec, ...] | None) -> ActionTerm:
-        """Assemble the action space, persistent state, and host callbacks."""
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        """Construct one runtime; the framework binds its declared inputs."""
 
 
 @configclass
@@ -124,67 +213,73 @@ class ManagerActionsCfg:
         return manager_group_to_dict(self, ManagerActionsCfg, ActionCfg, label="action")
 
 
+def collect_action_simbindings(
+    cfg: ActionCfg, *, context: str
+) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+    """Capture and validate host declarations before constructing the action."""
+    declarations = cfg.simbinding
+    if not isinstance(declarations, dict):
+        raise TypeError(f"{context}: simbinding must be a dict.")
+    declarations = dict(declarations)
+    for key, value in declarations.items():
+        if not isinstance(key, str) or not key:
+            raise TypeError(f"{context}: simbinding keys must be non-empty strings, got {key!r}.")
+        if not isinstance(value, (SimModelDeclaration, SimDataQuery, SimWrite)):
+            raise TypeError(
+                f"{context}.{key}: expected SimModelDeclaration, SimDataQuery, or SimWrite; got {type(value).__name__}."
+            )
+    return declarations
+
+
 class ActionManager:
     """Build and execute the configured manager action terms.
 
-    The environment compiles one merged pre-physics write program from
-    :attr:`write_declarations` together with the step-event writes, then passes
-    the program-owned action buffers explicitly to :meth:`process`.
+    The environment binds program-owned output buffers to each term and fuses
+    processing and step events once per policy step. The merged
+    writes remain held during the backend's native batched physics substeps;
+    action callbacks are not invoked per physics substep.
     """
 
     def __init__(
         self,
         cfgs: dict[str, ActionCfg],
         build_context: BuildContext,
-        actuators: tuple[ActuatorSpec, ...],
+        entity_map: SceneEntityMap,
+        sim_model_params: Mapping[str, dict[str, Any]],
     ) -> None:
-        self.cfgs = cfgs
-        self.actuators = self._resolve_actuators(cfgs, actuators)
-        self.write_declarations: dict[str, SimWrite] = {
-            name: CtrlTargetsWrite(cfg.actuator_names) for name, cfg in cfgs.items() if cfg.actuator_names != ()
-        }
+        self.actuators = self._resolve_actuators(cfgs, entity_map)
         self.terms: dict[str, ActionTerm] = {}
         for name, cfg in cfgs.items():
-            term = cfg(build_context, self.actuators[name])
+            term = cfg(build_context)
             if not isinstance(term, ActionTerm):
-                raise TypeError(f"Manager action {name!r} must return an ActionTerm.")
-            queue = term.state.action_queue
-            if queue.ndim != 3 or queue.shape[1] < 2:
-                raise ValueError(f"Manager action {name!r} state.action_queue must have shape (N, W, A), W >= 2.")
-            if queue.shape[2] != term.action_space.shape[0]:
-                raise ValueError(f"Manager action {name!r} action dimension must match action space.")
+                raise TypeError(f"Manager action {name!r} config must return an ActionTerm.")
             self.terms[name] = term
+            term._bind(sim_model_params[name], build_context.num_envs, build_context.seed)
         self.space, self.slices = self._build_action_space()
+        self.layout = tuple(ActionTermLayout(name, self.slices[name], self.actuators[name]) for name in self.terms)
 
     @staticmethod
-    def _resolve_actuators(cfgs, model_actuators):
-        routes, owners = {}, {}
-        by_name = {spec.name: spec for spec in model_actuators}
+    def _resolve_actuators(
+        cfgs: dict[str, ActionCfg],
+        entity_map: SceneEntityMap,
+    ) -> dict[str, tuple[str, ...] | None]:
+        routes: dict[str, tuple[str, ...] | None] = {}
+        owners: dict[str, str] = {}
         for term_name, cfg in cfgs.items():
-            if cfg.actuator_names == ():
+            if cfg.actuators is None:
                 routes[term_name] = None
                 continue
-            names = cfg.actuator_names or tuple(by_name)
+            names = cfg.actuators.resolve(entity_map, context=f"action.{term_name}.actuators")
             if not names:
                 raise ValueError(f"Manager action {term_name!r} actuator route must not be empty.")
-            if len(set(names)) != len(names):
-                raise ValueError(f"Manager action {term_name!r} actuator names must be unique.")
-            actuators = []
             for actuator_name in names:
-                try:
-                    actuator = by_name[actuator_name]
-                except KeyError:
-                    raise ValueError(
-                        f"Manager action {term_name!r} references unknown actuator {actuator_name!r}."
-                    ) from None
                 if actuator_name in owners:
                     raise ValueError(
                         f"Manager actions {owners[actuator_name]!r} and {term_name!r} both control "
                         f"actuator {actuator_name!r}."
                     )
                 owners[actuator_name] = term_name
-                actuators.append(actuator)
-            routes[term_name] = tuple(actuators)
+            routes[term_name] = names
         return routes
 
     def _build_action_space(self):
@@ -205,24 +300,14 @@ class ActionManager:
             offset += size
         return gym.spaces.Box(np.concatenate(lows), np.concatenate(highs), dtype=np.float32), slices
 
-    def process(self, actions: torch.Tensor, buffers: Mapping[str, torch.Tensor]) -> None:
-        """Process each action slice and fill the supplied ctrl write buffers.
-
-        Does not execute the write program; the environment submits the merged
-        action and step-event buffers at the start of physics_step.
-        """
+    def process_actions(self, actions: torch.Tensor) -> None:
+        """Advance raw action history and process callbacks once per policy step."""
         for name, term in self.terms.items():
-            controls = term.process(actions[:, self.slices[name]])
-            actuators = self.actuators[name]
-            if actuators is None:
-                assert controls is None
-                continue
-            assert controls is not None
-            buffers[name].copy_(controls)
+            term.process_actions(actions[:, self.slices[name]])
 
     def reset(self, env_ids: torch.Tensor) -> None:
         for term in self.terms.values():
             term.reset(env_ids)
 
 
-__all__ = ["ActionManager"]
+__all__ = ["ActionManager", "ActionTermLayout"]

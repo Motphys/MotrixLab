@@ -50,7 +50,7 @@ mxlab view env=anymalc-navigation-flat
 以及每控制步跟随机器人的两个航向箭头——绿色指示实际基座速度方向、蓝色指示期望导航方向；
 速度低于 0.05 m/s 或已到达目标时，对应箭头回落到基座朝向，此时两箭头对齐。
 航向箭头由 `mode="step"` 的事件 term 写入，与动作 ctrl 写合并在同一 pre-physics 写程序中执行，
-且只在 play/view 时通过 `for_play()` 注入——训练配置不启用 `events.heading_arrows`，但保留 reset 事件，避免每步写入航向箭头。
+且只在 play/view 时通过 `for_play()` 注入——训练配置不含 `events["heading_arrows"]` 键，但保留 reset 事件，避免每步写入航向箭头。
 
 ## 动作空间
 
@@ -105,8 +105,8 @@ $$
 
 | 类型 | 状态 | 条件 | 含义 |
 | ---- | ---- | ---- | ---- |
-| 基座接触 | `terminated` | 基座 link 接触地面 geom | 跌倒或姿态失效 |
-| 倾覆 | `terminated` | 倾斜角 `atan2(‖g_xy‖, \|g_z\|) > 75°` | 侧翻 |
+| 基座接触 | `terminated` | 机器人 preset 指定的 geom 接触地面 geom | 跌倒或姿态失效 |
+| 倾覆 | `terminated` | 相对直立方向的倾斜角 `atan2(‖g_xy‖, -g_z) > 75°`（倒立为 180°） | 侧翻 |
 | 时间上限 | `truncated` | 回合达到 7 s 上限 | 非失败 |
 
 ## 重置逻辑
@@ -120,11 +120,14 @@ reset 事件随后将基座放到采样的出生点，姿态与高度取默认�
 共享的 `QuadrupedNavigationEnvCfg` 拥有全部任务语义；新增机器人 preset 只需要一个
 `QuadrupedRobotCfg` 场景条目和一个 `registry.envcfg` factory。主要配置项：
 
-- `commands.navigation`：`spawn_xy_range`（默认 10.0）、`command_range`（目标偏移与 yaw 边界）、
+- `commands["navigation"]`：`spawn_xy_range`（默认 10.0）、`command_range`（目标偏移与 yaw 边界）、
   `position_threshold`（0.3 m）、`heading_threshold_deg`（15°）、`yaw_deadband_deg`（8°）；
-- `commands.navigation` 还拥有可选的偏移范围课程（`offset_curriculum_start`、
+- `commands["navigation"]` 还拥有可选的偏移范围课程（`offset_curriculum_start`、
   `offset_curriculum_seconds`，缩放系数发布为 `offset_range_scale` 指标）。默认关闭：
   同样本预算下从头全范围训练的对照效果更好；
 - `rewards`：上表所列的逐项权重；
 - `max_episode_seconds`、`ctrl_dt`、`sim.dt` 按 preset 设定；
-- `ground_geom` 是接触终止使用的地面 geom 名（默认 `"floor"`）。
+- `terminations["colliding"].params["colliding"]` 使用 `GeomPairCollidingQuery` 声明接触关系：
+  `first` 选择机器人 preset 指定的 geom，`second` 默认选择 `GeomSelector(entity="floor")`；
+  新增机器人 preset 时应明确配置失败接触的 geom，不把基座 link 名当作 geom 名；
+- `terminations["tilted"].params["tilt_limit_rad"]` 是倾倒终止阈值（默认 75° 对应的弧度值）。

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from motrix_env_core.renderer import RecordConfig, RenderConfig
-from motrix_envs.locomotion.wbt.g1.common import G1WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import make_g1_wbt_cfg
 from motrix_rl import checkpoints, runs
 
 GENERATE_VIDEO_SCRIPT = Path(__file__).resolve().parents[1] / "docs" / "scripts" / "generate_video.py"
@@ -93,8 +93,8 @@ def test_record_config_requires_force_to_overwrite(tmp_path):
 
 
 def test_wbt_default_duration_spans_the_whole_motion_source(monkeypatch):
-    cfg = G1WbtEnvCfg()
-    cfg.commands.motion.motion_files = ("demo_a.npz", "demo_b.npz")
+    cfg = make_g1_wbt_cfg()
+    cfg.command_cfgs()["motion"].motion_files = ("demo_a.npz", "demo_b.npz")
 
     class FakeMotion:
         def __init__(self, path):

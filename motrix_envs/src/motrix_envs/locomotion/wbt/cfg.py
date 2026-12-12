@@ -1,251 +1,316 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Manager-based configuration for whole-body tracking tasks."""
+"""Complete, explicit manager configuration factories for whole-body tracking."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 
-from omegaconf import MISSING
+import torch
 
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
-from motrix_env_core.manager import (
-    ManagerActionsCfg,
-    ManagerBasedEnvCfg,
-    ManagerCommandsCfg,
-    ManagerObservationGroupCfg,
-    ManagerObservationsCfg,
-    ManagerRewardsCfg,
-    ManagerTerminationsCfg,
-    SimQueriesCfg,
-)
-from motrix_env_core.manager.events import ManagerEventsCfg
-from motrix_env_core.manager.observations import UniformNoiseCfg
+from motrix_env_core.config.scene import RobotCfg
+from motrix_env_core.manager import ManagerBasedEnvCfg, ManagerObservationGroupCfg
+from motrix_env_core.manager.events import FuncEventCfg
+from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
+from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
-    ActionsObsCfg,
-    BodyAngularVelocityObsCfg,
-    BodyLinearVelocityObsCfg,
+    actions_obs,
+    body_angular_velocity_obs,
+    body_joint_vel_obs,
+    body_linear_velocity_obs,
 )
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
-from motrix_env_core.sim import (
-    ActuatorKpQuery,
-    BatchLinkAngularVelocityQuery,
-    BatchLinkLinearVelocityQuery,
-    BatchLinkPositionQuery,
-    BatchLinkQuaternionQuery,
-    BodyJointPositionLimitsQuery,
-    JointPositionQuery,
-    JointVelocityQuery,
-)
-from motrix_envs.locomotion.wbt.mdp.command import (
-    WbtMotionCommandCfg,
-)
+from motrix_env_core.mdp.rewards import action_rate_reward, dof_limit_reward, undesired_contacts_reward
+from motrix_env_core.sim.model import JointPositionLimitsQuery
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
+from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
+from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommandCfg
 from motrix_envs.locomotion.wbt.mdp.observations import (
-    DofPosRelObsCfg,
-    DofVelObsCfg,
-    MotionJointObsCfg,
-    MotionReferenceOrientationObsCfg,
-    MotionReferencePositionObsCfg,
-    RobotBodyOrientationObsCfg,
-    RobotBodyPositionInReferenceFrameObsCfg,
+    make_dof_pos_rel_obs_cfg,
+    motion_joint_obs,
+    motion_reference_orientation_obs,
+    motion_reference_position_obs,
+    robot_body_orientation_obs,
+    robot_body_position_in_reference_frame_obs,
 )
 from motrix_envs.locomotion.wbt.mdp.reset import (
-    BodyDofPosResetCfg,
-    BodyLinVelResetCfg,
-    BodyPosResetCfg,
-    BodyRotResetCfg,
-    BodyRotVelResetCfg,
+    reset_body_dof_pos,
+    reset_body_lin_vel,
+    reset_body_pos,
+    reset_body_rot,
+    reset_body_rot_vel,
 )
 from motrix_envs.locomotion.wbt.mdp.rewards import (
-    DofLimitRewardCfg,
-    GlobalBodyAngularVelocityRewardCfg,
-    GlobalBodyLinearVelocityRewardCfg,
-    GlobalRefOrientationRewardCfg,
-    GlobalRefPositionRewardCfg,
-    RelativeBodyOrientationRewardCfg,
-    RelativeBodyPositionRewardCfg,
-    UndesiredContactsRewardCfg,
+    global_body_angular_velocity_reward,
+    global_body_linear_velocity_reward,
+    global_ref_orientation_reward,
+    global_ref_position_reward,
+    relative_body_orientation_reward,
+    relative_body_position_reward,
 )
 from motrix_envs.locomotion.wbt.mdp.terminations import (
-    BadBodyZTerminationCfg,
-    BadRefOrientationTerminationCfg,
-    BadRefZTerminationCfg,
+    bad_body_z_termination,
+    bad_ref_orientation_termination,
+    bad_ref_z_termination,
 )
 
 
-@configclass
-class ActionsCfg(ManagerActionsCfg):
-    """Typed action terms for WBT."""
-
-    joint_position: JointPositionActionCfg = JointPositionActionCfg(
-        action_scales_by_effort_limit_over_p_gain=True,
-    )
-
-
-@configclass
-class CommandsCfg(ManagerCommandsCfg):
-    """Typed command terms for WBT."""
-
-    motion: WbtMotionCommandCfg = MISSING
-
-
-@configclass
-class RewardsCfg(ManagerRewardsCfg):
-    motion_global_ref_position_error_exp: GlobalRefPositionRewardCfg = GlobalRefPositionRewardCfg(
-        weight=1.0,
-        sigma=0.3,
-    )
-    motion_global_ref_orientation_error_exp: GlobalRefOrientationRewardCfg = GlobalRefOrientationRewardCfg(
-        weight=0.5,
-        sigma=0.4,
-    )
-    motion_relative_body_position_error_exp: RelativeBodyPositionRewardCfg = RelativeBodyPositionRewardCfg(
-        weight=2.0,
-        sigma=0.3,
-    )
-    motion_relative_body_orientation_error_exp: RelativeBodyOrientationRewardCfg = RelativeBodyOrientationRewardCfg(
-        weight=1.0,
-        sigma=0.4,
-    )
-    motion_global_body_lin_vel: GlobalBodyLinearVelocityRewardCfg = GlobalBodyLinearVelocityRewardCfg(
-        weight=1.0,
-        sigma=1.0,
-    )
-    motion_global_body_ang_vel: GlobalBodyAngularVelocityRewardCfg = GlobalBodyAngularVelocityRewardCfg(
-        weight=1.0,
-        sigma=3.14,
-    )
-    action_rate_l2: ActionRateRewardCfg = ActionRateRewardCfg(weight=-1.0)
-    limits_dof_pos: DofLimitRewardCfg = DofLimitRewardCfg(
-        weight=-10.0,
-        soft_limit=0.9,
-        # Diverges from Holosoma: Motrix NP can let an unstable joint state move far
-        # beyond hard limits; cap this raw term so one exploded env cannot dominate Q targets.
-        cap=5.0,
-    )
-    undesired_contacts: UndesiredContactsRewardCfg = UndesiredContactsRewardCfg(
-        weight=-0.1,
-        threshold=1.0,
-    )
-
-
-@configclass
-class TerminationsCfg(ManagerTerminationsCfg):
-    bad_ref_z: BadRefZTerminationCfg = BadRefZTerminationCfg(threshold=0.5)
-    bad_ref_ori: BadRefOrientationTerminationCfg = BadRefOrientationTerminationCfg(threshold=0.8)
-    bad_body_z: BadBodyZTerminationCfg = BadBodyZTerminationCfg(threshold=0.25)
-
-
-@configclass
-class ObservationsCfg(ManagerObservationsCfg):
-    """Typed observation groups for WBT."""
-
-    @configclass
-    class PolicyCfg(ManagerObservationGroupCfg):
-        """Policy observation group for WBT.
-
-        Robot-scoped terms read the standard robot sim-query inputs; the dof-pos
-        reference pose comes from the robot's ``RobotCfg.key_pose``.
-        """
-
-        enable_corruption: bool = True
-
-        motion_joint: MotionJointObsCfg = MotionJointObsCfg()
-        motion_ref_ori_b: MotionReferenceOrientationObsCfg = MotionReferenceOrientationObsCfg(
-            noise=UniformNoiseCfg(amplitude=0.05)
-        )
-        base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg(noise=UniformNoiseCfg(amplitude=0.2))
-        dof_pos: DofPosRelObsCfg = DofPosRelObsCfg(noise=UniformNoiseCfg(amplitude=0.01))
-        dof_vel: DofVelObsCfg = DofVelObsCfg(noise=UniformNoiseCfg(amplitude=0.5))
-        actions: ActionsObsCfg = ActionsObsCfg()
-
-    @configclass
-    class ValueCfg(ManagerObservationGroupCfg):
-        """Value (critic) observation group for WBT.
-
-        Robot-scoped terms read the standard robot sim-query inputs; the dof-pos
-        reference pose comes from the robot's ``RobotCfg.key_pose``.
-        """
-
-        motion_joint: MotionJointObsCfg = MotionJointObsCfg()
-        motion_ref_pos_b: MotionReferencePositionObsCfg = MotionReferencePositionObsCfg()
-        motion_ref_ori_b: MotionReferenceOrientationObsCfg = MotionReferenceOrientationObsCfg()
-        robot_body_pos_b: RobotBodyPositionInReferenceFrameObsCfg = RobotBodyPositionInReferenceFrameObsCfg()
-        robot_body_ori_b: RobotBodyOrientationObsCfg = RobotBodyOrientationObsCfg()
-        base_lin_vel: BodyLinearVelocityObsCfg = BodyLinearVelocityObsCfg()
-        base_ang_vel: BodyAngularVelocityObsCfg = BodyAngularVelocityObsCfg()
-        dof_pos: DofPosRelObsCfg = DofPosRelObsCfg()
-        dof_vel: DofVelObsCfg = DofVelObsCfg()
-        actions: ActionsObsCfg = ActionsObsCfg()
-
-    policy: PolicyCfg = PolicyCfg()
-    value: ValueCfg = ValueCfg()
+def make_wbt_observations_cfg(
+    robot: RobotCfg, tracked_body_names: tuple[str, ...]
+) -> dict[str, ManagerObservationGroupCfg]:
+    """Bind all observations in the key-pose and tracked-body orders."""
+    tracked = LinkSelector(entity="robot", names=tracked_body_names)
+    root = RootLinkSelector("robot")
+    joints = JointSelector(entity="robot", names=tuple(robot.key_pose.joint_names))
+    return {
+        "policy": ManagerObservationGroupCfg(
+            enable_corruption=True,
+            terms={
+                "motion_joint": FuncObservationCfg(func=motion_joint_obs),
+                "motion_ref_ori_b": FuncObservationCfg(
+                    func=motion_reference_orientation_obs,
+                    params={"tracked_body_quat": tracked.quaternion},
+                    noise=UniformNoiseCfg(amplitude=0.05),
+                ),
+                "base_ang_vel": FuncObservationCfg(
+                    func=body_angular_velocity_obs,
+                    params={"base_quat": root.quaternion, "angular_velocity": root.angular_velocity},
+                    noise=UniformNoiseCfg(amplitude=0.2),
+                ),
+                "dof_pos": make_dof_pos_rel_obs_cfg(robot, noise=UniformNoiseCfg(amplitude=0.01)),
+                "dof_vel": FuncObservationCfg(
+                    func=body_joint_vel_obs,
+                    params={"dof_vel": joints.velocity},
+                    noise=UniformNoiseCfg(amplitude=0.5),
+                ),
+                "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
+            },
+        ),
+        "value": ManagerObservationGroupCfg(
+            terms={
+                "motion_joint": FuncObservationCfg(func=motion_joint_obs),
+                "motion_ref_pos_b": FuncObservationCfg(
+                    func=motion_reference_position_obs,
+                    params={"tracked_body_pos": tracked.position, "tracked_body_quat": tracked.quaternion},
+                ),
+                "motion_ref_ori_b": FuncObservationCfg(
+                    func=motion_reference_orientation_obs, params={"tracked_body_quat": tracked.quaternion}
+                ),
+                "robot_body_pos_b": FuncObservationCfg(
+                    func=robot_body_position_in_reference_frame_obs,
+                    params={"tracked_body_pos": tracked.position, "tracked_body_quat": tracked.quaternion},
+                ),
+                "robot_body_ori_b": FuncObservationCfg(
+                    func=robot_body_orientation_obs, params={"tracked_body_quat": tracked.quaternion}
+                ),
+                "base_lin_vel": FuncObservationCfg(
+                    func=body_linear_velocity_obs,
+                    params={"base_quat": root.quaternion, "linear_velocity": root.linear_velocity},
+                ),
+                "base_ang_vel": FuncObservationCfg(
+                    func=body_angular_velocity_obs,
+                    params={"base_quat": root.quaternion, "angular_velocity": root.angular_velocity},
+                ),
+                "dof_pos": make_dof_pos_rel_obs_cfg(robot),
+                "dof_vel": FuncObservationCfg(func=body_joint_vel_obs, params={"dof_vel": joints.velocity}),
+                "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"}),
+            },
+        ),
+    }
 
 
-@configclass
-class EventsCfg(ManagerEventsCfg):
-    """Typed reset terms for WBT."""
+def make_wbt_rewards_cfg(
+    tracked_body_names: tuple[str, ...], *, exclude_contact_links: tuple[str, ...] = ()
+) -> dict[str, FuncRewardCfg]:
+    """Declare tracking inputs once and preserve the WBT reward recipe."""
+    tracked = LinkSelector(entity="robot", names=tracked_body_names)
+    joints = JointSelector(entity="robot")
+    return {
+        "motion_global_ref_position_error_exp": FuncRewardCfg(
+            func=global_ref_position_reward,
+            params={"sigma": 0.3, "tracked_body_pos": tracked.position},
+            weight=1.0,
+        ),
+        "motion_global_ref_orientation_error_exp": FuncRewardCfg(
+            func=global_ref_orientation_reward,
+            params={"sigma": 0.4, "tracked_body_quat": tracked.quaternion},
+            weight=0.5,
+        ),
+        "motion_relative_body_position_error_exp": FuncRewardCfg(
+            func=relative_body_position_reward,
+            params={"sigma": 0.3, "tracked_body_pos": tracked.position},
+            weight=2.0,
+        ),
+        "motion_relative_body_orientation_error_exp": FuncRewardCfg(
+            func=relative_body_orientation_reward,
+            params={"sigma": 0.4, "tracked_body_quat": tracked.quaternion},
+            weight=1.0,
+        ),
+        "motion_global_body_lin_vel": FuncRewardCfg(
+            func=global_body_linear_velocity_reward,
+            params={"sigma": 1.0, "tracked_body_linear_velocity": tracked.linear_velocity},
+            weight=1.0,
+        ),
+        "motion_global_body_ang_vel": FuncRewardCfg(
+            func=global_body_angular_velocity_reward,
+            params={"sigma": 3.14, "tracked_body_angular_velocity": tracked.angular_velocity},
+            weight=1.0,
+        ),
+        "action_rate_l2": FuncRewardCfg(func=action_rate_reward, params={"action_name": "joint_position"}, weight=-1.0),
+        # Cap the existing raw penalty: unstable joints can exceed hard limits in Motrix NP.
+        "limits_dof_pos": FuncRewardCfg(
+            func=dof_limit_reward,
+            params={
+                "soft_limit": 0.9,
+                "cap": 5.0,
+                "position_limits": joints.position_limits,
+                "robot_dof_pos": joints.position,
+            },
+            weight=-10.0,
+        ),
+        "undesired_contacts": FuncRewardCfg(
+            func=undesired_contacts_reward,
+            params={
+                "threshold": 1.0,
+                "undesired_contact_forces": LinkSelector(
+                    entity="robot", exclude=exclude_contact_links
+                ).net_contact_force,
+            },
+            weight=-0.1,
+        ),
+    }
 
-    body_pos: BodyPosResetCfg = BodyPosResetCfg()
-    body_rot: BodyRotResetCfg = BodyRotResetCfg()
-    body_lin_vel: BodyLinVelResetCfg = BodyLinVelResetCfg()
-    body_rot_vel: BodyRotVelResetCfg = BodyRotVelResetCfg()
-    body_dof_pos: BodyDofPosResetCfg = BodyDofPosResetCfg()
+
+def make_wbt_terminations_cfg(
+    tracked_body_names: tuple[str, ...], *, body_names: tuple[str, ...] = ()
+) -> dict[str, FuncTerminationCfg]:
+    """Bind termination subsets and their manager-allocated diagnostics."""
+    tracked = LinkSelector(entity="robot", names=tracked_body_names)
+    return {
+        "bad_ref_z": FuncTerminationCfg(
+            func=bad_ref_z_termination,
+            params={"threshold": 0.5, "tracked_body_pos": tracked.position},
+            metric_names=("ref_z_abs_err",),
+        ),
+        "bad_ref_ori": FuncTerminationCfg(
+            func=bad_ref_orientation_termination,
+            params={"threshold": 0.8, "tracked_body_quat": tracked.quaternion},
+            metric_names=("ref_ori_abs_err",),
+        ),
+        "bad_body_z": FuncTerminationCfg(
+            func=bad_body_z_termination,
+            params={
+                "body_indices": tuple(tracked_body_names.index(name) for name in body_names),
+                "threshold": 0.25,
+                "tracked_body_pos": tracked.position,
+            },
+            metric_names=("body_z_max_err",),
+        ),
+    }
+
+
+def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
+    """Assemble reset routes in the original execution and clip-joint order."""
+    body = BodySelector("robot")
+    joints = JointSelector(entity="robot", names=tuple(robot.key_pose.joint_names), preserve_order=True)
+    return {
+        "body_pos": FuncEventCfg(
+            func=reset_body_pos,
+            mode="reset",
+            params={
+                "writes": {"position": body.write.position},
+                "noise": torch.tensor((0.05, 0.05, 0.01), dtype=torch.float32),
+            },
+        ),
+        "body_rot": FuncEventCfg(
+            func=reset_body_rot,
+            mode="reset",
+            params={
+                "writes": {"rotation": body.write.quaternion},
+                "noise": torch.tensor((0.1, 0.1, 0.2), dtype=torch.float32),
+            },
+        ),
+        "body_lin_vel": FuncEventCfg(
+            func=reset_body_lin_vel,
+            mode="reset",
+            params={
+                "writes": {"linear_velocity": body.write.linear_velocity},
+                "noise": torch.tensor((0.5, 0.5, 0.2), dtype=torch.float32),
+            },
+        ),
+        "body_rot_vel": FuncEventCfg(
+            func=reset_body_rot_vel,
+            mode="reset",
+            params={
+                "writes": {"angular_velocity": body.write.angular_velocity},
+                "noise": torch.tensor((0.52, 0.52, 0.78), dtype=torch.float32),
+            },
+        ),
+        "body_dof_pos": FuncEventCfg(
+            func=reset_body_dof_pos,
+            mode="reset",
+            params={
+                "writes": {"position": joints.write.position, "velocity": joints.write.velocity},
+                "noise": 0.1,
+                "position_limits": JointPositionLimitsQuery(selection=joints),
+            },
+        ),
+    }
 
 
 @configclass
 class WbtEnvCfg(ManagerBasedEnvCfg):
-    """Standalone manager-based configuration for whole-body tracking."""
-
-    queries: SimQueriesCfg = SimQueriesCfg(
-        model={
-            "actuator_kp": ActuatorKpQuery(),
-            "robot_joint_position_limits": BodyJointPositionLimitsQuery(body=MISSING),
-        },
-    )
+    """WBT playback behavior; task dependencies are assembled by factories."""
 
     max_episode_seconds: float = 10.0
-    events: EventsCfg = EventsCfg()
     sim: SimCfg = SimCfg(dt=0.005)
     ctrl_dt: float = 0.02
-    commands: CommandsCfg = CommandsCfg()
-    actions: ActionsCfg = ActionsCfg()
-    observations: ObservationsCfg = ObservationsCfg()
-    rewards: RewardsCfg = RewardsCfg()
-    terminations: TerminationsCfg = TerminationsCfg()
-
-    def __post_init__(self) -> None:
-        robot = self.scene.objs.robot
-        joint_names = tuple(robot.resolve_name(name) for name in robot.key_pose.joint_names)
-        self.commands.motion.joint_names = joint_names
-        self.queries.data["robot_dof_pos"] = JointPositionQuery(joints=joint_names)
-        self.queries.data["robot_dof_vel"] = JointVelocityQuery(joints=joint_names)
-        self.queries.model["robot_joint_position_limits"] = BodyJointPositionLimitsQuery(
-            body=robot.resolved_base_link_name
-        )
-        if "default" not in robot.key_pose.poses:
-            raise ValueError("WBT robot must define key pose 'default'")
-
-    def _set_tracked_body_names(self, body_names: tuple[str, ...]) -> None:
-        self.commands.motion.tracked_body_names = body_names
-        self.queries.data["tracked_body_pos"] = BatchLinkPositionQuery(links=body_names)
-        self.queries.data["tracked_body_quat"] = BatchLinkQuaternionQuery(links=body_names)
-        self.queries.data["tracked_body_linear_velocity"] = BatchLinkLinearVelocityQuery(links=body_names)
-        self.queries.data["tracked_body_angular_velocity"] = BatchLinkAngularVelocityQuery(links=body_names)
 
     def for_play(self) -> WbtEnvCfg:
         cfg = deepcopy(self)
         cfg.max_episode_seconds = None
-        cfg.commands.motion.sampling_mode = "uniform"
-        cfg.commands.motion.start_at_timestep_zero_prob = 1.0
-        cfg.commands.motion.sequential_clips = True
-        cfg.commands.motion.hold_at_clip_end = False
-        cfg.events.body_pos.noise_scale = 0.0
-        cfg.events.body_rot.noise_scale = 0.0
-        cfg.events.body_lin_vel.noise_scale = 0.0
-        cfg.events.body_rot_vel.noise_scale = 0.0
-        cfg.events.body_dof_pos.noise_scale = 0.0
+        motion = cfg.commands["motion"]
+        motion.sampling_mode = "uniform"
+        motion.start_at_timestep_zero_prob = 1.0
+        motion.sequential_clips = True
+        motion.hold_at_clip_end = False
+        cfg.events["body_pos"].params["noise"] = torch.zeros(3, dtype=torch.float32)
+        cfg.events["body_rot"].params["noise"] = torch.zeros(3, dtype=torch.float32)
+        cfg.events["body_lin_vel"].params["noise"] = torch.zeros(3, dtype=torch.float32)
+        cfg.events["body_rot_vel"].params["noise"] = torch.zeros(3, dtype=torch.float32)
+        cfg.events["body_dof_pos"].params["noise"] = 0.0
         return cfg
+
+
+def make_wbt_env_cfg(
+    robot: RobotCfg,
+    *,
+    tracked_body_names: tuple[str, ...],
+    reference_body_name: str,
+    motion_files: tuple[str, ...] = (),
+    bad_body_names: tuple[str, ...] = (),
+    exclude_contact_links: tuple[str, ...] = (),
+) -> WbtEnvCfg:
+    """Build a complete WBT task, with no post-construction dependency wiring."""
+    return WbtEnvCfg(
+        scene=StandardSceneCfg(objs=StandardSceneObjsCfg(robot=robot)),
+        commands={
+            "motion": WbtMotionCommandCfg(
+                joint_names=tuple(robot.resolve_name(name) for name in robot.key_pose.joint_names),
+                tracked_body_names=tracked_body_names,
+                reference_body_name=reference_body_name,
+                motion_files=motion_files,
+            )
+        },
+        actions={"joint_position": JointPositionActionCfg(action_scales_by_effort_limit_over_p_gain=True)},
+        observations=make_wbt_observations_cfg(robot, tracked_body_names),
+        rewards=make_wbt_rewards_cfg(tracked_body_names, exclude_contact_links=exclude_contact_links),
+        terminations=make_wbt_terminations_cfg(tracked_body_names, body_names=bad_body_names),
+        events=make_wbt_events_cfg(robot),
+    )

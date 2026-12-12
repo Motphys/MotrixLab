@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 import torch
 from _helpers import ReferenceContextCfg, make_toy
-from _supermimic_toy import TARGETS, ToyEnvCfg
+from _supermimic_toy import POSITION, TARGETS, VELOCITY, ToyEnvCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 
@@ -24,7 +24,8 @@ from motrix_env_core.manager.observations import (
     UniformNoiseCfg,
 )
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
-from motrix_env_core.sim.read import DofPositionQuery
+from motrix_env_core.sim.read import DofPositionQuery, JointPositionQuery
+from motrix_env_core.sim.selection.joint import JointSelector
 
 
 def make_cfg() -> SuperMimicEnvCfg:
@@ -119,10 +120,10 @@ def test_imagined_command_override_is_used_without_sharing_runtime_state() -> No
     action, context = torch.zeros(4, first.heads.action_dim), torch.zeros(4, 0)
     first_command = first.contexts.context(
         frame.clone(), state=state, action=action, previous=action, xi=context
-    ).commands["reference"]
+    ).context.commands["reference"]
     second_command = second.contexts.context(
         frame.clone(), state=state, action=action, previous=action, xi=context
-    ).commands["reference"]
+    ).context.commands["reference"]
     first_command.frame.fill_(7)
     torch.testing.assert_close(second_command.frame, frame)
     assert type(cfg.commands["reference"]) is type(original_command_cfg)
@@ -166,10 +167,10 @@ def test_observation_postprocessing_matches_real_environment(
     policy = cfg.observations["policy"]
     policy.history_length = 0
     policy.enable_corruption = enable_corruption
-    policy.task.add_noise = False
-    policy.task.noise = UniformNoiseCfg(amplitude=0.4)
-    policy.task.clip = (-0.25, 0.75)
-    policy.task.scale = -2.0
+    policy.terms["task"].add_noise = False
+    policy.terms["task"].noise = UniformNoiseCfg(amplitude=0.4)
+    policy.terms["task"].clip = (-0.25, 0.75)
+    policy.terms["task"].scale = -2.0
     for name in ("value", "goal"):
         term = next(iter(cfg.observations[name].values()))
         term.noise = UniformNoiseCfg(amplitude=0.4)
@@ -178,14 +179,18 @@ def test_observation_postprocessing_matches_real_environment(
 
         @configclass
         class Group(ManagerObservationGroupCfg):
-            task: ObservationTermCfg = term
+            terms: dict[str, ObservationTermCfg] = {
+                "task": term,
+            }
 
         cfg.observations[name] = Group(enable_corruption=enable_corruption)
     env = make_toy(num_envs=2, cfg=cfg)
     env.initialize()
     env.step(torch.tensor([[0.1], [-0.2]]))
     task = ImaginedTask(cfg.for_imagined(), "cpu")
-    state = torch.cat((env.sim_data.view("position"), env.sim_data.view("velocity")), -1)
+    state = torch.cat(
+        (env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])), -1
+    )
     action = env.action_terms["velocity"].state.current()
     ctx = task.contexts.context(
         env.command_terms["reference"].frame.clone(),
@@ -195,7 +200,7 @@ def test_observation_postprocessing_matches_real_environment(
         xi=torch.zeros(2, 0),
     )
     rng = torch.random.get_rng_state()
-    env.observation_manager.commit()
+    env._observation_manager.commit()
     real_rng = torch.random.get_rng_state()
     torch.random.set_rng_state(rng)
     for name, head in (
@@ -243,23 +248,23 @@ def test_imagined_program_assembles_existing_multiple_observation_and_reward_ter
     def forbidden(*args, **kwargs):
         raise AssertionError("analytic task constructed a simulator")
 
-    def observe(ctx: ManagerContext) -> torch.Tensor:
-        return ctx.sim["position"]
+    def observe(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+        return position
 
-    def reward(ctx: ManagerContext, scale: float) -> torch.Tensor:
-        return ctx.sim["position"][:, 0] * scale
+    def reward(ctx: ManagerContext, position: torch.Tensor, scale: float) -> torch.Tensor:
+        return position[:, 0] * scale
 
     @configclass(kw_only=True)
     class Observation(ObservationTermCfg):
         def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(observe)
+            return ObsTerm(observe, DofPositionQuery())
 
     @configclass(kw_only=True)
     class Reward(RewardTermCfg):
         scale: float
 
         def __call__(self, ctx: BuildContext) -> RewardTerm:
-            return RewardTerm(reward, self.scale)
+            return RewardTerm(reward, DofPositionQuery(), self.scale)
 
     cfg = make_cfg()
     cfg.observations = {
@@ -312,10 +317,10 @@ def query_reward(ctx: ManagerContext, predicted: torch.Tensor) -> torch.Tensor:
 @configclass(kw_only=True)
 class QueryReward(RewardTermCfg):
     def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(query_reward, DofPositionQuery())
+        return RewardTerm(query_reward, JointPositionQuery(selection=JointSelector(entity=None, names=("unbound",))))
 
 
-def test_imagined_terms_reject_simulator_query_arguments() -> None:
+def test_imagined_terms_reject_queries_without_declared_input_bindings() -> None:
     cfg = make_cfg()
     cfg.rewards = {"query": QueryReward(weight=1.0)}
     with pytest.raises(ValueError, match="declared input binding"):

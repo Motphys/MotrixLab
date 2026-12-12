@@ -19,6 +19,7 @@ from motrix_env_core.array.env import ArrayEnv, EnvObs
 from motrix_env_core.array.env import ArrayEnvState as ArrayEnvState
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
+from motrix_env_core.config.scene.base import BodyCfg
 from motrix_env_core.sim.backend import (
     RecordConfig,
     RenderConfig,
@@ -55,9 +56,17 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         record: RecordConfig | None = None,
     ):
         super().__init__(cfg, num_envs)
-        from motrix_env_core.sim.registry import create_sim_backend, default_sim_backend_name
+        from motrix_env_core.sim.registry import default_sim_backend_name, get_sim_backend_type
 
-        factory = create_sim_backend(backend or default_sim_backend_name())
+        for entity_name, obj in cfg.scene.iter_objs():
+            if isinstance(obj, BodyCfg) and obj.actuators is not None:
+                for actuator_name, actuator in obj.actuators.items():
+                    if actuator.delay_max_lag > 0:
+                        raise ValueError(
+                            f"Actuator delay for {entity_name!r}/{actuator_name!r} is supported by ManagerEnv only."
+                        )
+
+        factory = get_sim_backend_type(backend or default_sim_backend_name())
         if not factory.capabilities.env_creation:
             raise ValueError(
                 f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "

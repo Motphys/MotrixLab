@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+
 import torch
 
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import SimBackend, SimBackendCapabilities
-from motrix_env_core.sim.model import SimModelCompiler
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.model import ModelQuery, SimModel
 from motrix_env_core.sim.read import ReadProgram
+from motrix_env_core.sim.write import SimWrite, WriteProgram
 from motrix_env_mujoco.compiler import MuJoCoSceneCompiler
 
 
@@ -56,5 +60,17 @@ class MuJoCoSimBackend(SimBackend):
         raise NotImplementedError(self._GAP)
 
     @property
-    def model_compiler(self) -> SimModelCompiler:
+    def entity_map(self) -> SceneEntityMap:
+        raise NotImplementedError(self._GAP)
+
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        raise NotImplementedError(self._GAP)
+
+    def _compile_writes(
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool,
+        forward_kinematics: bool,
+    ) -> WriteProgram:
         raise NotImplementedError(self._GAP)

@@ -9,25 +9,28 @@ import gymnasium as gym
 import torch
 from test_functional_terms import _context
 
-from motrix_env_core.manager.actions import ActionState, ActionTerm
+from motrix_env_core.manager.actions import ActionTerm
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
+from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
 from motrix_env_core.manager.terminations import TerminationManager, TerminationTerm, TerminationTermCfg
-from motrix_env_core.mdp.observations import ActionsObsCfg, CommandObsCfg
+from motrix_env_core.mdp.observations import actions_obs, command_obs
+from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModel
 
 
 class MutableAction(ActionTerm):
     def __init__(self, width: int) -> None:
-        super().__init__(
-            gym.spaces.Box(-1.0, 1.0, (width,)), ActionState(torch.zeros(1, 2, width), torch.zeros(1, dtype=torch.long))
-        )
+        super().__init__()
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (width,))
+        self._bind({}, 1, 17)
         self.offset = torch.zeros(1, width)
+        self.output = torch.zeros(1, width)
 
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return actions + self.offset
+    def _process(self, actions: torch.Tensor) -> None:
+        self.output.copy_(actions + self.offset)
 
     def _reset(self, ids: torch.Tensor) -> None:
         pass
@@ -59,8 +62,8 @@ def test_host_action_and_command_terms_build_observation_widths_without_environm
     runtime.actions = {"residual": ctx.actions["residual"].state}
     runtime.commands = ctx.commands
     for observation_cfg, width in (
-        (ActionsObsCfg(action_name="residual"), 7),
-        (CommandObsCfg(command_name="reference"), 11),
+        (FuncObservationCfg(func=actions_obs, params={"action_name": "residual"}), 7),
+        (FuncObservationCfg(func=command_obs, params={"command_name": "reference"}), 11),
     ):
         call = ManagerTermResolver().resolve_observation("policy", "state", observation_cfg(ctx))
         assert infer_observation_size(call, runtime) == width
@@ -69,7 +72,8 @@ def test_host_action_and_command_terms_build_observation_widths_without_environm
     assert (ctx.num_envs, ctx.seed) == (1, 17)
     # Concrete task-owned host data remains available without a second schema.
     ctx.actions["residual"].offset.fill_(0.25)
-    torch.testing.assert_close(ctx.actions["residual"].process(torch.zeros(1, 7)), torch.full((1, 7), 0.25))
+    ctx.actions["residual"].process_actions(torch.zeros(1, 7))
+    torch.testing.assert_close(ctx.actions["residual"].output, torch.full((1, 7), 0.25))
     independent = MutableAction(7)
     torch.testing.assert_close(independent.offset, torch.zeros(1, 7))
     assert independent.state.action_queue.data_ptr() != ctx.actions["residual"].state.action_queue.data_ptr()
@@ -83,8 +87,7 @@ def test_explicit_model_is_borrowed() -> None:
         actions=dict({}),
         commands=dict({}),
     )
-    assert ctx.model is None
-    model = SimModel(actuators=(), init_dof_pos=torch.zeros(0))
+    model = SimModel(entity_map=SceneEntityMap(), query_values={})
     resolved = BuildContext(
         cfg=ctx.cfg,
         num_envs=ctx.num_envs,

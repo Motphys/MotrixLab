@@ -39,21 +39,20 @@ Manager 的 `ObsTerm` 声明单帧宽度，执行器计算各 term 后沿特征�
 - H >= 1；H=1 表示只包含当前帧，不增加历史。
 - H 包含当前帧，不是 H 帧过去数据再加当前帧。
 - 每个命名 group 各自配置，缺省均为 1。
-- `history_length` 是 group 元数据，不是 observation term；现有 `to_dict()` 的字段遍历须区分元数据与 term 声明。
+- `history_length` 是 group 元数据；observation term 仅在 `terms` 有序字典中声明，`to_dict()` 只收集该字典中的非空项。
 - term `size`、resolver 数值 kernel 的输出 slice 始终表示单帧宽度，不乘 H。
 
 示意配置：
 
 ```python
-@configclass
-class PolicyObsCfg(ManagerObservationGroupCfg):
-    history_length: int = 10
-    # joint_pos、joint_vel 等单帧 term 声明
-
-@configclass
-class ValueObsCfg(ManagerObservationGroupCfg):
-    history_length: int = 1
-    # privileged observation term 声明
+policy = ManagerObservationGroupCfg(
+    terms={"joint_pos": joint_pos_cfg, "joint_vel": joint_vel_cfg},
+    history_length=10,
+)
+value = ManagerObservationGroupCfg(
+    terms={"privileged": privileged_cfg},
+    history_length=1,
+)
 ```
 
 ### 3.2 唯一布局

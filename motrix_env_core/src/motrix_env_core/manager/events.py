@@ -10,7 +10,7 @@ import inspect
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, get_type_hints
+from typing import TYPE_CHECKING, Any, Literal, get_type_hints
 
 import torch
 
@@ -18,12 +18,16 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.parameter_tree import iter_parameter_leaves, parameter_path
 from motrix_env_core.manager.sim_reset import ResetTerm
 from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import ModelQuery
+from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
-from motrix_env_core.sim.write import SimWrite, WriteProgram
+from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
+
+if TYPE_CHECKING:
+    from motrix_env_core.manager.resolver import TermCall
 
 EventMode = Literal["interval", "step", "reset"]
 
@@ -38,13 +42,11 @@ class EventCfg(abc.ABC):
     reset, including initialization, episode resets, and simulator-only resets.
     Step and reset modes do not use ``interval_range_s``.
 
-    Step-event writes must not overlap action-owned actuator ctrl routes:
-    the merged pre-physics write program rejects duplicate routes at compile
-    time. Unowned actuator routes can be written by step events.
+    Events in every mode may write state or parameters, but never actuator
+    controls. Actuator control requests belong exclusively to ActionTerm.
     """
 
-    # OmegaConf structured configs do not support Literal annotations.
-    mode: str = "interval"
+    mode: EventMode = "interval"
     interval_range_s: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
@@ -59,10 +61,6 @@ class EventCfg(abc.ABC):
             if not (math.isfinite(low) and math.isfinite(high) and 0 < low <= high):
                 raise ValueError("Event interval_range_s must satisfy 0 < low <= high with finite bounds.")
 
-    def model_queries(self) -> dict[str, ModelQuery]:
-        """Declare static model inputs needed before constructing this event."""
-        return {}
-
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> EventTerm:
         """Construct an independently owned descriptor without retaining an environment."""
@@ -71,24 +69,20 @@ class EventCfg(abc.ABC):
 
 @configclass(kw_only=True)
 class FuncEventCfg(EventCfg):
-    """Declare ``func(ctx, env_ids, sim_writes, **params)`` for any event mode.
+    """Declare ``func(ctx, env_ids, **params)`` for any event mode.
 
     Static parameters, including omitted defaults, are bound at build time.
     Simulator writes and scheduling follow the same contract as custom EventCfgs.
-    Read simulator tensors through ``ctx.sim``; event params do not bind data queries.
+    Declare reads and writes as query- and SimWrite-valued params, including
+    nested mappings; the resolver binds their leaves to runtime tensors.
     """
 
     func: Callable[..., None]
-    sim_writes: dict[str, SimWrite]
     params: dict[str, Any] = field(default_factory=dict)
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
-        return EventTerm(
-            self.func,
-            sim_writes=self.sim_writes,
-            mode=self.mode,
-            kwargs=bind_functional_params(self.func, self.params, runtime_parameters=3),
-        )
+        params = bind_functional_params(self.func, self.params, runtime_parameters=2)
+        return EventTerm(self.func, mode=self.mode, kwargs=params)
 
 
 @configclass
@@ -103,8 +97,9 @@ class ManagerEventsCfg:
 class EventTerm:
     """Event dispatch and explicit simulator dependencies.
 
-    Dispatch is ``(ctx: ManagerContext, env_ids: torch.Tensor,
-    sim_writes: Mapping[str, torch.Tensor], *static)``. Interval outputs are
+    Dispatch is ``(ctx: ManagerContext, env_ids: torch.Tensor, *args, **kwargs)``.
+    Simulator reads and writes are declared in the parameter tree and bound to
+    tensors before dispatch. Interval outputs are
     separate compact K-row scratch tensors aligned with ``env_ids``; step
     outputs are the merged program's full-batch buffers (K=N). Fully populate
     each output in place without changing the mapping structure. Interval
@@ -113,20 +108,20 @@ class EventTerm:
     ``ctx`` remains full-batch. Reset events run after command reset hooks in
     the same compiled reset kernel and write program, in declaration order.
     Their routes must not overlap other reset writes. All dispatches read the
-    existing ``ctx.sim`` snapshot, not intermediate simulator write outputs.
+    explicit simulator read snapshot, not intermediate simulator write outputs.
+    ``args`` and ``kwargs`` retain the complete parameter declarations, including
+    nested mappings of simulator reads, writes, and model inputs.
     """
 
     dispatch: Callable[..., None]
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
-    sim_writes: dict[str, SimWrite]
     mode: EventMode
 
     def __init__(
         self,
         dispatch: Callable[..., None],
         *args: Any,
-        sim_writes: dict[str, SimWrite],
         mode: EventMode = "interval",
         kwargs: dict[str, Any] | None = None,
     ) -> None:
@@ -137,13 +132,23 @@ class EventTerm:
         self.dispatch = dispatch
         self.args = args
         self.kwargs = {} if kwargs is None else dict(kwargs)
-        self.sim_writes = dict(sim_writes)
         self.mode = mode
+
+    def write_declarations(self) -> dict[str, SimWrite]:
+        """Collect simulator writes by their paths in the complete parameter tree."""
+        arguments = tuple((f"args[{index}]", arg) for index, arg in enumerate(self.args)) + (("params", self.kwargs),)
+        return {
+            path: value
+            for argument_path, argument in arguments
+            for path, value in iter_parameter_leaves(argument, path=argument_path)
+            if isinstance(value, SimWrite)
+        }
 
 
 def _validate_dispatch(name: str, term: EventTerm) -> None:
     parameters = tuple(inspect.signature(term.dispatch).parameters.values())
-    positional_count = 3 + len(term.args)
+    runtime_parameters = 2
+    positional_count = runtime_parameters + len(term.args)
     if (
         len(parameters) != positional_count + len(term.kwargs)
         or any(
@@ -157,21 +162,20 @@ def _validate_dispatch(name: str, term: EventTerm) -> None:
         )
     ):
         raise TypeError(
-            f"Manager event {name!r} dispatch must take ctx, env_ids, sim_writes "
+            f"Manager event {name!r} dispatch must take {runtime_parameters} runtime parameters "
             f"and {len(term.args)} static positional arguments plus keyword parameters {tuple(term.kwargs)}."
         )
     annotations = get_type_hints(term.dispatch, include_extras=True)
-    expected = (ManagerContext, torch.Tensor, Mapping[str, torch.Tensor])
+    expected = (ManagerContext, torch.Tensor)
     if any(annotations.get(parameter.name) != annotation for parameter, annotation in zip(parameters, expected)):
         raise TypeError(
-            f"Manager event {name!r} dispatch must annotate its first three parameters as ManagerContext, "
-            "torch.Tensor, and Mapping[str, torch.Tensor]."
+            f"Manager event {name!r} dispatch must annotate its first {runtime_parameters} parameters as {expected}."
         )
 
 
 @dataclass
 class _IntervalEvent:
-    term: EventTerm
+    call: TermCall
     interval_range_s: tuple[float, float]
     write_program: WriteProgram
     buffers: dict[str, torch.Tensor]
@@ -187,7 +191,12 @@ class _IntervalEvent:
         self.deadlines[env_ids] = delays * (high - low) + low + elapsed
         self.earliest = self.deadlines.min().item()
 
-    def apply(self, ctx: ManagerContext, elapsed: float) -> None:
+    def apply(
+        self,
+        ctx: ManagerContext,
+        elapsed: float,
+        sim_states: Mapping[str, torch.Tensor] | None,
+    ) -> None:
         # Repeated control-dt additions can land just below an exact deadline.
         # Use the same roundoff allowance for the scalar gate and row selection.
         cutoff = elapsed + max(1.0, abs(elapsed)) * 1e-12
@@ -195,17 +204,11 @@ class _IntervalEvent:
             return
         env_ids = torch.nonzero(self.deadlines <= cutoff, as_tuple=True)[0]
         compact = {key: scratch[: env_ids.numel()] for key, scratch in self.scratch.items()}
-        self.term.dispatch(ctx, env_ids, compact, *self.term.args, **self.term.kwargs)
+        self.call.invoke(ctx, env_ids, sim_states=sim_states, sim_writes=compact)
         for key, buffer in self.buffers.items():
             buffer[env_ids] = compact[key]
         self.write_program.execute(env_ids)
         self.reschedule(env_ids, elapsed)
-
-
-@dataclass
-class _StepEvent:
-    name: str
-    term: EventTerm
 
 
 class EventManager:
@@ -216,22 +219,30 @@ class EventManager:
     to start their timers. Simulator-only resets must not call
     :meth:`reset`. A due lane fires at most once per apply call, resampling from
     the current clock rather than replaying missed intervals after a large dt.
-    Events run in declaration order. ``ctx.sim`` remains the normal task
+    Events run in declaration order. Explicit simulator inputs remain the normal task
     snapshot; event execution does not refresh simulator reads.
 
     ``mode="step"`` events hold no per-lane clock: the environment merges all
     their write declarations with the action ctrl writes into one pre-physics
-    write program and passes its full-batch buffers explicitly to
-    :meth:`apply_step` on every control step for all environments before the
-    single merged write execution. ``mode="reset"`` events also hold no clock;
+    write program and binds its full-batch output buffers once through
+    :meth:`bind_step_buffers`. :meth:`apply_step` fills those borrowed buffers
+    for all environments before the single merged write execution. ``mode="reset"`` events also hold no clock;
     :meth:`reset_terms` lowers them into the environment's shared reset program.
     The :meth:`reset` method only resamples interval clocks, not reset events.
     """
 
-    def __init__(self, cfgs: dict[str, EventCfg], build_context: BuildContext, sim: SimBackend) -> None:
+    def __init__(
+        self,
+        cfgs: dict[str, EventCfg],
+        build_context: BuildContext,
+        sim: SimBackend,
+    ) -> None:
         self.terms: dict[str, EventTerm] = {}
-        self._events: list[_IntervalEvent] = []
-        self._step_events: list[_StepEvent] = []
+        self._write_declarations: dict[str, dict[str, SimWrite]] = {}
+        self._interval_events: dict[str, _IntervalEvent] = {}
+        self._step_calls: dict[str, TermCall] = {}
+        self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
+        self._pending_intervals: dict[str, tuple[tuple[float, float], WriteProgram]] = {}
         self._elapsed = 0.0
         for name, cfg in cfgs.items():
             if not isinstance(cfg, EventCfg):
@@ -241,73 +252,121 @@ class EventManager:
             created = cfg(build_context)
             if not isinstance(created, EventTerm):
                 raise TypeError(f"Manager event {name!r} __call__() must return EventTerm.")
-            args = canonicalize_term_args(created.args, context=f"Manager event {name!r}")
+            args = canonicalize_term_args(created.args, context=f"Manager event {name!r}", allow_sim_writes=True)
             term = EventTerm(
                 created.dispatch,
                 *args,
-                sim_writes=created.sim_writes,
                 mode=cfg.mode,
-                kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager event {name!r}"),
+                kwargs=canonicalize_term_kwargs(
+                    created.kwargs, context=f"Manager event {name!r}", allow_sim_writes=True
+                ),
             )
             _validate_dispatch(name, term)
-            if any(isinstance(value, SimDataQuery) for value in (*term.args, *term.kwargs.values())):
-                raise TypeError(
-                    f"Manager event {name!r} does not bind data query arguments; read tensors through ctx.sim."
-                )
-            if not term.sim_writes:
+            writes = term.write_declarations()
+            if any(isinstance(write, CtrlTargetsWrite) for write in writes.values()):
+                raise ValueError(f"Manager event {name!r} must not write actuator controls; use an ActionTerm.")
+            if not writes:
                 raise ValueError(f"Manager event {name!r} must declare at least one simulator write.")
-            for key, write in term.sim_writes.items():
-                if not isinstance(key, str) or not key:
-                    raise ValueError("Manager event write names must be non-empty strings.")
-                if not isinstance(write, SimWrite):
-                    raise TypeError(f"Manager event {name!r} write {key!r} must be a SimWrite.")
             self.terms[name] = term
-            if term.mode == "reset":
-                continue
-            if term.mode == "step":
-                self._step_events.append(_StepEvent(name=name, term=term))
-                continue
-            write_program = sim.compile_writes(term.sim_writes, reset=False)
-            buffers = {key: write_program.buffer(key) for key in term.sim_writes}
-            deadlines = torch.full(
-                (build_context.num_envs,), math.inf, dtype=torch.float64, device=next(iter(buffers.values())).device
-            )
-            self._events.append(
-                _IntervalEvent(
-                    term=term,
-                    interval_range_s=tuple(cfg.interval_range_s),
-                    write_program=write_program,
-                    buffers=buffers,
-                    scratch={key: torch.empty_like(buffer) for key, buffer in buffers.items()},
-                    deadlines=deadlines,
+            self._write_declarations[name] = writes
+            if term.mode == "interval":
+                self._pending_intervals[name] = (tuple(cfg.interval_range_s), sim.compile_writes(writes, reset=False))
+
+    def bind_calls(
+        self,
+        query_keys: Mapping[SimDataQuery, str],
+        sim_model_params: Mapping[SimModelDeclaration, Any],
+    ) -> None:
+        """Resolve all event inputs after the shared simulator read plan exists."""
+        from motrix_env_core.manager.resolver import ManagerTermResolver, TermCall
+
+        resolver = ManagerTermResolver(query_keys, sim_model_params=sim_model_params)
+        for name, term in self.terms.items():
+            parameters = tuple(inspect.signature(term.dispatch).parameters.values())
+            annotations = get_type_hints(term.dispatch, include_extras=True)
+            runtime_parameters = 2
+            arguments = tuple(
+                zip((parameter.name for parameter in parameters[runtime_parameters:]), term.args)
+            ) + tuple(term.kwargs.items())
+            for parameter_name, value in arguments:
+                resolver.validate_input_annotation(
+                    value, annotations.get(parameter_name), context=f"event.{name}.{parameter_name}"
                 )
+
+        for name, term in self.terms.items():
+            if term.mode == "reset":
+                # ResetManager resolves and owns calls in the shared reset program.
+                continue
+            call = TermCall(
+                term.dispatch,
+                tuple(resolver._resolve_term_arg(arg, path=f"args[{index}]") for index, arg in enumerate(term.args)),
+                kwargs={
+                    key: resolver._resolve_term_arg(arg, path=parameter_path("params", key))
+                    for key, arg in term.kwargs.items()
+                },
             )
+            if term.mode == "step":
+                self._step_calls[name] = call
+                continue
+            interval_range, write_program = self._pending_intervals[name]
+            buffers = {key: write_program.buffer(key) for key in self._write_declarations[name]}
+            deadlines = torch.full(
+                (next(iter(buffers.values())).shape[0],),
+                math.inf,
+                dtype=torch.float64,
+                device=next(iter(buffers.values())).device,
+            )
+            self._interval_events[name] = _IntervalEvent(
+                call=call,
+                interval_range_s=interval_range,
+                write_program=write_program,
+                buffers=buffers,
+                scratch={key: torch.empty_like(buffer) for key, buffer in buffers.items()},
+                deadlines=deadlines,
+            )
+        self._pending_intervals.clear()
 
     def reset_terms(self) -> dict[str, ResetTerm]:
         """Lower reset events into the shared simulator-reset schedule."""
         return {
-            name: ResetTerm(term.dispatch, *term.args, writes=term.sim_writes, kwargs=term.kwargs)
+            name: ResetTerm(
+                term.dispatch,
+                *term.args,
+                writes=self._write_declarations[name],
+                kwargs=term.kwargs,
+            )
             for name, term in self.terms.items()
             if term.mode == "reset"
         }
 
     def step_write_declarations(self) -> dict[str, dict[str, SimWrite]]:
         """Return step-event write declarations keyed by event, in declaration order."""
-        return {event.name: dict(event.term.sim_writes) for event in self._step_events}
+        return {name: dict(self._write_declarations[name]) for name, term in self.terms.items() if term.mode == "step"}
 
-    def apply_step(self, ctx: ManagerContext, buffers: Mapping[str, Mapping[str, torch.Tensor]]) -> None:
-        """Fire every step event for the full batch into the supplied merged buffers."""
-        for event in self._step_events:
-            event.term.dispatch(ctx, ctx.env_id, buffers[event.name], *event.term.args, **event.term.kwargs)
+    def bind_step_buffers(self, buffers: Mapping[str, Mapping[str, torch.Tensor]]) -> None:
+        """Borrow the outputs compiled into the environment's merged write program."""
+        self._step_buffers = buffers
+
+    def apply_step(
+        self,
+        ctx: ManagerContext,
+        *,
+        sim_states: Mapping[str, torch.Tensor] | None = None,
+    ) -> None:
+        """Fire every step event for the full batch into its bound output buffers."""
+        for name, call in self._step_calls.items():
+            call.invoke(ctx, ctx.env_id, sim_states=sim_states, sim_writes=self._step_buffers[name])
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Resample only episode-reset rows without firing or changing other clocks."""
         if env_ids.numel() == 0:
             return
-        for event in self._events:
+        for event in self._interval_events.values():
             event.reschedule(env_ids, self._elapsed)
 
-    def apply_interval(self, ctx: ManagerContext, dt: float) -> None:
+    def apply_interval(
+        self, ctx: ManagerContext, dt: float, *, sim_states: Mapping[str, torch.Tensor] | None = None
+    ) -> None:
         """Advance the control clock and apply due interval events before physics.
 
         The no-due path performs only Python scalar operations per event: no
@@ -316,8 +375,8 @@ class EventManager:
         due event (or episode reset).
         """
         self._elapsed += dt
-        for event in self._events:
-            event.apply(ctx, self._elapsed)
+        for event in self._interval_events.values():
+            event.apply(ctx, self._elapsed, sim_states)
 
 
 __all__ = ["EventCfg", "EventManager", "EventMode", "EventTerm", "FuncEventCfg", "ManagerEventsCfg"]

@@ -16,6 +16,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionState
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.world_context import WorldContext
 from motrix_rl_supermimic.world_state import WorldStateManager
 
@@ -80,6 +81,14 @@ class ImaginationTerm(ABC):
         raise NotImplementedError
 
 
+@dataclass(frozen=True)
+class ImaginedExecution:
+    """One standalone invocation's manager state and independent physical inputs."""
+
+    context: ManagerContext
+    sim_states: Mapping[str, torch.Tensor]
+
+
 class ImaginationContextFactory:
     """Build one flat Manager context shared by all numerical rollout heads.
 
@@ -111,6 +120,14 @@ class ImaginationContextFactory:
         self.action_slices = dict(action_slices)
         self.action_dim = sum(part.stop - part.start for part in self.action_slices.values())
         self.dt = dt
+        self._query_keys: dict[SimDataQuery, str] | None = None
+
+    @property
+    def query_keys(self) -> Mapping[SimDataQuery, str]:
+        """Bindings established by the first real world-state view evaluation."""
+        if self._query_keys is None:
+            raise RuntimeError("Imagination query bindings require an initial context with world state")
+        return self._query_keys
 
     def context(
         self,
@@ -120,7 +137,7 @@ class ImaginationContextFactory:
         action: torch.Tensor,
         previous: torch.Tensor,
         xi: torch.Tensor,
-    ) -> ManagerContext:
+    ) -> ImaginedExecution:
         """Assemble raw tensors into a runnable Manager context.
 
         ``action`` lands in the slot ``ActionState.current()`` returns — it is
@@ -141,9 +158,19 @@ class ImaginationContextFactory:
             for name, part in self.action_slices.items()
         }
         reference = self.term.reference_view(frame, xi, state)
-        return self._assemble(frame, actions, {self.reference_command: reference}, self.world_state.views(state))
+        views = self.world_state.views(state)
+        if self._query_keys is None:
+            self._query_keys = {query: f"imagination.views[{index}]" for index, query in enumerate(views)}
+        if len(views) != len(self._query_keys):
+            raise ValueError("World-state simulator view queries changed after imagination binding")
+        sim_states = {}
+        for query, view in views.items():
+            if query not in self._query_keys:
+                raise ValueError(f"World-state simulator view query {query!r} has no imagination binding")
+            sim_states[self._query_keys[query]] = view
+        return self._assemble(frame, actions, {self.reference_command: reference}, sim_states)
 
-    def reference_context(self, frame: torch.Tensor) -> ManagerContext:
+    def reference_context(self, frame: torch.Tensor) -> ImaginedExecution:
         frame = frame.reshape(-1)
         empty = frame.new_empty((frame.numel(), 0), dtype=torch.float32)
         reference = ReferenceView(frame, empty, self.term.goals(frame), empty)
@@ -154,16 +181,15 @@ class ImaginationContextFactory:
         frame: torch.Tensor,
         actions: Mapping[str, ActionState],
         commands: Mapping[str, ReferenceView],
-        sim: Mapping[str, torch.Tensor],
-    ) -> ManagerContext:
+        sim_states: Mapping[str, torch.Tensor],
+    ) -> ImaginedExecution:
         n = frame.numel()
         device = frame.device
-        return ManagerContext(
+        context = ManagerContext(
             env_id=torch.arange(n, device=device),
             actions=actions,
             commands=commands,
             metrics={},
-            sim=sim,
             dt=self.dt,
             sim_reset_requested=torch.zeros(n, 1, dtype=torch.bool, device=device),
             terminated=torch.zeros(n, dtype=torch.bool, device=device),
@@ -173,6 +199,7 @@ class ImaginationContextFactory:
             reward=torch.zeros(n, dtype=torch.float32, device=device),
             rand=RandomSource(),
         )
+        return ImaginedExecution(context, sim_states)
 
 
 @configclass

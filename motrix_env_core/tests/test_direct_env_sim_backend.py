@@ -5,7 +5,7 @@
 
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable
 
 import gymnasium as gym
 import numpy as np
@@ -14,6 +14,9 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
+from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, RefActuatorCfg
+from motrix_env_core.config.scene.base import BodyCfg, SceneObjsCfg
+from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.direct.env import ArrayEnvState, DirectEnv, DirectEnvCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
@@ -24,20 +27,17 @@ from motrix_env_core.sim import (
     ReadProgram,
 )
 from motrix_env_core.sim.backend import SimBackend
-from motrix_env_core.sim.model import ActuatorSpec, ActuatorType, SimModel
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.model import SimModel
 from motrix_env_core.sim.registry import register_sim_backend
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.write import CtrlTargetsWrite, JointPositionWrite, JointVelocityWrite, WriteProgram
 
 
 def _core_model() -> SimModel:
     """The required core layout every backend must surface as ``env.model``."""
-    return SimModel(
-        actuators=(
-            ActuatorSpec("a", ActuatorType.POSITION, "a", None, None),
-            ActuatorSpec("b", ActuatorType.POSITION, "b", None, None),
-        ),
-        init_dof_pos=np.asarray([0.5, -0.5], dtype=np.float32),
-    )
+    return SimModel(entity_map=SceneEntityMap(actuator_names=("a", "b")), query_values={})
 
 
 class _FakeWriteProgram(WriteProgram):
@@ -139,6 +139,10 @@ class _FakeBackend(SimBackend):
         _FakeBackend.last = self
 
     @property
+    def entity_map(self) -> SceneEntityMap:
+        return _core_model().entity_map
+
+    @property
     def num_dof_pos(self) -> int:
         return 2
 
@@ -154,20 +158,15 @@ class _FakeBackend(SimBackend):
         self.step_calls.append(substeps)
         self.dof_pos += self.dof_vel * np.float32(substeps)
 
-    @property
-    def model_compiler(self):
-        return self
-
-    def compile(self, scene, queries: Mapping[str, ModelQuery]) -> SimModel:
-        del scene, queries
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        del queries
         return _core_model()
 
     def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
-    @property
-    def write_compiler(self):
-        return self._write_compiler
+    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+        return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 
 register_sim_backend("fake-direct", lambda: _FakeBackend)
@@ -185,14 +184,14 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
             {
                 "dof_pos": DofPositionQuery(),
                 "dof_vel": DofVelocityQuery(),
-                "actuator_ctrls": ActuatorCtrlQuery(),
+                "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
             }
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
         self._reset_program = self.sim.compile_writes(
             {
-                "state_position": JointPositionWrite(("j0", "j1")),
-                "state_velocity": JointVelocityWrite(("j0", "j1")),
+                "state_position": JointPositionWrite(selection=JointSelector(entity=None, names=("j0", "j1"))),
+                "state_velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("j0", "j1"))),
             },
             reset=True,
         )
@@ -238,6 +237,47 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
 
 def _make_env(num_envs: int = 3) -> _FakeDirectEnv:
     return _FakeDirectEnv(_FakeDirectCfg(), num_envs, backend="fake-direct")
+
+
+@configclass
+class _ActuatedSceneObjsCfg(SceneObjsCfg):
+    prop: BodyCfg | None = None
+
+
+@pytest.mark.parametrize(
+    "actuator",
+    [RefActuatorCfg(delay_max_lag=1), MotorActuatorCfg(joint_name="hinge", delay_max_lag=1)],
+)
+def test_direct_env_rejects_actuator_delay_before_backend_creation(
+    actuator: ActuatorCfg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_FakeBackend, "last", None)
+    cfg = _FakeDirectCfg(
+        scene=SceneCfg(
+            objs=_ActuatedSceneObjsCfg(
+                prop=BodyCfg(model=MjcfFileCfg(file="unused.xml"), base_link_name="base", actuators={"all": actuator})
+            )
+        )
+    )
+
+    with pytest.raises(ValueError, match="ManagerEnv only"):
+        _FakeDirectEnv(cfg, 1, backend="fake-direct")
+
+    assert _FakeBackend.last is None
+
+
+def test_direct_env_accepts_zero_actuator_delay() -> None:
+    cfg = _FakeDirectCfg(
+        scene=SceneCfg(
+            objs=_ActuatedSceneObjsCfg(
+                prop=BodyCfg(
+                    model=MjcfFileCfg(file="unused.xml"), base_link_name="base", actuators={"all": RefActuatorCfg()}
+                )
+            )
+        )
+    )
+    env = _FakeDirectEnv(cfg, 1, backend="fake-direct")
+    assert env.sim is _FakeBackend.last
 
 
 def test_direct_env_spec_describes_one_policy_frame() -> None:

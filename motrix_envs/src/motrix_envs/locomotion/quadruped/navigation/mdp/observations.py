@@ -7,9 +7,7 @@ import math
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
+from motrix_env_core.manager.context import ManagerContext
 
 
 def navigation_state_obs(ctx: ManagerContext, command_name: str) -> torch.Tensor:
@@ -30,14 +28,4 @@ def navigation_state_obs(ctx: ManagerContext, command_name: str) -> torch.Tensor
     )
 
 
-@configclass(kw_only=True)
-class NavigationStateObsCfg(ObservationTermCfg):
-    """Navigation-task quantities published by the command term."""
-
-    command_name: str = "navigation"
-
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(navigation_state_obs, self.command_name)
-
-
-__all__ = ["NavigationStateObsCfg"]
+__all__ = ["navigation_state_obs"]

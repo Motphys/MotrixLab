@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from motrix_env_core.config import SimCfg, configclass
-from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg, RefActuatorCfg
 from motrix_env_core.config.scene.base import BodyCfg, SceneCfg, SceneObjsCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.urdf import JointCfg, SiteCfg, UrdfFileCfg
@@ -172,7 +172,7 @@ def test_urdf_overrides_follow_joint_and_site_augmentation(urdf_file, actuators)
             "non-empty",
         ),
         ({"motor": MotorActuatorCfg(joint_name="missing")}, ValueError, "do not exist"),
-        ({"unsupported": ActuatorCfg(joint_name="hinge")}, TypeError, "does not support"),
+        ({"unsupported": ActuatorCfg()}, TypeError, "does not support"),
     ],
 )
 def test_invalid_replacement_does_not_mutate_spec(mjcf_file, actuators, error, message):
@@ -219,3 +219,42 @@ def test_source_defaults_do_not_leak_into_canonical_actuators():
     np.testing.assert_allclose(model.actuator_gear[0], [1, 0, 0, 0, 0, 0])
     np.testing.assert_allclose(model.actuator_gainprm[0], [1] + [0] * 9)
     np.testing.assert_allclose(model.actuator_biasprm[0], [0] * 10)
+
+
+def test_xml_wrapper_preserves_physics_names_and_keyframes(mjcf_file):
+    source = mj.MjSpec.from_file(str(mjcf_file)).compile()
+    cfgs = {"renaming_is_not_allowed": RefActuatorCfg(names=("source",))}
+    model = MuJoCoSceneCompiler().compile(_scene(_body(MjcfFileCfg(file=mjcf_file), cfgs, prefix="r_")), SimCfg())
+    assert [model.actuator(i).name for i in range(model.nu)] == ["r_source", "r_dynamic"]
+    for field in ("actuator_gainprm", "actuator_biasprm", "actuator_gear", "key_ctrl", "key_act"):
+        np.testing.assert_array_equal(getattr(model, field), getattr(source, field))
+
+
+def test_xml_mixed_appends_and_resets_actuator_keyframes(mjcf_file):
+    spec = mj.MjSpec.from_file(str(mjcf_file))
+    # Free a target while keeping a dynamic imported actuator and its activation.
+    spec.delete(spec.actuator("source"))
+    spec.keys[0].ctrl = [2]
+    apply_actuator_cfgs(spec, {"xml": RefActuatorCfg(), "new": MotorActuatorCfg(joint_name="hinge")})
+    model = spec.compile()
+    assert [model.actuator(i).name for i in range(model.nu)] == ["dynamic", "new"]
+    np.testing.assert_allclose(model.key_ctrl, [[0, 0]])
+    np.testing.assert_allclose(model.key_act, [[0]])
+    np.testing.assert_allclose(model.key_qpos, [[0.2, 0.3]])
+
+
+@pytest.mark.parametrize(
+    "cfgs, message",
+    [
+        ({"a": RefActuatorCfg(), "b": RefActuatorCfg(names=("source",))}, "overlap"),
+        ({"xml": RefActuatorCfg(), "source": MotorActuatorCfg(joint_name="hinge")}, "collide"),
+        ({"xml": RefActuatorCfg(), "new": MotorActuatorCfg(joint_name="hinge")}, "same joint"),
+        ({"xml": RefActuatorCfg(names=("hinge",))}, "unknown name"),
+    ],
+)
+def test_invalid_xml_collection_does_not_mutate_spec(mjcf_file, cfgs, message):
+    spec = mj.MjSpec.from_file(str(mjcf_file))
+    before = spec.to_xml()
+    with pytest.raises(ValueError, match=message):
+        apply_actuator_cfgs(spec, cfgs)
+    assert spec.to_xml() == before

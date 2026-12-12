@@ -7,24 +7,15 @@ import math
 
 import torch
 
-from motrix_env_core.config import configclass
 from motrix_env_core.manager import (
     ManagerContext,
-    RewardTerm,
-    RewardTermCfg,
 )
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.math.quaternion import rotate_inverse_components
-from motrix_env_core.mdp.terrain import HeightFieldGrid, heightfield_lookup
-from motrix_env_core.sim import (
-    BatchLinkPositionQuery,
-    BatchLinkQuaternionQuery,
-    JointPositionQuery,
-    LinkAngularVelocityQuery,
-    LinkQuaternionQuery,
-    SitePositionQuery,
-)
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.terrain import ground_height_grid
+from motrix_env_core.sim.input import JointValuesBinding
+from motrix_env_core.sim.model import InitialJointPositionQuery
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.terrain import HeightFieldGrid, heightfield_lookup
 
 
 def _expected_foot_height(phi: torch.Tensor, swing_height: float) -> torch.Tensor:
@@ -43,17 +34,6 @@ def penalty_ang_vel_xy_reward(ctx: ManagerContext, base_quat: torch.Tensor, base
     return (vx * vx + vy * vy) * walk.penalty_scale
 
 
-@configclass(kw_only=True)
-class PenaltyAngVelXyRewardCfg(RewardTermCfg):
-    def __call__(self, ctx) -> RewardTerm:
-        link = ctx.model.bodies["robot"].base_link_name
-        return RewardTerm(
-            penalty_ang_vel_xy_reward,
-            LinkQuaternionQuery(link=link),
-            LinkAngularVelocityQuery(link=link),
-        )
-
-
 def penalty_orientation_reward(ctx: ManagerContext, base_quat: torch.Tensor) -> torch.Tensor:
     gravity = base_quat.new_zeros(base_quat.shape[0], 3)
     gravity[:, 2] = -1.0
@@ -62,27 +42,11 @@ def penalty_orientation_reward(ctx: ManagerContext, base_quat: torch.Tensor) -> 
     return (gx * gx + gy * gy) * walk.penalty_scale
 
 
-@configclass(kw_only=True)
-class PenaltyOrientationRewardCfg(RewardTermCfg):
-    def __call__(self, ctx) -> RewardTerm:
-        link = ctx.model.bodies["robot"].base_link_name
-        return RewardTerm(
-            penalty_orientation_reward,
-            LinkQuaternionQuery(link=link),
-        )
-
-
 def penalty_action_rate_reward(ctx: ManagerContext) -> torch.Tensor:
     action = ctx.actions["joint_position"]
     delta = action.current() - action.previous()
     walk = ctx.commands["walk"]
     return (delta * delta).sum(dim=1) * walk.penalty_scale
-
-
-@configclass(kw_only=True)
-class PenaltyActionRateRewardCfg(RewardTermCfg):
-    def __call__(self, ctx) -> RewardTerm:
-        return RewardTerm(penalty_action_rate_reward)
 
 
 def feet_phase_reward(
@@ -94,7 +58,7 @@ def feet_phase_reward(
     sole_r: torch.Tensor,
 ) -> torch.Tensor:
     walk = ctx.commands["walk"]
-    soles = (sole_l, sole_r)
+    soles = (sole_l[:, 0], sole_r[:, 0])
     error = None
     for foot in range(2):
         expected = _expected_foot_height(walk.phase[:, foot], swing_height)
@@ -105,33 +69,6 @@ def feet_phase_reward(
     return torch.exp(-error / float(feet_phase_sigma)).to(torch.float32)
 
 
-@configclass(kw_only=True)
-class FeetPhaseRewardCfg(RewardTermCfg):
-    """Foot-clearance tracking reward against the gait-phase reference.
-
-    ``sole_l_site``/``sole_r_site`` carry the resolved sole-site names;
-    ``ground_geom`` names the floor geom used for flat-ground height lookups.
-    """
-
-    sole_l_site: str = ""
-    sole_r_site: str = ""
-    swing_height: float = 0.09
-    feet_phase_sigma: float = 0.008
-    ground_geom: str = ""
-
-    def __call__(self, ctx) -> RewardTerm:
-        if not self.sole_l_site or not self.sole_r_site or not self.ground_geom:
-            raise ValueError("FeetPhaseRewardCfg requires sole_l_site, sole_r_site, and ground_geom.")
-        return RewardTerm(
-            feet_phase_reward,
-            float(self.swing_height),
-            float(self.feet_phase_sigma),
-            ground_height_grid(ctx.model, self.ground_geom),
-            SitePositionQuery(site=self.sole_l_site),
-            SitePositionQuery(site=self.sole_r_site),
-        )
-
-
 def pose_reward(
     ctx: ManagerContext, default_joint_angles: torch.Tensor, pose_weights: torch.Tensor, joint_pos: torch.Tensor
 ) -> torch.Tensor:
@@ -140,32 +77,20 @@ def pose_reward(
     return ((delta * delta) * pose_weights).sum(dim=1) * walk.penalty_scale
 
 
-@configclass(kw_only=True)
-class PoseRewardCfg(RewardTermCfg):
-    """Weighted deviation from the robot's default key pose.
-
-    ``pose_weights`` must cover every body joint; coverage is validated at
-    build time.
-    """
-
-    pose_weights: dict[str, float] = {}
-
-    def __call__(self, ctx) -> RewardTerm:
-        body = ctx.model.bodies["robot"]
-        missing = sorted(set(body.joint_names).difference(self.pose_weights))
-        if missing:
-            raise KeyError(f"pose_weights must cover all joints; missing={missing}")
-        weights = torch.tensor([self.pose_weights[name] for name in body.joint_names], dtype=torch.float32)
-        if torch.any(weights < 0.0):
-            raise ValueError("pose_weights must be non-negative")
-        # The query must use the compiled body joint names (prefix/suffix
-        # resolved) so it stays aligned with body.init_joint_pos and weights.
-        return RewardTerm(
-            pose_reward,
-            body.init_joint_pos,
-            weights,
-            JointPositionQuery(joints=body.joint_names),
-        )
+def make_pose_reward_cfg(*, pose_weights: dict[str, float], weight: float) -> FuncRewardCfg:
+    """Declare the weighted initial-pose reference before model compilation."""
+    if any(value < 0.0 for value in pose_weights.values()):
+        raise ValueError("pose_weights must be non-negative")
+    joints = JointSelector(entity="robot")
+    return FuncRewardCfg(
+        func=pose_reward,
+        params={
+            "default_joint_angles": InitialJointPositionQuery(selection=joints),
+            "pose_weights": JointValuesBinding(selection=joints, values=pose_weights),
+            "joint_pos": joints.position,
+        },
+        weight=weight,
+    )
 
 
 def penalty_close_feet_xy_reward(
@@ -184,31 +109,17 @@ def penalty_close_feet_xy_reward(
     return torch.where(lateral.abs() < close_feet_threshold, walk.penalty_scale, torch.zeros_like(lateral))
 
 
-@configclass(kw_only=True)
-class PenaltyCloseFeetXyRewardCfg(RewardTermCfg):
-    """Penalize lateral foot separation below ``close_feet_threshold``."""
-
-    close_feet_threshold: float = 0.15
-
-    def __call__(self, ctx) -> RewardTerm:
-        body = ctx.model.bodies["robot"]
-        return RewardTerm(
-            penalty_close_feet_xy_reward,
-            float(self.close_feet_threshold),
-            LinkQuaternionQuery(link=body.base_link_name),
-            BatchLinkPositionQuery(links=ctx.cfg.scene.objs.robot.resolved_foot_link_names),
-        )
-
-
 def penalty_feet_ori_reward(
-    ctx: ManagerContext, default_foot_gravity: torch.Tensor, foot_quat: torch.Tensor
+    ctx: ManagerContext, initial_foot_quaternion: torch.Tensor, foot_quat: torch.Tensor
 ) -> torch.Tensor:
     # foot_quat is (N, F, 4); rotate gravity by each foot's inverse quaternion.
     num_feet = foot_quat.shape[1]
     gravity = foot_quat.new_zeros(*foot_quat.shape[:2], 3)
     gravity[..., 2] = -1.0
     gx, gy, gz = rotate_inverse_components(foot_quat.reshape(-1, 4), gravity.reshape(-1, 3))
-    reference = default_foot_gravity
+    initial_gravity = initial_foot_quaternion.new_zeros(initial_foot_quaternion.shape[0], 3)
+    initial_gravity[:, 2] = -1.0
+    reference = torch.stack(rotate_inverse_components(initial_foot_quaternion, initial_gravity), dim=-1)
     total = None
     for foot in range(num_feet):
         # Flat layout is lane-major (lane * F + foot): strided slices pick one foot.
@@ -223,26 +134,3 @@ def penalty_feet_ori_reward(
         total = norm if total is None else total + norm
     walk = ctx.commands["walk"]
     return total * walk.penalty_scale
-
-
-@configclass(kw_only=True)
-class PenaltyFeetOriRewardCfg(RewardTermCfg):
-    def __call__(self, ctx) -> RewardTerm:
-        robot = ctx.cfg.scene.objs.robot
-        # Default foot gravity at the init key pose, from BodyModel's
-        # compile-time init-pose FK snapshot.
-        default_foot_gravity = _default_foot_gravity(ctx, robot)
-        return RewardTerm(
-            penalty_feet_ori_reward,
-            default_foot_gravity,
-            BatchLinkQuaternionQuery(links=robot.resolved_foot_link_names),
-        )
-
-
-def _default_foot_gravity(ctx: BuildContext, robot) -> torch.Tensor:
-    """Rotate world gravity into each default foot frame (host-side, build time)."""
-    body = ctx.model.bodies["robot"]
-    quats = torch.stack([body.init_link_quats[body.link_names.index(link)] for link in robot.resolved_foot_link_names])
-    gravity = torch.broadcast_to(torch.tensor((0.0, 0.0, -1.0)), quats.shape[:-1] + (3,))
-    gx, gy, gz = rotate_inverse_components(quats, gravity)
-    return torch.stack((gx, gy, gz), dim=-1)

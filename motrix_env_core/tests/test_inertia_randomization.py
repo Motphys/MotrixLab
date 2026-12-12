@@ -80,7 +80,7 @@ def test_batched_perturbations_preserve_physical_invariants():
     ],
 )
 def test_prepare_rejects_nonphysical_or_nonfinite_nominal(nominal):
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeError):
         prepare_inertia_randomization(torch.tensor(nominal))
 
 
@@ -98,18 +98,18 @@ def test_reasonable_ranges_pass_stability_boundary():
 
 
 @pytest.mark.parametrize(
-    "log_range,shear_range",
+    "log_range,shear_range,error",
     [
-        ((-1000.0, 1000.0), (0.0, 0.0)),
-        ((-10.0, 10.0), (0.0, 0.0)),
-        ((0.0, 0.0), (-1e20, 1e20)),
-        ((0.0, float("inf")), (0.0, 0.0)),
-        ((1.0, -1.0), (0.0, 0.0)),
+        ((-1000.0, 1000.0), (0.0, 0.0), ValueError),
+        ((-10.0, 10.0), (0.0, 0.0), RuntimeError),
+        ((0.0, 0.0), (-1e20, 1e20), RuntimeError),
+        ((0.0, float("inf")), (0.0, 0.0), ValueError),
+        ((1.0, -1.0), (0.0, 0.0), ValueError),
     ],
 )
-def test_unsafe_ranges_rejected(log_range, shear_range):
+def test_unsafe_ranges_rejected(log_range, shear_range, error):
     moment = prepare_inertia_randomization(torch.tensor([5.0, 4.0, 3.0, 0.0, 0.0, 0.0]))
-    with pytest.raises(ValueError):
+    with pytest.raises(error):
         validate_inertia_randomization_ranges(moment, log_range, shear_range)
 
 
@@ -122,7 +122,7 @@ def test_unsafe_ranges_rejected(log_range, shear_range):
     ],
 )
 def test_nominal_conditioning_and_scale_rejected(moment):
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeError):
         validate_inertia_randomization_ranges(moment, (0.0, 0.0), (0.0, 0.0))
 
 

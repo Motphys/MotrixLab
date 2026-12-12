@@ -11,45 +11,59 @@ import pytest
 import torch
 from motrix_rl_supermimic.env import SuperMimicEnvCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg, ImaginationContextFactory, ImaginationTerm
-from motrix_rl_supermimic.imagined_task import ImaginedTask
+from motrix_rl_supermimic.imagined_task import ImaginedTask, ObservationHeadCall
 from motrix_rl_supermimic.world_context import WorldContext, WorldContextTerm, WorldContextTermCfg
-from motrix_rl_supermimic.world_state import EuclideanState, WorldStateManager, WorldStateTerm, WorldStateTermCfg
+from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, StateTermCfg, WorldStateManager
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionState, ActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm, FuncActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
 from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
+from motrix_env_core.sim.model import ActuatorControlRangeQuery, SimModelDeclaration
+from motrix_env_core.sim.read import DofPositionQuery, JointPositionQuery, SimDataQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite
+
+STATE_QUERY = DofPositionQuery()
+AGENT_QUERY = JointPositionQuery(selection=JointSelector(entity=None, names=("agent",)))
+OBJECT_QUERY = JointPositionQuery(selection=JointSelector(entity=None, names=("object",)))
 
 
 def capture_context(ctx: ManagerContext, out: torch.Tensor) -> None:
     out.copy_(ctx.commands["reference"].context)
 
 
+def capture_state(state: torch.Tensor) -> torch.Tensor:
+    return state
+
+
 class SimStateTerm(EuclideanState):
-    def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-        out.copy_(sim["state"])
-
-    def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-        return {"state": state}
+    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+        return {STATE_QUERY: state}
 
 
-def policy(ctx: ManagerContext) -> torch.Tensor:
-    return torch.cat((ctx.sim["state"][:, :1], ctx.actions["action"].current()), -1)
+def state_term(representation: EuclideanState) -> StateTerm:
+    return StateTerm(capture_state, STATE_QUERY, representation=representation)
 
 
-def value(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["state"][:, :1] + ctx.commands["reference"].context
+def policy(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+    return torch.cat((state[:, :1], ctx.actions["action"].current()), -1)
 
 
-def reward(ctx: ManagerContext) -> torch.Tensor:
+def value(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+    return state[:, :1] + ctx.commands["reference"].context
+
+
+def reward(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
     action = ctx.actions["action"]
-    return ctx.sim["state"].square().sum(-1) - (action.current() - action.previous()).square().sum(-1)
+    return state.square().sum(-1) - (action.current() - action.previous()).square().sum(-1)
 
 
-def soft(ctx: ManagerContext) -> torch.Tensor:
-    return ctx.sim["state"][:, 0].sigmoid()
+def soft(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+    return state[:, 0].sigmoid()
 
 
 def goal(ctx: ManagerContext) -> torch.Tensor:
@@ -68,8 +82,8 @@ class FixtureImagination(ImaginationTerm):
 
 
 class SimViewTerm(SimStateTerm):
-    def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-        return {type(self).__name__.removesuffix("Term").lower(): state}
+    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+        return {self.query: state}
 
 
 @configclass
@@ -79,10 +93,10 @@ class _FixtureImaginationCfg(ImaginationCfg):
 
 
 @configclass
-class _FixtureStateCfg(WorldStateTermCfg):
-    term: WorldStateTerm = None
+class _FixtureStateCfg(StateTermCfg):
+    term: StateTerm = None
 
-    def __call__(self, ctx: BuildContext) -> WorldStateTerm:
+    def __call__(self, ctx: BuildContext) -> StateTerm:
         return self.term
 
 
@@ -96,40 +110,39 @@ class _ReferenceContextCfg(WorldContextTermCfg):
 class _ObsCfg(ObservationTermCfg):
     size: int
     fn: Callable
+    physical: bool = True
 
     def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(self.fn)
+        return ObsTerm(self.fn, DofPositionQuery()) if self.physical else ObsTerm(self.fn)
 
 
 @configclass
 class _RewardCfg(RewardTermCfg):
     def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(reward)
+        return RewardTerm(reward, DofPositionQuery())
 
 
 @configclass
 class _SoftCfg(TerminationTermCfg):
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(soft)
+        return TerminationTerm(soft, DofPositionQuery())
 
 
 @configclass
 class _OneDofActionCfg(ActionCfg):
-    actuator_names: tuple[str, ...] = ()
+    actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext, actuators: tuple | None) -> ActionTerm:
-        return _OneDofAction(ctx.num_envs)
+    def __call__(self, ctx: BuildContext) -> ActionTerm:
+        return _OneDofAction()
 
 
 class _OneDofAction(ActionTerm):
-    def __init__(self, num_envs: int) -> None:
-        super().__init__(
-            gym.spaces.Box(-1.0, 1.0, (1,)),
-            ActionState(torch.zeros(num_envs, 2, 1), torch.zeros(1, dtype=torch.long)),
-        )
+    def __init__(self) -> None:
+        super().__init__()
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,))
 
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return actions
+    def _process(self, actions: torch.Tensor) -> None:
+        pass
 
     def _reset(self, env_ids: torch.Tensor) -> None:
         pass
@@ -137,22 +150,28 @@ class _OneDofAction(ActionTerm):
 
 @configclass
 class _PolicyGroupCfg(ManagerObservationGroupCfg):
-    task: ObservationTermCfg = _ObsCfg(size=2, fn=policy)
+    terms: dict[str, ObservationTermCfg] = {
+        "task": _ObsCfg(size=2, fn=policy),
+    }
 
 
 @configclass
 class _ValueGroupCfg(ManagerObservationGroupCfg):
-    task: ObservationTermCfg = _ObsCfg(size=1, fn=value)
+    terms: dict[str, ObservationTermCfg] = {
+        "task": _ObsCfg(size=1, fn=value),
+    }
 
 
 @configclass
 class _GoalGroupCfg(ManagerObservationGroupCfg):
-    task: ObservationTermCfg = _ObsCfg(size=3, fn=goal)
+    terms: dict[str, ObservationTermCfg] = {
+        "task": _ObsCfg(size=3, fn=goal, physical=False),
+    }
 
 
 @configclass
 class FixtureTaskCfg(SuperMimicEnvCfg):
-    world_model_state: dict[str, WorldStateTermCfg] = {"state": _FixtureStateCfg(term=None)}
+    world_model_state: dict[str, StateTermCfg] = {"state": _FixtureStateCfg(term=None)}
     world_model_context: dict[str, WorldContextTermCfg] = {"reference": _ReferenceContextCfg()}
     imagination: ImaginationCfg = _FixtureImaginationCfg()
     soft_termination: TerminationTermCfg = _SoftCfg()
@@ -170,20 +189,83 @@ class FixtureTaskCfg(SuperMimicEnvCfg):
 
 
 def make_task(world_state: WorldStateManager | None = None) -> ImaginedTask:
-    state = SimStateTerm(4) if world_state is None else world_state.terms["state"]
+    state = state_term(SimStateTerm(4)) if world_state is None else world_state.terms["state"]
     cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state)})
     return ImaginedTask(cfg.for_imagined(), "cpu")
 
 
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        (DofPositionQuery(), "simulator Query is unavailable"),
+        (ActuatorControlRangeQuery(), "model input requires a compiled scene model"),
+    ],
+)
+def test_imagined_action_rejects_captured_simulator_dependencies(
+    declaration: SimModelDeclaration | SimDataQuery, message: str
+) -> None:
+    declarations = {"dependency": declaration}
+    contexts: list[BuildContext] = []
+
+    @configclass
+    class DependentActionCfg(_OneDofActionCfg):
+        @property
+        def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery]:
+            return declarations
+
+        def __call__(self, ctx: BuildContext) -> ActionTerm:
+            contexts.append(ctx)
+            declarations.clear()
+            return _OneDofAction()
+
+    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))})
+    cfg.actions = {"action": DependentActionCfg()}
+    with pytest.raises(ValueError, match=f"imagination.action.action.dependency: {message}"):
+        ImaginedTask(cfg, "cpu")
+    assert len(contexts) == 1
+    assert contexts[0].cfg is cfg
+    assert contexts[0].num_envs == 1
+    assert contexts[0].model is None
+
+
+def test_imagined_action_writes_do_not_allocate_fake_simulator_buffers() -> None:
+    terms: list[ActionTerm] = []
+
+    def space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        assert sim == {}
+        return gym.spaces.Box(-1.0, 1.0, (2,))
+
+    @configclass
+    class OutputActionCfg(_OneDofActionCfg):
+        @property
+        def simbinding(self) -> dict[str, SimWrite]:
+            return {"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))}
+
+        def __call__(self, ctx: BuildContext) -> ActionTerm:
+            term = FuncActionTerm(action_space=space)
+            terms.append(term)
+            return term
+
+    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))})
+    cfg.actions = {"action": OutputActionCfg()}
+    task = ImaginedTask(cfg, "cpu")
+    assert task.heads.action_dim == 2
+    assert len(terms) == 1
+    assert terms[0].sim == {}
+    assert terms[0].state.current().shape == (1, 2)
+
+
 @pytest.mark.parametrize("kind", ["mixed", "term_major", "goal_history", "goal_nonflat"])
 def test_imagined_task_rejects_unsupported_temporal_layouts(kind: str) -> None:
-    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))})
+    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))})
     if kind == "mixed":
 
         @configclass
         class MixedPolicy(ManagerObservationGroupCfg):
-            current: ObservationTermCfg = _ObsCfg(size=2, fn=policy)
-            temporal: ObservationTermCfg = _ObsCfg(size=2, fn=policy, history_length=3)
+            terms: dict[str, ObservationTermCfg] = {
+                "current": _ObsCfg(size=2, fn=policy),
+                "temporal": _ObsCfg(size=2, fn=policy, history_length=3),
+            }
 
         cfg.observations["policy"] = MixedPolicy()
         message = "multi-term history"
@@ -192,17 +274,19 @@ def test_imagined_task_rejects_unsupported_temporal_layouts(kind: str) -> None:
         @configclass
         class TermMajorPolicy(ManagerObservationGroupCfg):
             history_length: int = 3
-            first: ObservationTermCfg = _ObsCfg(size=2, fn=policy)
-            second: ObservationTermCfg = _ObsCfg(size=1, fn=value)
+            terms: dict[str, ObservationTermCfg] = {
+                "first": _ObsCfg(size=2, fn=policy),
+                "second": _ObsCfg(size=1, fn=value),
+            }
 
         cfg.observations["policy"] = TermMajorPolicy()
         message = "term-major"
     elif kind == "goal_history":
-        cfg.observations["goal"].task.history_length = 2
+        cfg.observations["goal"].terms["task"].history_length = 2
         message = "goal observation"
     else:
-        cfg.observations["goal"].task.history_length = 1
-        cfg.observations["goal"].task.flatten_history_dim = False
+        cfg.observations["goal"].terms["task"].history_length = 1
+        cfg.observations["goal"].terms["task"].flatten_history_dim = False
         message = "goal observation"
     with pytest.raises(ValueError, match=message):
         ImaginedTask(cfg.for_imagined(), "cpu")
@@ -212,21 +296,21 @@ def test_observation_probe_uses_task_owned_physical_state_and_context_center(mon
     def initial_state(self: FixtureImagination, frame: torch.Tensor) -> torch.Tensor:
         return torch.ones(frame.numel(), 4, device=frame.device)
 
-    def physical_policy(ctx: ManagerContext) -> torch.Tensor:
+    def physical_policy(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
         # A valid physical domain is task-owned, not a framework zero tensor.
-        if bool((ctx.sim["state"] <= 0).any()):
+        if bool((state <= 0).any()):
             raise ValueError("physical state must be positive")
         if bool((ctx.commands["reference"].context != 2).any()):
             raise ValueError("context must start at its configured center")
-        return policy(ctx)
+        return policy(ctx, state)
 
     monkeypatch.setattr(FixtureImagination, "initial_state", initial_state)
     cfg = replace(
         FixtureTaskCfg(),
-        world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))},
+        world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))},
         world_model_context={"reference": _ReferenceContextCfg()},
     )
-    cfg.observations["policy"].task = _ObsCfg(size=2, fn=physical_policy)
+    cfg.observations["policy"].terms["task"] = _ObsCfg(size=2, fn=physical_policy)
 
     @configclass
     class CenteredContextCfg(WorldContextTermCfg):
@@ -240,15 +324,15 @@ def test_observation_probe_uses_task_owned_physical_state_and_context_center(mon
 
 def test_runtime_slices_named_physical_inputs_and_preserves_all_gradients() -> None:
     class AgentTerm(SimViewTerm):
-        pass
+        query = AGENT_QUERY
 
     class ObjectTerm(SimViewTerm):
-        pass
+        query = OBJECT_QUERY
 
     world_state = WorldStateManager(
         {
-            "agent": AgentTerm(2),
-            "object": ObjectTerm(3),
+            "agent": state_term(AgentTerm(2)),
+            "object": state_term(ObjectTerm(3)),
         }
     )
     world_context = WorldContext(
@@ -265,28 +349,28 @@ def test_runtime_slices_named_physical_inputs_and_preserves_all_gradients() -> N
     action = torch.randn(2, 3, 3, requires_grad=True)
     previous = torch.randn(2, 3, 3, requires_grad=True)
     ctx = runtime.context(torch.arange(6).reshape(2, 3), state=state, xi=context, action=action, previous=previous)
-    torch.testing.assert_close(ctx.sim["agent"], state.reshape(6, 5)[:, :2])
-    torch.testing.assert_close(ctx.sim["object"], state.reshape(6, 5)[:, 2:])
-    reference = ctx.commands["reference"]
+    torch.testing.assert_close(ctx.sim_states[runtime.query_keys[AGENT_QUERY]], state.reshape(6, 5)[:, :2])
+    torch.testing.assert_close(ctx.sim_states[runtime.query_keys[OBJECT_QUERY]], state.reshape(6, 5)[:, 2:])
+    reference = ctx.context.commands["reference"]
     torch.testing.assert_close(reference.context, context.reshape(6, 3))
     torch.testing.assert_close(reference.physical_state, state.reshape(6, 5))
     torch.testing.assert_close(reference.frame, torch.arange(6))
     torch.testing.assert_close(reference.command, torch.ones(6, 3))
-    assert ctx.sim["agent"].data_ptr() == state.data_ptr()
-    assert ctx.sim["object"].data_ptr() == state.reshape(6, 5)[:, 2:].data_ptr()
+    assert ctx.sim_states[runtime.query_keys[AGENT_QUERY]].data_ptr() == state.data_ptr()
+    assert ctx.sim_states[runtime.query_keys[OBJECT_QUERY]].data_ptr() == state.reshape(6, 5)[:, 2:].data_ptr()
     assert reference.context.data_ptr() == context.data_ptr()
     for name, part in runtime.action_slices.items():
-        torch.testing.assert_close(ctx.actions[name].current(), action.reshape(6, 3)[:, part])
-        torch.testing.assert_close(ctx.actions[name].previous(), previous.reshape(6, 3)[:, part])
-    loss = sum(value.sum() for value in ctx.sim.values())
-    loss += ctx.commands["reference"].context.sum()
-    loss += sum((term.current() * 2 + term.previous() * 3).sum() for term in ctx.actions.values())
+        torch.testing.assert_close(ctx.context.actions[name].current(), action.reshape(6, 3)[:, part])
+        torch.testing.assert_close(ctx.context.actions[name].previous(), previous.reshape(6, 3)[:, part])
+    loss = sum(value.sum() for value in ctx.sim_states.values())
+    loss += ctx.context.commands["reference"].context.sum()
+    loss += sum((term.current() * 2 + term.previous() * 3).sum() for term in ctx.context.actions.values())
     gradients = torch.autograd.grad(loss, (state, context, action, previous))
     for gradient, variable, scale in zip(gradients, (state, context, action, previous), (1, 1, 2, 3), strict=True):
         torch.testing.assert_close(gradient, torch.full_like(variable, scale))
-    assert ctx.dt == 0.06
-    assert len(ctx.metrics) == 0
-    assert not ctx.terminated.any() and not ctx.sim_reset_requested.any()
+    assert ctx.context.dt == 0.06
+    assert len(ctx.context.metrics) == 0
+    assert not ctx.context.terminated.any() and not ctx.context.sim_reset_requested.any()
 
 
 def test_configured_observation_noise_is_shared_once_by_real_and_imagined_dispatch() -> None:
@@ -301,13 +385,15 @@ def test_configured_observation_noise_is_shared_once_by_real_and_imagined_dispat
     )
     rng = torch.random.get_rng_state()
 
-    def noisy_policy(ctx: ManagerContext) -> torch.Tensor:
-        return policy(ctx) + 2
+    def noisy_policy(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+        return policy(ctx, state) + 2
 
-    call = ManagerTermResolver().resolve_observation("policy", "noisy", ObsTerm(noisy_policy))
-    out = call.invoke(ctx)
+    call = ManagerTermResolver(task.contexts.query_keys).resolve_observation(
+        "policy", "noisy", ObsTerm(noisy_policy, DofPositionQuery())
+    )
+    out = call.invoke(ctx.context, sim_states=ctx.sim_states)
     torch.testing.assert_close(out, clean + 2)
-    task.heads.policy_call = call
+    task.heads.policy_call = ObservationHeadCall(((call, 2),), 2)
     predicted = state.clone().requires_grad_(True)
     torch.testing.assert_close(
         task.heads.observation(
@@ -335,18 +421,23 @@ def test_resolved_numerical_calls_share_real_dispatch_and_reward_units() -> None
     state, action, previous = torch.randn(4, 4), torch.randn(4, 1), torch.randn(4, 1)
     context, frame = torch.randn(4, 1), torch.arange(4)
     real = make_task().contexts.context(frame, state=state, action=action, previous=previous, xi=context)
-    torch.testing.assert_close(task.heads.reward(real), task.heads.reward_call.invoke(real).float() * task.heads.dt)
+    torch.testing.assert_close(
+        task.heads.reward(real),
+        task.heads.reward_call.invoke(real.context, sim_states=real.sim_states).float() * task.heads.dt,
+    )
     # Observation action input is the previously applied action by contract.
     observed = task.contexts.context(frame, state=state, action=previous, previous=previous, xi=context)
     policy_out = torch.empty(4, 2)
-    policy_out.copy_(task.heads.policy_call.invoke(observed))
+    policy_out.copy_(task.heads.policy_call.invoke(observed.context, sim_states=observed.sim_states))
     torch.testing.assert_close(task.heads.observation(observed), policy_out)
     zero = torch.zeros_like(action)
     critic_ctx = task.contexts.context(frame, state=state, action=zero, previous=zero, xi=context)
     value_out = torch.empty(4, 1)
-    value_out.copy_(task.heads.value_call.invoke(real))
+    value_out.copy_(task.heads.value_call.invoke(real.context, sim_states=real.sim_states))
     torch.testing.assert_close(task.heads.critic_observation(critic_ctx), value_out)
-    torch.testing.assert_close(task.heads.soft_termination(real), task.heads.soft_call.invoke(real))
+    torch.testing.assert_close(
+        task.heads.soft_termination(real), task.heads.soft_call.invoke(real.context, sim_states=real.sim_states)
+    )
 
 
 def test_heads_share_supplied_context_and_reward_soft_gradients() -> None:
@@ -371,11 +462,11 @@ def test_heads_share_supplied_context_and_reward_soft_gradients() -> None:
 @pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_postprocessed_borrowed_observation_preserves_inputs_and_gradients(compiled: bool, dtype: torch.dtype) -> None:
-    def borrowed(ctx: ManagerContext) -> torch.Tensor:
-        return ctx.sim["state"][:, :1]
+    def borrowed(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+        return state[:, :1]
 
-    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))})
-    cfg.observations["policy"].task = _ObsCfg(size=1, fn=borrowed, clip=(-1.0, 1.0), scale=2.0)
+    cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))})
+    cfg.observations["policy"].terms["task"] = _ObsCfg(size=1, fn=borrowed, clip=(-1.0, 1.0), scale=2.0)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     observe = task.heads.observation
     if compiled:
@@ -477,33 +568,50 @@ def test_binder_flattens_horizon_batches_and_caller_restores_outputs(shape: tupl
 
 def test_explicit_input_binding_drives_same_numerical_dispatch_values() -> None:
     class ShiftedState(SimStateTerm):
-        def views(self, state: torch.Tensor) -> Mapping[str, torch.Tensor]:
-            return {"state": state + 2}
+        def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
+            return {STATE_QUERY: state + 2}
 
-    task = make_task(world_state=WorldStateManager({"state": ShiftedState(4)}))
+    task = make_task(world_state=WorldStateManager({"state": state_term(ShiftedState(4))}))
     state, frame = torch.zeros(2, 4), torch.arange(2)
     action = torch.zeros(2, 1)
     context = task.contexts.context(frame, state=state, action=action, previous=action, xi=torch.zeros(2, 1))
-    expected = task.heads.reward_call.invoke(context).to(torch.float32) * task.heads.dt
+    expected = (
+        task.heads.reward_call.invoke(context.context, sim_states=context.sim_states).to(torch.float32) * task.heads.dt
+    )
     torch.testing.assert_close(task.heads.reward(context), expected)
     torch.testing.assert_close(expected, torch.full((2,), 4 * 4 * 0.06))
+
+
+def test_resolved_heads_rebind_physical_inputs_without_capturing_probe_tensors() -> None:
+    task = make_task()
+    action = torch.zeros(3, 1)
+    execution = task.contexts.context(
+        torch.arange(3), state=torch.zeros(3, 4), action=action, previous=action, xi=torch.zeros(3, 1)
+    )
+    for offset in (1.0, 2.0):
+        state = torch.full((3, 4), offset, requires_grad=True)
+        rebound = replace(execution, sim_states={task.contexts.query_keys[STATE_QUERY]: state})
+        result = task.heads.reward(rebound)
+        torch.testing.assert_close(result, torch.full((3,), 4 * offset**2 * 0.06))
+        torch.testing.assert_close(torch.autograd.grad(result.sum(), state)[0], state * 0.12)
+        torch.testing.assert_close(task.heads.observation(rebound)[:, :1], state[:, :1])
 
 
 def test_contexts_use_configured_reference_command_name() -> None:
     cfg = replace(
         FixtureTaskCfg(),
         reference_command="timeline",
-        world_model_state={"state": _FixtureStateCfg(term=SimStateTerm(4))},
+        world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))},
     )
 
-    def timeline_value(ctx: ManagerContext) -> torch.Tensor:
-        return ctx.sim["state"][:, :1] + ctx.commands["timeline"].context
+    def timeline_value(ctx: ManagerContext, state: torch.Tensor) -> torch.Tensor:
+        return state[:, :1] + ctx.commands["timeline"].context
 
     def timeline_goal(ctx: ManagerContext) -> torch.Tensor:
         return ctx.commands["timeline"].frame[:, None].expand(-1, 3)
 
-    cfg.observations["value"].task = _ObsCfg(size=1, fn=timeline_value)
-    cfg.observations["goal"].task = _ObsCfg(size=3, fn=timeline_goal)
+    cfg.observations["value"].terms["task"] = _ObsCfg(size=1, fn=timeline_value)
+    cfg.observations["goal"].terms["task"] = _ObsCfg(size=3, fn=timeline_goal, physical=False)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     frame = torch.tensor([1, 2])
     state = torch.randn(2, task.world_state.size, requires_grad=True)
@@ -513,11 +621,11 @@ def test_contexts_use_configured_reference_command_name() -> None:
     physical = task.contexts.context(frame, state=state, action=action, previous=action, xi=xi)
     reference_only = task.contexts.reference_context(frame)
     for ctx in (physical, reference_only):
-        assert tuple(ctx.commands) == ("timeline",)
-        torch.testing.assert_close(ctx.commands["timeline"].frame, frame)
-        torch.testing.assert_close(ctx.commands["timeline"].command, torch.ones(2, 3))
-    torch.testing.assert_close(physical.commands["timeline"].context, xi)
-    torch.testing.assert_close(physical.commands["timeline"].physical_state, state)
+        assert tuple(ctx.context.commands) == ("timeline",)
+        torch.testing.assert_close(ctx.context.commands["timeline"].frame, frame)
+        torch.testing.assert_close(ctx.context.commands["timeline"].command, torch.ones(2, 3))
+    torch.testing.assert_close(physical.context.commands["timeline"].context, xi)
+    torch.testing.assert_close(physical.context.commands["timeline"].physical_state, state)
 
 
 @pytest.mark.parametrize("shape", [(), (4,), (3, 5)])
@@ -525,9 +633,9 @@ def test_goal_uses_flat_frames_without_constructing_physical_inputs(shape: tuple
     task = make_task()
     frame = torch.full(shape, 2, dtype=torch.long)
     ctx = task.contexts.reference_context(frame)
-    assert len(ctx.sim) == len(ctx.actions) == len(ctx.metrics) == 0
-    assert ctx.env_id.shape == ctx.terminated.shape == (frame.numel(),)
-    assert ctx.sim_reset_requested.shape == (frame.numel(), 1)
+    assert len(ctx.sim_states) == len(ctx.context.actions) == len(ctx.context.metrics) == 0
+    assert ctx.context.env_id.shape == ctx.context.terminated.shape == (frame.numel(),)
+    assert ctx.context.sim_reset_requested.shape == (frame.numel(), 1)
     flat = task.heads.goal(ctx)
     assert flat.shape == (frame.numel(), task.heads.observation_spec["goal"].space.shape[0])
     goals = flat.reshape(*shape, task.heads.observation_spec["goal"].space.shape[0])
@@ -535,13 +643,9 @@ def test_goal_uses_flat_frames_without_constructing_physical_inputs(shape: tuple
     torch.testing.assert_close(goals[..., 0], frame.float())
 
 
-def test_missing_predicted_input_reports_its_declared_key() -> None:
-    class SilentState(EuclideanState):
-        def capture(self, sim: Mapping[str, torch.Tensor], out: torch.Tensor) -> None:
-            out.copy_(sim["state"])
-
-    with pytest.raises(ValueError, match="policy.task.*state"):
-        make_task(world_state=WorldStateManager({"state": SilentState(4)}))
+def test_missing_predicted_input_reports_its_declared_query() -> None:
+    with pytest.raises(ValueError, match=r"DofPositionQuery\(\).*no declared input binding"):
+        make_task(world_state=WorldStateManager({"state": state_term(EuclideanState(4))}))
 
 
 def test_imagined_evaluation_does_not_mutate_the_supplied_context() -> None:
@@ -549,14 +653,14 @@ def test_imagined_evaluation_does_not_mutate_the_supplied_context() -> None:
     action, context = torch.zeros(3, 1), torch.ones(3, 1)
     task = make_task()
     ctx = task.contexts.context(frame, state=state, action=action, previous=action, xi=context)
-    reference = ctx.commands["reference"]
+    reference = ctx.context.commands["reference"]
     watched = (
         reference.frame,
         reference.context,
         reference.command,
         reference.physical_state,
-        ctx.actions["action"].action_queue,
-        ctx.sim_reset_requested,
+        ctx.context.actions["action"].action_queue,
+        ctx.context.sim_reset_requested,
     )
     before = [tensor.clone() for tensor in watched]
     # Repeated numerical evaluation must never mutate the supplied context:

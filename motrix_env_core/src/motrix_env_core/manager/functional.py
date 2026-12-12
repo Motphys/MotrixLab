@@ -15,7 +15,7 @@ def bind_functional_params(
     """Bind static keywords after runtime arguments and copy omitted defaults once.
 
     Numerical scalar terms receive one runtime argument (ctx); event terms
-    receive three (ctx, env_ids, sim_writes).
+    receive two (ctx, env_ids); writes are bound through configured parameters.
 
     Managers validate argument values and the resolver checks annotations;
     neither signature binding nor default handling runs in the numerical schedule.

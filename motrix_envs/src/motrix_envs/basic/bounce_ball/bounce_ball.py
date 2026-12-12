@@ -10,31 +10,21 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    BodyAngularVelocityWrite,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
     DofPositionQuery,
     DofVelocityQuery,
-    GeomPositionQuery,
-    GeomSpecsQuery,
-    JointPositionWrite,
 )
-from motrix_env_core.sim.write import (
-    CtrlTargetsWrite,
-    JointVelocityWrite,
-    KinematicBodyPositionWrite,
-    KinematicBodyRotationWrite,
-)
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
 
 from .cfg import BounceBallEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "paddle_pos": GeomPositionQuery(geom="blocker"),
+    "paddle_pos": GeomSelector(entity=None, names=("blocker",)).position,
 }
-_SIM_MODEL_QUERIES = {"geoms": GeomSpecsQuery(names=("blocker",))}
 
 
 @registry.env("bounce_ball")
@@ -49,25 +39,29 @@ class BounceBallEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self.model = self.sim.compile_model(())
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
         self._marker_writes = self.sim.compile_writes(
             {
-                "height_pos": KinematicBodyPositionWrite(("target_height_marker",)),
-                "height_rot": KinematicBodyRotationWrite(("target_height_marker",)),
-                "paddle_pos": KinematicBodyPositionWrite(("paddle_home_marker",)),
-                "paddle_rot": KinematicBodyRotationWrite(("paddle_home_marker",)),
+                "height_pos": BodySelector(entity=None, names=("target_height_marker",)).write.kinematic_position,
+                "height_rot": BodySelector(entity=None, names=("target_height_marker",)).write.kinematic_quaternion,
+                "paddle_pos": BodySelector(entity=None, names=("paddle_home_marker",)).write.kinematic_position,
+                "paddle_rot": BodySelector(entity=None, names=("paddle_home_marker",)).write.kinematic_quaternion,
             },
         )
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(tuple(f"Joint{i}" for i in range(1, 7))),
-                "arm_velocity": JointVelocityWrite(tuple(f"Joint{i}" for i in range(1, 7))),
-                "ball_position": BodyPositionWrite(("ball_link",)),
-                "ball_rotation": BodyRotationWrite(("ball_link",)),
-                "ball_linear_velocity": BodyLinearVelocityWrite(("ball_link",)),
-                "ball_angular_velocity": BodyAngularVelocityWrite(("ball_link",)),
+                "arm_position": JointSelector(
+                    entity=None, names=tuple(f"Joint{i}" for i in range(1, 7))
+                ).write.position,
+                "arm_velocity": JointSelector(
+                    entity=None, names=tuple(f"Joint{i}" for i in range(1, 7))
+                ).write.velocity,
+                "ball_position": BodySelector(entity=None, names=("ball_link",)).write.position,
+                "ball_rotation": BodySelector(entity=None, names=("ball_link",)).write.quaternion,
+                "ball_linear_velocity": BodySelector(entity=None, names=("ball_link",)).write.linear_velocity,
+                "ball_angular_velocity": BodySelector(entity=None, names=("ball_link",)).write.angular_velocity,
             },
             reset=True,
         )
@@ -503,7 +497,7 @@ class BounceBallEnv(DirectEnv):
         # Observation: joint states + paddle position + target height (29D)
         # Concatenate: DOF pos (13) + DOF vel (12) + paddle xyz (3) + target height (1)
         obs = torch.cat(
-            [inputs["dof_pos"], inputs["dof_vel"], inputs["paddle_pos"], self._target_heights[:, None]], dim=-1
+            [inputs["dof_pos"], inputs["dof_vel"], inputs["paddle_pos"][:, 0], self._target_heights[:, None]], dim=-1
         )
         state.obs.policy.copy_(obs)
 
@@ -542,7 +536,7 @@ class BounceBallEnv(DirectEnv):
         reward, reward_details = self._compute_reward(
             inputs["dof_pos"],
             inputs["dof_vel"],
-            inputs["paddle_pos"],
+            inputs["paddle_pos"][:, 0],
             consecutive_bounces,
             bounce_detected=bounce_detected,
             target_heights=target_heights,

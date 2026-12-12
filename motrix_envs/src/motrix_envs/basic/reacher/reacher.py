@@ -11,20 +11,21 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
-    JointPositionWrite,
-    LinkPositionQuery,
 )
-from motrix_env_core.sim.write import CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.torch import reward
 from motrix_envs.basic.reacher.cfg import ReacherEnvCfg
 
 _SIM_DATA_QUERIES = {
     "dof_pos": DofPositionQuery(),
     "dof_vel": DofVelocityQuery(),
-    "finger_pos": LinkPositionQuery(link="finger"),
-    "target_pos": LinkPositionQuery(link="target"),
+    "finger_pos": LinkSelector(entity=None, names="finger").position,
+    "target_pos": LinkSelector(entity=None, names="target").position,
 }
-_SIM_MODEL_QUERIES = {}
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
 @registry.env("dm-reacher")
@@ -41,14 +42,15 @@ class Reacher2DEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "arm_position": JointPositionWrite(("shoulder", "wrist")),
-                "arm_velocity": JointVelocityWrite(("shoulder", "wrist")),
-                "target_position": JointPositionWrite(("target_x", "target_y")),
-                "target_velocity": JointVelocityWrite(("target_x", "target_y")),
+                "arm_position": JointSelector(entity=None, names=("shoulder", "wrist")).write.position,
+                "arm_velocity": JointSelector(entity=None, names=("shoulder", "wrist")).write.velocity,
+                "target_position": JointSelector(entity=None, names=("target_x", "target_y")).write.position,
+                "target_velocity": JointSelector(entity=None, names=("target_x", "target_y")).write.velocity,
             },
             reset=True,
         )
@@ -69,7 +71,7 @@ class Reacher2DEnv(DirectEnv):
         )
 
     def _init_action_space(self):
-        ctrl_ranges = np.asarray([spec.ctrl_range for spec in self.model.actuators], dtype=np.float32)
+        ctrl_ranges = self._actuator_ctrl_range.cpu().numpy()
         self._action_space = gym.spaces.Box(
             ctrl_ranges[:, 0], ctrl_ranges[:, 1], (self.num_actuators,), dtype=np.float32
         )

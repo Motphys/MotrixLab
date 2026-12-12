@@ -18,8 +18,12 @@ if TYPE_CHECKING:
 
 
 def load_runtime():
+    # Briefly spin between small compiled OpenMP loops, then sleep rather
+    # than competing indefinitely with the simulator's worker pool. Explicit
+    # waiting policies take precedence, including PASSIVE's immediate sleep.
+    if "OMP_WAIT_POLICY" not in os.environ:
+        os.environ.setdefault("GOMP_SPINCOUNT", "10000")
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
-    os.environ.setdefault("GOMP_SPINCOUNT", "0")
     import torch
 
     from motrix_env_core import registry

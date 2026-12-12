@@ -10,33 +10,48 @@ from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
-from motrix_env_core.sim import (
-    BodyJointPositionQuery,
-    BodyJointPositionWrite,
-    BodyJointVelocityQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    SitePositionQuery,
-    SiteQuaternionQuery,
-)
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 from .cfg import RM65OpenCabinetEnvCfg
 from .gripper_logic import binary_hysteresis_step, raw_action_to_close_ratio
 
+_ROBOT_JOINTS = (
+    "joint_1",
+    "joint_2",
+    "joint_3",
+    "joint_4",
+    "joint_5",
+    "joint_6",
+    "gripper_Left_1_Joint",
+    "gripper_Left_Support_Joint",
+    "gripper_Left_2_Joint",
+    "gripper_Right_2_Joint",
+    "gripper_Right_1_Joint",
+    "gripper_Right_Support_Joint",
+)
+
+_CABINET_JOINTS = ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
+
 _SIM_DATA_QUERIES = {
-    "robot_joint_pos": BodyJointPositionQuery(body="base_link"),
-    "robot_joint_vel": BodyJointVelocityQuery(body="base_link"),
-    "drawer_pos": JointPositionQuery(joints=("drawer_bottom_joint",)),
-    "gripper_pos": SitePositionQuery(site="gripper"),
-    "gripper_quat": SiteQuaternionQuery(site="gripper"),
-    "handle_pos": SitePositionQuery(site="drawer_bottom_handle"),
-    "handle_quat": SiteQuaternionQuery(site="drawer_bottom_handle"),
-    "lf_pos": SitePositionQuery(site="left_finger_pad"),
-    "rf_pos": SitePositionQuery(site="right_finger_pad"),
+    "robot_joint_pos": JointSelector(entity=None, names=_ROBOT_JOINTS).position,
+    "robot_joint_vel": JointSelector(entity=None, names=_ROBOT_JOINTS).velocity,
+    "cabinet_pos": JointSelector(entity=None, names=_CABINET_JOINTS).position,
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "handle_pos": SiteSelector(entity=None, names=("drawer_bottom_handle",)).position,
+    "handle_quat": SiteSelector(entity=None, names=("drawer_bottom_handle",)).quaternion,
+    "lf_pos": SiteSelector(entity=None, names=("left_finger_pad",)).position,
+    "rf_pos": SiteSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
-_SIM_MODEL_QUERIES = {}
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_CABINET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="sektion"))
+_RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="base_link"))
+_SIM_MODEL_QUERIES = (_RESET_JOINT_NAMES_QUERY, _ACTUATOR_CTRL_RANGE_QUERY, _CABINET_JOINT_NAMES_QUERY)
 
 
 def _quat_similarity(q_current: torch.Tensor, q_target: torch.Tensor) -> torch.Tensor:
@@ -62,18 +77,25 @@ class RM65OpenCabinetEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs=num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._actuator_ctrl_range = _ACTUATOR_CTRL_RANGE_QUERY.resolve(self.model, context="RM65 cabinet scaling")
+        self._drawer_joint_index = _CABINET_JOINT_NAMES_QUERY.resolve(
+            self.model, context="RM65 cabinet drawer joint"
+        ).index("drawer_bottom_joint")
+        reset_joint_names = _RESET_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": BodyJointPositionWrite("base_link"),
-                "robot_velocity": BodyJointVelocityWrite("base_link"),
-                "cabinet_position": JointPositionWrite(
-                    ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
-                ),
-                "cabinet_velocity": JointVelocityWrite(
-                    ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
-                ),
+                "robot_position": JointSelector(entity=None, names=reset_joint_names).write.position,
+                "robot_velocity": JointSelector(entity=None, names=reset_joint_names).write.velocity,
+                "cabinet_position": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.position,
+                "cabinet_velocity": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.velocity,
             },
             reset=True,
         )
@@ -256,12 +278,10 @@ class RM65OpenCabinetEnv(DirectEnv):
         self._gripper_actuator_lag_alpha = float(min(max(float(self._gripper_cfg.actuator_lag_alpha), 0.0), 1.0))
 
     def _init_model_handles(self) -> None:
-        self.robot_joint_pos_min_limit = torch.tensor(
-            [spec.ctrl_range[0] for spec in self.model.actuators], dtype=torch.float32
-        )
-        self.robot_joint_pos_max_limit = torch.tensor(
-            [spec.ctrl_range[1] for spec in self.model.actuators], dtype=torch.float32
-        )
+        if not torch.isfinite(self._actuator_ctrl_range).all():
+            raise ValueError("RM65 cabinet scaling requires finite actuator control ranges")
+        self.robot_joint_pos_min_limit = self._actuator_ctrl_range[:, 0]
+        self.robot_joint_pos_max_limit = self._actuator_ctrl_range[:, 1]
         self._obs_joint_pos_min_limit = self.robot_joint_pos_min_limit[: self._action_dim].clone()
         self._obs_joint_pos_max_limit = self.robot_joint_pos_max_limit[: self._action_dim].clone()
         self._obs_joint_pos_range = torch.clamp(
@@ -583,8 +603,8 @@ class RM65OpenCabinetEnv(DirectEnv):
         gripper_drawer_dist = torch.linalg.norm(drawer_grasp_pose[:, :3] - robot_grasp_pose[:, :3], dim=-1)
         gripper_range = max(abs(self.gripper_open_pos - self.gripper_closed_pos), 1e-6)
         close_ratio = ((self.gripper_open_pos - self._current_gripper_action) / gripper_range).clamp(0.0, 1.0)
-        left_z = self.sim_data["lf_pos"][:, 2]
-        right_z = self.sim_data["rf_pos"][:, 2]
+        left_z = self.sim_data["lf_pos"][:, 0][:, 2]
+        right_z = self.sim_data["rf_pos"][:, 0][:, 2]
         align_mask = (drawer_grasp_pose[:, 2] - left_z >= 0.0) & (right_z - drawer_grasp_pose[:, 2] >= 0.0)
         grasp_candidate = (gripper_drawer_dist < reward_cfg.grasp_dist) & (close_ratio > reward_cfg.grasp_close_ratio)
         grasp_candidate = grasp_candidate & align_mask
@@ -763,8 +783,8 @@ class RM65OpenCabinetEnv(DirectEnv):
             )
         quat_reward = quat_reward * reward_cfg.quat_reward_scale
 
-        lfinger_dist = drawer_grasp_pose[:, 2] - self.sim_data["lf_pos"][:, 2]
-        rfinger_dist = self.sim_data["rf_pos"][:, 2] - drawer_grasp_pose[:, 2]
+        lfinger_dist = drawer_grasp_pose[:, 2] - self.sim_data["lf_pos"][:, 0][:, 2]
+        rfinger_dist = self.sim_data["rf_pos"][:, 0][:, 2] - drawer_grasp_pose[:, 2]
         align_mask = (lfinger_dist >= 0.0) & (rfinger_dist >= 0.0)
 
         gripper_range = max(abs(self.gripper_open_pos - self.gripper_closed_pos), 1e-6)
@@ -797,7 +817,7 @@ class RM65OpenCabinetEnv(DirectEnv):
         reward_cfg,
         gripper_drawer_dist: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
-        open_dist = self.sim_data["drawer_pos"][:, 0].reshape(-1)
+        open_dist = self.sim_data["cabinet_pos"][:, self._drawer_joint_index].reshape(-1)
         open_dist = open_dist.clamp(0.0, 1.0)
 
         open_reward = (torch.exp(open_dist) - 1.0) * reward_cfg.open_reward_scale
@@ -1071,10 +1091,10 @@ class RM65OpenCabinetEnv(DirectEnv):
         return truncated
 
     def _grasp_pose(self, rows):
-        return torch.cat((self.sim_data["gripper_pos"][rows], self.sim_data["gripper_quat"][rows]), dim=-1)
+        return torch.cat((self.sim_data["gripper_pos"][:, 0][rows], self.sim_data["gripper_quat"][:, 0][rows]), dim=-1)
 
     def _handle_pose(self, rows):
-        return torch.cat((self.sim_data["handle_pos"][rows], self.sim_data["handle_quat"][rows]), dim=-1)
+        return torch.cat((self.sim_data["handle_pos"][:, 0][rows], self.sim_data["handle_quat"][:, 0][rows]), dim=-1)
 
     def get_robot_joint_pos(self, rows):
         return self.sim_data["robot_joint_pos"][rows][:, : self._num_dof_pos]

@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Static terrain-height grid shared by manager reset and reward terms."""
+"""Static simulator terrain-height data and batched Torch interpolation."""
 
 from dataclasses import dataclass
 

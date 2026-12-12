@@ -12,7 +12,7 @@ interact with the backend through the shared query and write interfaces.
 from __future__ import annotations
 
 import abc
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -27,9 +27,10 @@ from motrix_env_core.sim.effective_parameters import (
     EffectiveParameterCache,
     InvalidatingWriteProgram,
 )
-from motrix_env_core.sim.model import ModelQuery, SimModel, SimModelCompiler
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.model import ModelQuery, SimModel
 from motrix_env_core.sim.read import OverrideParameterQuery, ReadProgram, SimDataQuery
-from motrix_env_core.sim.write import ParameterOverrideWrite, SimWrite, SimWriteCompiler, WriteProgram
+from motrix_env_core.sim.write import ParameterOverrideWrite, SimWrite, WriteProgram
 
 
 @dataclass(frozen=True)
@@ -118,9 +119,9 @@ class SimBackend(abc.ABC):
     neutral ``SceneCfg`` into the simulator's own model and batched data —
     scene compilation is the backend's internal affair and no compiled
     artifact crosses this boundary. Afterwards the backend serves both
-    faces: static translation (:attr:`model_compiler`,
-    :meth:`compile_reads`, :attr:`write_compiler`) and live
-    behavior (:meth:`step`, :meth:`reset`, shape properties).
+    faces: static translation (:meth:`compile_model`,
+    :meth:`compile_reads`, :meth:`compile_writes`) and live
+    behavior (:meth:`step`, shape properties).
     """
 
     name: str
@@ -163,8 +164,10 @@ class SimBackend(abc.ABC):
         """Number of actuators in the canonical actuator order."""
 
     def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
-        """Compile live state and independently cached effective parameter reads.
+        """Resolve selections and compile live state and effective parameter reads.
 
+        Typed compiler dispatch resolves declarations against the backend-owned
+        scene entity map; numerical model compilation is not needed.
         Native programs own their readback storage. Core coordinates which
         parameter rows need refreshing without exposing cache state to backends.
         """
@@ -227,15 +230,18 @@ class SimBackend(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not provide terrain sampling")
 
+    @abc.abstractmethod
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        """Compile native model facts after entering the public backend boundary."""
+
+    def compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        """Lower the scene surface and model-query declarations into one model."""
+        return self._compile_model(queries)
+
     @property
     @abc.abstractmethod
-    def model_compiler(self) -> SimModelCompiler:
-        """Return the compiler bound to this backend's static model."""
-        raise NotImplementedError(f"{type(self).__name__} does not provide model compilation")
-
-    def compile_model(self, queries: Mapping[str, ModelQuery]) -> SimModel:
-        """Lower the scene surface and model-query declarations into one model."""
-        return self.model_compiler.compile(self._scene, queries)
+    def entity_map(self) -> SceneEntityMap:
+        """Scene routing built at backend construction, shared with model metadata."""
 
     def compile_writes(
         self,
@@ -246,21 +252,21 @@ class SimBackend(abc.ABC):
     ) -> WriteProgram:
         """Lower named write declarations into one executable write program.
 
-        Native compilation handles execution semantics; core attaches parameter
-        invalidation for reset and physical parameter mutations.
+        Typed write dispatch resolves against the backend-owned scene entity map.
+        Core attaches parameter invalidation for reset and physical parameter mutations.
         """
-        program = self.write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+        program = self._compile_writes(writes, reset=reset, forward_kinematics=forward_kinematics)
         invalidates = reset or any(isinstance(write, ParameterOverrideWrite) for write in writes.values())
         return InvalidatingWriteProgram(program, self._effective_parameters) if invalidates else program
 
-    @property
-    def write_compiler(self) -> SimWriteCompiler:
-        """Return the compiler bound to this backend's model and live data.
-
-        Optional capability: backends without live write support report the
-        gap when the property is accessed. Use ``compile_writes`` for programs
-        that participate in automatic effective parameter invalidation.
-        """
+    def _compile_writes(
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool,
+        forward_kinematics: bool,
+    ) -> WriteProgram:
+        """Compile original write declarations; callers use compile_writes for invalidation."""
         raise NotImplementedError(f"{type(self).__name__} does not provide write compilation")
 
 

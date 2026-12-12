@@ -60,15 +60,26 @@ obs = state.obs["policy"]
 before calling it raises `RuntimeError`; accessing these properties does not initialize
 the environment automatically.
 
-Each config group is a `@configclass` data class whose field names are the term names
-and whose values are term config objects. Factory methods receive `BuildContext`: use
-`ctx.cfg`, `ctx.model`, `ctx.num_envs`, `ctx.actions`, and `ctx.commands` for configuration,
-model data, and already-created terms rather than accessing a whole environment. Numerical
-callbacks receive `ManagerContext`; the two contexts serve different stages.
+The outer observation config declares group names as `@configclass` fields. Each observation
+group declares terms only in its `terms` dictionary, whose keys are term names; group-level
+options such as history and the corruption switch are configured separately from `terms`.
+Other manager config groups can declare terms as `@configclass` fields, whose names are term
+names and whose values are term config objects. Factory methods receive `BuildContext`: use
+`ctx.cfg`, `ctx.num_envs`, `ctx.actions`, and
+`ctx.commands` for configuration and already-created terms rather than accessing a whole environment.
+Declare model Inputs, live Queries, and explicit Writes in functional `params`; actions declare
+simulator dependencies through the config's `simbinding` property, while commands use that property
+only for live Queries. Numerical terms may bind a `SimModelDeclaration` producing a Tensor or valid
+kernel-data; structural metadata stays in the build layer, as explained in “Build-time model dependencies”.
+Numerical callbacks receive `ManagerContext`, not the build-time context.
 Its `ctx.actions` is typed as `Mapping[str, ActionState]`, `ctx.commands` as
-`Mapping[str, CommandTerm]`, and `ctx.sim` and `ctx.metrics` as `Mapping[str, torch.Tensor]`.
+`Mapping[str, CommandTerm]`, and `ctx.metrics` as `Mapping[str, torch.Tensor]`.
+`ManagerContext` has no simulator data mapping; bind explicit Tensor arguments using Query declarations.
 These mappings are ordinary `dict` objects at runtime with keys fixed after construction;
 callbacks only read entries or update tensors in place, without changing the mapping structure.
+The environment's `action_terms`, `command_terms`, and `observation_groups` return structurally
+read-only mapping views. They borrow the same runtime objects but do not allow adding, deleting,
+or replacing entries; each term or Tensor retains its own state-access contract.
 Import `Mapping` from `collections.abc`. The sections below cover each group and how to define it.
 
 ## Lifecycle
@@ -106,54 +117,123 @@ into actuator controls and writes them to the simulator. Each term's action spac
 environment's `action_space`, and the policy action is split the same way when
 distributed to the terms.
 
-**How to define one**: an action term has two parts —
-
-1. An `ActionCfg` subclass declaring static parameters and the actuator route; its
-   `__call__(ctx, actuators)` returns the runtime term. With `actuator_names` an empty
-   tuple `()` means the term writes no actuator targets; `None` selects all actuators,
-   and explicit names select only the listed ones. An actuator may belong to only one term.
-2. An `ActionState` subclass — a plain frozen dataclass — holds the term's persistent
-   state (`torch.Tensor` fields, one row per environment) and static model data
-   (scalars or batch-free tensors); the manager appends the shared raw-action history
-   (`action_queue`, `action_ptr`). An `ActionTerm` subclass takes
-   `(action_space, state)` in `__init__` and implements `_process(actions)` — transform
-   the action batch into this term's routed actuator controls — and `_reset(env_ids)` —
-   clear persistent state for selected rows. The base class owns the raw-action
-   history: its `process()` / `reset()` wrap yours.
+**How to define one**: prefer an existing action config. This example selects all robot
+actuators and produces joint-position targets around the default pose; `action_scale`
+scales policy actions into target-position offsets. Outputs are clamped to nominal actuator
+control bounds; an undefined range leaves both bounds unlimited.
 
 ```python
-@dataclass(frozen=True, slots=True)
-class MyJointActionState(ActionState):
-    default_angles: torch.Tensor     # static model data: per-actuator default pose (A,)
-    action_scales: torch.Tensor      # static model data: per-actuator scale (A,)
+from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
 
-
-class MyJointAction(ActionTerm):
-    state: MyJointActionState
-
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return actions * self.state.action_scales + self.state.default_angles
-
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        ...  # resample per-episode randomization for the reset rows
-
-
-@configclass(kw_only=True)
-class MyJointActionCfg(ActionCfg):
-    actuator_names: tuple[str, ...] | None = None
-    scale: float = 0.5
-
-    def __call__(self, ctx: BuildContext, actuators) -> ActionTerm:
-        default_angles = ...  # (A,) resolved from the robot's default key pose
-        state = MyJointActionState(
-            action_queue=torch.zeros((ctx.num_envs, 2, len(actuators)), dtype=torch.float32),
-            action_ptr=torch.zeros(1, dtype=torch.int64),
-            default_angles=default_angles,
-            action_scales=torch.full((len(actuators),), self.scale),
-        )
-        space = joint_position_action_space(actuators, default_angles, self.scale)
-        return MyJointAction(space, state)
+joint_action = JointPositionActionCfg(
+    actuators=ActuatorSelector("robot"),
+    action_scale=0.5,
+    use_default_offset=True,
+)
 ```
+
+For a custom action, subclass `ActionCfg` to hold static settings and implement
+`__call__(ctx: BuildContext) -> ActionTerm` to return an unbound runtime. The config’s
+`simbinding` property is the sole host-side simulator declaration surface, typed as
+`dict[str, SimModelDeclaration | SimDataQuery | SimWrite]`. It defaults to `{}` and may generate
+declarations from config fields.
+The built-in position action uses a concrete `JointPositionActionTerm` and keeps action
+offsets and derived scales in runtime-owned fields, not the simulator input mapping. Actions that only compose
+ordinary functions can use `FuncActionTerm`.
+
+`FuncActionTerm` requires `action_space`; `process=None` and `reset=None` are optional. It has no `simbinding`, `params`, or `apply` argument. The callback signatures are
+`process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None` and
+`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`.
+Use ordinary synchronous functions with exactly these annotated positional arguments.
+Process receives the borrowed, read-only current policy action tensor and directly fills
+its declared Write Tensors in `sim` in place; it must not modify `actions` in place.
+`action_space` accepts either a float32 one-dimensional `gym.spaces.Box` or a function
+`space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box`. The space function may read
+only model leaves: Query/Write views are bound later. Callbacks must not add, remove,
+or replace mapping entries. Import `Mapping` from `collections.abc`.
+
+`ActionTerm` and `FuncActionTerm` access bound results through `self.sim: dict[str, torch.Tensor]`;
+declarations stay in the config's `simbinding`. Query leaves are read-only full-batch snapshots from
+the latest refresh; callbacks add no refresh. Every output must be a declared `SimWrite`: callbacks
+write its Tensor in place and return `None`. The framework does not consume returned targets or
+infer writes from the actuator route.
+
+For class-based implementations, inherit `ActionTerm`, call `super().__init__()` without arguments,
+keep declarations in the config’s `simbinding` property, provide an `action_space` property,
+and override `_process(actions: torch.Tensor) -> None` or
+`_reset(env_ids: torch.Tensor) -> None` as needed; both default to no-ops. Use `self.sim`
+for bound leaves. The base owns common `ActionState`, whose `current()/previous()` expose
+raw policy actions to observations and rewards. `process_actions(actions)` first records
+exactly two frames of raw history, then calls `_process(actions)` once to transform the
+actions and fill Writes in place. The supplied `actions` is a borrowed, read-only slice:
+do not modify it in place. The base allocates no processing copy or staging buffer;
+components that need genuine processing state, such as a filter, own it and reset it in `_reset`.
+Episode reset clears selected rows' history, then calls `_reset`; partial reset leaves
+the shared cursor and other rows unchanged. Sim-only reset does not clear raw action history.
+
+Each control step first executes due interval events in `apply_action`, after action-shape validation.
+The fused pre-physics kernel then runs **process → step events**, computing outputs into buffers only.
+`physics_step()` submits step-state writes and applied controls together before advancing physics;
+with delay enabled, control history advances once before submission. Interval writes do not implicitly refresh reads:
+subsequent action and step-event Queries still read the latest refresh snapshot, not the state after interval writes.
+Action processing runs once for the full environment batch per control step, not as a callback on every physics substep.
+
+Actuator-target delay is a Manager control setting, not a simulator or physical actuator property, and is not configured on action terms:
+
+```python
+from motrix_env_core.config.scene.actuator import RefActuatorCfg
+
+cfg.scene.objs.robot.actuators = {
+    "all": RefActuatorCfg(delay_min_lag=0, delay_max_lag=1),
+}
+```
+
+`BodyCfg.actuators: dict[str, ActuatorCfg] | None` combines new actuators and references to
+imported actuators.
+`JointActuatorCfg` supplies `joint_name`, `ctrl_range`, and `force_range` for new
+`MotorActuatorCfg` and `PositionActuatorCfg` declarations. `RefActuatorCfg` references
+imported actuators in the owning body; it has no `entity` field and does not copy or
+change their gains, damping, or limits. Its optional `names` and `patterns` are mutually
+exclusive and use entity-local **actuator** names, not target joint names. Omit both to
+select all imported actuators. Unknown names, unmatched patterns, and overlapping
+selections are errors.
+
+The dictionary also determines which actuators the model contains:
+
+- `None` preserves imported actuators; `{}` removes them all.
+- A nonempty dictionary of only new declarations replaces imported actuators; its keys
+  become the new entity-local actuator names.
+- If any `RefActuatorCfg` is present, all imported actuators remain, including unselected
+  ones. New declarations append; their names and joint targets must not
+  collide with imported actuators or other new declarations. Wrapper keys identify reference groups and their independent delay groups, not actuator names.
+
+Wrapper-only configuration preserves keyframe controls and activation state. Removing,
+replacing, or appending actuators clears keyframe controls and activation state while
+preserving joint positions and velocities.
+
+`ActuatorCfg.delay_min_lag/delay_max_lag` specify an inclusive nonnegative range in **control steps**.
+Each actuator declaration defines one group; RefActuatorCfg can reference several imported actuators. Groups must not overlap. Actuators need not target joints: the delay layer does not interpret control values by actuator type.
+Each environment samples a lag independently per group at reset, shared within the group until the next reset.
+Only ActionTerm declares and fills actuator controls; every Event mode (reset, step, interval) prohibits `CtrlTargetsWrite`.
+Manager advances history once after computing action requests and before physics, holding one applied target across all physics substeps.
+Raw action history, feedback, and gains are not delayed. DirectEnv rejects nonzero delay settings; direct backend writes remain immediate.
+
+After reset, Manager reads actual actuator controls to seed the selected rows' delay history and
+resamples their lags. It does not infer position targets from joint coordinates or force motor targets
+to zero. Native reset controls do not guarantee holding the final reset pose; Action owns any control
+targets the task needs, including actuator coordinates and transmission conversion.
+Delay is not automatically carried into XML exports or deployment.
+
+The position-action runtime derives and caches policy bounds from control ranges, offset,
+and scales; the Box expresses those per-actuator bounds.
+
+`ActionCfg.actuators: ActuatorSelector | None` defaults to `ActuatorSelector("robot")`,
+selecting all actuators of that scene entity. Supply `ActuatorSelector(entity="robot", names=(...))`
+to choose entity-local actuator names, not target joint names. `None` reserves no actuator
+route; there is no `actuator_names` config field. An actuator route may belong to only one
+action term. The position-control example requires a nonempty selection, and its Write
+uses the same selection as its model Inputs.
 
 ## Observation terms (observations)
 
@@ -180,16 +260,20 @@ import torch
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.math.quaternion import rotate_inverse
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.selection.link import RootLinkSelector
 
 
-def projected_gravity_obs(ctx: ManagerContext) -> torch.Tensor:
-    base_quat = ctx.sim["robot_base_quat"]  # (N, 4), declared in queries
+def projected_gravity_obs(ctx: ManagerContext, *, base_quat: torch.Tensor) -> torch.Tensor:
     gravity = base_quat.new_zeros((base_quat.shape[0], 3))
     gravity[:, 2] = -1.0
     return rotate_inverse(base_quat, gravity)  # (N, 3)
 
 
-gravity = FuncObservationCfg(func=projected_gravity_obs)
+gravity = FuncObservationCfg(
+    func=projected_gravity_obs,
+    params={"base_quat": RootLinkSelector(entity="robot").quaternion},
+)
 ```
 
 Annotate the first parameter as `ManagerContext` and the return as `torch.Tensor`.
@@ -210,19 +294,12 @@ constraints: `.item()` and data-dependent Python branches can cause graph breaks
 compilation failures. This is not a guarantee that arbitrary Python logic can be compiled.
 Pass other function parameters by name through `FuncObservationCfg(params={...})`.
 
-When constructing an observation requires model lookup or static argument assembly,
-define an `ObservationTermCfg` subclass whose `__call__(ctx: BuildContext)` returns
-`ObsTerm(dispatch, *args)`:
-
-```python
-from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
-
-
-@configclass(kw_only=True)
-class ProjectedGravityObsCfg(ObservationTermCfg):
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        return ObsTerm(projected_gravity_obs)
-```
+Use `FuncObservationCfg` directly when all inputs can be expressed in `params`.
+For observations that require task-specific build-time assembly, an
+`ObservationTermCfg` subclass may return `ObsTerm(dispatch, *args, kwargs={...})`
+from `__call__(ctx: BuildContext)`. Declare backend ModelQueries directly before model
+compilation through functional `params` or a real consumer's Action `simbinding`,
+as described below; do not resolve Inputs or Selectors inside the numerical function.
 
 Configure noise through the config's `noise` field rather than adding it inside the
 observation function. `UniformNoiseCfg(amplitude=a)` adds symmetric uniform noise in
@@ -244,15 +321,18 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Man
 
 
 @configclass
-class PolicyObsCfg(ManagerObservationGroupCfg):
-    history_length: int = 3
-    enable_corruption: bool = True
-    gravity: ProjectedGravityObsCfg = ProjectedGravityObsCfg(noise=UniformNoiseCfg(amplitude=0.05))
-
-
-@configclass
 class ObservationsCfg(ManagerObservationsCfg):
-    policy: PolicyObsCfg = PolicyObsCfg()
+    policy: ManagerObservationGroupCfg = ManagerObservationGroupCfg(
+        terms={
+            "gravity": FuncObservationCfg(
+                func=projected_gravity_obs,
+                params={"base_quat": RootLinkSelector(entity="robot").quaternion},
+                noise=UniformNoiseCfg(amplitude=0.05),
+            ),
+        },
+        history_length=3,
+        enable_corruption=True,
+    )
 ```
 
 By default, only the current frame is returned (group `history_length=None`, term
@@ -262,8 +342,8 @@ example has a frame width of 3 and a returned policy width of 9, flattened from 
 the final window. At episode start or reset, the actual first frame is repeated to fill
 the window; history from the previous episode is not retained.
 
-Declare simulation inputs through the environment's `queries` group, or pass a
-`SimDataQuery` as a term argument — see the Queries section below.
+Bind simulation inputs as Tensor arguments using `SimDataQuery`; replace the example
+`entity` with the actual scene object key — see the Queries section below.
 
 ## Reward terms (rewards)
 
@@ -271,26 +351,34 @@ Declare simulation inputs through the environment's `queries` group, or pass a
 scalar; the total reward is `ctrl_dt * sum(weight * term_value)` — a positive
 `weight` rewards, a negative one penalizes.
 
-**How to define one**: a reward term is a `RewardTermCfg` subclass (the base carries
-`weight: float`) whose `__call__(ctx)` returns `RewardTerm(dispatch, *args)`. The
-dispatch has the shape `def xxx_reward(ctx, *args) -> torch.Tensor` — one score per
-environment — and reads declared data through `ctx.sim["key"]`.
+**How to define one**: write a plain function returning a `(N,)` score tensor and
+bind its inputs with `FuncRewardCfg`. Query data arrives through explicit
+`torch.Tensor` parameters; static values and model Inputs are declared in `params`.
 
 ```python
-def base_height_reward(ctx: ManagerContext, target_z: float,
-                       sigma: float) -> torch.Tensor:
-    error = ctx.sim["robot_base_pos"][:, 2] - target_z
+from motrix_env_core.manager.rewards import FuncRewardCfg
+
+
+def base_height_reward(ctx: ManagerContext, base_pos: torch.Tensor,
+                       target_z: float, sigma: float) -> torch.Tensor:
+    error = base_pos[:, 2] - target_z
     return torch.exp(-(error * error) / (sigma * sigma))
 
 
-@configclass(kw_only=True)
-class BaseHeightRewardCfg(RewardTermCfg):
-    target_z: float
-    sigma: float
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        return RewardTerm(base_height_reward, self.target_z, self.sigma)
+height = FuncRewardCfg(
+    func=base_height_reward,
+    params={
+        "base_pos": RootLinkSelector(entity="robot").position,
+        "target_z": 0.8,
+        "sigma": 0.1,
+    },
+    weight=1.0,
+)
 ```
+
+For task-specific build-time assembly, a `RewardTermCfg` subclass may return
+`RewardTerm(dispatch, *args, kwargs={...})` from `__call__(ctx: BuildContext)`.
+A config subclass is not needed just to forward the same function parameters.
 
 ## Termination terms (terminations)
 
@@ -298,28 +386,34 @@ class BaseHeightRewardCfg(RewardTermCfg):
 environment; any true term ends the episode as `terminated` (as opposed to the
 time-limit `truncated`).
 
-**How to define one**: a termination term is a `TerminationTermCfg` subclass whose
-`__call__(ctx)` returns `TerminationTerm(dispatch, *args, metric_names=(...))`. The
-dispatch has the shape `def xxx_termination(ctx, *args) -> torch.Tensor` — a boolean
-mask, one per environment; the optional `metric_names` register per-environment
-quantities the dispatch writes into `ctx.metrics` as readable metrics.
+**How to define one**: use `FuncTerminationCfg(func=..., params=..., metric_names=...)`
+with a plain function returning a `(N,)` boolean tensor. The optional `metric_names`
+register per-environment quantities the dispatch writes into `ctx.metrics` as readable
+metrics. For task-specific build-time assembly, a `TerminationTermCfg` subclass may
+return `TerminationTerm(dispatch, *args, metric_names=(...))` from `__call__(ctx)`.
+The ball-balance example directly binds feet from the robot's raw semantic attributes,
+without applying `resolve_name()` before constructing the selector:
 
 ```python
-def bad_orientation_termination(ctx: ManagerContext, threshold: float) -> torch.Tensor:
-    tilt_sq = ...  # squared tilt of the base, per environment
-    ctx.metrics["base_tilt"][:, 0] = tilt_sq
-    return tilt_sq > threshold * threshold
+from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
+from motrix_envs.locomotion.ball_balance.mdp.terminations import ball_escaped_termination
 
 
-@configclass(kw_only=True)
-class BadOrientationTerminationCfg(TerminationTermCfg):
-    threshold: float
-
-    def __call__(self, ctx: BuildContext) -> TerminationTerm:
-        return TerminationTerm(bad_orientation_termination,
-                               self.threshold,
-                               metric_names=("base_tilt",))
+# In a config factory that receives the robot configuration:
+feet = LinkSelector(
+    entity="robot", names=(robot.left_foot_link_name, robot.right_foot_link_name)
+)
+ball_escaped = FuncTerminationCfg(
+    func=ball_escaped_termination,
+    params={"feet_pos": feet.position, "ball_pos": RootLinkSelector("ball").position, "threshold": 0.20},
+    metric_names=("ball_feet_distance",),
+)
 ```
+
+Here `feet_pos` retains the two-link axis. The function compares the squared horizontal
+distance between the ball center and the feet midpoint with `threshold ** 2`, and
+publishes that squared distance as `ball_feet_distance`.
 
 ## Reset events (events)
 
@@ -329,61 +423,79 @@ environment rows — initial poses, velocities, joint angles, ... Command reset 
 first, then reset events run in `events` declaration order. They share one compiled reset
 kernel and one reset write program, with a single backend reset submission.
 
-**How to define one**: subclass `EventCfg` with `mode="reset"`; `__call__(ctx)` returns
-`EventTerm(dispatch, *args, mode="reset", sim_writes={...})`. `sim_writes` declares which
-simulator state the event writes (`BodyPositionWrite`, `JointVelocityWrite`, ...; the dict
-keys are the write channels inside the dispatch). The dispatch computes the values to write.
-Its signature is `(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Mapping[str, torch.Tensor], *static)`.
-`ctx` and query arguments retain the full batch of `N` environments. `env_ids` contains
-this pass's `K` original environment row indices; gather full-batch inputs with these
-indices. Only `sim_writes` is compact: row `j` writes environment `env_ids[j]`, so do
-not index these write buffers by `env_ids` again.
-`sim_writes` is also an ordinary `dict` at runtime with fixed keys; the dispatch writes
-its tensors in place without changing the mapping structure.
+**How to define one**: bind a plain function with
+`FuncEventCfg(func=..., mode="reset", params={...})`. Declare model constants, live queries,
+and write targets explicitly in `params`, including nested string-keyed Mappings:
 
 ```python
 from collections.abc import Mapping
 
-from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
+from motrix_env_core.manager.events import FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.sim.selection.body import BodySelector
 
 
-def _reset_body_pos(ctx: ManagerContext, env_ids: torch.Tensor,
-                    sim_writes: Mapping[str, torch.Tensor],
-                    spawn: tuple[float, float, float],
-                    noise: tuple[float, float, float]) -> None:
-    position = sim_writes["position"]  # compact (K, ...) rows for this reset pass
-    ...  # write the randomized initial position
+def reset_body_position(ctx: ManagerContext, env_ids: torch.Tensor, *,
+                        default_position: torch.Tensor,
+                        writes: Mapping[str, torch.Tensor]) -> None:
+    writes["position"].copy_(default_position)
 
 
-@configclass(kw_only=True)
-class BodyPosResetCfg(EventCfg):
-    mode: str = "reset"
-    spawn: tuple[float, float, float]
-    noise: tuple[float, float, float] = (0.02, 0.02, 0.005)
-
-    def __call__(self, ctx: BuildContext) -> EventTerm:
-        return EventTerm(
-            _reset_body_pos,
-            self.spawn,
-            self.noise,
-            mode=self.mode,
-            sim_writes={"position": BodyPositionWrite((base_link,))},
-        )
+body = BodySelector("robot")
 
 
 @configclass
 class EventsCfg(ManagerEventsCfg):
-    body_position: BodyPosResetCfg = BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))
+    body_position: FuncEventCfg = FuncEventCfg(
+        func=reset_body_position,
+        mode="reset",
+        params={
+            "default_position": body.default_position,
+            "writes": {"position": body.write.position},
+        },
+    )
 ```
 
-The example uses a `ManagerEventsCfg` typed group. A plain dictionary is also supported:
-`cfg.events = {"body_position": BodyPosResetCfg(spawn=(0.0, 0.0, 0.5))}`.
+`ctx` and Query arguments retain all N rows. `env_ids` contains the K selected original
+row indices; gather full-batch inputs with these indices. Reset Write leaves have compact
+K rows: row j corresponds to `env_ids[j]`; do not index them by `env_ids` again.
+Here the output shape is `(K, 3)`, with the batch-free `(3,)` default position broadcast
+to selected rows. `writes` and `sim_writes` are ordinary parameter names: neither receives
+an automatically injected mapping or has to be the third argument. Declare each input and
+output explicitly; Mapping keys stay fixed and only output Tensors are updated in place.
+The framework recursively collects Input, Query, and Write declarations from the complete
+params tree, including function defaults.
+A custom `EventCfg` may return `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`.
+It uses the same two leading runtime arguments `(ctx, env_ids)` and explicit parameter-tree
+binding; declare Writes in its args/kwargs rather than a separate write mapping.
+
+The example uses a `ManagerEventsCfg` typed group. A plain dictionary is also supported,
+for example `cfg.events = {"body_position": EventsCfg().body_position}`.
 The same `events` group accepts `mode="step"` events on every control step and
 `mode="interval"` events with `interval_range_s=(low, high)` (finite bounds satisfying
 `0 < low <= high`); reset events do not use that interval setting.
 All reset write routes must be disjoint: declaration order does not allow one event to
-overwrite another event's route. `ctx.sim` remains the pre-reset snapshot during dispatch;
-reads are refreshed after the shared write program is submitted.
+overwrite another event's route. Every event mode prohibits `CtrlTargetsWrite` (including nested arguments and function defaults);
+only ActionTerm provides controls. Every event mode accepts Query-valued parameters that
+read the full-batch snapshot from the latest refresh; event execution adds no refresh.
+Reset dispatch reads the pre-reset snapshot; reads refresh after the shared write program is submitted.
+
+Simple built-in resets and physical randomization use ordinary `make_*_cfg(...)` factories returning
+`FuncEventCfg`. Joint resets explicitly declare aligned reference positions, one `position_limits`
+Tensor, and position/velocity Writes; they do not obtain limits from actions.
+Joint scale, actuator force range, and contact response randomization directly bind the
+corresponding `ModelQuery` (also a `SimModelDeclaration`), using nominal values obtained during model
+compilation rather than live effective-parameter readback, without additional nominal-value preflight.
+`SimModelDeclaration` only reads model facts; it does not modify the model or nominal Tensors.
+Each component owns its randomization-specific derived data.
+Inertia directly uses `FuncEventCfg(func=randomize_link_inertia, params=...)`, binding
+`nominal=links.inertia`, `output=links.write.inertia`, and `log_range` / `shear_range` in `params`.
+On every event trigger, the function converts read-only nominal inertia to second moments,
+validates physical consistency and sampling ranges, then samples and fills Writes.
+It does not cache derived values or use an initialization hook.
+Factories still validate other randomization ranges and cross-component contact impedance constraints.
+For joint armature, damping, and friction-loss randomization, `operation="scale"` samples a
+multiplier from `ranges`, while `operation="abs"` samples absolute values directly.
+Inertia instead uses specialized `log_range` / `shear_range` settings.
 
 ## Command terms (commands)
 
@@ -391,11 +503,12 @@ reads are refreshed after the shared write program is submitted.
 sampling, curriculum, reference-motion progression, ... A command term also publishes
 per-environment metrics: declare tensor fields with `metric(name=...)` (or
 `metric(name=..., scalar=True)` for batch-level gauges) and read them back through
-`env.state.metrics` / `env.metrics`. Most tasks can reuse built-in commands and
+`env.state.metrics`; numerical terms access declared per-environment metrics through `ctx.metrics`. Most tasks can reuse built-in commands and
 never need a custom one.
 
-**How to define one**: a command term is a `CommandCfg` subclass whose `__call__(ctx)`
-returns a `CommandTerm` subclass — a plain frozen dataclass — implementing three
+**How to define one**: subclass `CommandCfg` and return a `CommandTerm` subclass instance
+—a plain frozen dataclass—from `__call__(ctx: BuildContext)`. The config owns resource construction
+and buffer allocation: prepare fields when creating the term. The term implements three
 instance-method callbacks:
 
 | Callback          | Runs in           | Responsibility                                              |
@@ -403,6 +516,24 @@ instance-method callbacks:
 | `update(ctx)`     | evaluate kernel   | update this cycle's derived command data                     |
 | `advance(ctx)`    | transition kernel | advance persistent command state; setting `ctx.sim_reset_requested` requests the row's simulator state be recomputed at the end of the step |
 | `reset(ctx, env_ids, episode_reset)` | reset kernel | reset persistent command state for the `K` original environment indices in `env_ids`; the aligned bool `(K,)` `episode_reset` is true for episode resets and false for sim-only resets |
+
+For live simulator data, override the config's `simbinding` property:
+
+```python
+@property
+def simbinding(self) -> dict[str, SimDataQuery]:
+    return {"base_pos": RootLinkSelector("robot").position}
+```
+
+`CommandCfg.simbinding` defaults to `{}` and can generate Queries from config fields;
+it is the command's only host-side live-input declaration.
+The framework collects and resolves these `SimDataQuery` declarations, then binds full-batch Tensor
+views of the latest refresh snapshot to `self.sim["base_pos"]`.
+`update(self, ctx: ManagerContext) -> None` reads those views directly, without extra query arguments.
+`CommandTerm` accesses bound results through `sim: dict[str, torch.Tensor]`.
+Config declarations accept only live Queries, not model Inputs or Writes. Model facts remain explicit
+numerical parameters, and actions or events declare writes. The bound `sim` is a plain dictionary
+with fixed keys: commands neither change its structure nor write to query tensors.
 
 The instance-method signature is
 `reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None`.
@@ -423,28 +554,345 @@ Sim-only resets do not restart episode bookkeeping or clear action history.
 
 ## Queries (queries)
 
-**What they do**: declare the simulation data and structural information terms need;
-the framework compiles the declarations into batched reads. `queries.data` holds
-simulation data queries (`JointPositionQuery`, `LinkPositionQuery`, ...) and
-`queries.model` holds model queries (`ActuatorKpQuery`,
-`BodyJointPositionLimitsQuery`, ...).
+**What they do**: declare each consumer's live simulation inputs and model constants.
+The framework collects these declarations automatically; there is no environment-level
+query table to maintain.
 
-**How to declare them**: usually filled in the config's `__post_init__` from the robot
-configuration:
+**How to declare them**: bind a Query directly in functional term `params` (or native
+term args/kwargs). Actions declare inputs in the config’s `simbinding` property; commands declare only live Queries
+in the config’s `CommandCfg.simbinding` property. Their configs construct complete terms directly rather than
+returning construction Inputs.
+For example, an observation can use the joint selector directly:
 
 ```python
-def __post_init__(self) -> None:
-    joint_names = ...  # resolved from scene.objs.robot
-    base_link = ...    # base link name
-    self.queries.data["robot_dof_pos"] = JointPositionQuery(joints=joint_names)
-    self.queries.model["robot_joint_position_limits"] = BodyJointPositionLimitsQuery(body=base_link)
+from motrix_env_core.manager.observations import FuncObservationCfg
+from motrix_env_core.sim.selection.joint import JointSelector
+
+
+def joint_positions(ctx: ManagerContext, *, position: torch.Tensor) -> torch.Tensor:
+    return position
+
+
+joint_position = FuncObservationCfg(
+    func=joint_positions,
+    params={"position": JointSelector(entity="robot").position},
+)
 ```
+
+A selector's live-read property returns a Query declaration; accessing the property does not read the simulator.
+When the declaration is passed through the parameters above, the framework binds a borrowed, read-only Tensor
+snapshot from the latest refresh. Executing a term does not implicitly refresh it.
+
+`entity` is an object key in `scene.objs`, not a body name inside the model. `JointSelector`,
+`LinkSelector`, `GeomSelector`, and `SiteSelector` use entity-local original names for both `names` and
+`patterns`, before scene prefix/suffix decoration. For example, with prefix `robot/`,
+select `left_knee`, not `robot/left_knee`. The framework resolves local keys through
+the backend-owned `SceneEntityMap.entities[entity]`: `EntityNames.joints`, `.links`, `.geoms`, and `.sites`
+map local names to engine names in backend model order. `SimModel.entity_map` references the same
+map; selectors and live Read/Write resolution do not require numerical model compilation.
+There is no resolved-name fallback. MotrixSim
+strictly reverses the owning object's configured scene affixes; a mismatched decoration
+is an error rather than a reason to guess a local name.
+
+By default, `JointSelector` selects all joints in that object. Use `names=("left_knee", "right_knee")`
+for exact names in the declared order, or `patterns=(".*_knee",)` for full-match regular
+expressions; the two are mutually exclusive. Patterns keep model order by default;
+`preserve_order=True` selects in pattern-group order instead. The same selector can serve
+position and velocity queries. Names and entity membership are resolved at construction,
+not matched during each step. Every targeted live Query and every Write requires an explicit
+`selection`; exact engine joints use `JointSelector(entity=None, names=(engine_name, ...))`.
+There are no raw-target arguments or implicit target defaults.
+Live Queries and Writes remain original declarations: they have no `.resolve()` method or resolved state.
+At construction, the framework uniformly resolves live Query targets through the backend's
+`entity_map` without changing the original declaration. A single-link selector returns a string;
+a collection returns an ordered tuple even for one target, so target count never determines output rank.
+
+`RootLinkSelector(entity="robot")` selects the object's single base link. Its `.position`,
+`.quaternion`, `.linear_velocity`, and `.angular_velocity` properties declare single-link signals
+with shape `(N, 3)` or `(N, 4)`. `LinkSelector(entity="robot", names=("left_foot", "right_foot"))`
+uses the same property names for batched link signals, retaining the link axis: `(N, L, 3)` or
+`(N, L, 4)`. Its name and pattern rules match `JointSelector`, which continues to expose joint
+signals through `.position` / `.velocity`. For live state alone, use these declarations directly;
+do not add build-time inputs just to obtain names.
+For file-only scenes or exact engine targets, use `JointSelector(entity=None, names=(...))`,
+`GeomSelector(entity=None, names=(...))`, or `SiteSelector(entity=None, names=(...))`;
+these require exact names and do not support discovery or patterns. `LinkSelector(entity=None, names="base")` declares a scalar engine-link
+signal with the same rank as a root signal. `LinkSelector(entity=None, names=("base",))`
+retains the link axis even for one link. `RootLinkSelector(entity)` always selects an entity root.
+
+`BodySelector(entity="robot")` selects one entity root, defaulting to `"robot"`; an entity selection cannot also specify `names`.
+For exact engine roots use `entity=None`: `names="base"` is scalar, while `names=("base", "object")` is an ordered collection.
+Names must be nonempty and unique; patterns and scene-wide discovery are not supported. There is only one resolution entry point,
+`resolve()`: strings omit the body axis and tuples retain it. Entity `.root` returns `RootLinkSelector`; engine `.root`
+returns a `LinkSelector` preserving the same str/tuple form, without implicitly taking the first root.
+`body.default_position` and `body.default_quaternion` return `(3,)` / `(4,)` (xyzw) for a scalar selection and
+`(B, 3)` / `(B, 4)` for a collection. Body-joint numerical queries retain the body axis for collections;
+selected bodies must have equal coordinate widths, otherwise compilation fails. Single-body structural queries,
+such as joint names and kinematic trees, require scalar selections.
+`body.write.position`, `.quaternion`, `.linear_velocity`, and `.angular_velocity` declare floating-body writes;
+`.kinematic_position` and `.kinematic_quaternion` declare kinematic-body writes.
+All `Body*Write` declarations use `BodySelector`. Scalar reset buffers have shape `(K, 3)` / `(K, 4)`;
+collections use `(K, B, 3)` / `(K, B, 4)`, retaining the body axis even for a singleton tuple.
+`BodyJoint*Query(selection=body)` selects the body's articulated joints;
+use `BodySelector`, not a root-link selector, for these queries.
+For single-DOF joint resets, declare `JointPositionWrite(selection=JointSelector(entity="robot"))`
+and `JointVelocityWrite` with the same selection as the reference positions and limits.
+These named scalar writes are distinct from `BodyJoint*Query`, which retains full articulated
+coordinates, including multi-DOF joints.
+
+Target-specific declarations use these selectors as well:
+
+- `LinkSelector` and `GeomSelector` use the form of `names` consistently across model Queries,
+  live Queries, and Writes: a string selects one target without a target axis, while a tuple
+  retains that axis even for one entry. For example, geom position is `(N, 3)` for
+  `names="foot"` and `(N, 1, 3)` for `names=("foot",)`; nominal link mass is a scalar Tensor
+  for a string and `(L,)` for a tuple. Writes follow the same rule for their buffers.
+  `GeomSelector(...).position`, `.quaternion`, and `.linear_velocity` declare
+  `GeomPositionQuery`, `GeomQuaternionQuery`, and `GeomLinearVelocityQuery`, respectively, equivalent to
+  passing the same explicit `selection`. They represent world position, xyzw quaternion, and linear velocity.
+  `SiteSelector(...).position` and `.quaternion` declare `SitePositionQuery` and `SiteQuaternionQuery`,
+  representing world position and xyzw quaternion. Sites remain collection-only, with shapes
+  `(N, S, 3)` and `(N, S, 4)`, respectively. Both geom and site selectors default to
+  `entity="robot"` and follow the local-name, pattern, and `preserve_order` rules of
+  `JointSelector`; explicit `entity=None` requires exact engine names.
+- `SensorSelector(names=(...)).values` declares `SensorValuesQuery(selection=...)`, concatenating sensor
+  channels in declared exact engine-name order with shape `(N, channels)`; a string `names` also retains the channel axis.
+  `RaycastCameraImageQuery(selection=SensorSelector(names="cam"),
+  field="depth")` selects one sensor; `field` chooses its output, not its target.
+- `LinkNetContactForceQuery(selection=...)` accepts the same scalar or collection selectors as other
+  link signals, with shapes `(N, 6)` or `(N, L, 6)` respectively. `LinkSelector`'s `exclude` filters
+  entity-local link names by exact name or regex for entity selections; only explicit `entity=None`
+  exact-engine-name mode filters engine names. Entries containing regex metacharacters match via
+  substring `search`; removing every target is an error. The `LinkSelector(...).net_contact_force`
+  declaration property is equivalent.
+- `GeomPairSelector(pairs=((a, b), ...)).colliding` declares `GeomPairCollidingQuery(selection=...)`,
+  preserving ordered exact engine geom pairs.
+  `GeomCartesianSelector(first=GeomSelector(...), second=GeomSelector(...)).colliding` declares the same Query
+  for the first-major Cartesian product. Both bind `(N, P)` tensors, with `1.0` for collision and `0.0` otherwise.
+- `DofPositionQuery()` and `DofVelocityQuery()` read the whole canonical world DOF space and have no selection.
+
+Control reads and writes both require `selection=ActuatorSelector(...)`: `.ctrl` declares
+`ActuatorCtrlQuery`, reading actual controls from the latest refresh, while `.write.ctrl` declares
+`CtrlTargetsWrite`, providing an explicit control output buffer. With Manager delay enabled, Action
+writes requested targets; actual controls may still hold an earlier target. Explicit `ActuatorSelector(entity=None)` selects all scene
+actuators in engine order. With zero scene actuators these control buffers remain `(N, 0)`;
+this does not permit arbitrary empty exact-name selections (`names=()`).
+
+Physical parameter writes can also be declared through a selector's `.write` property, equivalent to passing the same explicit `selection`:
+
+- `ActuatorSelector(...).write.kp` and `.write.damping` return `ActuatorKpWrite` and `ActuatorDampingWrite`, respectively.
+- `GeomSelector(...).write.friction` returns `GeomFrictionWrite`.
+- `LinkSelector(...).write.mass` and `.write.center_of_mass` return `LinkMassWrite` and `LinkComWrite`, respectively.
+
+These properties only create Write declarations; accessing them does not directly modify the simulator.
+Use the existing binding and submission paths, such as `compile_writes` or `FuncEventCfg(params={...})`,
+with numerical callbacks filling output Tensors in place. They declare physical parameter overrides,
+not instantaneous state such as poses or velocities. They neither modify read-only nominal model values
+nor change the distinction between nominal model Queries and live effective-parameter readback.
 
 Terms can also pass `SimDataQuery` objects as arguments to `ObsTerm`, `RewardTerm`, and
 other numerical terms; the framework collects the queries and supplies their tensors at invocation.
-Explicit environment declarations are merged by key; declarations sharing a key must be
-exactly equal or the config fails. How queries are compiled and executed is covered in
+Manager deduplicates only equal original declarations. The backend compiler may share physical reads
+when the source, ordered targets, and logical shape match, preserving every logical key.
+These keys are outer binding names, separate from Query target selection. `ReadProgram.query(key)` returns
+that key's original declaration, and `ReadProgram.view(key)` reads its Tensor view. Generated read names and the Query-to-key mapping are
+internal binding metadata, not stable names for consumers to look up. Numerical functions
+receive tensors through their declared parameters. How queries are compiled and executed is covered in
 [SimBackend: Decoupling from the Simulator](sim_backend.md).
+
+## Build-time model dependencies
+
+Declare backend model facts used by numerical functions directly in functional `params` before
+compilation. The framework collects and binds these Queries; no custom factory injection is needed. This reward uses the model's initial height as its target:
+
+```python
+from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.sim.selection.body import BodySelector
+
+
+def initial_height_reward(ctx: ManagerContext, *, initial_position: torch.Tensor,
+                          base_pos: torch.Tensor, sigma: float) -> torch.Tensor:
+    error = base_pos[:, 2] - initial_position[2]
+    return torch.exp(-(error * error) / (sigma * sigma))
+
+
+initial_height = FuncRewardCfg(
+    func=initial_height_reward,
+    weight=1.0,
+    params={
+        "initial_position": BodySelector("robot").default_position,
+        "base_pos": RootLinkSelector("robot").position,
+        "sigma": 0.2,
+    },
+)
+```
+
+`initial_position` is the actual batch-free `(3,)` model input, while `base_pos` is the
+live `(N, 3)` snapshot. Declare required `ModelQuery` objects directly in functional `params`
+(including nested Mappings and function defaults) or the Action config's `simbinding`. The framework collects them before model
+compilation and shares results for equal original declarations. Ordinary `SimModelDeclaration` reads
+only compiled facts; it must not hide additional model-query dependencies. Numerical inputs accept
+only Tensors or valid kernel-data. Model inputs and nominal Tensors are read-only; components own
+operation-specific derived data. Do not read `ctx.model` or manually call Input/Selector `resolve()`
+in term factories or numerical callbacks.
+
+The built-in `JointPositionActionCfg.__call__(ctx: BuildContext) -> ActionTerm` creates a concrete
+`JointPositionActionTerm`. In ordinary mode, the config’s `simbinding` declares
+the following simulator leaves; `default_position` is declared only when using the default pose:
+
+| Sim key | Declaration | Shape / meaning |
+| --- | --- | --- |
+| `ctrl_range` | `self.actuators.range` (`ActuatorControlRangeQuery`) | `(A, 2)`, nominal control bounds |
+| `ctrl` | `CtrlTargetsWrite` | `(N, A)`, explicit control output buffer |
+| `default_position` | `ActuatorJointPositionQuery(selection=..., key_pose="default")` | `(A,)`, named default pose, only with `use_default_offset=True` |
+
+`ActuatorControlRangeQuery`, also declared by `ActuatorSelector.range`, reads raw nominal
+control bounds for any actuator type; a missing range (`None`) becomes `(-inf, inf)`.
+The position action directly binds `self.actuators.range` in both modes without adding
+POSITION-type or defined-range requirements.
+
+`action_scale` must be finite and positive; ordinary mode uses this static setting directly. Enabling
+`JointPositionActionCfg.action_scales_by_effort_limit_over_p_gain` additionally declares
+`kp` (`self.actuators.default_kp`, `(A,)`) and `force_range` (`self.actuators.force_range`, `(A, 2)`),
+and uses `action_scale * max(abs(force_range)) / kp`. Force bounds must be finite with a positive
+maximum absolute value; zero nominal kp produces zero scale.
+After binding, read the two `(A,)` Tensors through the read-only properties `action_offsets` and
+`action_scales`. Actions compute `actions * action_scales + action_offsets`, clamp to actuator
+`ctrl_range`, and write `self.sim["ctrl"]`.
+
+With `JointPositionActionCfg.use_default_offset=True`, `ActuatorJointPositionQuery(key_pose="default")`
+binds the named `"default"` key pose to `self.sim["default_position"]`; the runtime uses this as
+`self._offset`, ignoring the scalar `offset` setting. The backend compiles the requested named pose
+directly in selected actuator order. This is distinct from initial-state Queries: choosing another `init_key_pose` for reset
+does not change the action offset. Missing poses or targets, or joints without one scalar per named
+joint, are construction errors in this mode.
+With `use_default_offset=False`, no pose Input is declared and no default key pose is required or read.
+The scalar `offset: float = 0.0` broadcasts to an `(A,)` offset. For example,
+`JointPositionActionCfg(use_default_offset=False, offset=0.1)` uses a constant 0.1 offset.
+
+Actuator nominal fields use `ActuatorKpQuery`, `ActuatorDampingQuery`,
+`ActuatorControlRangeQuery`, `ActuatorForceRangeQuery`, and `ActuatorTypeQuery` from
+`motrix_env_core.sim.model`. Each implements `ModelQuery`, inheriting the `SimModelDeclaration` resolve protocol, and
+accepts only `selection=ActuatorSelector(...)`, defaulting to `ActuatorSelector()`
+(the `robot` entity). An entity uses local actuator names; explicit
+`ActuatorSelector(entity=None)` selects the whole scene in engine actuator order,
+with optional engine-name `names` or `patterns`. All nominal fields support this explicit
+scene selection; public queries do not accept an `actuators` tuple.
+Declare queries directly in functional `params` or the Action `simbinding` snapshot;
+Direct environments include them explicitly in their model-compilation query list.
+There are no hidden query dependencies or automatic compilation.
+`ActuatorTypeQuery` returns structural `tuple[ActuatorType, ...]` metadata, not a numerical
+callback input. `ActuatorJointPositionQuery` explicitly requests a named pose for selected
+actuator joint targets; it must also be declared before compilation.
+`SceneEntityMap.actuator_joint_targets` maps engine actuator names only to engine JOINT targets
+and omits non-joint transmissions.
+Position-action outputs are clamped to `ctrl_range`, not joint limits.
+Rewards and resets that need joint limits declare `JointPositionLimitsQuery(selection=joints)`
+(or `joints.position_limits`), binding one `(J, 2)` `position_limits` Tensor.
+Column 0 is the lower bound and column 1 the upper bound; numerical functions use
+`position_limits[:, 0]` and `position_limits[:, 1]`.
+They do not read limits from action state or the action's `sim` mapping.
+
+The G1 walk deploy exporter still requires the resolved action offset to equal
+`RobotSpec.default_joint_position`; arbitrary offsets are not added to the artifact schema.
+
+`ActuatorSelector` also provides `.ctrl` and `.write.ctrl`, plus independent nominal model
+Queries `.default_kp`, `.default_damping`, `.range`, and `.force_range`; there is no `.specs`
+bundle. The nominal-field properties return the corresponding canonical model Queries.
+Gains have shape `(A,)`, ranges `(A, 2)`, without an environment axis; absent range bounds become `(-inf, inf)`.
+Nominal values are construction-time constants, not readback of effective physical overrides.
+Joint armature, damping, and friction loss, link inertia, and geom contact response / impedance
+Queries likewise accept only their corresponding `selection` (`JointSelector`, `LinkSelector`,
+or `GeomSelector`), not raw target tuples. Each model Query's `compile_with` resolves its selector
+and passes concrete arguments directly to the typed hook, keeping the original declaration as the result identity.
+Consumers use only backend `compile_model`, `compile_reads`, and `compile_writes`;
+compiler hooks are backend-private, not public compiler properties.
+A missing gain on a selected actuator is an error, not an implicit zero; unselected actuators
+do not require that gain. Action routes retain ordered engine-name tuples, not actuator specs.
+
+For model facts, declare a canonical Query from `motrix_env_core.sim.model` before compilation:
+
+| Query | Resolved construction type and meaning |
+| --- | --- |
+| `InitialBasePositionQuery(selection=BodySelector(...))` | `torch.Tensor`, initial position: scalar `(3,)`, tuple `(B, 3)`, without an environment axis |
+| `InitialBaseQuaternionQuery(selection=BodySelector(...))` | `torch.Tensor`, initial xyzw quaternion: scalar `(4,)`, tuple `(B, 4)`, without an environment axis |
+| `InitialBodyJointPositionQuery(selection=BodySelector(...))` | `torch.Tensor`, full initial articulated position coordinates excluding the base: scalar `(D,)`, tuple `(B, D)`, preserving native multi-DOF defaults |
+| `InitialJointPositionQuery(selection=JointSelector(...))` | `(J,)` initial positions of selected single-DOF joints, using `init_key_pose` when configured |
+| `JointPositionLimitsQuery(selection=JointSelector(...))` | `(J, 2)` Tensor in selected joint order, columns lower / upper |
+| `BodyJointPositionLimitsQuery(selection=BodySelector(...))` | Tensor in body joint-DOF order: scalar `(D, 2)`, tuple `(B, D, 2)`, columns lower / upper |
+| `DofPositionLimitsQuery()` | `(D, 2)` Tensor in global DOF-position order, columns lower / upper |
+| `InitialLinkQuaternionQuery(selection=LinkSelector(...))` | Initial world xyzw quaternions: `(4,)` for a str selection, `(L, 4)` for a tuple selection |
+| `InitialDofPositionQuery()` | native canonical initial position coordinates, without configured robot key-pose overlays |
+
+Automatic model-input binding in numerical terms accepts Tensor or valid kernel-data results
+(such as `HeightFieldGrid`), not arbitrary Python objects. Keep structural metadata in
+configuration factories to assemble routes, Tensors, or kernel-data; do not pass it to numerical callbacks.
+Consumers obtain facts through `backend.compile_model(queries: Iterable[ModelQuery])`
+and read each declared result with `query.resolve(model, context="task setup")`, not by indexing
+the model result storage. This method
+accepts, for example, a tuple of declarations. Results are keyed by the original declarations; equal
+declarations share results. Model results deduplicate by declaration value and each distinct declaration compiles once; static
+arguments such as `key_pose` are declaration fields, so different declarations do not merge.
+`KinematicTreeQuery(selection=BodySelector(...))` returns CPU tree data; use `tree.to(device)`
+to place a separate tree on the consumer's execution device without modifying the compiled tree.
+Model Query `.resolve(model, context=...)` only looks up that precompiled value. Typed compiler hooks return facts directly,
+without a string-keyed result table. An empty query tuple extracts no numerical facts and runs no FK.
+Initial world-pose Queries share a lazily computed initial FK snapshot within each compilation.
+With native defaults, selected single-DOF position and limit Queries validate only selected joints,
+not unrelated multi-DOF joints. Configured named key poses still require scalar coverage of the whole
+body joint list; use native full body coordinates rather than that pose format for multi-DOF defaults.
+`JointValuesBinding` from `sim.input` is a local configuration-value binding, not a backend fact:
+it orders the supplied local-name scalar mapping through `entity_map` into a CPU float32 `(J,)` Tensor.
+It requires no pose query or numerical compilation. Do not pass engine names back as local selector names.
+
+### Static terrain height
+
+Rewards that need terrain height declare a model Query directly in `params`. For example, the built-in
+walk feet-phase reward uses:
+
+```python
+from motrix_env_core.sim.model import TerrainHeightQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
+
+terrain_params = {"heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor"))}
+```
+
+`TerrainHeightQuery(selection=GeomSelector(entity=None, names=name: str))` implements `ModelQuery`, inheriting `SimModelDeclaration[HeightFieldGrid]`.
+The model configuration selects the ground geom; the backend automatically identifies a horizontal
+plane or world-aligned height field, without a terrain-type bool or another Input wrapper.
+Annotate the numerical parameter as `motrix_env_core.sim.terrain.HeightFieldGrid` and use
+`heightfield_lookup(grid, x, y)` from the same module; do not read `ctx.model`.
+The grid is a read-only sim model fact without an environment axis. Samples, origin, spacing, and
+z offset are shared float64 Tensors; horizontal flat ground uses a constant height, and lookup
+also returns float64.
+
+Current MotrixSim support is limited to static root terrain: coordinates use the geom's `local_pose`
+without composing parent-link world transforms. Planes must be horizontal (rotation about z is allowed),
+and height fields require identity local rotation. Tilted planes, arbitrarily rotated height fields,
+and terrain with additional parent transforms are not supported for height queries.
+`motrix_envs.locomotion.humanoid.cfg.make_humanoid_walk_cfg` returns a complete `HumanoidVelocityTrackingManagerEnvCfg`
+with six config dictionaries: `commands`, `actions`, `observations`, `rewards`, `terminations`, and `events`.
+Robot presets adjust only their differences.
+Walk's task-config factory `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomization)`
+assembles independent events. The `humanoid_state` function `reset_walk_state` explicitly receives
+`initial_position`, `initial_quaternion`, `default_joint_position`, `heightfield`, `spawn_xy_range`,
+and `writes`; `heightfield` directly binds the same `TerrainHeightQuery`. The state event declares
+only six Writes: base position, quaternion, linear and angular velocity, and joint position and velocity.
+It does not receive a complete parameter bundle.
+`default_joint_position` binds `joints.default_position` (`InitialJointPositionQuery`), reading the
+configured initial joint positions, not the named `"default"` key pose used by action offsets.
+
+`make_walk_events_cfg` returns an event dictionary; use `cfg.event_cfgs()` to access event configs by name.
+Its entries `randomize_kp`, `randomize_damping`, `randomize_friction`,
+`randomize_link_mass`, `randomize_base_mass`, and `randomize_base_com` each bind only their required
+nominal values, sampling ranges, and outputs. Add an optional `push` event separately. Disabled or degenerate
+ranges declare neither the corresponding event nor its Write. kp/damping retain the whole-scene actuator
+axis. Multiplicative non-base mass scaling and additive base mass offsets use non-overlapping writes;
+COM randomization writes only the base. `LinkMassQuery(selection=LinkSelector(...))` provides
+only selected links' nominal mass facts, without randomization policy or a separate body scope.
+The Query and Write reuse the same `LinkSelector`: a str returns a scalar Tensor and a tuple
+retains the `(L,)` axis; explicit `entity=None` uses exact engine names. Ordinary task factories only assemble declarations. Numerical functions
+do not call the resolver or rely on initialization hooks or a replacement parameter bundle.
 
 ## Registration and variants
 
@@ -462,13 +910,21 @@ The built-in `microduck-ball-balance` environment (source under
 form:
 
 ```python
+from motrix_robots.microduck import Microduck
+
+from motrix_envs.locomotion.ball_balance.microduck import (
+    MicroduckBallBalanceEnvCfg,
+    make_ball_balance_cfg,
+)
+
+
 @registry.envcfg("microduck-ball-balance")
 def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     """Balance on top of a basketball with Microduck.
 
     zh_CN: 让 Microduck 双脚站在篮球上并保持平衡。
     """
-    return MicroduckBallBalanceEnvCfg()
+    return make_ball_balance_cfg(Microduck())
 
 
 registry.env("microduck-ball-balance")(ManagerEnv)

@@ -11,33 +11,35 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
-    GeomPositionQuery,
-    JointPositionQuery,
-    JointPositionWrite,
-    JointVelocityQuery,
-    SitePositionQuery,
-    SiteQuaternionQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite, JointVelocityWrite
+from motrix_env_core.sim.model import BodyJointNamesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 
 from .cfg import FrankaOpenCabinetEnvCfg
 
+_CABINET_JOINTS = ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
+
 _SIM_DATA_QUERIES = {
-    "robot_joint_pos": BodyJointPositionQuery(body="link0"),
-    "robot_joint_vel": BodyJointVelocityQuery(body="link0"),
-    "drawer_pos": JointPositionQuery(joints=("drawer_top_joint",)),
-    "drawer_vel": JointVelocityQuery(joints=("drawer_top_joint",)),
-    "gripper_pos": SitePositionQuery(site="gripper"),
-    "gripper_quat": SiteQuaternionQuery(site="gripper"),
-    "handle_pos": SitePositionQuery(site="drawer_top_handle"),
-    "handle_quat": SiteQuaternionQuery(site="drawer_top_handle"),
-    "left_finger_pos": GeomPositionQuery(geom="left_finger_pad"),
-    "right_finger_pos": GeomPositionQuery(geom="right_finger_pad"),
+    "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+    "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
+    "cabinet_pos": JointSelector(entity=None, names=_CABINET_JOINTS).position,
+    "cabinet_vel": JointSelector(entity=None, names=_CABINET_JOINTS).velocity,
+    "gripper_pos": SiteSelector(entity=None, names=("gripper",)).position,
+    "gripper_quat": SiteSelector(entity=None, names=("gripper",)).quaternion,
+    "handle_pos": SiteSelector(entity=None, names=("drawer_top_handle",)).position,
+    "handle_quat": SiteSelector(entity=None, names=("drawer_top_handle",)).quaternion,
+    "left_finger_pos": GeomSelector(entity=None, names=("left_finger_pad",)).position,
+    "right_finger_pos": GeomSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
-_SIM_MODEL_QUERIES = {}
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_CABINET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="sektion"))
+_SIM_MODEL_QUERIES = (_ACTUATOR_CTRL_RANGE_QUERY, _CABINET_JOINT_NAMES_QUERY)
 
 
 def _quat_similarity(q_current: torch.Tensor, q_target: torch.Tensor) -> torch.Tensor:
@@ -63,18 +65,23 @@ class FrankaOpenCabinetEnv(DirectEnv):
     ):
         super().__init__(cfg, num_envs=num_envs, backend=backend, **kwargs)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
+        self._drawer_joint_index = _CABINET_JOINT_NAMES_QUERY.resolve(
+            self.model, context="Franka cabinet drawer joint"
+        ).index("drawer_top_joint")
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
-        self._ctrl_writes = self.sim.compile_writes({"ctrl": CtrlTargetsWrite()})
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
         self._reset_program = self.sim.compile_writes(
             {
-                "robot_position": BodyJointPositionWrite("link0"),
-                "robot_velocity": BodyJointVelocityWrite("link0"),
-                "cabinet_position": JointPositionWrite(
-                    ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
-                ),
-                "cabinet_velocity": JointVelocityWrite(
-                    ("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint")
-                ),
+                "robot_position": JointSelector("robot").write.position,
+                "robot_velocity": JointSelector("robot").write.velocity,
+                "cabinet_position": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.position,
+                "cabinet_velocity": JointSelector(
+                    entity=None,
+                    names=("door_right_joint", "door_left_joint", "drawer_top_joint", "drawer_bottom_joint"),
+                ).write.velocity,
             },
             reset=True,
         )
@@ -116,12 +123,13 @@ class FrankaOpenCabinetEnv(DirectEnv):
         self._init_dof_pos = self.robot_default_joint_pos
         self._init_dof_vel = torch.zeros(self._num_dof_vel, dtype=torch.float32)
         # Initialize properties
-        self.robot_joint_pos_min_limit = torch.tensor(
-            [spec.ctrl_range[0] for spec in self.model.actuators], dtype=torch.float32
+        actuator_ctrl_range = _ACTUATOR_CTRL_RANGE_QUERY.resolve(
+            self.model, context="Franka cabinet observation scaling"
         )
-        self.robot_joint_pos_max_limit = torch.tensor(
-            [spec.ctrl_range[1] for spec in self.model.actuators], dtype=torch.float32
-        )
+        if not torch.isfinite(actuator_ctrl_range).all():
+            raise ValueError("Franka cabinet observation scaling requires finite actuator control ranges")
+        self.robot_joint_pos_min_limit = actuator_ctrl_range[:, 0]
+        self.robot_joint_pos_max_limit = actuator_ctrl_range[:, 1]
 
         self.count = 0
 
@@ -203,8 +211,12 @@ class FrankaOpenCabinetEnv(DirectEnv):
         to_target = drawer_grasp_pose - robot_grasp_pose
 
         # Cabinet joint
-        drawer_top_joint_pos = self.sim_data["drawer_pos"][rows]
-        drawer_top_joint_vel = self.sim_data["drawer_vel"][rows]
+        drawer_top_joint_pos = self.sim_data["cabinet_pos"][rows][
+            :, self._drawer_joint_index : self._drawer_joint_index + 1
+        ]
+        drawer_top_joint_vel = self.sim_data["cabinet_vel"][rows][
+            :, self._drawer_joint_index : self._drawer_joint_index + 1
+        ]
 
         obs = torch.cat([dof_pos_scaled, dof_vel_rel, to_target, drawer_top_joint_pos, drawer_top_joint_vel], dim=-1)
 
@@ -277,7 +289,7 @@ class FrankaOpenCabinetEnv(DirectEnv):
         )  # dist_reward * 0 or 0.04
 
         ## open drawer reward
-        open_dist = self.sim_data["drawer_pos"][:, 0]
+        open_dist = self.sim_data["cabinet_pos"][:, self._drawer_joint_index]
         open_dist = open_dist.clamp(0, 1)
         open_reward = (torch.exp(open_dist) - 1) * 20
 
@@ -294,8 +306,8 @@ class FrankaOpenCabinetEnv(DirectEnv):
         joint_vel_penalty = torch.sum(self.sim_data["robot_joint_vel"][:, : self._action_dim] ** 2, dim=-1)
 
         ## finger position penalty
-        lfinger_dist = self.sim_data["left_finger_pos"][:, 2] - drawer_grasp_pose[:, 2]
-        rfinger_dist = drawer_grasp_pose[:, 2] - self.sim_data["right_finger_pos"][:, 2]
+        lfinger_dist = self.sim_data["left_finger_pos"][:, 0][:, 2] - drawer_grasp_pose[:, 2]
+        rfinger_dist = drawer_grasp_pose[:, 2] - self.sim_data["right_finger_pos"][:, 0][:, 2]
         finger_dist_penalty = torch.where(lfinger_dist < 0, lfinger_dist, torch.zeros_like(lfinger_dist))
         finger_dist_penalty = finger_dist_penalty + torch.where(
             rfinger_dist < 0, rfinger_dist, torch.zeros_like(rfinger_dist)
@@ -335,7 +347,9 @@ class FrankaOpenCabinetEnv(DirectEnv):
         return truncated
 
     def _grasp_pose(self, rows, which: str):
-        return torch.cat((self.sim_data[f"{which}_pos"][rows], self.sim_data[f"{which}_quat"][rows]), dim=-1)
+        return torch.cat(
+            (self.sim_data[f"{which}_pos"][:, 0][rows], self.sim_data[f"{which}_quat"][:, 0][rows]), dim=-1
+        )
 
     def get_robot_joint_pos(self, rows):
         return self.sim_data["robot_joint_pos"][rows][:, : self._num_dof_pos]

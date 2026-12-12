@@ -931,8 +931,6 @@ def test_composite_terrain_supports_hydra_overrides():
     ],
 )
 def test_humanoid_walk_scene_is_assembled_from_robot_and_floor(cfg, expected_body, expected_hfields):
-    # Functional terms carry Python callables; structured snapshots opt in explicitly.
-    cfg = OmegaConf.to_object(OmegaConf.structured(cfg, flags={"allow_objects": True}))
     assert cfg.scene.file is None
 
     model = build_scene_model(cfg.scene, cfg.sim)
@@ -1163,7 +1161,7 @@ class SceneBackedCartPoleCfg(DirectEnvCfg):
 class SceneBackedCartPoleEnv(DirectEnv[SceneBackedCartPoleCfg]):
     def __init__(self, cfg: SceneBackedCartPoleCfg):
         super().__init__(cfg)
-        self.model = self.sim.compile_model({})
+        self.model = self.sim.compile_model(())
         self._observation_spec = ObservationSpec(
             {"policy": ObservationGroupSpec(gym.spaces.Box(low=-np.inf, high=np.inf, shape=(4,), dtype=np.float32))}
         )
@@ -1196,7 +1194,9 @@ def test_direct_env_loads_model_from_scene_cfg():
     )
     env = SceneBackedCartPoleEnv(cfg)
 
-    assert tuple(spec.target_name for spec in env.model.actuators) == ("slider",)
+    assert tuple(env.model.entity_map.actuator_joint_targets[name] for name in env.model.entity_map.actuator_names) == (
+        "slider",
+    )
     assert env.cfg.scene is not None
     assert env.cfg.scene.file == _CARTPOLE_XML
     # Sim parameters flow through the same public compile API the backend uses.

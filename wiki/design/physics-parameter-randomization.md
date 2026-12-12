@@ -14,19 +14,39 @@ values. The MotrixSim implementation requires the pinned nightly runtime.
 
 ## Manager reset terms
 
-`motrix_env_core.mdp.randomization` provides opt-in `EventCfg` implementations
-with `mode="reset"` by default for these seven properties. Add them to `cfg.events`; no built-in task enables
-them by default. The existing reset program resets selected simulator rows and
+`motrix_env_core.mdp.randomization` provides numerical sampling functions for
+explicit `FuncEventCfg(func=..., params=..., mode="reset")` declarations. Add them
+to `cfg.events`; no built-in task enables them by default. The existing reset program resets selected simulator rows and
 then applies the sampled values. Terms sample on initialization, episode reset
 and sim-only reset alike. Values persist between simulator resets, not across
 them. Sampling uses the Manager's shared Torch random source.
 
-Randomization configurations automatically declare their required nominal
-`ModelQuery` objects through `EventCfg.model_queries()`. The default event
-implementation returns no queries; `ManagerBasedEnvCfg.model_query_cfgs` merges
-the declarations from its events with explicitly configured model queries.
-Each randomization query is derived from the term's own selector, preserving its
-target tuple and ordering without separate user wiring or selector misalignment.
+Configurations declare explicit selector Writes and typed `SimModelDeclaration` leaves in functional
+`params`. Before model compilation, the framework recursively collects only directly declared
+`ModelQuery` leaves, including nested Mappings and function defaults, and deduplicates them by value.
+Ordinary Inputs read already compiled metadata and carry no indirect query dependencies;
+`EventCfg` has no `model_inputs()` or query-declaration hook. Each randomization
+query preserves the term's target tuple and ordering without separate user wiring.
+Joint scale and contact response terms bind their `nominal` parameter to selector
+properties returning a `ModelQuery`, which inherits the `SimModelDeclaration` resolve protocol.
+Actuator force ranges bind `motrix_env_core.sim.model.ActuatorForceRangeQuery`
+(or `ActuatorSelector(...).force_range`). Resolution reads nominal model metadata,
+not a live backend query. These values
+have no additional clone, shape, finiteness, ordering, float32 range or
+response-derived spring preflight. Configuration assembly owns sampling operations
+and range constraints, including cross-component contact impedance constraints.
+The ordinary `randomize_link_inertia` event function binds a nominal
+`LinkInertiaQuery` as `nominal`. Each dispatch converts that read-only tensor to
+central second moments, validates physical realizability and sampling bounds,
+then samples and fills the declared Write buffer. It retains no preparation cache
+and introduces no event initialization hook or derived model Input. Tensor-valued
+physical checks use graph-compatible assertions, preserving fullgraph execution
+without bypassing invalid-input rejection. Static shape, dtype and range errors
+raise `ValueError`; failed numerical physical checks raise `RuntimeError`. All event functions take `ctx` and `env_ids`
+first, then explicitly bound parameters. Writes are collected once from the complete
+parameter tree; `writes` or `sim_writes` may name an ordinary Mapping parameter,
+but neither name injects an output mapping. Custom `EventTerm` descriptors use the
+same binding contract rather than a separate write declaration.
 Scale-based terms and inertia bind to this immutable nominal metadata; every
 sample starts from it, never the previous effective value, preventing cumulative
 scale drift. Absolute joint sampling and contact impedance need no nominal query.
@@ -34,41 +54,69 @@ scale drift. Absolute joint sampling and contact impedance need no nominal query
 For example, when assembling a G1 configuration in Python:
 
 ```python
+from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.mdp.randomization import (
-    JointDampingRandomizationCfg,
-    LinkInertiaRandomizationCfg,
+    randomize_link_inertia,
+    randomize_parameter,
 )
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 
-links = ("pelvis",)
-terms = cfg.events.to_dict()  # Preserve the task's existing events.
-terms["inertia"] = LinkInertiaRandomizationCfg(
-    links=links,
-    log_scale_range=(-0.1, 0.1),
-    shear_range=(-0.05, 0.05),
+links = LinkSelector("robot", names=("pelvis",))
+joints = JointSelector("robot", names=("left_hip_pitch_joint",))
+terms = cfg.event_cfgs()  # Preserve the task's existing events.
+terms["inertia"] = FuncEventCfg(
+    mode="reset",
+    func=randomize_link_inertia,
+    params={
+        "output": links.write.inertia,
+        "nominal": links.inertia,
+        "log_range": (-0.1, 0.1),
+        "shear_range": (-0.05, 0.05),
+    },
 )
-terms["joint_damping"] = JointDampingRandomizationCfg(
-    joints=("left_hip_pitch_joint",),
-    value_range=(0.01, 0.1),
+terms["joint_damping"] = FuncEventCfg(
+    mode="reset",
+    func=randomize_parameter,
+    params={
+        "output": joints.write.damping,
+        "nominal": joints.damping,
+        "ranges": (0.9, 1.1),
+    },
 )
 cfg.events = terms
 ```
 
 These ranges illustrate the interface, not recommended training hyperparameters.
-The three joint terms accept `value_range` for absolute uniform sampling,
-including parameters whose nominal value is zero; when provided it takes
-precedence over `scale_range`. Otherwise they use nominal multiplicative scales.
+`randomize_parameter` requires compact output shape `(K, T, *components)`, with
+an explicit target axis even for one target. In the default `operation="scale"`
+mode, nominal shape is `(T, *components)` and each environment/target pair draws
+one multiplier from `ranges`, shared across all its components. A one-dimensional
+nominal tensor denotes scalar targets, not a single vector target. Bind the model
+query and Write with the same collection selector; for one link use
+`LinkSelector(names=("pelvis",))`, not `names="pelvis"`.
+`randomize_parameter` also accepts `operation="abs"` for absolute uniform
+sampling, including parameters whose nominal value is zero. This mode samples
+each output component independently and does not read `nominal` (an empty tensor
+may be supplied), but its output must still retain the target axis.
+`randomize_link_inertia` likewise requires nominal `(T, 6)` and compact output
+`(K, T, 6)`, including a single-link tuple; scalar nominal `(6,)` is unsupported.
+Both functions borrow inputs read-only and fill already compact output rows
+without indexing them again by `env_ids`.
 Actuator force range sampling uses one positive scale for both bounds of each
-actuator, preserving asymmetry and ordering. Unlimited bounds cannot be scaled;
-use finite model bounds or a custom reset term with `ActuatorForceRangeWrite`.
+actuator, preserving asymmetry and ordering for finite ordered nominal bounds.
+Use finite model bounds or a custom reset term with `ActuatorForceRangeWrite`;
+the numerical function does not separately preflight nominal bounds.
 
-Contact response scales `[timeconst, dampratio]` together. Direct-form spring
-getter sentinels are not valid nominal input. Contact impedance uses explicit
-component ranges `[d0, dmax, width, middle, power]`, with non-overlapping d0/dmax
-ranges. Shared physics-material slots share effective values (last write wins);
+Contact response scales `[timeconst, dampratio]` together. Use positive nominal
+time constants and damping ratios, not direct-form spring getter sentinels. Contact impedance uses explicit
+component bounds `lower` and `upper` in `[d0, dmax, width, middle, power]` order.
+Configuration assembly must ensure finite ordered bounds, `0 <= d0 <= dmax <= 1`,
+positive width, `0 < middle < 1`, and power at least one; d0/dmax ranges must not overlap. Shared physics-material slots share effective values (last write wins);
 explicit contact pairs are unaffected. Valid positive response values are not
 a simulation-stability guarantee: choose time constants appropriate for the
-physics timestep. Construction rejects float32 overflow/underflow of the
-response-to-spring conversion.
+physics timestep. The numerical function does not preflight the derived
+response-to-spring conversion's float32 range.
 
 ## Physically realizable inertia
 
@@ -86,15 +134,16 @@ mass and COM unchanged:
 
 Strict positive definiteness of C implies positive principal inertias and strict
 triangle inequalities. Congruence preserves this in exact arithmetic. Nominal
-C is validated using float64 at construction; semidefinite ideal planar/linear
+C is validated using float64 on each dispatch; semidefinite ideal planar/linear
 bodies are rejected. Conservative bounds on `||A||`, `||A^-1||` and the nominal
 condition number reject ranges that could erase the runtime dtype's numerical
 margin or exceed its normal representable range. This may reject some ranges
 whose individual samples would be valid; there is no runtime rejection loop,
 projection or clipping that silently changes the distribution.
 
-Runtime operations are batched Torch and compile-friendly; no per-environment
-Python loop, eigendecomposition or host check runs during sampling. Zero
+Runtime operations are batched Torch and compile-friendly, with no per-environment
+Python loop. Each inertia dispatch performs conversion, eigendecomposition and
+graph-compatible physical checks before sampling; other terms only sample. Zero
 perturbation reproduces nominal inertia. The resulting six entries are
 `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` in link-local axes about the current COM, not a
 principal-axis diagonal or mass-normalized tensor. Mass and COM overrides remain

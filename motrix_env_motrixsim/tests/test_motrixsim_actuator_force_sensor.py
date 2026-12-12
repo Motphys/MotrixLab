@@ -11,6 +11,8 @@ from motrix_env_core.config.scene.base import SceneCfg, SceneSensorsCfg
 from motrix_env_core.config.scene.sensor import ActuatorForceSensorCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.read import SensorValuesQuery
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_env_core.sim.write import CtrlTargetsWrite
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler
 from motrix_env_motrixsim.runtime import MotrixSimBackend
@@ -39,14 +41,16 @@ def motor_scene(tmp_path: Path, actuator: str = "motor_b") -> SceneCfg:
 
 def test_actual_force_is_limited_and_named_query_order_survives_partial_reads(tmp_path: Path) -> None:
     backend = MotrixSimBackend(motor_scene(tmp_path), SimCfg(dt=0.001), 3)
-    reads = backend.compile_reads({"force": SensorValuesQuery(sensors=("force_b", "force_a"))})
-    writes = backend.compile_writes({"ctrl": CtrlTargetsWrite(("motor_a", "motor_b"))})
+    reads = backend.compile_reads({"force": SensorValuesQuery(selection=SensorSelector(("force_b", "force_a")))})
+    writes = backend.compile_writes(
+        {"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None, names=("motor_a", "motor_b")))}
+    )
     writes.buffer("ctrl").copy_(torch.tensor([[2.0, -2.0], [-2.0, 2.0], [0.25, -0.5]]))
     writes.execute()
     backend.step(1)
     reads.execute()
     torch.testing.assert_close(reads["force"], torch.tensor([[-1.0, 1.0], [1.0, -1.0], [-0.5, 0.25]]))
-    reverse = backend.compile_reads({"force": SensorValuesQuery(sensors=("force_a", "force_b"))})
+    reverse = backend.compile_reads({"force": SensorValuesQuery(selection=SensorSelector(("force_a", "force_b")))})
     reverse.execute()
     torch.testing.assert_close(reverse["force"], reads["force"].flip(-1))
     snapshot = reads["force"].clone()

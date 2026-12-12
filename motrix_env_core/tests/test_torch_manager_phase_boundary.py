@@ -4,13 +4,17 @@
 """Evaluation consumes the current command frame before advancing persistent state."""
 
 from dataclasses import dataclass
+from unittest.mock import Mock
 
 import pytest
 import torch
 
+from motrix_env_core.manager.actions import ActionManager
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.kernel import EvaluationOutputs
+from motrix_env_core.manager.observations import ObservationManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
@@ -21,8 +25,6 @@ from motrix_env_core.manager.resolver import (
     ScalarTermLayout,
     TerminationTermCall,
 )
-from motrix_env_core.sim.read import ReadProgram, SimDataQuery
-from motrix_env_core.torch_manager.runtime import TorchManagerRuntime
 
 
 @dataclass(frozen=True)
@@ -66,47 +68,6 @@ def _scalar_mask(ctx: ManagerContext) -> torch.Tensor:
     return ctx.commands["frame"].command[:, 4] < 0
 
 
-class _EmptyReads(ReadProgram):
-    """No simulator inputs are needed for a command-only manager program."""
-
-    @property
-    def arena_bytes(self) -> int:
-        return 0
-
-    @property
-    def keys(self) -> tuple[str, ...]:
-        return ()
-
-    def query(self, key: str) -> SimDataQuery:
-        raise KeyError(key)
-
-    def view(self, key: str) -> torch.Tensor:
-        raise KeyError(key)
-
-    def execute(self, env_ids: torch.Tensor | None = None) -> None:
-        pass
-
-
-@dataclass(frozen=True)
-class _RewardWeight:
-    weight: float
-
-
-@dataclass(frozen=True)
-class _RuntimeCfg:
-    def reward_cfgs(self) -> dict[str, _RewardWeight]:
-        return {"quaternion": _RewardWeight(2.0), "scalar": _RewardWeight(0.5), "terminated": _RewardWeight(3.0)}
-
-
-@dataclass(frozen=True)
-class _RuntimeEnv:
-    """Only the construction inputs used by the numerical executor."""
-
-    num_envs: int
-    cfg: _RuntimeCfg
-    sim_reset_terms: tuple[str, ...] = ()
-
-
 @pytest.mark.parametrize("compile", [False, pytest.param(True, marks=pytest.mark.slow, id="inductor")])
 @pytest.mark.parametrize("diagnostics", [False, True])
 def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics: bool) -> None:
@@ -121,7 +82,6 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         actions={},
         commands={"frame": command},
         metrics={"quaternion": torch.full((3,), float("nan")), "scalar": torch.full((3,), float("nan"))},
-        sim={},
         dt=0.25,
         sim_reset_requested=torch.zeros(3, dtype=torch.bool),
         terminated=outputs.terminated,
@@ -129,9 +89,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         reward=outputs.reward,
     )
     program = ResolvedManagerProgram(
-        sim_data=_EmptyReads(),
+        sim_states={},
         layout=ManagerLayout(
-            sim_inputs=(),
+            sim_states=(),
             actions=(),
             observations={},
             rewards=tuple(
@@ -149,11 +109,16 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         ),
         terminations=(TerminationTermCall(_quaternion_mask, (), 0), TerminationTermCall(_scalar_mask, (), 1)),
         command_advances=(CommandAdvanceHook("frame", _FrameCommand.advance),),
-        command_reset_hooks=(),
-        sim_reset_terms=(),
         observations={},
     )
-    runtime = TorchManagerRuntime(_RuntimeEnv(3, _RuntimeCfg()), program, compile=compile)
+    runtime = TorchManagerExecutor(
+        program,
+        reward_weights=torch.tensor([2.0, 0.5, 3.0]),
+        action_manager=Mock(spec=ActionManager),
+        event_manager=None,
+        observation_manager=Mock(spec=ObservationManager),
+        compile=compile,
+    )
     buffers = (torch.empty(3, 3), torch.empty(3, 3), torch.empty(3, 2, dtype=torch.bool))
     expected_frames = (
         (
