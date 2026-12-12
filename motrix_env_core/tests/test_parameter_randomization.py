@@ -19,7 +19,7 @@ from motrix_env_core.mdp.randomization import (
     randomize_parameter,
 )
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
-from motrix_env_core.sim.model import ModelQuery, SimModel, SimModelDeclaration
+from motrix_env_core.sim.model import LinkCenterOfMassQuery, LinkMassQuery, ModelQuery, SimModel, SimModelDeclaration
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -102,6 +102,29 @@ def test_joint_sampling_uses_nominal_without_cumulative_drift(parameter: str) ->
         assert torch.all(out >= nominal * 0.5)
         assert torch.all(out <= nominal * 1.5)
     torch.testing.assert_close(nominal, torch.tensor([0.1, 0.4]))
+
+
+@pytest.mark.parametrize("parameter", ["mass", "center_of_mass"])
+def test_single_link_collection_retains_target_axis_and_shared_scale(parameter: str) -> None:
+    selection = LinkSelector(names=("torso",))
+    nominal = torch.tensor([2.0]) if parameter == "mass" else torch.tensor([[1.0, -2.0, 3.0]])
+    write = selection.write.mass if parameter == "mass" else selection.write.center_of_mass
+    query = LinkMassQuery(selection=selection) if parameter == "mass" else LinkCenterOfMassQuery(selection=selection)
+    config = FuncEventCfg(
+        mode="reset",
+        func=randomize_parameter,
+        params={"output": write, "nominal": query, "ranges": (0.5, 1.5)},
+    )
+    original = nominal.clone()
+    term = _prepare(config, nominal)
+    output = torch.empty((2, *nominal.shape))
+    term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": output})
+
+    assert output.shape[1] == 1
+    ratios = (output / nominal).reshape(2, 1, -1)
+    torch.testing.assert_close(ratios, ratios[..., :1].expand_as(ratios))
+    assert torch.all((ratios >= 0.5) & (ratios <= 1.5))
+    torch.testing.assert_close(nominal, original)
 
 
 def test_force_range_scaling_preserves_asymmetric_ratio_and_order() -> None:

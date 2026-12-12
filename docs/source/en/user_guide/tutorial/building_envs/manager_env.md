@@ -661,8 +661,9 @@ Target-specific declarations use these selectors as well:
   field="depth")` selects one sensor; `field` chooses its output, not its target.
 - `LinkNetContactForceQuery(selection=...)` accepts the same scalar or collection selectors as other
   link signals, with shapes `(N, 6)` or `(N, L, 6)` respectively. `LinkSelector`'s `exclude` filters
-  the resolved link names by exact name or regex (entries containing regex metacharacters match as
-  regex via substring `search`) and errors when nothing remains; the `LinkSelector(...).net_contact_force`
+  entity-local link names by exact name or regex for entity selections; only explicit `entity=None`
+  exact-engine-name mode filters engine names. Entries containing regex metacharacters match via
+  substring `search`; removing every target is an error. The `LinkSelector(...).net_contact_force`
   declaration property is equivalent.
 - `GeomPairSelector(pairs=((a, b), ...)).colliding` declares `GeomPairCollidingQuery(selection=...)`,
   preserving ordered exact engine geom pairs.

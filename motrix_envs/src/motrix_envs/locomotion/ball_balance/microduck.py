@@ -248,7 +248,12 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "undesired_contacts": FuncRewardCfg(
                 func=undesired_contacts_reward,
-                params={"threshold": 0.5, "undesired_contact_forces": LinkSelector("robot").net_contact_force},
+                params={
+                    "threshold": 0.5,
+                    "undesired_contact_forces": LinkSelector(
+                        "robot", exclude=(robot.left_foot_link_name, robot.right_foot_link_name)
+                    ).net_contact_force,
+                },
                 weight=-0.2,
             ),
         },

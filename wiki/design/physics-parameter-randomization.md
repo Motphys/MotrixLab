@@ -29,8 +29,9 @@ Ordinary Inputs read already compiled metadata and carry no indirect query depen
 query preserves the term's target tuple and ordering without separate user wiring.
 Joint scale and contact response terms bind their `nominal` parameter to selector
 properties returning a `ModelQuery`, which inherits the `SimModelDeclaration` resolve protocol.
-Actuator force ranges use the existing structural `ActuatorForceRangeInput`.
-Resolution reads nominal model metadata, not a live backend query. These values
+Actuator force ranges bind `motrix_env_core.sim.model.ActuatorForceRangeQuery`
+(or `ActuatorSelector(...).force_range`). Resolution reads nominal model metadata,
+not a live backend query. These values
 have no additional clone, shape, finiteness, ordering, float32 range or
 response-derived spring preflight. Configuration assembly owns sampling operations
 and range constraints, including cross-component contact impedance constraints.
@@ -63,7 +64,7 @@ from motrix_env_core.sim.selection.link import LinkSelector
 
 links = LinkSelector("robot", names=("pelvis",))
 joints = JointSelector("robot", names=("left_hip_pitch_joint",))
-terms = cfg.events.to_dict()  # Preserve the task's existing events.
+terms = cfg.event_cfgs()  # Preserve the task's existing events.
 terms["inertia"] = FuncEventCfg(
     mode="reset",
     func=randomize_link_inertia,
@@ -87,10 +88,21 @@ cfg.events = terms
 ```
 
 These ranges illustrate the interface, not recommended training hyperparameters.
-`randomize_parameter` accepts `ranges` with `operation="abs"` for absolute
-uniform sampling, including parameters whose nominal value is zero; this mode
-requires no nominal query (bind an empty tensor as `nominal`). The default `operation="scale"` uses `ranges` as nominal
-multiplicative scales.
+`randomize_parameter` requires compact output shape `(K, T, *components)`, with
+an explicit target axis even for one target. In the default `operation="scale"`
+mode, nominal shape is `(T, *components)` and each environment/target pair draws
+one multiplier from `ranges`, shared across all its components. A one-dimensional
+nominal tensor denotes scalar targets, not a single vector target. Bind the model
+query and Write with the same collection selector; for one link use
+`LinkSelector(names=("pelvis",))`, not `names="pelvis"`.
+`randomize_parameter` also accepts `operation="abs"` for absolute uniform
+sampling, including parameters whose nominal value is zero. This mode samples
+each output component independently and does not read `nominal` (an empty tensor
+may be supplied), but its output must still retain the target axis.
+`randomize_link_inertia` likewise requires nominal `(T, 6)` and compact output
+`(K, T, 6)`, including a single-link tuple; scalar nominal `(6,)` is unsupported.
+Both functions borrow inputs read-only and fill already compact output rows
+without indexing them again by `env_ids`.
 Actuator force range sampling uses one positive scale for both bounds of each
 actuator, preserving asymmetry and ordering for finite ordered nominal bounds.
 Use finite model bounds or a custom reset term with `ActuatorForceRangeWrite`;

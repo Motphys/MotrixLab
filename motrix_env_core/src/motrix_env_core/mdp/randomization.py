@@ -22,7 +22,7 @@ from motrix_env_core.math.inertia import (
 
 def _inertia_nominal(value: torch.Tensor) -> torch.Tensor:
     if value.ndim != 2 or value.shape[1] != 6:
-        raise ValueError("Nominal inertia must have shape (L, 6).")
+        raise ValueError("Nominal inertia must have shape (L, 6); retain the link axis with tuple selector names.")
     return value.to(dtype=torch.float32).clone()
 
 
@@ -35,7 +35,24 @@ def randomize_parameter(
     ranges: tuple[float, float],
     operation: Literal["scale", "abs"] = "scale",
 ) -> None:
-    """Uniform sampling; scaled vector components share one scale per target."""
+    """Sample compact reset rows with an explicit, retained target axis.
+
+    ``output`` has shape ``(K, T, *components)``, where K is the number of
+    selected environments and T is the number of targets. In ``scale`` mode,
+    ``nominal`` has shape ``(T, *components)``; each environment/target pair
+    draws one scale shared by all its components. For example, link masses
+    use ``(T,)`` and link COMs use ``(T, 3)`` nominal tensors.
+
+    Single targets must retain T=1: bind both the model query and Write with
+    a collection selector such as ``LinkSelector(names=("pelvis",))``, not
+    ``names="pelvis"``. A one-dimensional nominal tensor means multiple
+    scalar targets, never one vector target; shape cannot disambiguate them.
+
+    ``abs`` mode samples every output component independently and does not
+    read ``nominal`` (an empty tensor may be supplied). Its output still
+    retains the target axis. Inputs are borrowed read-only; output rows are
+    already compact and must not be indexed again by ``env_ids``.
+    """
     if operation == "abs":
         output.copy_(ranges[0] + (ranges[1] - ranges[0]) * ctx.rand.uniform_like(output))
     else:
@@ -64,7 +81,13 @@ def randomize_link_inertia(
     log_range: tuple[float, float],
     shear_range: tuple[float, float],
 ) -> None:
-    """Prepare, validate and sample selected inertias without mutating nominal values."""
+    """Sample inertias with nominal ``(T, 6)`` and compact output ``(K, T, 6)``.
+
+    T is always a retained link axis, including single-link collections:
+    use ``LinkSelector(names=("pelvis",))`` for both nominal and output.
+    Scalar link selections with nominal shape ``(6,)`` are not supported.
+    Preparation and physical validation never mutate the borrowed nominal.
+    """
     second_moment = prepare_inertia_randomization(_inertia_nominal(nominal))
     validate_inertia_randomization_ranges(second_moment, log_range, shear_range)
     shape = (env_ids.numel(), second_moment.shape[0], 3)

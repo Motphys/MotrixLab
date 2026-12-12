@@ -567,8 +567,9 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
   `RaycastCameraImageQuery(selection=SensorSelector(names="cam"), field="depth")`
   选择单个 sensor；`field` 选择其输出，不是目标字段。
 - `LinkNetContactForceQuery(selection=...)` 与其他 link 信号使用相同的单项或集合 Selector，
-  形状分别为 `(N, 6)` 或 `(N, L, 6)`。`LinkSelector` 的 `exclude` 按精确名或 regex 过滤
-  已解析的 link 名（含 regex 元字符的项按 regex `search` 子串匹配），过滤后为空则报错；
+  形状分别为 `(N, 6)` 或 `(N, L, 6)`。`LinkSelector` 的 `exclude` 在实体选择时按精确名或 regex
+  过滤 entity-local link 名；仅在显式 `entity=None` 的精确 engine 名模式下过滤 engine 名。
+  含 regex 元字符的项按 regex `search` 子串匹配，过滤后为空则报错；
   也可直接使用 `LinkSelector(...).net_contact_force` 声明属性。
 - `GeomPairSelector(pairs=((a, b), ...)).colliding` 声明 `GeomPairCollidingQuery(selection=...)`，
   保留精确 engine geom 配对的声明顺序。

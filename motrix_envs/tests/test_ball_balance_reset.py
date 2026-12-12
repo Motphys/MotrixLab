@@ -64,6 +64,26 @@ def _ctx() -> ManagerContext:
     )
 
 
+def test_ball_balance_contact_penalty_excludes_support_feet_with_scene_prefix() -> None:
+    robot = Microduck()
+    cfg = make_ball_balance_cfg(robot)
+    reward = cfg.rewards["undesired_contacts"]
+    left, right = robot.left_foot_link_name, robot.right_foot_link_name
+    local_names = (left, "trunk", right)
+    entity_map = SceneEntityMap(entities={"robot": EntityNames(links={name: f"robot/{name}" for name in local_names})})
+    query = reward.params["undesired_contact_forces"]
+    selected = query.selection.resolve(entity_map, context="ball-balance contacts")
+    forces = torch.zeros(2, len(local_names), 6)
+    forces[:, 0, 2] = 10.0
+    forces[:, 2, 2] = 10.0
+    forces[1, 1, 2] = 10.0
+    indices = tuple(local_names.index(name.removeprefix("robot/")) for name in selected)
+
+    penalty = reward.func(_ctx(), threshold=reward.params["threshold"], undesired_contact_forces=forces[:, indices])
+
+    torch.testing.assert_close(penalty, torch.tensor([0.0, 1.0]))
+
+
 def _fresh_draws(count: int) -> torch.Tensor:
     """Reference the training-seeded default stream without changing its state."""
     with torch.random.fork_rng():
