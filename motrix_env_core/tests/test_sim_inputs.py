@@ -177,10 +177,10 @@ def test_selector_is_reusable_across_signals_and_each_requests_only_one_query(mo
 
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    position.compile_with(compiler, key="position")
-    velocity.compile_with(compiler, key="velocity")
-    compiler.compile_joints_position.assert_called_once_with("position", ("left_knee", "left_hip"))
-    compiler.compile_joints_velocity.assert_called_once_with("velocity", ("left_knee", "left_hip"))
+    position.compile_with(compiler)
+    velocity.compile_with(compiler)
+    compiler.compile_joints_position.assert_called_once_with(("left_knee", "left_hip"))
+    compiler.compile_joints_velocity.assert_called_once_with(("left_knee", "left_hip"))
     assert position.selection is velocity.selection is selection
 
 
@@ -196,18 +196,16 @@ def test_declaration_equality_preserves_selection_and_target_order(model: SimMod
 def test_default_selection_uses_entity_model_order(model: SimModel) -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    JointPositionQuery(selection=JointSelector()).compile_with(compiler, key="all")
-    compiler.compile_joints_position.assert_called_once_with(
-        "all", tuple(model.entity_map.entities["robot"].joints.values())
-    )
+    JointPositionQuery(selection=JointSelector()).compile_with(compiler)
+    compiler.compile_joints_position.assert_called_once_with(tuple(model.entity_map.entities["robot"].joints.values()))
 
 
 def test_query_compilation_preserves_declaration_error_context(model: SimModel) -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
     declaration = JointPositionQuery(selection=JointSelector(entity="missing"))
-    with pytest.raises(ValueError, match="energy.*unknown entity"):
-        declaration.compile_with(compiler, key="energy")
+    with pytest.raises(ValueError, match="Simulator query.*unknown entity"):
+        declaration.compile_with(compiler)
 
 
 @pytest.mark.parametrize(

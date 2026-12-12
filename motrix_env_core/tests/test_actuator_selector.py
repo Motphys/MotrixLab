@@ -90,9 +90,9 @@ def test_ctrl_declarations_compile_immutably_in_exact_order(model: SimModel) -> 
     reads = Mock(spec=SimDataQueryCompiler)
     writes = Mock(spec=SimWriteCompiler)
     reads.entity_map = writes.entity_map = model.entity_map
-    query.compile_with(reads, key="ctrl")
+    query.compile_with(reads)
     write.compile_with(writes, "ctrl")
-    reads.compile_actuator_ctrl.assert_called_once_with("ctrl", exact)
+    reads.compile_actuator_ctrl.assert_called_once_with(exact)
     writes.compile_ctrl_targets.assert_called_once_with("ctrl", exact)
     assert (hash(query), hash(write)) == original_hashes
 
@@ -120,8 +120,8 @@ def test_ctrl_compilation_validates_targets_before_dispatch(model: SimModel) -> 
     writes = Mock(spec=SimWriteCompiler)
     reads.entity_map = writes.entity_map = model.entity_map
     selection = ActuatorSelector(names=("missing",))
-    with pytest.raises(ValueError, match="ctrl.*unknown name"):
-        selection.ctrl.compile_with(reads, key="ctrl")
+    with pytest.raises(ValueError, match="Simulator query.*unknown name"):
+        selection.ctrl.compile_with(reads)
     with pytest.raises(ValueError, match="ctrl.*unknown name"):
         selection.write.ctrl.compile_with(writes, "ctrl")
     reads.compile_actuator_ctrl.assert_not_called()

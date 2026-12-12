@@ -517,9 +517,9 @@ scene affixes；装饰不匹配即报错，不猜测 local 名。
 所有带目标的实时 Query 与所有 Write 都必须显式提供 `selection`；精确 engine 关节使用
 `JointSelector(entity=None, names=(engine_name, ...))`，不提供原始目标参数或隐式目标默认值。
 实时 Query 与 Write 保留原始声明，不提供 `.resolve()` 或 resolved 状态。
-编译时，`compile_with` 通过 compiler 的 `entity_map` 解析 Selector，直接将具体 engine 目标
-传给 typed hook，不构造另一份声明。单 link Selector 返回字符串；集合返回有序 tuple，
-即使只有一个目标也保留集合语义，不按目标数量推断输出 rank。
+框架在构建期通过 backend 的 `entity_map` 统一解析实时 Query 的目标，不改变原始声明。
+单 link Selector 返回字符串；集合返回有序 tuple，即使只有一个目标也保留集合语义，
+不按目标数量推断输出 rank。
 
 `RootLinkSelector(entity="robot")` 选择对象的单个基座 link；其 `.position`、`.quaternion`、
 `.linear_velocity`、`.angular_velocity` 分别声明单 link 信号，形状为 `(N, 3)` 或 `(N, 4)`。
@@ -595,8 +595,9 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
 
 项也可以把 `SimDataQuery` 作为 `ObsTerm`、`RewardTerm` 等的参数传入；框架收集这些查询，
 并在数值调用时传入对应的张量。Manager 只按相等的原始声明去重；backend compiler 可在
-数据源、有序目标与 logical shape 相同时共享物理读取，同时保留所有原始 key。
-`ReadProgram.query(key)` 返回该 key 的原始声明。生成的读取名称和 Query→key 映射
+数据源、有序目标与 logical shape 相同时共享物理读取，同时保留所有逻辑 key。
+这些 key 是外层绑定名称，与 Query 的目标选择分开；`ReadProgram.query(key)` 返回该 key 的原始声明，
+`ReadProgram.view(key)` 读取对应的 Tensor 视图。生成的读取名称和 Query→key 映射
 仅供内部绑定，不是消费者按名查找的稳定契约。数值函数通过声明的参数接收 Tensor。
 查询的编译与执行机制见
 [SimBackend：与仿真器解耦](sim_backend.md)。

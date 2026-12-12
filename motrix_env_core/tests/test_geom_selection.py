@@ -59,8 +59,8 @@ def test_collision_selectors_compile_ordered_cartesian_pairs(model: SimModel) ->
     assert hash(query) == original_hash
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    query.compile_with(compiler, key="collision")
-    compiler.compile_geom_pair_colliding.assert_called_once_with("collision", expected)
+    query.compile_with(compiler)
+    compiler.compile_geom_pair_colliding.assert_called_once_with(expected)
 
 
 def test_collision_exact_pairs_preserve_order(model: SimModel) -> None:
@@ -68,8 +68,8 @@ def test_collision_exact_pairs_preserve_order(model: SimModel) -> None:
     query = GeomPairCollidingQuery(selection=GeomPairSelector(pairs=pairs))
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    query.compile_with(compiler, key="collision")
-    compiler.compile_geom_pair_colliding.assert_called_once_with("collision", pairs)
+    query.compile_with(compiler)
+    compiler.compile_geom_pair_colliding.assert_called_once_with(pairs)
 
 
 def test_collision_selection_error_identifies_product_side(model: SimModel) -> None:
@@ -78,6 +78,6 @@ def test_collision_selection_error_identifies_product_side(model: SimModel) -> N
     )
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    with pytest.raises(ValueError, match="collision.*first.*names must not be empty"):
-        query.compile_with(compiler, key="collision")
+    with pytest.raises(ValueError, match="Simulator query.*first.*names must not be empty"):
+        query.compile_with(compiler)
     compiler.compile_geom_pair_colliding.assert_not_called()

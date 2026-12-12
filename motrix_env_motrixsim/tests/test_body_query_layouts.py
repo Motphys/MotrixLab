@@ -129,7 +129,8 @@ def test_native_body_reads_stack_alias_and_partial_refresh(bodies, query_type, p
     )
     program.execute()
     assert set(program.keys) == set(declarations)
-    assert program.query("batch") == declarations["batch"]
+    for key, declaration in declarations.items():
+        assert program.query(key) is declaration
     assert program["batch"].shape == (3, 2, width)
     assert program["singleton"].shape == (3, 1, width)
     assert program["scalar"].shape == (3, width)

@@ -56,7 +56,7 @@ class SimBackend(abc.ABC):
 
 消费者仅通过 `compile_model`、`compile_reads` 和 `compile_writes` 编译声明；compiler 实例与原生编译 hook 属于 backend 私有 SPI，不允许绕过公共入口的选择解析和参数失效管理。模型结果通过 `query.resolve(model, context=...)` 读取，异构结果存储不作为消费者的平行读取入口。
 
-Selector 与 Query/Write 始终为不可变声明，不携带已解析目标、不通过 replace 回填或生成第二份 resolved 声明。编译期由声明使用 compiler 的场景映射纯解析目标，随后直接调用 typed hook；具体目标只存在于 compiler 的局部事实缓存或原生物理计划中。模型结果按声明值去重，每条 distinct 声明编译一次；读取计划按具体原生信号、目标和输出 shape 合并别名。原始声明保留为模型结果索引与 ReadProgram.query 的诊断信息；写入不合并独立输出，以保留每个命名 buffer 的所有权。link 选择器由 `names` 形式区分基数：`str` 选择单目标并解析为无 link 轴的标量 engine 名，tuple 选择集合并始终保留 link 轴，实体根使用 `RootLinkSelector`；Joint/Geom/Site 的 engine 入口只支持显式精确名称，不隐式发现或全场正则选择。关节、body/global DOF 位置限位统一为 `(*, 2)` Tensor，列顺序为 lower/upper，由消费者在数值层按列使用，不建立 lower/upper 编译路径。
+Selector 与 Query/Write 始终为不可变声明，不携带已解析目标、不通过 replace 回填或生成第二份 resolved 声明。实时读取的公共目标族基类在编译期使用 compiler 的场景映射纯解析目标，具体 Query 只调用无业务 key 的 typed hook 并返回匿名 `ReadRef`；外层 compiler 将调用方名字绑定到引用。Write 与模型声明维持各自的显式 typed dispatch。具体目标只存在于编译期局部值或 backend 物理计划中。模型结果按声明值去重，每条 distinct 声明编译一次；读取计划按具体原生信号、目标和输出 shape 合并别名。原始声明保留为模型结果索引与 ReadProgram.query 的诊断信息；写入不合并独立输出，以保留每个命名 buffer 的所有权。link 选择器由 `names` 形式区分基数：`str` 选择单目标并解析为无 link 轴的标量 engine 名，tuple 选择集合并始终保留 link 轴，实体根使用 `RootLinkSelector`；Joint/Geom/Site 的 engine 入口只支持显式精确名称，不隐式发现或全场正则选择。关节、body/global DOF 位置限位统一为 `(*, 2)` Tensor，列顺序为 lower/upper，由消费者在数值层按列使用，不建立 lower/upper 编译路径。
 
 Read/Write 的目标入口统一为必填 `selection`，不再并列提供 raw `joints/links/geoms/bodies/actuators`。精确 engine 名称也通过相应 Selector 表达；全场 actuator 选择须显式 `entity=None`，不隐式选择 robot 或全场。geom/site 分别使用 `GeomSelector` / `SiteSelector`，默认 `entity="robot"`，支持 local names、patterns 与 `preserve_order`；显式 `entity=None` 时使用精确 engine names。geom 位置/四元数/线速度输出 `(N, G, 3/4)`，site 位置/四元数输出 `(N, S, 3/4)`，singleton 不压轴，compiler SPI 接收有序目标 tuple；backend 通过 `EntityNames.sites` 维护 site 的 local→engine 场景映射。单 sensor 仍使用明确的 engine 单目标 Selector，sensor 集合保持显式顺序。body 目标统一使用 `BodySelector`：`entity` 选择实体根，显式 `entity=None, names=(...)` 选择有序 engine roots，实体根和 str names 解析为标量，tuple 保留 body 轴；数值 Query/Write 遵循同一布局，body joint 集合要求等宽，结构查询只支持标量。碰撞配对选择区分显式有序 pair 与两集合笛卡尔积；link 排除名单属于 `LinkSelector.exclude` 的构建期过滤。world canonical DOF 查询无目标选择，camera field 与 reset/FK/行号等非目标执行设置保持原有职责。
 
@@ -76,8 +76,8 @@ backend 的内部 model/data/layout 不属于公共接口。需要 simulator 数
 
 ## 3. 读写职责
 
-- `compile_reads` 接收框架解析后的完整 query mapping，backend 负责 resolver、physical planning、duplicate deduplication、
-  stable logical views 和 full/partial execute。
+- `compile_reads` 接收原始 query mapping；框架按完整声明相等性复用编译结果并维护 logical key 到匿名引用的绑定。
+  backend 负责 physical planning、按物理来源合并读取、stable logical views 和 full/partial execute；原始声明仍由 `ReadProgram.query(key)` 返回。
 - `compile_writes` 将声明式 write op 编译为 `WriteProgram`。program 持有自己的值 buffer，环境填充 buffer 后调用
   `execute(env_ids)`；名字和 target 在构造期校验。
 - `step(substeps)` 只推进 physics。时间属于 control/training loop，reset 不通过 step 推进物理。

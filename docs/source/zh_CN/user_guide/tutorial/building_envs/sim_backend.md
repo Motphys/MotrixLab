@@ -32,10 +32,11 @@ Selector 只将名称解析为 engine 目标：单 link 返回字符串，集合
 保留集合语义。body 根统一使用 `BodySelector(entity="robot")` 或
 `BodySelector(entity=None, names=...)`：实体根与 str names 解析为标量，tuple 在数值 Query 和 Write 中
 保留 body 轴。body joint 集合要求坐标等宽，单 body 结构查询只接受标量选择。
-Query / Write 的 `compile_with` 使用 compiler 持有的 backend `entity_map`，
-直接将具体参数传给 typed hook。实时 Query 与 Write 不提供 `.resolve()` 或 resolved 状态，
-也不替换为精确目标声明。读编译器可按相同数据源、有序目标与 logical shape 共享物理读取；
-所有 key 仍可访问，`ReadProgram.query(key)` 返回该 key 的原始声明。
+实时 Query 的目标由框架在构建期通过 backend 的 `entity_map` 统一解析；
+`compile_reads({key: query})` 的 key 只是外层逻辑名称，与 Query 的目标选择分开。
+实时 Query 与 Write 不提供 `.resolve()` 或 resolved 状态，也不替换为精确目标声明。
+读编译器可按相同数据源、有序目标与 logical shape 共享物理读取；所有 key 仍可访问，
+`ReadProgram.query(key)` 返回该 key 的原始声明，`ReadProgram.view(key)` 读取对应的 Tensor 视图。
 Write hook 接收具体目标而不是整个 Write 对象，各写入声明保留独立 buffer、不合并；
 参数写入与 reset 的失效通知语义不变。
 

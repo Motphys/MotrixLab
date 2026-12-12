@@ -57,17 +57,17 @@ def test_selected_queries_compile_engine_targets_without_mutation(
     query = query_type(selection=selection)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = prefixed_model.entity_map
-    query.compile_with(compiler, key="position")
+    query.compile_with(compiler)
     hook = "compile_joints_position" if query_type is JointPositionQuery else "compile_joints_velocity"
-    getattr(compiler, hook).assert_called_once_with("position", ("robot/left_hip_v1", "robot/left_knee_v1"))
+    getattr(compiler, hook).assert_called_once_with(("robot/left_hip_v1", "robot/left_knee_v1"))
 
 
 def test_defaults_limits_and_local_values_share_query_columns(prefixed_model: SimModel) -> None:
     selection = JointSelector(names=("left_hip", "left_knee"))
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = prefixed_model.entity_map
-    selection.position.compile_with(compiler, key="query")
-    compiler.compile_joints_position.assert_called_once_with("query", ("robot/left_hip_v1", "robot/left_knee_v1"))
+    selection.position.compile_with(compiler)
+    compiler.compile_joints_position.assert_called_once_with(("robot/left_hip_v1", "robot/left_knee_v1"))
     defaults = InitialJointPositionQuery(selection).resolve(prefixed_model, context="defaults")
     bounds = JointPositionLimitsQuery(selection).resolve(prefixed_model, context="limits")
     values = JointValuesBinding(
@@ -97,7 +97,5 @@ def test_exact_engine_selection_preserves_names_without_scene_discovery(
 
 def test_compiler_dispatch_accepts_explicit_engine_joint_targets() -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
-    JointPositionQuery(selection=JointSelector(entity=None, names=("robot/hip_v1",))).compile_with(
-        compiler, key="position"
-    )
-    compiler.compile_joints_position.assert_called_once_with("position", ("robot/hip_v1",))
+    JointPositionQuery(selection=JointSelector(entity=None, names=("robot/hip_v1",))).compile_with(compiler)
+    compiler.compile_joints_position.assert_called_once_with(("robot/hip_v1",))

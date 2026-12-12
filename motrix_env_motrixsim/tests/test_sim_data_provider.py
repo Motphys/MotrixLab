@@ -348,7 +348,7 @@ def test_motrixsim_provider_compiles_stable_aliases_and_one_batch_query_plan() -
     compiled = compile_read_program(model, source, _queries(), entity_map=_entity_map())
 
     # Aliases serve the same arena storage as one physical read.
-    assert compiled["dof_pos"].data_ptr() == compiled["dof_pos_alias"].data_ptr()
+    assert compiled["dof_pos"] is compiled["dof_pos_alias"]
     assert not hasattr(compiled, "arena")
     assert compiled["dof_pos"].dtype == torch.float32
     assert np.shares_memory(compiled["tracked_pos"].numpy(), model.plans[0].programs[0].buffer)
@@ -680,8 +680,10 @@ def test_collision_cartesian_and_explicit_pairs_alias_without_losing_order_or_me
     compiled.execute()
     assert compiled["explicit"] is compiled["cartesian"]
     assert not np.shares_memory(compiled["explicit"].numpy(), compiled["reversed"].numpy())
-    assert model.plans[0]._sources["explicit"].pairs == [(5, 4), (5, 5), (4, 4), (4, 5)]
-    assert model.plans[0]._sources["reversed"].pairs == [(4, 5), (4, 4), (5, 5), (5, 4)]
+    sources = tuple(model.plans[0]._sources.values())
+    assert len(sources) == 2
+    assert sources[0].pairs == [(5, 4), (5, 5), (4, 4), (4, 5)]
+    assert sources[1].pairs == [(4, 5), (4, 4), (5, 5), (5, 4)]
     for key, declaration in declarations.items():
         assert compiled.query(key) is declaration
 
@@ -711,3 +713,19 @@ def test_geom_pair_colliding_query_validates_pair_structure() -> None:
         compile_read_program(
             *provider, {"colliding": GeomPairCollidingQuery(selection=GeomPairSelector(()))}, entity_map=_entity_map()
         )
+
+
+def test_logical_names_do_not_collide_with_native_source_identifiers() -> None:
+    model = _Model()
+    declarations = {
+        "read:1": LinkPositionQuery(selection=LinkSelector(entity=None, names="root")),
+        "read:0": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="foot")),
+    }
+    reads = compile_read_program(model, _Data([0.0, 1.0]), declarations, entity_map=_entity_map())
+    reads.execute()
+    assert reads.keys == tuple(declarations)
+    assert reads.arena_bytes == 2 * 7 * 4
+    np.testing.assert_array_equal(reads["read:1"], [[2.0] * 3, [3.0] * 3])
+    np.testing.assert_array_equal(reads["read:0"], [[17.0] * 4, [18.0] * 4])
+    for key, declaration in declarations.items():
+        assert reads.query(key) is declaration

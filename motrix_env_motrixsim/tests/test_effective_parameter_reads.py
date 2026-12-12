@@ -11,6 +11,7 @@ import torch
 
 from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.read import (
     ActuatorDampingQuery,
     ActuatorKpQuery,
@@ -269,3 +270,25 @@ def test_standalone_native_reads_are_live_and_backend_requires_invalidation(back
     backend.invalidate_effective_parameters(torch.tensor([1]))
     cached.execute()
     torch.testing.assert_close(cached["kp"], live["kp"])
+
+
+def test_distinct_host_declarations_alias_resolved_targets(backend: MotrixSimBackend) -> None:
+    local = ActuatorKpQuery(selection=ActuatorSelector(names=("second", "first")))
+    exact = ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a2", "a1")))
+    declarations = {"read:0": local, "parameter": exact}
+    reads = compile_read_program(
+        backend._model,
+        backend._data,
+        declarations,
+        entity_map=SceneEntityMap(
+            entities={"robot": EntityNames(actuators={"first": "a1", "second": "a2"})},
+            actuator_names=("a1", "a2"),
+        ),
+    )
+    reads.execute()
+    assert local != exact
+    assert reads["read:0"] is reads["parameter"]
+    assert reads.arena_bytes == 3 * 2 * 4
+    torch.testing.assert_close(reads["parameter"], torch.tensor([[20.0, 10.0]]).expand(3, -1))
+    for key, declaration in declarations.items():
+        assert reads.query(key) is declaration

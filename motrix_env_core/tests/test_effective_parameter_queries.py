@@ -42,13 +42,13 @@ def test_effective_query_dispatch_preserves_order_and_is_immutable(kind, selecto
     assert isinstance(query, OverrideParameterQuery)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap(actuator_names=targets)
-    query.compile_with(compiler, key="physical")
-    getattr(compiler, hook).assert_called_once_with("physical", targets)
+    query.compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(targets)
     assert query == kind(selection=selection)
     with pytest.raises(FrozenInstanceError):
         query.selection = selector(entity=None, names=("other",))
     with pytest.raises(NotImplementedError, match=kind.__name__):
-        getattr(SimDataQueryCompiler, hook)(compiler, "physical", targets)
+        getattr(SimDataQueryCompiler, hook)(compiler, targets)
 
 
 def test_nominal_and_effective_gain_queries_have_separate_contracts() -> None:

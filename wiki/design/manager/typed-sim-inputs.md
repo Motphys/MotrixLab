@@ -6,8 +6,11 @@
 所有带目标的实时 Query 与所有 Write 必须显式提供 `selection`；joint 目标由 `JointSelector` 表达。
 Query / Write 始终是原始不可变声明，没有 resolved 状态或声明替换生命周期。
 `SimBackend.compile_reads(queries)` 接收原始声明，不触发数值模型编译；Manager 只按原始
-Query 的相等性去重并分配绑定 key。各声明的 `compile_with` 使用 compiler 的 `entity_map`
-直接调用纯 Selector 解析，再把具体 engine 目标传给 typed hook。全选与 pattern 声明也走同一路径。
+Query 的相等性去重并分配绑定 key。实时读取的公共目标族基类使用 compiler 的 `entity_map`
+统一解析 Selector；具体 Query 仅将已解析的 engine 目标分派给无业务 key 的 typed hook，返回匿名 `ReadRef`。
+read compiler 外层保存原始 Query 与 logical key 到引用的绑定；原生、host 参数、复合读取及 camera 视图均通过
+backend 自有的引用计划组装，最终再发布为按调用方 key 寻址的 `ReadProgram`。全选与 pattern 声明走同一路径。
+Write 与模型 Query 的编译协议保持独立，不因读取引用设计而改变。
 Selector 校验实体归属与 local 名；显式 engine 目标由 backend 校验。模型常量继续使用 `SimModelDeclaration`。
 实时 Query 输入仍只绑定 Tensor；模型常量也可绑定明确的合法 kernel-data carrier。
 没有运行期 scene facade、lazy simulator 访问、函数体依赖推断或第二套数据缓存。
@@ -44,8 +47,10 @@ scene prefix/suffix；装饰不匹配或反解出重复 local key 即报错，�
 原 Selector；不缓存、不解析模型、不触发仿真读取，显式 Query 构造仍可使用。
 `LinkSelector` 使用同样的实体字段和解析签名。不同实体的目标用不同声明显式组合。
 每项 Query 恰好请求一个信号，输出 `(N,J)`，不引入多类目标的大参数包。
-带 Selector 的 joint Query 在 `compile_with` 中通过场景实体映射校验 local 名与实体归属，
-将有序 engine 名 tuple 直接交给对应 typed hook；`entity=None` 的精确 engine 名不再作为 local 名匹配。
+Joint Query 的公共目标族基类在编译入口通过场景实体映射校验 local 名与实体归属，
+具体 Query 将有序 engine 名 tuple 交给对应 typed hook；`entity=None` 的精确 engine 名不再作为 local 名匹配。
+logical key 仅在 compiler 外层用于结果绑定与错误诊断，不进入具体 Query 或 typed hook；`ReadRef` 不携带
+simulator handle 或调用方名字。匿名引用只在本次编译内使用，不写回原声明、不创建已解析声明副本。
 实时 Query 不提供 `.resolve()`，也不生成另一份精确目标 Query。没有具体 Input 类型表、registry 或反射字段扫描。
 LinkSelector 作为 Link*Query 的集合 selection 声明，在 typed dispatch 时解析，
 用户工厂不手动调用 resolve；单 link 和 batch link 分别保持各自的输出轴。

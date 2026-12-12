@@ -603,10 +603,9 @@ not matched during each step. Every targeted live Query and every Write requires
 `selection`; exact engine joints use `JointSelector(entity=None, names=(engine_name, ...))`.
 There are no raw-target arguments or implicit target defaults.
 Live Queries and Writes remain original declarations: they have no `.resolve()` method or resolved state.
-During compilation, `compile_with` resolves the selector through the compiler's `entity_map` and
-passes concrete engine targets directly to the typed hook, without constructing another declaration.
-A single-link selector returns a string; a collection returns an ordered tuple even for one target,
-so target count never determines output rank.
+At construction, the framework uniformly resolves live Query targets through the backend's
+`entity_map` without changing the original declaration. A single-link selector returns a string;
+a collection returns an ordered tuple even for one target, so target count never determines output rank.
 
 `RootLinkSelector(entity="robot")` selects the object's single base link. Its `.position`,
 `.quaternion`, `.linear_velocity`, and `.angular_velocity` properties declare single-link signals
@@ -693,8 +692,9 @@ nor change the distinction between nominal model Queries and live effective-para
 Terms can also pass `SimDataQuery` objects as arguments to `ObsTerm`, `RewardTerm`, and
 other numerical terms; the framework collects the queries and supplies their tensors at invocation.
 Manager deduplicates only equal original declarations. The backend compiler may share physical reads
-when the source, ordered targets, and logical shape match, preserving every original key.
-`ReadProgram.query(key)` returns that key's original declaration. Generated read names and the Query-to-key mapping are
+when the source, ordered targets, and logical shape match, preserving every logical key.
+These keys are outer binding names, separate from Query target selection. `ReadProgram.query(key)` returns
+that key's original declaration, and `ReadProgram.view(key)` reads its Tensor view. Generated read names and the Query-to-key mapping are
 internal binding metadata, not stable names for consumers to look up. Numerical functions
 receive tensors through their declared parameters. How queries are compiled and executed is covered in
 [SimBackend: Decoupling from the Simulator](sim_backend.md).

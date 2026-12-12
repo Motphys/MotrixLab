@@ -79,8 +79,8 @@ def test_engine_query_dispatch_preserves_target_layout_and_declaration(
 ) -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
-    query.compile_with(compiler, key="signal")
-    getattr(compiler, hook).assert_called_once_with("signal", *targets)
+    query.compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(*targets)
 
 
 @pytest.mark.parametrize("names", [("scene/first",), ("scene/second", "scene/first")])
@@ -105,8 +105,8 @@ def test_engine_geom_and_site_dispatch_keeps_singleton_and_multiple_targets(
     original_hash = hash(query)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
-    query.compile_with(compiler, key="signal")
-    getattr(compiler, hook).assert_called_once_with("signal", names)
+    query.compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(names)
     assert query.selection is selection
     assert hash(query) == original_hash
 
@@ -116,7 +116,7 @@ def test_declarations_are_frozen_and_stay_hashable_across_dispatch() -> None:
     original_hash = hash(query)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
-    query.compile_with(compiler, key="signal")
+    query.compile_with(compiler)
     assert hash(query) == original_hash
     with pytest.raises(FrozenInstanceError):
         query.selection = query.selection
@@ -133,9 +133,9 @@ def test_declarations_are_frozen_and_stay_hashable_across_dispatch() -> None:
 def test_reads_preserve_scalar_names(query_type, selector, hook) -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
-    query_type(selection=selector).compile_with(compiler, key="signal")
+    query_type(selection=selector).compile_with(compiler)
     name = selector.names
-    getattr(compiler, hook).assert_called_once_with("signal", name)
+    getattr(compiler, hook).assert_called_once_with(name)
 
 
 @pytest.mark.parametrize(
@@ -212,6 +212,6 @@ def test_camera_requires_scalar_selection_before_backend_dispatch() -> None:
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
     query = RaycastCameraImageQuery(selection=SensorSelector(names=("camera",)))
-    with pytest.raises(ValueError, match="camera selection"):
-        query.compile_with(compiler, key="image")
+    with pytest.raises(ValueError, match="[Cc]amera selection"):
+        query.compile_with(compiler)
     compiler.compile_raycast_camera_image.assert_not_called()

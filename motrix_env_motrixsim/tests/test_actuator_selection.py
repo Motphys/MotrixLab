@@ -116,7 +116,7 @@ def test_control_selection_read_write_alignment_and_legacy_full_axis(decorated_m
     assert reads["all"].shape == (3, 4)
     assert reads["selected"].shape == (3, 2)
     assert reads["selected"].data_ptr() == reads["exact"].data_ptr()
-    arena = reads._read.program.buffer
+    arena = reads._native.program.buffer
     assert np.shares_memory(reads["all"].numpy(), arena)
     assert np.shares_memory(reads["selected"].numpy(), arena)
     selected_view = reads["selected"]

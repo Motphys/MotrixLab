@@ -75,8 +75,8 @@ def test_link_signals_compile_immutably_to_exact_targets(
         query = getattr(selector, signal)
         compiler = Mock(spec=SimDataQueryCompiler)
         compiler.entity_map = model.entity_map
-        query.compile_with(compiler, key="links")
-        getattr(compiler, hook).assert_called_once_with("links", exact)
+        query.compile_with(compiler)
+        getattr(compiler, hook).assert_called_once_with(exact)
 
 
 @pytest.mark.parametrize(
@@ -90,10 +90,10 @@ def test_body_joint_selection_preserves_articulated_dof_dispatch(
     query = kind(selection=selector)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = model.entity_map
-    query.compile_with(compiler, key="joints")
-    getattr(compiler, hook).assert_called_once_with("joints", "robot/root")
-    with pytest.raises(ValueError, match="joints.*unknown entity.*missing"):
-        kind(selection=BodySelector("missing")).compile_with(compiler, key="joints")
+    query.compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with("robot/root")
+    with pytest.raises(ValueError, match="Simulator query.*unknown entity.*missing"):
+        kind(selection=BodySelector("missing")).compile_with(compiler)
 
 
 class _Backend(SimBackend):
@@ -142,8 +142,8 @@ def test_backend_passes_selected_reads_and_writes_without_model_compilation(mode
     resolved = backend.native_reads.call_args.args[0]["base"]
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = backend.entity_map
-    resolved.compile_with(compiler, key="base")
-    compiler.compile_links_position.assert_called_once_with("base", "robot/root")
+    resolved.compile_with(compiler)
+    compiler.compile_links_position.assert_called_once_with("robot/root")
     result = backend.compile_writes({"kick": AddBodyLinearVelocityWrite(selection=BodySelector())})
     assert result is backend._write_compiler.compile.return_value
     assert backend._write_compiler.compile.call_args.args[0] == {
@@ -163,8 +163,8 @@ def test_model_compilation_does_not_change_runtime_map_resolution(model: SimMode
     resolved = backend.native_reads.call_args.args[0]["base"]
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = backend.entity_map
-    resolved.compile_with(compiler, key="base")
-    compiler.compile_links_position.assert_called_once_with("base", "robot/root")
+    resolved.compile_with(compiler)
+    compiler.compile_links_position.assert_called_once_with("robot/root")
     assert backend.entity_map is model.entity_map
 
 
@@ -213,15 +213,15 @@ def test_body_joint_queries_preserve_layout_across_scenes(kind: type[SimDataQuer
     for body in ("first/base", "second/base", "first/base"):
         compiler = Mock(spec=SimDataQueryCompiler)
         compiler.entity_map = SceneEntityMap(root_links={"robot": body})
-        query.compile_with(compiler, key="joints")
-        getattr(compiler, hook).assert_called_once_with("joints", body)
+        query.compile_with(compiler)
+        getattr(compiler, hook).assert_called_once_with(body)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = SceneEntityMap()
-    kind(selection=BodySelector(entity=None, names=("literal[0]",))).compile_with(compiler, key="exact")
-    getattr(compiler, hook).assert_called_once_with("exact", ("literal[0]",))
+    kind(selection=BodySelector(entity=None, names=("literal[0]",))).compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(("literal[0]",))
     compiler.reset_mock()
-    kind(selection=BodySelector(entity=None, names=("second", "first"))).compile_with(compiler, key="joints")
-    getattr(compiler, hook).assert_called_once_with("joints", ("second", "first"))
+    kind(selection=BodySelector(entity=None, names=("second", "first"))).compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(("second", "first"))
 
 
 @pytest.mark.parametrize(

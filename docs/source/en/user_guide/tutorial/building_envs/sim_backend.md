@@ -36,11 +36,13 @@ Selectors purely resolve names to engine targets. A single link returns a string
 an ordered tuple even for one target. Body roots use `BodySelector(entity="robot")` or
 `BodySelector(entity=None, names=...)`: entity roots and string names resolve to scalars, while tuples
 retain the body axis across numerical Queries and Writes. Body-joint collections require equal
-coordinate widths; single-body structural queries require scalar selections. Query / Write `compile_with` methods use the compiler's
-backend-owned `entity_map` and pass concrete arguments directly to typed hooks. Live Queries and Writes
-have no `.resolve()` or resolved state and are never replaced by exact-target declarations.
+coordinate widths; single-body structural queries require scalar selections.
+The framework uniformly resolves live Query targets at construction through the backend's `entity_map`.
+Keys in `compile_reads({key: query})` are outer logical names, separate from Query target selection.
+Live Queries and Writes have no `.resolve()` or resolved state and are never replaced by exact-target declarations.
 Read compilers may share physical reads with the same source, ordered targets, and logical shape;
-every key remains available, and `ReadProgram.query(key)` returns its original declaration.
+every key remains available. `ReadProgram.query(key)` returns its original declaration,
+and `ReadProgram.view(key)` reads the corresponding Tensor view.
 Write hooks receive concrete targets, not the whole Write object. Write declarations keep separate
 buffers rather than being merged; parameter-write and reset invalidation semantics stay unchanged.
 

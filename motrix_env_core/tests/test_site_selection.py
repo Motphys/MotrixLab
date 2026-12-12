@@ -76,6 +76,6 @@ def test_site_queries_compile_mapped_collections_without_squeezing_singletons(
     original_hash = hash(query)
     compiler = Mock(spec=SimDataQueryCompiler)
     compiler.entity_map = entity_map
-    query.compile_with(compiler, key="tip")
-    getattr(compiler, hook).assert_called_once_with("tip", tuple(f"robot/{name}" for name in names))
+    query.compile_with(compiler)
+    getattr(compiler, hook).assert_called_once_with(tuple(f"robot/{name}" for name in names))
     assert hash(query) == original_hash

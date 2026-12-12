@@ -569,7 +569,7 @@ def test_read_views_alias_arena_and_stay_conventionally_read_only():
     program.execute()
 
     tensor = program.view("all_pos")
-    arena = program._read.program.buffer
+    arena = program._native.program.buffer
     # Zero-copy contract: the public tensor aliases the private arena storage
     # (the read program rewrites it in place), never a copy.
     arena_start = arena.__array_interface__["data"][0]
@@ -577,4 +577,4 @@ def test_read_views_alias_arena_and_stay_conventionally_read_only():
     assert arena_start <= tensor.data_ptr() < arena_end
     # The backing numpy views stay non-writeable; torch cannot carry that
     # flag, so the read-only contract is documented on ``view``.
-    assert not program._views["all_pos"].flags.writeable
+    assert all(not view.flags.writeable for view in program._native_views.values())
