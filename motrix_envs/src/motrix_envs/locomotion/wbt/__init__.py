@@ -3,4 +3,4 @@
 
 """Whole-body tracking environment, robot presets, and registration."""
 
-from . import dex_evt, g1, k1  # noqa: F401 register manager-based envs
+from . import dex_evt, g1, k1, k1_beyond  # noqa: F401 register manager-based envs
