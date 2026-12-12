@@ -154,30 +154,35 @@ def apply_memory_policy(node: int, role: str) -> bool:
 
 
 @contextlib.contextmanager
-def spawn_placement(node: int | None, role: str):
+def spawn_placement(node: int | None, role: str, cpus: tuple[int, ...] = ()):
     """Pre-place a spawn child's import-time allocations, then restore the parent.
 
     CPU affinity and memory policy survive fork+exec. Temporarily binding the
     parent around ``Process.start()`` therefore places allocations made before
     the child's worker entry point, including runtime imports, on the node.
     """
-    if node is None:
+    if node is None and not cpus:
         yield
         return
     saved_affinity = os.sched_getaffinity(0)
     saved_policy = None
     memory_changed = False
     try:
-        cpus = sorted(set(numa_node_cpus(node)) & saved_affinity)
-        if not cpus:
-            raise ValueError(f"{role}: no allowed CPUs on NUMA node {node}")
-        apply_cpu_affinity(cpus, role)
-        try:
-            saved_policy = get_memory_policy()
-        except (OSError, AttributeError) as error:
-            logger.warning("%s: cannot snapshot memory policy; retaining inherited policy: %s", role, error)
-        if saved_policy is not None:
-            memory_changed = apply_memory_policy(node, role)
+        effective = saved_affinity.copy()
+        if node is not None:
+            effective &= set(numa_node_cpus(node))
+        if cpus:
+            effective &= set(cpus)
+        if not effective:
+            raise ValueError(f"{role}: CPU/NUMA constraints contain no inherited allowed CPUs")
+        apply_cpu_affinity(sorted(effective), role)
+        if node is not None:
+            try:
+                saved_policy = get_memory_policy()
+            except (OSError, AttributeError) as error:
+                logger.warning("%s: cannot snapshot memory policy; retaining inherited policy: %s", role, error)
+            if saved_policy is not None:
+                memory_changed = apply_memory_policy(node, role)
         yield
     finally:
         try:

@@ -14,6 +14,7 @@ import math
 import multiprocessing as mp
 import queue
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -639,6 +640,8 @@ def _train_async(
                 num_collectors=NUM_COLLECTORS,
                 num_learners=1,
                 cpus_per_collector=None,
+                collector_cpu_cores=None,
+                learner_cpu_cores=None,
                 learner_devices=None,
                 collector_inference_device="cpu",
                 ring_capacity=2,
@@ -657,6 +660,40 @@ def _train_async(
         resume_from=resume_from,
     )
     return async_train.Trainer(context=context), writer
+
+
+@pytest.mark.parametrize("cpus", [tuple(range(16)), tuple(range(4, 12))])
+def test_async_topology_accepts_resolved_worker_cpu_budget(tmp_path, monkeypatch, cpus):
+    from dataclasses import replace
+
+    from motrix_rl_builtin.fastsac.async_impl import train as async_train
+
+    monkeypatch.setattr(sys.modules[__name__], "NUM_COLLECTORS", 1)
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
+    sink = _RecordingSink(tmp_path / "metrics.jsonl")
+    workers = _Workers(sink, [_Stage((10,), updates=0)])
+    trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
+    resolve = async_train.resolve_fastsac_topology
+    topology = resolve()
+    topology = replace(
+        topology,
+        learners=tuple(replace(role, cpus=cpus) for role in topology.learners),
+        collectors=tuple(replace(role, cpus=cpus) for role in topology.collectors),
+    )
+    monkeypatch.setattr(async_train, "resolve_fastsac_topology", lambda *args, **kwargs: topology)
+    trainer.train()
+    assert checkpoints.final_checkpoint_path("pt", tmp_path).exists()
+    assert all(tuple(process.args[1].cpus) == cpus for process in workers.ctx.processes)
+
+
+def test_async_topology_rejects_multiple_collectors_before_spawn(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
+    sink = _RecordingSink(tmp_path / "metrics.jsonl")
+    workers = _Workers(sink, [])
+    trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
+    with pytest.raises(ValueError, match="one collector and one learner"):
+        trainer.train()
+    assert not workers.ctx.processes
 
 
 def test_async_panel_waits_for_first_learner_update(tmp_path, monkeypatch):

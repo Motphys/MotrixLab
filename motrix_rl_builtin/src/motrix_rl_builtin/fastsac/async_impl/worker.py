@@ -17,12 +17,17 @@ Build helpers (``build_env`` / ``build_agent``) are shared with the single-proce
 
 from __future__ import annotations
 
+# ruff: noqa: I001 -- inherited CPU startup import must precede Torch
+
 import logging
 import time
 from dataclasses import dataclass
 from multiprocessing.queues import Queue
 from pathlib import Path
 from queue import Empty, Full
+
+# Import the framework bootstrap before this module's first Torch import.
+from motrix_rl.worker import Worker
 
 import torch
 
@@ -31,7 +36,6 @@ from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
 from motrix_rl.numa import pin_worker_cpus, resolve_worker_cpus
-from motrix_rl.worker import Worker
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
@@ -184,7 +188,12 @@ class CollectorWorker(Worker):
         collector: Collector | None = None
         try:
             opts = self.cfg.trainer.async_options
-            pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
+            # Managed placement was already applied before spawn imports. Do
+            # not cap Torch to logical-CPU count or reselect a second CPU slice.
+            from motrix_rl.cpu_scheduling import get_configured_placement
+
+            if get_configured_placement() is None:
+                pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
             obs_dim, critic_obs_dim, act_dim = self.dims
             device = torch.device("cpu")
             env_started = time.perf_counter()
@@ -261,6 +270,7 @@ class CollectorWorker(Worker):
                 if not collector.step_once():
                     time.sleep(opts.idle_sleep_s)  # ring full -> backpressure
                     continue
+                self.sampling_initialized()
                 steps = self.control.collector_steps_at(self.collector_id)
                 if not first_stats_sent and steps >= first_stats_steps:
                     first_stats_sent = True
@@ -274,13 +284,16 @@ class CollectorWorker(Worker):
                         pass
                     self.collector_data_queue.put(collector.snapshot_stats())
         finally:
-            self.control.set_stop()  # signal the learner if the collector exits for any reason
             try:
-                if collector is not None:
-                    collector.close()
+                self.sampling_finished()
             finally:
-                if env is not None:
-                    env.close()
+                self.control.set_stop()  # stop even if restoring affinity fails
+                try:
+                    if collector is not None:
+                        collector.close()
+                finally:
+                    if env is not None:
+                        env.close()
 
 
 # ------------------------------------------------------------------ learner process

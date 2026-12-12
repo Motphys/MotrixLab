@@ -8,7 +8,7 @@ Runtime imports are deliberately lazy so workers can apply NUMA placement first.
 
 from __future__ import annotations
 
-import os
+from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 from motrix_bench import PreparedCase
@@ -18,12 +18,9 @@ if TYPE_CHECKING:
 
 
 def load_runtime():
-    # Briefly spin between small compiled OpenMP loops, then sleep rather
-    # than competing indefinitely with the simulator's worker pool. Explicit
-    # waiting policies take precedence, including PASSIVE's immediate sleep.
-    if "OMP_WAIT_POLICY" not in os.environ:
-        os.environ.setdefault("GOMP_SPINCOUNT", "10000")
-    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+
+    initialize_cpu_scheduling(role="benchmark")
     import torch
 
     from motrix_env_core import registry
@@ -39,6 +36,7 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
     if config.sim_backend is not None:
         kwargs["sim"] = config.sim_backend
     env = registry.make(name, **kwargs)
+    cpu_scope = ExitStack()
     try:
         actual_num_envs = int(env.num_envs)
         if actual_num_envs != num_envs:
@@ -55,15 +53,34 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
             generator = torch.Generator(device=low.device).manual_seed(config.seed)
             draws = torch.rand(shape, dtype=torch.float64, generator=generator, device=low.device)
             actions = (draws * (high.to(draws.dtype) - low) + low).to(dtype=low.dtype)
+        from motrix_rl.cpu_scheduling import get_configured_placement
+
+        placement = get_configured_placement()
+        if placement is not None:
+            from motrix_rl.cpu_scheduling import pinned_primary
+
+            env.step(actions)
+            env.reset(torch.tensor([0]))
+            cpu_scope.enter_context(pinned_primary(placement))
+
+        def close() -> None:
+            try:
+                cpu_scope.close()
+            finally:
+                close_env(env)
+
         case = PreparedCase(
             step=lambda: env.step(actions),
-            close=lambda: close_env(env),
+            close=close,
             items_per_step=float(actual_num_envs),
             unit="env steps",
         )
         return env, case
     except BaseException:
-        close_env(env)
+        try:
+            cpu_scope.close()
+        finally:
+            close_env(env)
         raise
 
 

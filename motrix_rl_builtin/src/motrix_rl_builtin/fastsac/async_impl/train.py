@@ -210,6 +210,24 @@ class Trainer(TrainerBase):
             param_numel,
             cpus_per_collector=cpus_per_collector,
         )
+        if os.environ.get("MOTRIX_CPU_PLACEMENT") == "topology":
+            if num_collectors != 1 or num_learners != 1:
+                raise ValueError("experimental topology CPU placement currently requires one collector and one learner")
+        from motrix_rl.numa import resolve_worker_cpus
+
+        collector_cpus = [tuple(role.cpus) for role in topology.collectors]
+        learner_cpus = [tuple(role.cpus) for role in topology.learners]
+        for spec, field, budgets in (
+            (async_options.collector_cpu_cores, "collector_cpu_cores", collector_cpus),
+            (async_options.learner_cpu_cores, "learner_cpu_cores", learner_cpus),
+        ):
+            if spec:
+                requested = resolve_worker_cpus(spec, field)
+                for index, inherited in enumerate(budgets):
+                    effective = requested & set(inherited) if inherited else requested
+                    if not effective:
+                        raise ValueError(f"{field}: no CPUs remain inside the resolved worker placement")
+                    budgets[index] = tuple(sorted(effective))
         learner_devices = [learner.device for learner in topology.learners]
         collector_devices = [collector.infer_device for collector in topology.collectors]
         numa_nodes = [collector.numa_node for collector in topology.collectors]
@@ -439,7 +457,7 @@ class Trainer(TrainerBase):
                         name=name,
                         placement=WorkerPlacement(
                             numa_node=learner_numa_nodes[rank] if learner_numa_nodes else None,
-                            cpus=tuple(topology.learners[rank].cpus) if learner_numa_nodes else (),
+                            cpus=learner_cpus[rank],
                         ),
                         runtime=WorkerRuntime(seed=None if seed is None else seed + rank, log_path=worker_logs[name]),
                     )
@@ -451,8 +469,10 @@ class Trainer(TrainerBase):
                     task.start(
                         ctx,
                         name=name,
-                        placement=WorkerPlacement(numa_node=numa_nodes[i], cpus=tuple(topology.collectors[i].cpus)),
-                        runtime=WorkerRuntime(seed=task.seed, log_path=worker_logs[name]),
+                        placement=WorkerPlacement(numa_node=numa_nodes[i], cpus=collector_cpus[i]),
+                        runtime=WorkerRuntime(
+                            seed=task.seed, log_path=worker_logs[name], cpu_placement_role="collector"
+                        ),
                     )
                 )
         except BaseException:

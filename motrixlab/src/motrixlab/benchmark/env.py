@@ -9,6 +9,7 @@ import time
 from collections.abc import Sequence
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, replace
+from typing import Literal
 
 from motrix_bench import BenchmarkConfig, BenchmarkResult, PreparedCase, run_case
 
@@ -28,6 +29,7 @@ class EnvStepConfig(BenchmarkConfig):
     zero_actions: bool = False
     sim_backend: str | None = None
     breakdown: bool = False
+    cpu_placement: Literal["default", "topology"] = "default"
 
     def __post_init__(self) -> None:
         # Direct call: zero-arg super() resolves to the pre-slots class.
@@ -48,6 +50,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--zero-actions", action="store_true")
     parser.add_argument("--sim-backend")
     parser.add_argument("--breakdown", action="store_true")
+    parser.add_argument(
+        "--cpu-placement",
+        choices=("default", "topology"),
+        default="default",
+        help="Experimental Linux/GNU eight-thread placement shared with the RL launcher; default off.",
+    )
 
 
 def build_config(args: argparse.Namespace) -> EnvStepConfig:
@@ -61,10 +69,19 @@ def build_config(args: argparse.Namespace) -> EnvStepConfig:
         zero_actions=args.zero_actions,
         sim_backend=args.sim_backend,
         breakdown=args.breakdown,
+        cpu_placement=args.cpu_placement,
     )
 
 
 def prepare(config: EnvStepConfig) -> PreparedCase:
+    """Apply process startup policy before preparing the requested environment.
+
+    Both the public prepare hook and run orchestration use this entry point.
+    The shared initializer reuses an existing compatible topology placement.
+    """
+    from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+
+    initialize_cpu_scheduling(role="benchmark", placement="topology" if config.cpu_placement == "topology" else None)
     single = replace(config, num_envs=(config.num_envs[0],))
     _, case = workload.prepare_case(single, single.num_envs[0])
     return case

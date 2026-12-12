@@ -2,15 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import os
 
-# Briefly spin between small compiled OpenMP loops, then sleep so idle
-# workers do not compete indefinitely with the simulator or learner. Set
-# defaults before importing Torch; an explicit wait policy or spin budget
-# remains caller-owned (PASSIVE alone requests immediate sleep).
-if "OMP_WAIT_POLICY" not in os.environ:
-    os.environ.setdefault("GOMP_SPINCOUNT", "10000")
-os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+# Establish shared CPU startup policy before plugin imports initialize Torch.
+from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+
+initialize_cpu_scheduling(role="trainer")
 
 import hydra  # noqa: E402
 from omegaconf import DictConfig  # noqa: E402

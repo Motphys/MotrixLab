@@ -11,13 +11,19 @@ contains the parent-side process lifecycle and placement state returned by
 from __future__ import annotations
 
 import multiprocessing as mp
+import os
 import traceback
 from abc import ABC, abstractmethod
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from motrix_rl.cpu_scheduling import CollectorCpuScheduling
 
 from motrix_rl.log.process_logging import configure_process_logging, inherit_log_stdio
 from motrix_rl.numa import apply_binding, spawn_placement
@@ -38,6 +44,7 @@ class WorkerRuntime:
     torch_num_threads: int | None = None
     seed: int | None = None
     log_path: Path | None = None
+    cpu_placement_role: Literal["collector"] | None = None
 
     def __post_init__(self) -> None:
         if self.torch_num_threads is not None and self.torch_num_threads < 1:
@@ -126,6 +133,28 @@ class WorkerHandle:
         return self._process.is_alive()
 
 
+@contextmanager
+def _cpu_role_environment(role: str | None) -> Iterator[None]:
+    """Scope spawn's inherited policy; never configure the parent runtime."""
+    from motrix_rl.cpu_scheduling import get_configured_placement
+
+    if get_configured_placement() is not None:
+        raise RuntimeError("worker spawning requires an unconfigured parent; use a fresh training process")
+    key = "MOTRIX_CPU_PLACEMENT_ROLE"
+    previous = os.environ.get(key)
+    try:
+        if role is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = role
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
 class Worker(ABC):
     """Describe one spawn-compatible child task.
 
@@ -133,6 +162,22 @@ class Worker(ABC):
     Runtime-only objects such as environments, threads, writers, and simulator
     handles belong in :meth:`run`.
     """
+
+    _sampling_session: CollectorCpuScheduling | None = None
+
+    def sampling_initialized(self) -> None:
+        """Report the first successful sampling path to the worker runtime.
+
+        Algorithms report lifecycle progress, not CPU policy. Direct/unmanaged
+        runs and workers without a sampling session treat this as a no-op.
+        """
+        if self._sampling_session is not None:
+            self._sampling_session.sampling_initialized()
+
+    def sampling_finished(self) -> None:
+        """End sampling before algorithm-owned environment/resource cleanup."""
+        if self._sampling_session is not None:
+            self._sampling_session.close()
 
     @abstractmethod
     def run(self) -> None:
@@ -161,8 +206,12 @@ class Worker(ABC):
         # import-time output land in the worker log instead of the terminal.
         guard = inherit_log_stdio(worker_runtime.log_path) if worker_runtime.log_path is not None else nullcontext()
         try:
-            with guard:
-                with spawn_placement(worker_placement.numa_node, worker_name):
+            with guard, _cpu_role_environment(worker_runtime.cpu_placement_role):
+                with spawn_placement(
+                    worker_placement.numa_node,
+                    worker_name,
+                    worker_placement.cpus if worker_runtime.cpu_placement_role == "collector" else (),
+                ):
                     process.start()
         except BaseException:
             error_rx.close()
@@ -221,4 +270,15 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
             # NumPy's legacy global RNG accepts only unsigned 32-bit seeds.
             np.random.seed(runtime.seed % (2**32))
             torch.manual_seed(runtime.seed)
-    worker.run()
+    from motrix_rl.cpu_scheduling import CollectorCpuScheduling
+
+    session = CollectorCpuScheduling() if runtime.cpu_placement_role == "collector" else None
+    worker._sampling_session = session
+    try:
+        worker.run()
+    finally:
+        try:
+            if session is not None:
+                session.close()
+        finally:
+            worker._sampling_session = None
