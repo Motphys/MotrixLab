@@ -1,11 +1,13 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 import torch
 from motrixlab.benchmark import workload
 from motrixlab.benchmark.env import EnvStepConfig
@@ -22,6 +24,26 @@ def test_benchmark_modules_import_without_runtime():
         ],
         check=True,
     )
+
+
+@pytest.mark.parametrize("policy", ["PASSIVE", "ACTIVE"])
+def test_load_runtime_preserves_explicit_wait_policy(monkeypatch, policy: str) -> None:
+    monkeypatch.setenv("OMP_WAIT_POLICY", policy)
+    monkeypatch.delenv("GOMP_SPINCOUNT", raising=False)
+
+    workload.load_runtime()
+
+    assert os.environ["OMP_WAIT_POLICY"] == policy
+    assert "GOMP_SPINCOUNT" not in os.environ
+
+
+def test_load_runtime_preserves_explicit_spin_budget(monkeypatch) -> None:
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)
+    monkeypatch.setenv("GOMP_SPINCOUNT", "0")
+
+    workload.load_runtime()
+
+    assert os.environ["GOMP_SPINCOUNT"] == "0"
 
 
 def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):

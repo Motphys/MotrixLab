@@ -4,12 +4,13 @@
 import logging
 import os
 
-# FastSAC runs learner and collector processes concurrently. Let idle GNU
-# OpenMP workers sleep instead of spinning and stealing CPU from the other
-# process. These defaults must be set before importing Torch through motrix_rl;
-# explicit user settings still take precedence.
+# Briefly spin between small compiled OpenMP loops, then sleep so idle
+# workers do not compete indefinitely with the simulator or learner. Set
+# defaults before importing Torch; an explicit wait policy or spin budget
+# remains caller-owned (PASSIVE alone requests immediate sleep).
+if "OMP_WAIT_POLICY" not in os.environ:
+    os.environ.setdefault("GOMP_SPINCOUNT", "10000")
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
-os.environ.setdefault("GOMP_SPINCOUNT", "0")
 
 import hydra  # noqa: E402
 from omegaconf import DictConfig  # noqa: E402
