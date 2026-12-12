@@ -9,7 +9,15 @@ from xml.etree import ElementTree as ET
 
 import torch
 from motrix_env_core.config import configclass
-from motrix_env_core.config.scene import KeyPoseCfg, MjcfFileCfg, RobotCfg
+from motrix_env_core.config.scene import (
+    JointCfg,
+    KeyPoseCfg,
+    MjcfFileCfg,
+    PositionActuatorCfg,
+    RobotCfg,
+    UrdfFileCfg,
+    UrdfGeomCfg,
+)
 from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.observations import ObsTerm
@@ -33,6 +41,7 @@ from motrix_env_core.sim.write import (
     ActuatorKpWrite,
     BodyAngularVelocityWrite,
     BodyLinearVelocityWrite,
+    GeomContactResponseWrite,
     GeomFrictionWrite,
     LinkComWrite,
 )
@@ -87,9 +96,7 @@ class PositionServoAction(JointPositionActionTerm):
 class PositionServoActionCfg(JointPositionActionCfg):
     def __call__(self, ctx, actuators):
         names = ctx.cfg.commands.motion.joint_names
-        _, kp, _, torque = torch.tensor(
-            [motor_parameters(name) for name in names]
-        ).T
+        _, kp, _, torque = torch.tensor([motor_parameters(name) for name in names]).T
         lo, hi = ctx.model.others["robot_joint_position_limits"]
         mid = (lo + hi) / 2
         half = (hi - lo) / 2
@@ -198,16 +205,20 @@ class K1BeyondMimicPositionCfg(WbtEnvCfg):
     observations: BeyondMimicObservationsCfg = BeyondMimicObservationsCfg()
     rewards: BeyondMimicRewardsCfg = BeyondMimicRewardsCfg()
 
-    def __post_init__(self):
-        directory = Path(os.environ.get("MOTRIX_K1_BEYOND_DATA", "data/k1-beyondmimic"))
+    def build_robot(self, directory: Path) -> RobotCfg:
         model = directory / "robot.xml"
         drives = ET.parse(model).findall("./actuator/position")
         if not drives:
             raise ValueError(f"{model}: expected position actuators")
         joints = [drive.attrib["joint"] for drive in drives]
+        return self.robot_with_pose(MjcfFileCfg(file=model), joints)
+
+    @staticmethod
+    def robot_with_pose(model, joints, actuators=None) -> RobotCfg:
         defaults = {"left_shoulder_roll_joint": -1.3, "right_shoulder_roll_joint": 1.3}
-        robot = RobotCfg(
-            model=MjcfFileCfg(file=model),
+        return RobotCfg(
+            model=model,
+            actuators=actuators,
             base_link_name="trunk",
             translation=(0.0, 0.0, 0.57),
             key_pose=KeyPoseCfg(
@@ -215,7 +226,23 @@ class K1BeyondMimicPositionCfg(WbtEnvCfg):
                 poses={"default": [defaults.get(name, 0.0) for name in joints]},
             ),
         )
-        self.scene = StandardSceneCfg(objs=StandardSceneObjsCfg(robot=robot))
+
+    def collision_data(self):
+        world = ET.parse(self.scene.objs.robot.model.file).find("worldbody")
+        trunk = world.find("./body[@name='trunk']")
+        names = tuple(
+            g.attrib["name"]
+            for g in trunk.findall(".//geom")
+            if g.get("name", "").startswith("k1_collision_")
+        )
+        com = tuple(map(float, trunk.find("inertial").attrib["pos"].split()))
+        return names, com
+
+    def __post_init__(self):
+        directory = Path(os.environ.get("MOTRIX_K1_BEYOND_DATA", "data/k1-beyondmimic"))
+        self.scene = StandardSceneCfg(
+            objs=StandardSceneObjsCfg(robot=self.build_robot(directory))
+        )
         self.commands.motion.motion_files = tuple(
             str(p) for p in sorted((directory / "motions").glob("*.npz"))
         )
@@ -241,6 +268,52 @@ class K1BeyondMimicPositionCfg(WbtEnvCfg):
         return cfg
 
 
+@registry.envcfg("k1-wbt-beyondmimic-urdf")
+@configclass
+class K1BeyondMimicUrdfCfg(K1BeyondMimicPositionCfg):
+    # Match the original MotrixLab K1 WBT's solref.
+    contact_response: tuple[float, float] = (0.010, 1.0)
+
+    def build_robot(self, directory: Path) -> RobotCfg:
+        file = directory / "robot.urdf"
+        root = ET.parse(file).getroot()
+        # The validated MJCF and motion clips use this canonical articulated order.
+        joints = [
+            joint.attrib["name"]
+            for joint in root.findall("joint")
+            if joint.get("type") == "revolute"
+        ]
+        actuators = {}
+        joint_cfgs = []
+        for name in joints:
+            inertia, kp, kd, torque = motor_parameters(name)
+            joint_cfgs.append(JointCfg(joint_name=name, armature=inertia))
+            actuators[name] = PositionActuatorCfg(
+                joint_name=name,
+                kp=kp,
+                kv=kd,
+                inherit_joint_range=True,
+                force_range=(-torque, torque),
+            )
+        geom_cfgs = [
+            UrdfGeomCfg(geom_name=g.attrib["name"], priority=2)
+            for g in root.findall("link/collision")
+        ]
+        return self.robot_with_pose(
+            UrdfFileCfg(file=file, joints=joint_cfgs, geoms=geom_cfgs),
+            joints,
+            actuators,
+        )
+
+    def collision_data(self):
+        model = self.scene.objs.robot.model
+        root = ET.parse(model.file)
+        origin = root.find("./link[@name='trunk']/inertial/origin")
+        com = tuple(map(float, origin.attrib["xyz"].split()))
+        return tuple(g.geom_name for g in model.geoms), com
+
+
+@registry.env("k1-wbt-beyondmimic-urdf")
 @registry.env("k1-wbt-beyondmimic-position")
 class K1BeyondMimicEnv(ManagerEnv):
     def __init__(self, cfg, *args, **kwargs):
@@ -258,13 +331,14 @@ class K1BeyondMimicEnv(ManagerEnv):
         self._substep_error = torch.zeros_like(self.engine_error_codes)
         self._push_time = self._random.uniform((n,), device=device) * 3 + 1
 
-        world = ET.parse(cfg.scene.objs.robot.model.file).find("worldbody")
-        trunk = world.find(f"./body[@name='{root}']")
-        geoms = tuple(
-            g.attrib["name"]
-            for g in trunk.findall(".//geom")
-            if g.get("name", "").startswith("k1_collision_")
-        )
+        geoms, com = cfg.collision_data()
+        self._contact_response = None
+        if isinstance(cfg, K1BeyondMimicUrdfCfg):
+            self._contact_response = self.sim.compile_writes(
+                {"response": GeomContactResponseWrite(geoms)}, forward_kinematics=False
+            )
+            buffer = self._contact_response.buffer("response")
+            buffer.copy_(buffer.new_tensor(cfg.contact_response))
 
         self._substep_reads = self.sim.compile_reads(
             {
@@ -292,7 +366,6 @@ class K1BeyondMimicEnv(ManagerEnv):
             self._dr_write = self.sim.compile_writes(
                 dr_writes, forward_kinematics=False
             )
-            com = tuple(map(float, trunk.find("inertial").attrib["pos"].split()))
 
             com_buffer = self._dr_write.buffer("com")
             com_buffer.copy_(
@@ -321,6 +394,8 @@ class K1BeyondMimicEnv(ManagerEnv):
 
     def _reset_sim_rows(self, env_ids, episode_reset):
         super()._reset_sim_rows(env_ids, episode_reset)
+        if self._contact_response is not None:
+            self._contact_response.execute(env_ids)
         self._contacts[env_ids] = 0
         self.motor.penalties[env_ids] = 0
         if not self.cfg.playback:
