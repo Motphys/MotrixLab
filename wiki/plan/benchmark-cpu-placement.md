@@ -10,8 +10,8 @@
 - [x] spawn role仅传collector，learner不建立collector布局。
 - [x] 框架 Worker 持有调度会话并兜底清理；算法仅报告采样生命周期事件。
 - [x] 针对性测试、真实 benchmark smoke、独立审查。
-- [x] 新guard采用同调用eager fallback，不在固定阶段启动Dynamo编译或重跑physics/RNG。
+- [x] 移除compiler stance干预，新guard正常补编译并缓存，不重跑physics/RNG。
 - [x] 自动32核、用户覆盖回退与Manager-only C++ wrapper；EPYC默认CLI及200步训练smoke。
-- [ ] 长程评估eager fallback与其他native惰性初始化对性能和线程继承的影响。
+- [ ] 长程评估正常补编译与其他native惰性初始化对性能和线程继承的影响。
 - [x] 通用 Worker 在 Torch 导入前应用 CPU/NUMA 有效交集，topology 在同一集合内选核。
 - [ ] 多 collector/learner 布局验收；当前仍明确拒绝该组合。

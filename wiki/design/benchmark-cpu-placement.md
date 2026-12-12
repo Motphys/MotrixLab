@@ -14,9 +14,9 @@ place0为完整有效allowed集，其余31个helpers为singleton。设置32线�
 
 父trainer只设置现有等待默认，不建立collector布局。spawn前通用Worker将inherited cpuset、角色CPU预算与NUMA约束求交；collector在导入Torch前基于该集合应用布局，learner不获得collector role。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
 
-collector完成初始化与inference warmup后，首次成功真实采样保持宽mask；随后通过框架生命周期事件持续固定primary。会话由Worker创建、持有、清理；退出先恢复caller和compiler stance再清理env。没有固定步数门槛，不额外执行reset/step，不重放physics/RNG。
+collector完成初始化与inference warmup后，首次成功真实采样保持宽mask；随后通过框架生命周期事件持续固定primary。会话由Worker创建、持有、清理；退出先恢复caller再清理env。没有固定步数门槛，不额外执行reset/step，不重放physics/RNG。
 
-采样期间使用公开 `eager_on_recompile`：命中缓存继续编译执行，未命中在本次调用内eager，不启动Dynamo编译或捕获后重跑整步。动态reset通常复用symbolic graph，但0/1等特化路径可能走eager。未命中分支可能长期eager并影响性能；也不能把禁止Dynamo编译理解为禁止所有第三方native惰性初始化。共享OpenMP pool不随env关闭销毁，并发切换compiler stance不在支持范围，多OpenMP库文件准入也不证明运行时隔离。
+调度不改变Torch compiler stance。缓存命中正常执行，guard miss使用Torch默认的新图编译和缓存语义；动态reset通常复用symbolic graph，0/1等特化可以正常补编译，不捕获后重跑整步。取舍是新编译启动线程或子进程可能继承已固定primary的单核affinity，一次性编译成本需要单独观测；不把这项风险处理成永久eager回退。共享OpenMP pool不随env关闭销毁，多OpenMP库文件准入也不证明运行时隔离。
 
 benchmark复用同一初始化与primary上下文，额外宽mask执行完整step与单行reset后固定；普通吞吐与独立profile预热口径见研究记录。
 
@@ -39,4 +39,4 @@ MOTRIX_CPU_PLACEMENT=topology mxlab train task=g1-wbt-dance/motrix.fastsac
 
 ## 验证与限制
 
-测试覆盖稀疏cpuset、SMT、多cache/NUMA、32核预算、auto回退、显式优先、spawn环境恢复和eager cache miss不编译。EPYC自动入口benchmark与200步训练smoke已执行；这不是长程训练质量或端到端性能验收。新的自动策略仍需监测后续任务/运行时兼容性。
+测试覆盖稀疏cpuset、SMT、多cache/NUMA、32核预算、auto回退、显式优先、spawn环境恢复、cache命中复用及新shape正常补编译。EPYC自动入口benchmark与200步训练smoke已执行；这不是长程训练质量或端到端性能验收。新的自动策略仍需监测后续任务/运行时兼容性。

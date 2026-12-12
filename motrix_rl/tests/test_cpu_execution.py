@@ -47,12 +47,6 @@ def test_primary_stays_pinned_until_sampling_exits(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(cpu_scheduling.os, "sched_getaffinity", lambda pid: mask.copy())
     monkeypatch.setattr(cpu_scheduling.os, "sched_setaffinity", set_mask)
     monkeypatch.setattr(cpu_scheduling, "validate_gnu_runtime", lambda path: None)
-    # This unit test covers affinity ownership, not native compiler loading.
-    from contextlib import nullcontext
-
-    import torch
-
-    monkeypatch.setattr(torch.compiler, "set_stance", lambda stance: nullcontext())
     placement = CpuPlacement(primary=0, workers=(1, 2), allowed=(0, 1, 2))
     with pytest.raises(ValueError):
         with cpu_scheduling.pinned_primary(placement):

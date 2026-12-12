@@ -327,11 +327,12 @@ class CollectorCpuScheduling:
 
 @contextmanager
 def pinned_primary(placement: CpuPlacement) -> Iterator[None]:
-    """Pin the sampling caller until exit without compiling new paths there.
+    """Pin the sampling caller without changing Torch compilation semantics.
 
-    The caller must warm its real paths first. Cached graphs execute normally;
-    guard misses execute eagerly in that same call, never compiling or replaying
-    a partially executed sampling step. No env/RNG work is added by this scope.
+    The caller warms its initial sampling path first. Later guard misses use
+    Torch's normal recompilation and cache behavior; this scope neither retries
+    sampling nor changes compiler stance. Compiler children may inherit the
+    primary mask if a new graph is compiled while sampling is pinned.
     """
     import torch
 
@@ -340,8 +341,7 @@ def pinned_primary(placement: CpuPlacement) -> Iterator[None]:
         raise RuntimeError("collector CPU placement requires its original wide affinity")
     validate_gnu_runtime(torch.__file__)
     try:
-        with torch.compiler.set_stance("eager_on_recompile"):
-            os.sched_setaffinity(0, {placement.primary})
-            yield
+        os.sched_setaffinity(0, {placement.primary})
+        yield
     finally:
         os.sched_setaffinity(0, previous)
