@@ -71,8 +71,8 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
         raise ValueError(f"G1 29-DOF deployment requires 29 canonical joints, got {robot.joint_count}")
     kp, kd = read_position_servo_gains(model, robot.joint_names)
 
-    action_term = _single_joint_position_action_term(env.action_terms, cfg.actions.to_dict())
-    action_cfg = cfg.actions.to_dict()[_ACTION_TERM_NAME]
+    action_term = _single_joint_position_action_term(env.action_terms, cfg.action_cfgs())
+    action_cfg = cfg.action_cfgs()[_ACTION_TERM_NAME]
     if action_cfg.actuators is None:
         raise ValueError("G1 walk deployment requires an actuator selection")
     actuator_names = action_cfg.actuators.resolve(env.sim.entity_map, context="G1 walk deployment")
@@ -103,7 +103,7 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
     # by RobotSpec, without adding unused dependencies to training terms.
     validate_position_joint_control_bounds(model, robot.joint_names, robot.position_lower, robot.position_upper)
 
-    command_cfg = cfg.commands.walk
+    command_cfg = cfg.command_cfgs()[_COMMAND_TERM_NAME]
     command_bounds = np.asarray(command_cfg.vel_limit, dtype=np.float32)
     if command_bounds.shape != (2, 3) or not np.all(np.isfinite(command_bounds)):
         raise ValueError(f"G1 walk velocity limits must contain finite lower/upper (vx, vy, wz), got {command_bounds}")
@@ -114,19 +114,19 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
     if not np.isfinite(command_cfg.gait_period) or command_cfg.gait_period <= 0.0:
         raise ValueError(f"G1 walk gait period must be positive and finite, got {command_cfg.gait_period}")
 
-    policy_obs = cfg.observations.policy
-    if policy_obs.terms["command"].params["command_name"] != _COMMAND_TERM_NAME:
+    policy_obs = cfg.observation_cfgs()["policy"]
+    if policy_obs["command"].params["command_name"] != _COMMAND_TERM_NAME:
         raise ValueError(
             f"G1 walk policy command observation must read {_COMMAND_TERM_NAME!r}, "
-            f"got {policy_obs.terms['command'].params['command_name']!r}"
+            f"got {policy_obs['command'].params['command_name']!r}"
         )
-    if policy_obs.terms["actions"].params["action_name"] != _ACTION_TERM_NAME:
+    if policy_obs["actions"].params["action_name"] != _ACTION_TERM_NAME:
         raise ValueError(
             f"G1 walk previous-action observation must read {_ACTION_TERM_NAME!r}, "
-            f"got {policy_obs.terms['actions'].params['action_name']!r}"
+            f"got {policy_obs['actions'].params['action_name']!r}"
         )
-    _validate_gait_phase_observation(policy_obs.terms["sin_phase"], offset=0, label="sine-phase")
-    _validate_gait_phase_observation(policy_obs.terms["cos_phase"], offset=2, label="cosine-phase")
+    _validate_gait_phase_observation(policy_obs["sin_phase"], offset=0, label="sine-phase")
+    _validate_gait_phase_observation(policy_obs["cos_phase"], offset=2, label="cosine-phase")
 
     task_values = {
         "action_scale": np.asarray(action_term.action_scales, dtype=np.float32).tolist(),
@@ -136,9 +136,9 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
         "action_upper": np.asarray(env.action_space.high, dtype=np.float32).tolist(),
         "command_lower": command_bounds[0].tolist(),
         "command_upper": command_bounds[1].tolist(),
-        "base_angular_velocity_scale": float(policy_obs.terms["base_ang_vel"].scale),
-        "joint_position_scale": float(policy_obs.terms["joint_pos"].scale),
-        "joint_velocity_scale": float(policy_obs.terms["joint_vel"].scale),
+        "base_angular_velocity_scale": float(policy_obs["base_ang_vel"].scale),
+        "joint_position_scale": float(policy_obs["joint_pos"].scale),
+        "joint_velocity_scale": float(policy_obs["joint_vel"].scale),
         "gait_period_s": float(command_cfg.gait_period),
         "gait_phase_offsets_rad": list(_GAIT_PHASE_OFFSETS_RAD),
         "standing_command_threshold": _STANDING_COMMAND_THRESHOLD,

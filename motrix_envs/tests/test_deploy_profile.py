@@ -22,13 +22,14 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_envs.deploy.g1_walk import _single_joint_position_action_term, _validate_gait_phase_observation
+from motrix_envs.deploy.g1_wbt import build_g1_wbt_profile
 from motrix_envs.deploy.robot import (
     build_robot_model,
     build_robot_spec,
     resolve_joint_actuators_in_canonical_order,
     validate_position_joint_control_bounds,
 )
-from motrix_envs.locomotion.humanoid.cfg import WalkObservationsCfg
+from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
 from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
 
 
@@ -75,6 +76,14 @@ class _OtherActionCfg(ActionCfg):
         )
 
 
+@pytest.mark.parametrize("env_name", ["k1-wbt-freekick", "dex-evt-wbt-dance"])
+def test_g1_wbt_deploy_rejects_other_wbt_robot_configs(env_name: str) -> None:
+    # WBT tasks share a config type, but G1 hardware joints/gains are not a
+    # valid deployment contract for the other robots.
+    with pytest.raises(TypeError, match="Unitree G1 29-DoF"):
+        build_g1_wbt_profile(env_name)
+
+
 def test_g1_deploy_requires_joint_position_action_semantics() -> None:
     cfg = JointPositionActionCfg()
     ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
@@ -100,9 +109,9 @@ def test_g1_deploy_requires_one_joint_position_action(names: tuple[str, ...]) ->
 
 
 def test_g1_deploy_phase_validation_accepts_task_defaults_and_explicit_params() -> None:
-    policy = WalkObservationsCfg.PolicyCfg()
-    _validate_gait_phase_observation(policy.terms["sin_phase"], offset=0, label="sine-phase")
-    _validate_gait_phase_observation(policy.terms["cos_phase"], offset=2, label="cosine-phase")
+    policy = make_g129dof_walk_flat_cfg().observation_cfgs()["policy"]
+    _validate_gait_phase_observation(policy["sin_phase"], offset=0, label="sine-phase")
+    _validate_gait_phase_observation(policy["cos_phase"], offset=2, label="cosine-phase")
     for offset in (0, 2):
         cfg = FuncObservationCfg(func=gait_phase_obs, params={"offset": offset, "size": 2})
         _validate_gait_phase_observation(cfg, offset=offset, label="phase")

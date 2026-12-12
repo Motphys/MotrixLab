@@ -15,6 +15,20 @@ from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_envs.locomotion.quadruped.navigation.cfg import QuadrupedNavigationEnvCfg
 
 
+@pytest.mark.parametrize("axis", [0, 1])
+def test_navigation_tilt_termination_distinguishes_upright_boundary_and_inverted(axis: int) -> None:
+    from motrix_envs.locomotion.quadruped.navigation.mdp.terminations import tilted_termination
+
+    # Genuine unit xyzw rotations around roll/pitch exercise both sides of the
+    # 75-degree boundary. Inversion must not alias the upright gravity direction.
+    angles = torch.deg2rad(torch.tensor([0.0, 74.999, 75.001, 180.0], dtype=torch.float64))
+    rotations = torch.zeros(4, 4, dtype=torch.float64)
+    rotations[:, axis] = torch.sin(angles / 2)
+    rotations[:, 3] = torch.cos(angles / 2)
+    actual = tilted_termination(None, rotations, math.radians(75))
+    torch.testing.assert_close(actual, torch.tensor([False, False, True, True]))
+
+
 @pytest.mark.parametrize(
     ("env_name", "action_dim"),
     [
@@ -202,12 +216,14 @@ def test_navigation_heading_arrows_are_play_only():
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="train")
     env.initialize()
 
-    assert env.cfg.events.heading_arrows is None
+    assert set(env.cfg.event_cfgs()) == {"robot_state"}
     play_cfg = env.cfg.for_play()
-    assert set(play_cfg.events.to_dict()) == {"robot_state", "heading_arrows"}
-    assert play_cfg.events.robot_state == env.cfg.events.robot_state
+    assert set(play_cfg.event_cfgs()) == {"robot_state", "heading_arrows"}
+    assert play_cfg.events["robot_state"] == env.cfg.events["robot_state"]
     assert play_cfg is not env.cfg
     assert play_cfg.events is not env.cfg.events
-    assert env.cfg.events.heading_arrows is None
-    event = play_cfg.events.heading_arrows(env._build_context())
+    assert play_cfg.events["robot_state"] is not env.cfg.events["robot_state"]
+    assert play_cfg.commands["navigation"] is not env.cfg.commands["navigation"]
+    assert set(env.cfg.event_cfgs()) == {"robot_state"}
+    event = play_cfg.events["heading_arrows"](env._build_context())
     assert event.kwargs["base_lin_vel"] == RootLinkSelector(entity="robot").linear_velocity

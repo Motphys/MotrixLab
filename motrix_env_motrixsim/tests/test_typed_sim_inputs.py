@@ -15,7 +15,7 @@ from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
 from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.read import JointPositionQuery, JointVelocityQuery
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, G1WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
 
 
 def _joint_observation(
@@ -50,8 +50,8 @@ def test_g1_manager_joint_queries_share_live_views_across_lifecycle() -> None:
     Reuse the real task rather than copying its actions, resets or motion setup.
     One three-lane environment exercises both full and noncontiguous row resets.
     """
-    cfg = G1WbtEnvCfg(motion_files=(str(MOTION_DIR / "dance"),))
-    cfg.commands.motion.start_at_timestep_zero_prob = 1.0
+    cfg = make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "dance"),))
+    cfg.command_cfgs()["motion"].start_at_timestep_zero_prob = 1.0
     # A deliberately non-model-order subset catches accidental whole-body reads
     # and selectors that silently restore canonical joint order.
     all_names = tuple(cfg.scene.objs.robot.resolve_name(name) for name in cfg.scene.objs.robot.key_pose.joint_names)

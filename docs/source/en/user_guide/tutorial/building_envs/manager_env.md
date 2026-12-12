@@ -869,6 +869,9 @@ Current MotrixSim support is limited to static root terrain: coordinates use the
 without composing parent-link world transforms. Planes must be horizontal (rotation about z is allowed),
 and height fields require identity local rotation. Tilted planes, arbitrarily rotated height fields,
 and terrain with additional parent transforms are not supported for height queries.
+`motrix_envs.locomotion.humanoid.cfg.make_humanoid_walk_cfg` returns a complete `HumanoidVelocityTrackingManagerEnvCfg`
+with six config dictionaries: `commands`, `actions`, `observations`, `rewards`, `terminations`, and `events`.
+Robot presets adjust only their differences.
 Walk's task-config factory `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomization)`
 assembles independent events. The `humanoid_state` function `reset_walk_state` explicitly receives
 `initial_position`, `initial_quaternion`, `default_joint_position`, `heightfield`, `spawn_xy_range`,
@@ -878,9 +881,10 @@ It does not receive a complete parameter bundle.
 `default_joint_position` binds `joints.default_position` (`InitialJointPositionQuery`), reading the
 configured initial joint positions, not the named `"default"` key pose used by action offsets.
 
-The `WalkEventsCfg` fields `randomize_kp`, `randomize_damping`, `randomize_friction`,
+`make_walk_events_cfg` returns an event dictionary; use `cfg.event_cfgs()` to access event configs by name.
+Its entries `randomize_kp`, `randomize_damping`, `randomize_friction`,
 `randomize_link_mass`, `randomize_base_mass`, and `randomize_base_com` each bind only their required
-nominal values, sampling ranges, and outputs; `push` is independently optional. Disabled or degenerate
+nominal values, sampling ranges, and outputs. Add an optional `push` event separately. Disabled or degenerate
 ranges declare neither the corresponding event nor its Write. kp/damping retain the whole-scene actuator
 axis. Multiplicative non-base mass scaling and additive base mass offsets use non-overlapping writes;
 COM randomization writes only the base. `LinkMassQuery(selection=LinkSelector(...))` provides
@@ -905,13 +909,21 @@ The built-in `microduck-ball-balance` environment (source under
 form:
 
 ```python
+from motrix_robots.microduck import Microduck
+
+from motrix_envs.locomotion.ball_balance.microduck import (
+    MicroduckBallBalanceEnvCfg,
+    make_ball_balance_cfg,
+)
+
+
 @registry.envcfg("microduck-ball-balance")
 def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     """Balance on top of a basketball with Microduck.
 
     zh_CN: 让 Microduck 双脚站在篮球上并保持平衡。
     """
-    return MicroduckBallBalanceEnvCfg()
+    return make_ball_balance_cfg(Microduck())
 
 
 registry.env("microduck-ball-balance")(ManagerEnv)

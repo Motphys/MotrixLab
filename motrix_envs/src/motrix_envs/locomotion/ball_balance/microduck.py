@@ -53,9 +53,9 @@ from motrix_envs.locomotion.ball_balance.mdp.reset import (
     reset_body_rot_vel,
 )
 from motrix_envs.locomotion.ball_balance.mdp.rewards import (
-    DofDefaultRewardCfg,
     ball_under_feet_reward,
     base_height_reward,
+    dof_default_reward,
     upright_reward,
 )
 from motrix_envs.locomotion.ball_balance.mdp.terminations import (
@@ -68,8 +68,8 @@ from motrix_envs.locomotion.wbt.mdp.observations import (
     make_dof_pos_rel_obs_cfg,
 )
 from motrix_envs.locomotion.wbt.mdp.rewards import (
-    UndesiredContactsRewardCfg,
     make_dof_limit_reward_cfg,
+    undesired_contacts_reward,
 )
 
 _BALL_ASSET_DIR = Path(__file__).parent / "assets"
@@ -232,12 +232,20 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                 params={"feet_pos": feet.position, "ball_pos": ball.position, "sigma": 0.05},
                 weight=3.0,
             ),
-            "dof_default": DofDefaultRewardCfg(weight=0.5, sigma=0.5),
+            "dof_default": FuncRewardCfg(
+                func=dof_default_reward,
+                params={"robot_dof_pos": joints.position, "reference": reference, "sigma": 0.5},
+                weight=0.5,
+            ),
             "action_rate_l2": FuncRewardCfg(
                 func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.5
             ),
             "limits_dof_pos": make_dof_limit_reward_cfg(weight=-5.0, soft_limit=0.9, cap=5.0),
-            "undesired_contacts": UndesiredContactsRewardCfg(weight=-0.2, threshold=0.5),
+            "undesired_contacts": FuncRewardCfg(
+                func=undesired_contacts_reward,
+                params={"threshold": 0.5, "undesired_contact_forces": LinkSelector("robot").net_contact_force},
+                weight=-0.2,
+            ),
         },
         terminations={
             "bad_base_z": FuncTerminationCfg(

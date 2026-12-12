@@ -15,16 +15,13 @@ from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.env import _collect_model_queries
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.terminations import FuncTerminationCfg
-from motrix_env_core.mdp.terminations import colliding_termination
-from motrix_env_core.sim import GeomPairCollidingQuery
 from motrix_env_core.sim.model import GeomFrictionQuery, TerrainHeightQuery
-from motrix_env_core.sim.selection.geom import GeomCartesianSelector, GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.terrain import heightfield_lookup
 from motrix_envs.locomotion.humanoid.cfg import (
     HumanoidVelocityTrackingManagerEnvCfg,
-    WalkTerminationsCfg,
-    make_walk_terminations_cfg,
+    make_humanoid_walk_cfg,
+    make_walk_events_cfg,
 )
 from motrix_envs.locomotion.humanoid.dex_evt import (
     make_dex_evt_walk_flat_cfg,
@@ -120,59 +117,62 @@ def test_walk_rough_only_overrides_scene_spawn_range_and_render_spacing(make_fla
     assert flat_params == rough_params
     assert isinstance(flat_grid, TerrainHeightQuery)
     assert flat_grid == rough_grid
-    assert rough_cfg.commands == flat_cfg.commands
-    assert rough_cfg.actions == flat_cfg.actions
-    assert rough_cfg.terminations == flat_cfg.terminations
+    flat_events = flat_cfg.event_cfgs()
+    rough_events = rough_cfg.event_cfgs()
+    flat_state = flat_events.pop("humanoid_state")
+    rough_state = rough_events.pop("humanoid_state")
+    # Terrain variation must not drop or retune the flat preset dynamics events.
+    assert rough_events == flat_events
+    flat_state_params, rough_state_params = dict(flat_state.params), dict(rough_state.params)
+    flat_spawn = flat_state_params.pop("spawn_xy_range")
+    rough_spawn = rough_state_params.pop("spawn_xy_range")
+    assert flat_state.func is rough_state.func
+    assert flat_state.mode == rough_state.mode
+    assert flat_state_params == rough_state_params
+    assert rough_cfg.command_cfgs() == flat_cfg.command_cfgs()
+    assert rough_cfg.action_cfgs() == flat_cfg.action_cfgs()
+    assert rough_cfg.termination_cfgs() == flat_cfg.termination_cfgs()
     assert rough_cfg.sim == flat_cfg.sim
-    assert flat_cfg.events.humanoid_state.params["spawn_xy_range"] == 0.0
-    assert (
-        rough_cfg.events.humanoid_state.params["spawn_xy_range"]
-        > flat_cfg.events.humanoid_state.params["spawn_xy_range"]
-    )
+    assert flat_spawn == 0.0
+    assert rough_spawn > flat_spawn
     assert flat_cfg.render_spacing > 0.0
     assert rough_cfg.render_spacing == 0.0
     assert isinstance(rough_cfg.scene.assets.terrain, ProceduralHFieldAssetCfg)
 
 
-def test_walk_collision_pairs_drive_termination_and_randomization_metadata() -> None:
-    cfg = replace(
-        make_g129dof_walk_flat_cfg(),
-        terminations=make_walk_terminations_cfg(("torso", "head"), ground_geom="terrain"),
+def test_walk_explicit_scene_targets_bind_termination_rewards_and_reset() -> None:
+    preset = make_g129dof_walk_flat_cfg()
+    robot = preset.scene.objs.robot
+    cfg = make_humanoid_walk_cfg(
+        robot,
+        scene=preset.scene,
+        termination_geoms=("torso", "head"),
+        sole_sites=("left_sole", "right_sole"),
+        pose_weights={name: 1.0 for name in robot.key_pose.joint_names},
+        ground_geom="terrain",
     )
-    term = cfg.terminations.colliding(BuildContext(None, {}, {}, None, num_envs=3, seed=0))
+    term = cfg.termination_cfgs()["colliding"](BuildContext(None, {}, {}, None, num_envs=3, seed=0))
     assert term.kwargs["colliding"].selection.pairs == (("torso", "terrain"), ("head", "terrain"))
     colliding = torch.tensor([[False, False], [True, False], [False, True]])
     torch.testing.assert_close(term.dispatch(None, colliding=colliding), torch.tensor([False, True, True]))
+    from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
+
+    cfg.events = make_walk_events_cfg(
+        cfg.scene.objs.robot,
+        ground_geom="terrain",
+        randomization=WalkRandomizationCfg(enabled=True, sliding_friction_range=(0.5, 1.5)),
+    )
+    feet_params = cfg.reward_cfgs()["feet_phase"].params
+    assert feet_params["sole_l"].selection.names == ("left_sole",)
+    assert feet_params["sole_r"].selection.names == ("right_sole",)
     queries = _collect_model_queries(cfg, {})
     assert TerrainHeightQuery(selection=GeomSelector(entity=None, names="terrain")) in queries
     assert GeomFrictionQuery(selection=GeomSelector(entity=None, names="terrain")) in queries
     assert (
-        cfg.rewards.feet_phase.params["heightfield"].selection.names
-        == cfg.events.humanoid_state.params["heightfield"].selection.names
+        cfg.reward_cfgs()["feet_phase"].params["heightfield"].selection.names
+        == cfg.event_cfgs()["humanoid_state"].params["heightfield"].selection.names
         == "terrain"
     )
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        GeomPairCollidingQuery(selection=GeomPairSelector(pairs=())),
-        GeomPairCollidingQuery(
-            selection=GeomCartesianSelector(first=GeomSelector(), second=GeomSelector(entity="floor"))
-        ),
-        GeomPairCollidingQuery(selection=GeomPairSelector(pairs=(("torso", "floor"), ("head", "terrain")))),
-        GeomPairCollidingQuery(selection=GeomPairSelector(pairs=(("torso", ""),))),
-        GeomPairCollidingQuery(selection=GeomPairSelector(pairs=(("", "floor"),))),
-    ],
-)
-def test_walk_metadata_requires_exact_collision_pairs_with_common_ground(query: GeomPairCollidingQuery) -> None:
-    with pytest.raises(ValueError, match="humanoid walk"):
-        replace(
-            make_g129dof_walk_flat_cfg(),
-            terminations=WalkTerminationsCfg(
-                colliding=FuncTerminationCfg(func=colliding_termination, params={"colliding": query})
-            ),
-        )
 
 
 def test_humanoid_walk_rejects_incomplete_joint_preset():
@@ -191,13 +191,13 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
     from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import make_pose_reward_cfg
 
     cfg = make_g129dof_walk_flat_cfg()
-    weights_input = cfg.rewards.pose.params["pose_weights"]
+    weights_input = cfg.reward_cfgs()["pose"].params["pose_weights"]
     names = tuple(reversed(dict(weights_input.values)))
     weights = {name: float(index + 1) for index, name in enumerate(names)}
-    cfg.rewards.pose.params["pose_weights"] = replace(weights_input, values=weights)
+    cfg.reward_cfgs()["pose"].params["pose_weights"] = replace(weights_input, values=weights)
     env = ManagerEnv(cfg, num_envs=2, backend="motrixsim", headless=True)
     env.initialize()
-    term = cfg.rewards.pose(env._build_context())
+    term = cfg.reward_cfgs()["pose"](env._build_context())
     call = ManagerTermResolver(env._term_query_keys, sim_model_params=env._resolved_sim_model_params).resolve_reward(
         "pose", 0, term
     )
@@ -228,7 +228,7 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
 def test_walk_reset_preserves_initial_pose_and_terrain_clearance(env_name):
     env = registry.make(env_name, num_envs=4)
     env.initialize()
-    params = env.cfg.events.humanoid_state.params
+    params = env.cfg.event_cfgs()["humanoid_state"].params
     heightfield = params["heightfield"].resolve(env._model, context="test reset")
     initial_position = params["initial_position"].resolve(env._model, context="test reset")
     env.reset(torch.arange(4))
@@ -255,7 +255,7 @@ def test_walk_randomization_model_queries_compile_declared_targets() -> None:
     from motrix_env_core.sim.model import SimModelCompiler
 
     cfg = make_g129dof_walk_flat_cfg()
-    query = cfg.events.randomize_base_mass.params["nominal"]
+    query = cfg.event_cfgs()["randomize_base_mass"].params["nominal"]
     compiler = Mock(spec=SimModelCompiler)
     compiler.entity_map = SceneEntityMap()
     query.compile_with(compiler)

@@ -6,9 +6,9 @@ Humanoid walk 的状态重置与动力学随机化是独立的 reset events。�
 
 ## 配置与事件边界
 
-任务层 `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomization)` 返回完整 `WalkEventsCfg`。它承担机器人名称、随机化开关与事件集合的构建期组装，不伪装成单个 state event。
+任务层 `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomization)` 返回完整的 `dict[str, FuncEventCfg]`。它在构建期显式组装机器人名称、地面、随机化开关与事件集合。
 
-`WalkEventsCfg` 显式声明 `humanoid_state`、`randomize_kp`、`randomize_damping`、`randomize_friction`、`randomize_link_mass`、`randomize_base_mass`、`randomize_base_com` 和 `push`。各随机项仅在全局 enabled 且自己的范围非退化时创建；退化范围不声明随机写入，也不采样或回写常量。`__post_init__` 只补齐默认状态事件并将共享 ground geom 路由到 terrain/friction 声明，不反向读取派生配置，也不重建整组事件。
+事件字典包含 `humanoid_state`，并按需求添加 `randomize_kp`、`randomize_damping`、`randomize_friction`、`randomize_link_mass`、`randomize_base_mass` 与 `randomize_base_com`。各随机项仅在全局 enabled 且自己的范围非退化时创建；退化范围不声明随机写入，也不采样或回写常量。`push` 由具体 preset 独立添加。完整任务工厂显式传入 ground 并绑定 terrain/friction 声明，不从 termination 反推资源，也不依赖 `__post_init__` 自动重绑；更换 robot 或 ground 时须重新组装对应消费项。地形变体只调整状态事件的出生范围，保留基础配置的其他随机化事件。
 
 - `humanoid_state`：独立 initial base position/quaternion、initial joint positions、terrain grid、spawn range 和六个状态 Writes。
 - `randomize_kp/damping`：全 scene 名义增益、scale range、对应 actuator Write。全 scene 是现有语义，额外实体的执行器仍参与；不隐式改为 robot-only。

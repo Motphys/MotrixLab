@@ -750,6 +750,8 @@ float64 Tensor，水平平地使用常数高度，lookup 同样返回 float64。
 当前 MotrixSim 支持静态根地形：以 geom 的 `local_pose` 解释坐标，不合成父 link 的世界变换。
 plane 必须水平（可绕 z 轴旋转），height field 必须是 identity local rotation；
 不支持倾斜 plane、任意旋转 height field 或带额外父变换的地形高度查询。
+`motrix_envs.locomotion.humanoid.cfg.make_humanoid_walk_cfg` 返回完整的 `HumanoidVelocityTrackingManagerEnvCfg`，
+包含 `commands`、`actions`、`observations`、`rewards`、`terminations`、`events` 六个配置字典；机器人 preset 只调整差异项。
 walk 的 `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomization)` 在任务配置中
 组装独立事件。`humanoid_state` 的 `reset_walk_state` 显式接收 `initial_position`、
 `initial_quaternion`、`default_joint_position`、`heightfield`、`spawn_xy_range` 与 `writes`，
@@ -758,9 +760,10 @@ walk 的 `make_walk_events_cfg(robot, *, ground_geom, spawn_xy_range, randomizat
 `default_joint_position` 通过 `joints.default_position`（`InitialJointPositionQuery`）读取模型的
 初始关节位置，不是 action offset 使用的命名 `"default"` key pose。
 
-`WalkEventsCfg` 的 `randomize_kp`、`randomize_damping`、`randomize_friction`、
+`make_walk_events_cfg` 返回事件字典，通过 `cfg.event_cfgs()` 按名称访问事件配置。
+其中 `randomize_kp`、`randomize_damping`、`randomize_friction`、
 `randomize_link_mass`、`randomize_base_mass`、`randomize_base_com` 各自绑定所需的名义值、
-采样范围和输出；`push` 独立可选。禁用或退化范围不声明对应事件和 Write。
+采样范围和输出；可按需单独添加 `push` 事件。禁用或退化范围不声明对应事件和 Write。
 kp/damping 保持全 scene actuator 轴；非基座质量乘性缩放与基座质量加性偏移的写入互不重叠，
 COM 仅写基座。`LinkMassQuery(selection=LinkSelector(...))` 只提供选中 link 的名义质量事实，
 不包含随机化策略或额外 body 范围。Query 与 Write 复用同一个 `LinkSelector`；str 选择返回标量 Tensor，
@@ -779,13 +782,21 @@ tuple 选择保留 `(L,)` 轴，显式 `entity=None` 使用精确 engine 名。
 `motrix_envs/src/motrix_envs/locomotion/ball_balance/microduck.py`）：
 
 ```python
+from motrix_robots.microduck import Microduck
+
+from motrix_envs.locomotion.ball_balance.microduck import (
+    MicroduckBallBalanceEnvCfg,
+    make_ball_balance_cfg,
+)
+
+
 @registry.envcfg("microduck-ball-balance")
 def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     """Balance on top of a basketball with Microduck.
 
     zh_CN: 让 Microduck 双脚站在篮球上并保持平衡。
     """
-    return MicroduckBallBalanceEnvCfg()
+    return make_ball_balance_cfg(Microduck())
 
 
 registry.env("microduck-ball-balance")(ManagerEnv)

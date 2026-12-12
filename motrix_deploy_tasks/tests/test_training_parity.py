@@ -113,20 +113,21 @@ def test_g1_profile_uses_config_not_environment_and_embeds_named_motion(monkeypa
     monkeypatch.setattr(registry, "make", no_environment)
     profile = build_g1_wbt_profile("g1-wbt-dance")
     cfg = registry.make_env_config("g1-wbt-dance")
-    motion = MotrixMotion(expand_motion_paths(cfg.commands.motion.motion_files)[0])
+    motion_cfg = cfg.command_cfgs()["motion"]
+    motion = MotrixMotion(expand_motion_paths(motion_cfg.motion_files)[0])
     restored = G1WbtTaskSpec.model_validate_json(profile.task.model_dump_json())
     indices = motion.joint_indices(list(profile.robot.joint_names))
-    torso = motion.body_index(cfg.commands.motion.reference_body_name)
+    torso = motion.body_index(motion_cfg.reference_body_name)
     payload = np.load(io.BytesIO(next(iter(profile.payloads.values()))), allow_pickle=False)
     np.testing.assert_array_equal(payload["joint_pos"], motion.joint_pos[:, indices])
     np.testing.assert_array_equal(payload["joint_vel"], motion.joint_vel[:, indices])
     np.testing.assert_array_equal(payload["reference_quaternion_xyzw"], motion.body_quat_w[:, torso])
     assert restored.motion_frames == len(motion.joint_pos)
-    assert restored.termination_ref_orientation_threshold == cfg.terminations.bad_ref_ori.threshold
+    assert restored.termination_ref_orientation_threshold == cfg.termination_cfgs()["bad_ref_ori"].params["threshold"]
     kp = np.asarray(restored.kp)
     expected_scale = np.zeros_like(kp)
     np.divide(profile.robot.torque_limit, kp, out=expected_scale, where=kp != 0)
-    expected_scale *= cfg.actions.joint_position.action_scale
+    expected_scale *= cfg.action_cfgs()["joint_position"].action_scale
     np.testing.assert_allclose(restored.action_scale, expected_scale)
     assert profile.observation_size == 154  # Actor interface, not task tuning.
     assert profile.action_size == profile.robot.joint_count == 29

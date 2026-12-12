@@ -137,9 +137,9 @@ def test_robot_observation_cfg_uses_sim_query_layout_and_robot_key_pose() -> Non
     velocity_cfg = FuncObservationCfg(
         func=body_joint_vel_obs, params={"dof_vel": BodyJointVelocityQuery(selection=BodySelector("robot"))}
     )
-    observations = make_wbt_observations_cfg(env.cfg.scene.objs.robot)
-    linear_cfg = observations.value.terms["base_lin_vel"]
-    angular_cfg = observations.value.terms["base_ang_vel"]
+    observations = make_wbt_observations_cfg(env.cfg.scene.objs.robot, ("resolved_robot",))
+    linear_cfg = observations["value"].terms["base_lin_vel"]
+    angular_cfg = observations["value"].terms["base_ang_vel"]
 
     relative_position = relative_position_cfg.__call__(env)
     velocity = velocity_cfg.__call__(env)
@@ -203,7 +203,7 @@ def test_dof_limit_reward_aligns_model_limits_with_reordered_joint_positions() -
 def test_dof_reset_clamps_in_motion_joint_order_without_action_limits(noise: float) -> None:
     env = _env()
     env.cfg.scene.objs.robot.key_pose.joint_names = ["c", "a", "b"]
-    cfg = make_wbt_events_cfg(env.cfg.scene.objs.robot).body_dof_pos
+    cfg = make_wbt_events_cfg(env.cfg.scene.objs.robot)["body_dof_pos"]
     cfg.params["noise"] = noise
     term = cfg(env)
     limits_input = term.kwargs["position_limits"]
@@ -292,9 +292,9 @@ def test_robot_base_velocities_are_expressed_in_the_base_local_frame() -> None:
     linear_velocity = torch.from_numpy(np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32))
     angular_velocity = torch.from_numpy(np.asarray([[0.0, 2.0, 0.0]], dtype=np.float32))
     env = _env()
-    observations = make_wbt_observations_cfg(env.cfg.scene.objs.robot)
-    linear = observations.value.terms["base_lin_vel"](env)
-    angular = observations.value.terms["base_ang_vel"](env)
+    observations = make_wbt_observations_cfg(env.cfg.scene.objs.robot, ("resolved_robot",))
+    linear = observations["value"].terms["base_lin_vel"](env)
+    angular = observations["value"].terms["base_ang_vel"](env)
 
     # Query args name simulator reads; the resolver binds them to whole-batch arrays,
     # so a direct dispatch call substitutes them explicitly.

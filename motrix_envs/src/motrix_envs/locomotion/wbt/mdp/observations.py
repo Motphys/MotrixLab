@@ -5,20 +5,13 @@
 
 import torch
 
-from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import RobotCfg
-from motrix_env_core.manager import (
-    ManagerContext,
-    ObservationTermCfg,
-    ObsTerm,
-)
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager import ManagerContext
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.math import quaternion
 from motrix_env_core.math.quaternion import relative_orientation, rotate_inverse
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.sim.selection.link import LinkSelector
 
 
 def motion_joint_obs(ctx: ManagerContext) -> torch.Tensor:
@@ -117,39 +110,3 @@ def make_dof_pos_rel_obs_cfg(
 
 def dof_vel_obs(ctx: ManagerContext, robot_dof_vel: torch.Tensor) -> torch.Tensor:
     return robot_dof_vel
-
-
-@configclass(kw_only=True)
-class MotionReferencePositionObsCfg(ObservationTermCfg):
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        names = ctx.cfg.commands.motion.tracked_body_names
-        return ObsTerm(
-            motion_reference_position_obs,
-            LinkSelector(entity="robot", names=names).position,
-            LinkSelector(entity="robot", names=names).quaternion,
-        )
-
-
-@configclass(kw_only=True)
-class MotionReferenceOrientationObsCfg(ObservationTermCfg):
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        names = ctx.cfg.commands.motion.tracked_body_names
-        return ObsTerm(motion_reference_orientation_obs, LinkSelector(entity="robot", names=names).quaternion)
-
-
-@configclass(kw_only=True)
-class RobotBodyPositionObsCfg(ObservationTermCfg):
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        names = ctx.cfg.commands.motion.tracked_body_names
-        return ObsTerm(
-            robot_body_position_in_reference_frame_obs,
-            LinkSelector(entity="robot", names=names).position,
-            LinkSelector(entity="robot", names=names).quaternion,
-        )
-
-
-@configclass(kw_only=True)
-class RobotBodyOrientationObsCfg(ObservationTermCfg):
-    def __call__(self, ctx: BuildContext) -> ObsTerm:
-        names = ctx.cfg.commands.motion.tracked_body_names
-        return ObsTerm(robot_body_orientation_obs, LinkSelector(entity="robot", names=names).quaternion)

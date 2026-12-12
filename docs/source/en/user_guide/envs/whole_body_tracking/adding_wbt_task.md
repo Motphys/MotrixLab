@@ -7,24 +7,25 @@ environment implementation. This chapter adds G1 motion `dance1_subject1.npz` as
 
 ## 1. Define the complete environment config
 
-Start from the existing WBT config subclass for the target robot. Edit
+Call the target robot’s WBT factory to construct a complete config. Edit
 `motrix_envs/src/motrix_envs/locomotion/wbt/g1/dance.py`:
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.manager import ManagerEnv
 
-from motrix_envs.locomotion.wbt.g1.common import G1WbtEnvCfg, MOTION_DIR
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
 
 
 @registry.envcfg("g1-wbt-dance1-subject1")
-def make_g129dof_wbt_dance1_subject1_cfg() -> G1WbtEnvCfg:
-    return G1WbtEnvCfg(motion_files=(str(MOTION_DIR / "dance1_subject1.npz"),))
+def make_g129dof_wbt_dance1_subject1_cfg() -> WbtEnvCfg:
+    return make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "dance1_subject1.npz"),))
 ```
 
-`G1WbtEnvCfg` inherits `WbtEnvCfg` and provides the G1 scene, tracked bodies, reference body, control scaling,
-rewards, and termination rules. When a new motion uses the same robot and tracking semantics, pass a different `motion_files`
-directly to the constructor. Do not copy `ManagerEnv` for each clip.
+`make_g1_wbt_cfg` returns a complete `WbtEnvCfg` with the G1 scene, tracked bodies, reference body, actions,
+observations, rewards, terminations, and reset events. For a new motion with the same robot and tracking semantics,
+pass different `motion_files`; there is no need to copy `ManagerEnv`.
 
 ## 2. Prepare and replay the motion
 
@@ -48,37 +49,59 @@ Replay does not use WBT rewards or termination, so it separates data problems fr
 
 ## 3. Confirm configuration ownership
 
-A new motion on the same robot usually reuses the existing config subclass. Add or adjust a robot-specific config subclass
-only when these semantics change:
+Reuse the robot factory for a new motion on the same robot. `RobotCfg` owns model assets, default poses, and physical
+limits; the task factory selects reference motions and tracking semantics and assembles the config dictionaries in `WbtEnvCfg`:
 
-| Config                                                     | Responsibility                                                                                        |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `scene.objs.robot`                                         | Robot assets, default key pose, base link, joint/actuator position ranges, and physical `force_range` |
-| `motion_files`                                             | Ordered MotrixLab Motion NPZ file/directory list                                                      |
-| `tracked_body_names`                                       | Links used by relative body-pose and velocity rewards                                                 |
-| `reference_body_name`                                      | Link used for global reference pose and local alignment                                               |
-| `control_config.action_scale`                              | Base scale from policy action to position target                                                      |
-| `control_config.action_scales_by_effort_limit_over_p_gain` | Whether to derive each position-target scale from the actuator `force_range` and `kp`                 |
-| `reward_config`                                            | Reward scales, error-kernel widths, soft joint range, and allowed contact links                       |
-| `termination_config`                                       | Reference-height/orientation, key-body height, hard joint-range, and velocity thresholds              |
-| `observation_noise`, `reset_noise`                         | Actor observation noise and training initial-state noise                                              |
-| `adaptive_timestep_sampler`                                | Start-frame curriculum based on failed motion regions                                                 |
-| `diagnostics`                                              | Optional robot-specific body and actuator logs                                                        |
+| Config | Responsibility |
+| --- | --- |
+| `scene.objs.robot` | Robot assets, default key pose, base link, joint/actuator position ranges, and physical `force_range` |
+| `commands["motion"].motion_files` | Ordered MotrixLab Motion NPZ file/directory list |
+| `commands["motion"].tracked_body_names` | Links used by relative body-pose and velocity rewards |
+| `commands["motion"].reference_body_name` | Link used for global reference pose and local alignment |
+| `actions["joint_position"].action_scale` | Base scale from policy action to position target |
+| `actions["joint_position"].action_scales_by_effort_limit_over_p_gain` | Whether to derive each position-target scale from actuator `force_range` and `kp` |
+| `rewards` | Each term’s `weight` and `params`: error-kernel widths, soft joint range, contact selection, and other settings |
+| `terminations` | Reference-height/orientation and key-body height-error thresholds and body selection |
+| `observations["policy"].terms` | Each Actor observation term’s `noise`; the group’s `enable_corruption` enables it |
+| `events` | Each reset event’s `params["noise"]` |
+| `commands["motion"].sampling_mode` | Motion start-frame sampling strategy; `"adaptive"` uses the failure-frame curriculum |
 
 Physical actuator force limits belong to RobotCfg/MJCF and are not duplicated in WBT config. When
 `action_scales_by_effort_limit_over_p_gain` is enabled, every position actuator must define `force_range`; WBT derives its
 effort as the largest absolute endpoint and uses it for position-target scaling. When disabled, WBT uses the scalar
 `action_scale` without reading the force range.
 
-Existing robot config classes provide starting points:
+The existing robot factories all return `WbtEnvCfg` and accept the keyword-only argument `motion_files=()`:
 
--   G1: `G1WbtEnvCfg(motion_files=...)`
--   Dex-EVT: `DexEvtWbtManagerCfg()`
--   K1: `K1WbtManagerCfg(commands=_k1_commands(...), rewards=...)`
+- G1: `motrix_envs.locomotion.wbt.g1.common.make_g1_wbt_cfg`
+- Dex-EVT: `motrix_envs.locomotion.wbt.dex_evt.make_dex_evt_wbt_cfg`
+- K1: `motrix_envs.locomotion.wbt.k1.make_k1_wbt_cfg`
+
+For a new robot or different tracking semantics, assemble the complete task with
+`motrix_envs.locomotion.wbt.cfg.make_wbt_env_cfg`:
+
+```python
+from motrix_envs.locomotion.wbt.cfg import make_wbt_env_cfg
+
+cfg = make_wbt_env_cfg(
+    robot,
+    tracked_body_names=tracked_body_names,
+    reference_body_name=reference_body_name,
+    motion_files=motion_files,
+    bad_body_names=bad_body_names,
+    exclude_contact_links=exclude_contact_links,
+)
+```
+
+Here `robot` is the target `RobotCfg`, and `tracked_body_names` is an ordered tuple of tracked link names
+that includes the robot base link and `reference_body_name`. `bad_body_names` selects tracked links for height-error checks;
+`exclude_contact_links` excludes links allowed to contact. The tuple arguments `motion_files`, `bad_body_names`, and
+`exclude_contact_links` each default to `()`. The factory populates `commands`, `actions`, `observations`, `rewards`,
+`terminations`, and `events`; then adjust individual terms as needed for the task.
 
 ## 4. Bind the shared environment implementation
 
-Bind the Env ID to the shared implementation in the same `g1.py` module:
+Bind the Env ID to the shared implementation in the same `g1/dance.py` module:
 
 ```python
 registry.env("g1-wbt-dance1-subject1")(ManagerEnv)

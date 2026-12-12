@@ -5,12 +5,8 @@
 
 import torch
 
-from motrix_env_core.config import configclass
-from motrix_env_core.manager import ManagerContext, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse as rotate_inverse_batch
-from motrix_env_core.sim.input import JointValuesBinding
-from motrix_env_core.sim.selection.joint import JointSelector
 
 
 def upright_reward(ctx: ManagerContext, base_quat: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -47,20 +43,3 @@ def dof_default_reward(
     error = robot_dof_pos - reference
     error_sq = (error * error).sum(dim=1) / error.shape[1]
     return torch.exp(-error_sq / (sigma * sigma))
-
-
-@configclass(kw_only=True)
-class DofDefaultRewardCfg(RewardTermCfg):
-    """Reward staying close to the default posture."""
-
-    sigma: float
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        robot = ctx.cfg.scene.objs.robot
-        joint_names = tuple(robot.key_pose.joint_names)
-        selection = JointSelector(entity="robot", names=joint_names)
-        reference = JointValuesBinding(
-            selection=selection,
-            values=dict(zip(joint_names, robot.key_pose.poses["default"], strict=True)),
-        )
-        return RewardTerm(dof_default_reward, selection.position, reference, float(self.sigma))

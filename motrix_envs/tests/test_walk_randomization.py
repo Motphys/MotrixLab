@@ -59,7 +59,7 @@ def test_walk_env_randomized_reset_samples_within_ranges():
         assert bool(((com - nominal["randomize_base_com"]).abs() <= torch.tensor(noise)).all())
         walk = env.command_terms["walk"]
         # Phase increments invert the configured gait-period interval.
-        command_cfg = cfg.commands.walk
+        command_cfg = cfg.command_cfgs()["walk"]
         min_period = max(command_cfg.gait_period - command_cfg.gait_period_randomization_width, 0.1)
         max_period = max(command_cfg.gait_period + command_cfg.gait_period_randomization_width, 0.1)
         min_phase_step = 2.0 * np.pi * cfg.ctrl_dt / max_period
@@ -113,18 +113,8 @@ def test_degenerate_randomization_ranges_do_not_declare_parameter_writes() -> No
         ),
     )
     # Equal bounds mean disabled, not a constant override, even away from identity.
-    assert all(
-        event is None
-        for event in (
-            events.randomize_kp,
-            events.randomize_damping,
-            events.randomize_friction,
-            events.randomize_link_mass,
-            events.randomize_base_mass,
-            events.randomize_base_com,
-        )
-    )
-    assert len(events.humanoid_state.params["writes"]) == 6
+    assert set(events) == {"humanoid_state"}
+    assert len(events["humanoid_state"].params["writes"]) == 6
 
 
 @pytest.mark.parametrize("rough", [False, True])

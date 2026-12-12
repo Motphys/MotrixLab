@@ -57,7 +57,7 @@ direction. Below 0.05 m/s or once the target is reached, the affected arrow rest
 heading, so the two align exactly when the lane is stationary or done. A `mode="step"` event
 term writes the heading arrows through the same pre-physics write program as the action ctrl
 writes, and is injected only for play/view through `for_play()` — the training configuration
-omits `events.heading_arrows` while retaining reset events, avoiding per-step heading-arrow writes.
+omits the `events["heading_arrows"]` key while retaining reset events, avoiding per-step heading-arrow writes.
 
 ## Action space
 
@@ -117,7 +117,7 @@ stable stance instead of overshooting.
 | Type | Status | Condition | Meaning |
 | ---- | ------ | --------- | ------- |
 | Base contact | `terminated` | A geom selected by the robot preset touches a floor geom | Fall or collapsed posture |
-| Tilt | `terminated` | Tilt angle `atan2(‖g_xy‖, \|g_z\|) > 75°` | Rollover |
+| Tilt | `terminated` | Tilt from upright `atan2(‖g_xy‖, -g_z) > 75°` (180° when inverted) | Rollover |
 | Time limit | `truncated` | Episode reaches the 7 s limit | Not a failure |
 
 ## Reset logic
@@ -132,9 +132,9 @@ offset is defined in its own spawn frame. There is no dynamics randomization at 
 The shared `QuadrupedNavigationEnvCfg` owns all task semantics; a new robot preset only needs a
 `QuadrupedRobotCfg` scene entry and an `registry.envcfg` factory. The main knobs:
 
-- `commands.navigation`: `spawn_xy_range` (default 10.0), `command_range` (target offset and yaw
+- `commands["navigation"]`: `spawn_xy_range` (default 10.0), `command_range` (target offset and yaw
   bounds), `position_threshold` (0.3 m), `heading_threshold_deg` (15°), `yaw_deadband_deg` (8°);
-- `commands.navigation` also owns an optional offset-range curriculum (`offset_curriculum_start`,
+- `commands["navigation"]` also owns an optional offset-range curriculum (`offset_curriculum_start`,
   `offset_curriculum_seconds`, with the scale published as the `offset_range_scale` metric).
   It is disabled by default: full-range sampling from the start matched the Direct baseline
   better at equal sample budget;

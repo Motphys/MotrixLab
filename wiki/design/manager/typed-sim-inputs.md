@@ -287,7 +287,7 @@ kernel-data；不解析配置返回的 Input，不向配置 kwargs 注入，也�
 `ctx.model`、手动调用 Input/Selector 的 resolve 或框架内部 resolver。
 
 WBT 配置根据 `robot.key_pose.joint_names` 经 scene prefix/suffix 得到的 engine 名，校验
-`commands.motion.joint_names` 与该配置轴完全一致；按对应 local 名加载真实 clip、构造 sampler，
+`cfg.command_cfgs()["motion"].joint_names` 与该配置轴完全一致；按对应 local 名加载真实 clip、构造 sampler，
 直接分配 `(N, 2 * motion_J)` command 与其他状态缓冲并返回完整 term。每次构建独立拥有
 sampler 和状态，不通过模型输入缓存持有这些资源。模型编译器保证 key pose 覆盖所有 body joints，
 但会将姿态排列到 backend 的 body joint 轴，因此不保证两种轴相同。WBT 不要求 compiled body

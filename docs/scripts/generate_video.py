@@ -117,7 +117,7 @@ def _record_seconds(env_name: str, requested_seconds: float | None) -> float:
 
     env_cfg = registry.make_env_config(env_name, mode="play")
     if isinstance(env_cfg, WbtEnvCfg):
-        motions = [MotrixMotion(path) for path in expand_motion_paths(env_cfg.commands.motion.motion_files)]
+        motions = [MotrixMotion(path) for path in expand_motion_paths(env_cfg.command_cfgs()["motion"].motion_files)]
         return sum(motion.num_frames / motion.fps for motion in motions)
     return DEFAULT_RECORD_SECONDS
 

@@ -7,19 +7,14 @@ import math
 
 import torch
 
-from motrix_env_core.config import configclass
 from motrix_env_core.manager import (
     ManagerContext,
-    RewardTerm,
-    RewardTermCfg,
 )
-from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.math.quaternion import rotate_inverse_components
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.model import InitialJointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
 from motrix_env_core.sim.terrain import HeightFieldGrid, heightfield_lookup
 
 
@@ -112,22 +107,6 @@ def penalty_close_feet_xy_reward(
     _, lateral, _ = rotate_inverse_components(base_quat, delta)
     walk = ctx.commands["walk"]
     return torch.where(lateral.abs() < close_feet_threshold, walk.penalty_scale, torch.zeros_like(lateral))
-
-
-@configclass(kw_only=True)
-class PenaltyCloseFeetXyRewardCfg(RewardTermCfg):
-    """Penalize lateral foot separation below ``close_feet_threshold``."""
-
-    close_feet_threshold: float = 0.15
-
-    def __call__(self, ctx: BuildContext) -> RewardTerm:
-        robot = ctx.cfg.scene.objs.robot
-        return RewardTerm(
-            penalty_close_feet_xy_reward,
-            float(self.close_feet_threshold),
-            RootLinkSelector(entity="robot").quaternion,
-            LinkSelector(entity="robot", names=(robot.left_foot_link_name, robot.right_foot_link_name)).position,
-        )
 
 
 def penalty_feet_ori_reward(

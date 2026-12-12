@@ -37,6 +37,19 @@ Manager 不是完整的 `step()` 替代品，也不编译物理推进。物理�
 
 ## 2. 配置到运行时
 
+### 任务配置组装
+
+内置 Manager 任务以完整配置工厂组装 actions、commands、observations、rewards、terminations 与 events。
+工厂显式接收机器人、地面、足部选择及控制周期等真实共享输入，在构造配置时绑定 Selector 和模型声明，
+不从终止项反向推断其他配置组的资源，也不在环境配置的 `__post_init__` 中覆盖调用方提供的 term 参数。
+简单数值项使用 `FuncObservationCfg`、`FuncRewardCfg`、`FuncTerminationCfg` 与 `FuncEventCfg`，
+同一工厂复用一致的目标选择；确需资源构建或自有状态的 Command / Action 配置与 runtime 保留类式实现。
+
+任务变体在完整基础配置上只覆写实际差异。更换地形和出生范围不隐式丢弃其他随机化事件；
+显式关闭的 term 使用 `None` 或从对应配置字典移除。布局、权重、观测后处理与历史、指标及数值函数的
+兼容语义不因配置形式改变；涉及行为修复时使用独立的回归断言说明预期。
+
+
 构造阶段由 `ManagerBasedEnvCfg` 完成：
 
 ```text

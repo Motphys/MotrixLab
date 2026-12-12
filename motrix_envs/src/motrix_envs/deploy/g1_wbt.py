@@ -6,13 +6,14 @@
 import io as io_module
 
 import numpy as np
+from motrix_robots.unitree import UnitreeG129Dof
 
 from motrix_deploy.artifact.schema import ControlSpec
 from motrix_deploy.profile import DeploymentProfile
 from motrix_deploy_tasks.tasks.g1_wbt import G1WbtMotion, G1WbtTaskSpec
 from motrix_env_core import registry
 from motrix_envs.deploy.robot import build_robot_model, build_robot_spec, read_position_servo_gains
-from motrix_envs.locomotion.wbt.g1.common import G1WbtEnvCfg
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 from motrix_envs.motion.library import expand_motion_paths
 from motrix_envs.motion.loader import MotrixMotion
 
@@ -20,9 +21,11 @@ from motrix_envs.motion.loader import MotrixMotion
 def build_g1_wbt_profile(env_name: str) -> DeploymentProfile:
     """Embed actor reference channels and hardware-observable safety thresholds."""
     cfg = registry.make_env_config(env_name)
-    if not isinstance(cfg, G1WbtEnvCfg):
-        raise TypeError(f"Expected G1WbtEnvCfg, got {type(cfg).__name__}")
-    motion_cfg = cfg.commands.motion
+    if not isinstance(cfg, WbtEnvCfg):
+        raise TypeError(f"Expected WbtEnvCfg, got {type(cfg).__name__}")
+    if not isinstance(cfg.scene.objs.robot, UnitreeG129Dof):
+        raise TypeError("G1 WBT deployment requires the Unitree G1 29-DoF robot configuration")
+    motion_cfg = cfg.command_cfgs()["motion"]
     paths = expand_motion_paths(motion_cfg.motion_files)
     if len(paths) != 1:
         raise ValueError("G1 WBT deployment v1 requires exactly one motion clip")
@@ -33,7 +36,7 @@ def build_g1_wbt_profile(env_name: str) -> DeploymentProfile:
     model = build_robot_model(robot_cfg)
     robot = build_robot_spec(robot_cfg, key_pose_name="default", model=model)
     kp, kd = read_position_servo_gains(model, robot.joint_names)
-    action = cfg.actions.joint_position
+    action = cfg.action_cfgs()["joint_position"]
     if not action.action_scales_by_effort_limit_over_p_gain:
         raise ValueError("G1 WBT deployment requires effort/kp action scaling")
     scale = np.zeros(robot.joint_count, dtype=np.float32)
@@ -41,7 +44,7 @@ def build_g1_wbt_profile(env_name: str) -> DeploymentProfile:
     scale *= action.action_scale
     joint_indices = motion.joint_indices(list(robot.joint_names))
     reference_index = motion.body_index(motion_cfg.reference_body_name)
-    term = cfg.terminations
+    term = cfg.termination_cfgs()
     # Standing-hold servo gains for physical preparation, in robot.joint_names order
     # (12 legs, 3 waist, 14 arms). Training gains are dynamic whole-body tracking
     # gains (legs 28-99) and cannot hold a static standing pose; these firmer gains
@@ -72,7 +75,7 @@ def build_g1_wbt_profile(env_name: str) -> DeploymentProfile:
         preparation_kd=preparation_kd,
         motion_frames=len(clip),
         reference_body_name=motion_cfg.reference_body_name,
-        termination_ref_orientation_threshold=term.bad_ref_ori.threshold,
+        termination_ref_orientation_threshold=term["bad_ref_ori"].params["threshold"],
     )
     return DeploymentProfile(
         robot=robot,

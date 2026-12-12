@@ -71,14 +71,18 @@ main 上唯一的 motion 消费者是 `WbtMotionCommand`，"单 clip"假设同�
 shape 一致。SMPL 类双参考表示即此机制的应用：任务侧不再需要 motion clip 数据子类，也不需要专用
 打包/存储格式。
 
-`WbtMotionCommandCfg` 的动作源与通道声明写法（统一走 `motion_files`，单文件即长度为 1 的列表）：
+`WbtMotionCommandCfg` 的动作源与通道通过完整 WBT 配置工厂返回的命令字典声明（统一走 `motion_files`，单文件即长度为 1 的列表）：
 
 ```python
-commands.motion.motion_files = (                     # 有序文件/目录列表（目录按排序展开）
+from motrix_envs.locomotion.wbt.g1.common import make_g1_wbt_cfg
+
+cfg = make_g1_wbt_cfg()
+motion = cfg.command_cfgs()["motion"]
+motion.motion_files = (                     # 有序文件/目录列表（目录按排序展开）
     "assets/motion/g1/dance_a.npz",
     "assets/motion/g1/dance_b.npz",
 )
-commands.motion.extension_channels = ("smpl_joints", "smpl_root_quat")
+motion.extension_channels = ("smpl_joints", "smpl_root_quat")
 ```
 
 kernel 侧经 `clip.extensions["smpl_joints"].data` 按帧索引读取（通道随命令进入 kernel 输入，

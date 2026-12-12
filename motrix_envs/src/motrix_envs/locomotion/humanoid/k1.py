@@ -12,26 +12,12 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import HFieldTerrainCfg
 from motrix_env_core.manager import ManagerEnv
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.mdp.rewards import tracking_ang_vel_z_reward, tracking_lin_vel_xy_reward
-from motrix_env_core.sim import SitePositionQuery
-from motrix_env_core.sim.model import TerrainHeightQuery
-from motrix_env_core.sim.selection.geom import GeomSelector
-from motrix_env_core.sim.selection.link import RootLinkSelector
-from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid import cfg as humanoid_cfg
 from motrix_envs.locomotion.humanoid.cfg import (
     HumanoidVelocityTrackingManagerEnvCfg,
-    WalkRewardsCfg,
+    make_humanoid_walk_cfg,
     make_walk_events_cfg,
-    make_walk_terminations_cfg,
-)
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import (
-    PenaltyCloseFeetXyRewardCfg,
-    feet_phase_reward,
-    make_pose_reward_cfg,
-    penalty_action_rate_reward,
 )
 
 
@@ -62,85 +48,48 @@ _K1_TERMINATION_GEOMS = (
 )
 
 
-def _make_k1_rewards() -> WalkRewardsCfg:
-    return WalkRewardsCfg(
-        tracking_lin_vel=FuncRewardCfg(
-            func=tracking_lin_vel_xy_reward,
-            params={
-                "sigma": 0.25,
-                "base_quat": RootLinkSelector("robot").quaternion,
-                "base_lin_vel": RootLinkSelector("robot").linear_velocity,
-                "command_name": "walk",
-            },
-            weight=2.0,
-        ),
-        tracking_ang_vel=FuncRewardCfg(
-            func=tracking_ang_vel_z_reward,
-            params={
-                "sigma": 0.25,
-                "base_quat": RootLinkSelector("robot").quaternion,
-                "base_ang_vel": RootLinkSelector("robot").angular_velocity,
-                "command_name": "walk",
-            },
-            weight=1.5,
-        ),
-        penalty_action_rate=FuncRewardCfg(func=penalty_action_rate_reward, weight=-2.0),
-        feet_phase=FuncRewardCfg(
-            func=feet_phase_reward,
-            params={
-                "swing_height": 0.09,
-                "feet_phase_sigma": 0.008,
-                "heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor")),
-                "sole_l": SitePositionQuery(selection=SiteSelector(entity=None, names=("left_foot",))),
-                "sole_r": SitePositionQuery(selection=SiteSelector(entity=None, names=("right_foot",))),
-            },
-            weight=5.0,
-        ),
-        penalty_close_feet_xy=PenaltyCloseFeetXyRewardCfg(close_feet_threshold=0.15, weight=-10.0),
-        pose=make_pose_reward_cfg(
-            pose_weights={
-                "AAHead_yaw": 50.0,
-                "Head_pitch": 50.0,
-                "ALeft_Shoulder_Pitch": 50.0,
-                "Left_Shoulder_Roll": 50.0,
-                "Left_Elbow_Pitch": 50.0,
-                "Left_Elbow_Yaw": 50.0,
-                "ARight_Shoulder_Pitch": 50.0,
-                "Right_Shoulder_Roll": 50.0,
-                "Right_Elbow_Pitch": 50.0,
-                "Right_Elbow_Yaw": 50.0,
-                "Left_Hip_Pitch": 0.01,
-                "Left_Hip_Roll": 1.0,
-                "Left_Hip_Yaw": 5.0,
-                "Left_Knee_Pitch": 0.01,
-                "Left_Ankle_Pitch": 5.0,
-                "Left_Ankle_Roll": 5.0,
-                "Right_Hip_Pitch": 0.01,
-                "Right_Hip_Roll": 1.0,
-                "Right_Hip_Yaw": 5.0,
-                "Right_Knee_Pitch": 0.01,
-                "Right_Ankle_Pitch": 5.0,
-                "Right_Ankle_Roll": 5.0,
-            },
-            weight=-0.5,
-        ),
-    )
-
-
 @registry.envcfg("k1-walk-flat")
 def make_k1_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     """Track walking commands with Booster K1 on flat ground.
 
     zh_CN: 控制 Booster K1 在平地上跟踪行走指令。
     """
-    return HumanoidVelocityTrackingManagerEnvCfg(
-        scene=humanoid_cfg.HumanoidWalkSceneCfg(
-            objs=StandardSceneObjsCfg(robot=_make_k1_robot()),
-        ),
-        rewards=_make_k1_rewards(),
-        terminations=make_walk_terminations_cfg(_K1_TERMINATION_GEOMS),
-        sim=SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=1e-4),
+    robot = _make_k1_robot()
+    cfg = make_humanoid_walk_cfg(
+        robot,
+        scene=humanoid_cfg.HumanoidWalkSceneCfg(objs=StandardSceneObjsCfg(robot=robot)),
+        termination_geoms=_K1_TERMINATION_GEOMS,
+        sole_sites=("left_foot", "right_foot"),
+        pose_weights={
+            "AAHead_yaw": 50.0,
+            "Head_pitch": 50.0,
+            "ALeft_Shoulder_Pitch": 50.0,
+            "Left_Shoulder_Roll": 50.0,
+            "Left_Elbow_Pitch": 50.0,
+            "Left_Elbow_Yaw": 50.0,
+            "ARight_Shoulder_Pitch": 50.0,
+            "Right_Shoulder_Roll": 50.0,
+            "Right_Elbow_Pitch": 50.0,
+            "Right_Elbow_Yaw": 50.0,
+            "Left_Hip_Pitch": 0.01,
+            "Left_Hip_Roll": 1.0,
+            "Left_Hip_Yaw": 5.0,
+            "Left_Knee_Pitch": 0.01,
+            "Left_Ankle_Pitch": 5.0,
+            "Left_Ankle_Roll": 5.0,
+            "Right_Hip_Pitch": 0.01,
+            "Right_Hip_Roll": 1.0,
+            "Right_Hip_Yaw": 5.0,
+            "Right_Knee_Pitch": 0.01,
+            "Right_Ankle_Pitch": 5.0,
+            "Right_Ankle_Roll": 5.0,
+        },
     )
+    cfg.sim = SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=0.0001)
+    cfg.rewards["tracking_lin_vel"].weight = 2.0
+    cfg.rewards["tracking_ang_vel"].weight = 1.5
+    cfg.rewards["penalty_action_rate"].weight = -2.0
+    return cfg
 
 
 @registry.envcfg("k1-walk-rough")

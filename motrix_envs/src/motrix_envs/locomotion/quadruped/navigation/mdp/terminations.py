@@ -14,7 +14,7 @@ def tilted_termination(ctx: ManagerContext, base_quat: torch.Tensor, tilt_limit_
     gravity = base_quat.new_zeros(base_quat.shape[0], 3)
     gravity[:, 2] = -1.0
     gx, gy, gz = rotate_inverse_components(base_quat, gravity)
-    tilt = torch.atan2(torch.sqrt(gx * gx + gy * gy), gz.abs())
+    tilt = torch.atan2(torch.sqrt(gx * gx + gy * gy), -gz)
     return tilt > tilt_limit_rad
 
 
