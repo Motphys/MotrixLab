@@ -4,45 +4,51 @@
 from pathlib import Path
 
 from motrix_env_core.config import configclass
-from motrix_env_core.config.scene import KeyPoseCfg, MjcfFileCfg
+from motrix_env_core.config.scene import KeyPoseCfg, MjcfFileCfg, SiteCfg
 from motrix_robots.humanoid import HumanoidRobotCfg
 
 BOOSTER_K1_ASSET_DIR = Path(__file__).parent / "assets" / "k1"
-_K1_22DOF_MJCF = BOOSTER_K1_ASSET_DIR / "k1_22dof.xml"
+K1_22DOF_MJCF = BOOSTER_K1_ASSET_DIR / "k1_22dof.xml"
 
 
 @configclass(kw_only=True)
 class BoosterK1(HumanoidRobotCfg):
     """Built-in Booster K1 22-DOF humanoid robot configuration."""
 
-    model: MjcfFileCfg = MjcfFileCfg(file=_K1_22DOF_MJCF)
-    base_link_name: str = "Trunk"
-    left_foot_link_name: str = "left_foot_link"
-    right_foot_link_name: str = "right_foot_link"
+    model: MjcfFileCfg = MjcfFileCfg(
+        file=K1_22DOF_MJCF,
+        sites=[
+            SiteCfg(name="left_foot", parent_link_name="left_ankle_roll_link", position=(0.026, 0.0, -0.038)),
+            SiteCfg(name="right_foot", parent_link_name="right_ankle_roll_link", position=(0.026, 0.0, -0.038)),
+        ],
+    )
+    base_link_name: str = "trunk"
+    left_foot_link_name: str = "left_ankle_roll_link"
+    right_foot_link_name: str = "right_ankle_roll_link"
     key_pose: KeyPoseCfg = KeyPoseCfg(
         joint_names=[
-            "AAHead_yaw",
-            "Head_pitch",
-            "ALeft_Shoulder_Pitch",
-            "Left_Shoulder_Roll",
-            "Left_Elbow_Pitch",
-            "Left_Elbow_Yaw",
-            "ARight_Shoulder_Pitch",
-            "Right_Shoulder_Roll",
-            "Right_Elbow_Pitch",
-            "Right_Elbow_Yaw",
-            "Left_Hip_Pitch",
-            "Left_Hip_Roll",
-            "Left_Hip_Yaw",
-            "Left_Knee_Pitch",
-            "Left_Ankle_Pitch",
-            "Left_Ankle_Roll",
-            "Right_Hip_Pitch",
-            "Right_Hip_Roll",
-            "Right_Hip_Yaw",
-            "Right_Knee_Pitch",
-            "Right_Ankle_Pitch",
-            "Right_Ankle_Roll",
+            "aahead_yaw_joint",
+            "aahead_pitch_joint",
+            "aaleft_shoulder_pitch_joint",
+            "left_shoulder_roll_joint",
+            "left_elbow_pitch_joint",
+            "left_elbow_yaw_joint",
+            "aaright_shoulder_pitch_joint",
+            "right_shoulder_roll_joint",
+            "right_elbow_pitch_joint",
+            "right_elbow_yaw_joint",
+            "left_hip_pitch_joint",
+            "left_hip_roll_joint",
+            "left_hip_yaw_joint",
+            "left_knee_pitch_joint",
+            "left_ankle_pitch_joint",
+            "left_ankle_roll_joint",
+            "right_hip_pitch_joint",
+            "right_hip_roll_joint",
+            "right_hip_yaw_joint",
+            "right_knee_pitch_joint",
+            "right_ankle_pitch_joint",
+            "right_ankle_roll_joint",
         ],
         poses={
             "default": [
