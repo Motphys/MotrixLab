@@ -33,6 +33,7 @@ from motrix_envs.motion.converters.lafan_converter import (
 )
 from motrix_envs.motion.schema import SCHEMA_VERSION, XYZW_FROM_WXYZ
 
+
 @configclass
 class _RobotOnlySceneObjsCfg(SceneObjsCfg):
     robot: RobotCfg
