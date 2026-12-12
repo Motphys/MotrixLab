@@ -1,30 +1,42 @@
-# Collector CPU placement 实验入口
+# Collector CPU 自动调度
 
 ## 摘要
 
-将 [CPU 拓扑研究](../research/manager-cpu-topology.md) 的候选放在 RL worker 启动与 collector 生命周期，env 不感知 affinity。训练和 benchmark 复用调度工具，显式启用、默认关闭。
+[CPU 拓扑实验](../research/manager-cpu-topology.md)的32物理核紧凑布局与CPU C++ wrapper作为大型CPU的自动候选策略。RL worker拥有进程启动与采样生命周期，env不感知affinity；不满足准入条件保留原调度，用户显式设置优先。
 
-## 边界与所有权
+## 自动准入
 
-`MOTRIX_CPU_PLACEMENT=topology` 表达请求，父进程不因此修改 OpenMP。FastSAC 启动 collector 时，通过 spawn 环境作用域传递 collector role，子进程在导入 Torch 前建立八线程布局；learner 不获得 role，不建立该布局。父进程环境退出 spawn 后恢复。已在父进程建立过 placement（例如同进程先跑 benchmark）时拒绝启动 worker，要求新训练进程，避免 learner 继承 managed OMP 配置。当前支持单 collector/learner。通用 Worker 在 spawn 前将 inherited cpuset、角色 CPU 预算与 NUMA 节点求交，使子进程启动配置直接基于最终有效 CPU 集生成布局。完整继承集合不是分区冲突；收窄预算也只在其集合内选核。无可用交集或不满足八个同 L3/NUMA 物理核时明确报错，仍拒绝多 collector/learner 组合。
+统一入口为 `motrix_rl.cpu_scheduling.initialize_cpu_scheduling(role=..., placement=...)`，模块导入不加载Torch。默认 `auto` 只对Linux、尚未导入Torch/simulator、没有显式线程或placement overrides、安装包带GNU OpenMP且进程尚未加载其他OpenMP运行时的情形尝试启用。sysfs必须能在一个NUMA节点内找到32个不同物理核；SMT siblings不重复计数，优先填充大L3以尽量减少跨L3数量。缺失拓扑、预算不足、平台不支持或已有用户设置时auto不绑核；显式topology请求则明确报错。
 
-RL 根据实际 allowed cpuset、物理核、L3、NUMA 选八核，place0 为完整 allowed、七 helpers 分别 singleton。用户线程预算/placement overrides 不覆盖。环境和 simulator 初始化保持宽 affinity。collector 完成初始化和 inference warmup 后，首次成功的真实采样调用保持宽 mask；成功后调用框架 `Worker.sampling_initialized()` 通知激活持续绑定，清理前调用 `sampling_finished()` 结束采样阶段。会话由框架 worker runtime 创建、持有，并在最终退出兜底清理；FastSAC 不导入 CPU 调度模块或管理调度对象。恢复 caller 和 compiler stance 后再关闭 collector/env。不按任意步数猜测预热完成，不额外执行 reset/step、不重复 physics/RNG。首次成功不保证所有未来分支都已编译，后续 guard miss 仍按实验限制明确失败。
+place0为完整有效allowed集，其余31个helpers为singleton。设置32线程预算并仅在Manager CPU `compile_options`启用 `cpp_wrapper=True`，不设置全局 `TORCHINDUCTOR_CPP_WRAPPER`，避免改变GPU policy的编译或要求额外CUDA toolkit。用户显式global wrapper取值保留。
 
-固定阶段以公开 `fail_on_recompile` 拒绝新编译分支；后续未预热 reset shape 可明确失败。不能捕获后重跑整步，也不能将此实验称为通用生产调度。共享 worker pool 由进程拥有，collector 退出恢复 caller 不等于恢复或销毁 OpenMP pool。并发其他 compiler-stance 使用者不在支持范围。
+## Worker与生命周期
 
-benchmark 的 `--cpu-placement topology` 使用相同启动及 `pinned_primary` 上下文，宽 mask 完成完整step与单行reset后固定，case结束恢复；其额外准备轨迹必须与普通测量区分。Manager env 保持原 reset/step，没有 CpuExecution 包装或 RL 依赖。
+父trainer只设置现有等待默认，不建立collector布局。spawn前通用Worker将inherited cpuset、角色CPU预算与NUMA约束求交；collector在导入Torch前基于该集合应用布局，learner不获得collector role。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
 
-等待默认与 placement 统一由 `motrix_rl.cpu_scheduling.initialize_cpu_scheduling(role=..., placement=...)` 初始化；模块导入不加载 Torch。外部 benchmark 仅需在 Torch 前调用一次，`placement="topology"` 显式启用，省略则读环境请求；trainer role 只设置等待默认，collector 子进程才建立布局。已有显式 wait/spin 不覆盖，core 包导入不再修改 CPU 环境变量。OpenMP 已经初始化时不宣称默认追溯生效。
+collector完成初始化与inference warmup后，首次成功真实采样保持宽mask；随后通过框架生命周期事件持续固定primary。会话由Worker创建、持有、清理；退出先恢复caller和compiler stance再清理env。没有固定步数门槛，不额外执行reset/step，不重放physics/RNG。
 
-## 使用
+采样期间使用公开 `eager_on_recompile`：命中缓存继续编译执行，未命中在本次调用内eager，不启动Dynamo编译或捕获后重跑整步。动态reset通常复用symbolic graph，但0/1等特化路径可能走eager。未命中分支可能长期eager并影响性能；也不能把禁止Dynamo编译理解为禁止所有第三方native惰性初始化。共享OpenMP pool不随env关闭销毁，并发切换compiler stance不在支持范围，多OpenMP库文件准入也不证明运行时隔离。
+
+benchmark复用同一初始化与primary上下文，额外宽mask执行完整step与单行reset后固定；普通吞吐与独立profile预热口径见研究记录。
+
+## 使用与关闭
 
 ```bash
+# 自动选择；小型CPU保持原策略
+mxlab train task=g1-wbt-dance/motrix.fastsac
+mxlab bench env.step --env g1-wbt-dance --num-envs 2048
+
+# 在新进程中关闭自动绑定
+MOTRIX_CPU_PLACEMENT=default mxlab train task=g1-wbt-dance/motrix.fastsac
+mxlab bench env.step --env g1-wbt-dance --cpu-placement default
+
+# 要求启用，不满足条件则报错
 MOTRIX_CPU_PLACEMENT=topology mxlab train task=g1-wbt-dance/motrix.fastsac
-mxlab bench env.step --env g1-wbt-dance --num-envs 2048 --cpu-placement topology
 ```
 
-当前只接入 FastSAC 异步 collector。其他 provider 和同步训练不会自动采用 collector 策略。桌面无已证明收益，默认关闭。新collector-only实现尚未做长程训练/性能验收，不照搬此前全进程A/B收益。
+等待默认仍为bounded spin 10000，已有显式wait/spin不覆盖。core导入无启动配置副作用。只接入FastSAC异步collector，不能把局部env.step收益当作全部训练框架收益。
 
-## 验证
+## 验证与限制
 
-快速测试覆盖拓扑、显式override、startup marker、role环境恢复与采样上下文异常恢复。子解释器检查collector/learner在Torch导入前的配置分流。真实本地CLI smoke仅为连通性验证，不是性能证据。
+测试覆盖稀疏cpuset、SMT、多cache/NUMA、32核预算、auto回退、显式优先、spawn环境恢复和eager cache miss不编译。EPYC自动入口benchmark与200步训练smoke已执行；这不是长程训练质量或端到端性能验收。新的自动策略仍需监测后续任务/运行时兼容性。

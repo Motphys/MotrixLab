@@ -29,6 +29,15 @@ def test_default_cap_does_not_mistake_physical_cores_for_a_caller_override(
     assert compilation.compile_options()["cpp.threads"] == expected
 
 
+@pytest.mark.parametrize("explicit,expected", [(None, True), ("0", None), ("1", None)])
+def test_manager_wrapper_default_does_not_override_global_user_setting(monkeypatch, explicit, expected):
+    monkeypatch.setenv("MOTRIX_CPU_COMPILE_WRAPPER", "1")
+    monkeypatch.delenv("TORCHINDUCTOR_CPP_WRAPPER", raising=False)
+    if explicit is not None:
+        monkeypatch.setenv("TORCHINDUCTOR_CPP_WRAPPER", explicit)
+    assert compilation.compile_options().get("cpp_wrapper") is expected
+
+
 def test_explicit_omp_threads_bypasses_the_default_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OMP_NUM_THREADS", "32")
     monkeypatch.setattr(compilation.torch, "get_num_threads", lambda: 32)

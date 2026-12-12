@@ -28,7 +28,12 @@ def compile_options() -> dict[str, Any]:
     # size, so lower the threshold to let them parallelize; 64 measured
     # fastest on 192-core EPYC (2048–8192 envs) and 16-core desktop hosts.
     chunk = int(os.environ.get("MOTRIX_TORCH_MIN_CHUNK", "64"))
-    return {"cpp.threads": threads, "cpp.min_chunk_size": chunk}
+    options: dict[str, Any] = {"cpp.threads": threads, "cpp.min_chunk_size": chunk}
+    # The launcher enables C++ wrappers for Manager CPU kernels only. A global
+    # TORCHINDUCTOR_CPP_WRAPPER would also affect GPU policy compilation.
+    if os.environ.get("MOTRIX_CPU_COMPILE_WRAPPER") == "1" and "TORCHINDUCTOR_CPP_WRAPPER" not in os.environ:
+        options["cpp_wrapper"] = True
+    return options
 
 
 def apply_default_thread_cap(num_envs: int) -> None:

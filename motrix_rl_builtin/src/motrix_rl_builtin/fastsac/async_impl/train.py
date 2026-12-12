@@ -471,7 +471,9 @@ class Trainer(TrainerBase):
                         name=name,
                         placement=WorkerPlacement(numa_node=numa_nodes[i], cpus=collector_cpus[i]),
                         runtime=WorkerRuntime(
-                            seed=task.seed, log_path=worker_logs[name], cpu_placement_role="collector"
+                            seed=task.seed,
+                            log_path=worker_logs[name],
+                            cpu_placement_role="collector" if num_collectors == 1 and num_learners == 1 else None,
                         ),
                     )
                 )

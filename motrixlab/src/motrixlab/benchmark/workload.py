@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 def load_runtime():
     from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
 
-    initialize_cpu_scheduling(role="benchmark")
+    initialize_cpu_scheduling(role="trainer")
     import torch
 
     from motrix_env_core import registry

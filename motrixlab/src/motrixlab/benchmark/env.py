@@ -29,7 +29,7 @@ class EnvStepConfig(BenchmarkConfig):
     zero_actions: bool = False
     sim_backend: str | None = None
     breakdown: bool = False
-    cpu_placement: Literal["default", "topology"] = "default"
+    cpu_placement: Literal["auto", "default", "topology"] = "auto"
 
     def __post_init__(self) -> None:
         # Direct call: zero-arg super() resolves to the pre-slots class.
@@ -52,9 +52,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--breakdown", action="store_true")
     parser.add_argument(
         "--cpu-placement",
-        choices=("default", "topology"),
-        default="default",
-        help="Experimental Linux/GNU eight-thread placement shared with the RL launcher; default off.",
+        choices=("auto", "default", "topology"),
+        default="auto",
+        help="Automatic 32-core compact placement when supported; default disables binding, topology requires it.",
     )
 
 
@@ -81,7 +81,9 @@ def prepare(config: EnvStepConfig) -> PreparedCase:
     """
     from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
 
-    initialize_cpu_scheduling(role="benchmark", placement="topology" if config.cpu_placement == "topology" else None)
+    initialize_cpu_scheduling(
+        role="benchmark", placement=None if config.cpu_placement == "auto" else config.cpu_placement
+    )
     single = replace(config, num_envs=(config.num_envs[0],))
     _, case = workload.prepare_case(single, single.num_envs[0])
     return case

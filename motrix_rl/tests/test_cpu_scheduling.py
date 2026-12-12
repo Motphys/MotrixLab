@@ -43,11 +43,11 @@ def startup(monkeypatch: pytest.MonkeyPatch) -> None:
         # Register even initially absent keys so startup writes are undone.
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
-    monkeypatch.setattr(cpu_placement.os, "sched_getaffinity", lambda _: set(range(16)))
+    monkeypatch.setattr(cpu_placement.os, "sched_getaffinity", lambda _: set(range(64)))
     monkeypatch.setattr(
         cpu_placement,
         "select_cpu_placement",
-        lambda allowed: CpuPlacement(primary=0, workers=tuple(range(1, 8)), allowed=tuple(sorted(allowed))),
+        lambda allowed: CpuPlacement(primary=0, workers=tuple(range(1, 32)), allowed=tuple(sorted(allowed))),
     )
 
 
@@ -62,7 +62,7 @@ def test_startup_configures_wide_primary_without_changing_wait_policy(
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
     placement = cpu_placement.configure_cpu_placement()
-    assert os.environ["OMP_NUM_THREADS"] == "8"
+    assert os.environ["OMP_NUM_THREADS"] == "32"
     assert os.environ["OMP_PROC_BIND"] == "close"
     assert os.environ["OMP_PLACES"] == placement.omp_places
     assert os.environ["OMP_WAIT_POLICY"] == "ACTIVE"

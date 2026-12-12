@@ -33,11 +33,15 @@ def apply_default_wait_policy() -> None:
 
 @dataclass(frozen=True)
 class CpuPlacement:
-    """One primary and seven workers; allowed preserves the caller's CPU mask."""
+    """One primary and physical-core workers, preserving the caller's CPU mask."""
 
     primary: int
     workers: tuple[int, ...]
     allowed: tuple[int, ...]
+
+    @property
+    def num_threads(self) -> int:
+        return len(self.workers) + 1
 
     @property
     def omp_places(self) -> str:
@@ -62,21 +66,24 @@ def _parse_cpulist(value: str) -> tuple[int, ...]:
     return tuple(sorted(cpus))
 
 
-def select_cpu_placement(allowed: Iterable[int], *, sysfs_root: Path = Path("/sys/devices/system/cpu")) -> CpuPlacement:
-    """Select eight distinct (package, core) pairs in one L3 and NUMA domain.
+def select_cpu_placement(
+    allowed: Iterable[int], num_threads: int = 32, *, sysfs_root: Path = Path("/sys/devices/system/cpu")
+) -> CpuPlacement:
+    """Select physical cores in one NUMA node, using as few L3 domains as possible.
 
     The caller supplies the allowed logical CPUs, normally from sched_getaffinity.
-    Choose the lowest logical CPU per physical core, then the lexicographically
-    first qualifying team. No affinity, environment or runtime state is changed.
-    Missing/invalid sysfs topology raises RuntimeError; an empty CPU mask or a
-    mask without a qualifying eight-core domain raises ValueError. No fallback
-    to logical-CPU counting or cross-domain placement is performed.
+    Use the lowest allowed logical CPU per (package, core), fill the largest L3
+    groups first, and break ties by CPU IDs. No affinity or runtime state changes.
+    Missing/invalid sysfs topology raises RuntimeError; insufficient physical cores
+    in a single NUMA node raises ValueError. SMT siblings never count twice.
     """
+    if num_threads < 1:
+        raise ValueError("num_threads must be positive")
     allowed_cpus = tuple(sorted(set(allowed)))
     if not allowed_cpus or any(cpu < 0 for cpu in allowed_cpus):
         raise ValueError("allowed must contain non-negative CPU IDs")
 
-    domains: dict[tuple[int, tuple[int, ...]], dict[tuple[int, int], int]] = {}
+    nodes: dict[int, dict[tuple[int, int], tuple[int, tuple[int, ...]]]] = {}
     for cpu in allowed_cpus:
         cpu_root = sysfs_root / f"cpu{cpu}"
         try:
@@ -84,10 +91,10 @@ def select_cpu_placement(allowed: Iterable[int], *, sysfs_root: Path = Path("/sy
             core = int((cpu_root / "topology/core_id").read_text())
             if package < 0 or core < 0:
                 raise ValueError("physical package/core IDs are unavailable")
-            nodes = sorted(cpu_root.glob("node[0-9]*"))
-            if len(nodes) != 1:
+            numa_links = sorted(cpu_root.glob("node[0-9]*"))
+            if len(numa_links) != 1:
                 raise ValueError("expected exactly one NUMA node")
-            node = int(nodes[0].name.removeprefix("node"))
+            node = int(numa_links[0].name.removeprefix("node"))
             l3_domains = []
             for cache in sorted((cpu_root / "cache").glob("index*")):
                 if int((cache / "level").read_text()) == 3:
@@ -96,13 +103,24 @@ def select_cpu_placement(allowed: Iterable[int], *, sysfs_root: Path = Path("/sy
                 raise ValueError("expected one L3 cache containing this CPU")
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Cannot read CPU {cpu} topology from {cpu_root}: {error}") from error
-        cores = domains.setdefault((node, l3_domains[0]), {})
-        cores.setdefault((package, core), cpu)
+        nodes.setdefault(node, {}).setdefault((package, core), (cpu, l3_domains[0]))
 
-    teams = [tuple(sorted(cores.values())[:8]) for cores in domains.values() if len(cores) >= 8]
+    teams: list[tuple[int, tuple[int, ...]]] = []
+    for cores in nodes.values():
+        caches: dict[tuple[int, ...], list[int]] = {}
+        for cpu, cache in cores.values():
+            caches.setdefault(cache, []).append(cpu)
+        groups = sorted((tuple(sorted(cpus)) for cpus in caches.values()), key=lambda cpus: (-len(cpus), cpus))
+        chosen: list[int] = []
+        for cache_count, group in enumerate(groups, 1):
+            chosen.extend(group[: num_threads - len(chosen)])
+            if len(chosen) == num_threads:
+                teams.append((cache_count, tuple(chosen)))
+                break
     if not teams:
-        raise ValueError("allowed CPUs do not contain 8 physical cores sharing one L3 cache and NUMA node")
-    primary, *workers = min(teams)
+        raise ValueError(f"allowed CPUs do not contain {num_threads} distinct physical cores in one NUMA node")
+    _, team = min(teams)
+    primary, *workers = team
     return CpuPlacement(primary=primary, workers=tuple(workers), allowed=allowed_cpus)
 
 
@@ -147,7 +165,11 @@ def configure_cpu_placement() -> CpuPlacement:
     if overrides:
         raise ValueError(f"topology CPU placement cannot override explicit settings: {', '.join(overrides)}")
     placement = select_cpu_placement(os.sched_getaffinity(0))
-    settings = {"OMP_NUM_THREADS": "8", "OMP_PLACES": placement.omp_places, "OMP_PROC_BIND": "close"}
+    settings = {
+        "OMP_NUM_THREADS": str(placement.num_threads),
+        "OMP_PLACES": placement.omp_places,
+        "OMP_PROC_BIND": "close",
+    }
     if marker is not None:
         # A cooperation marker, not a security boundary: recompute against this
         # process's affinity rather than trusting inherited places blindly.
@@ -179,7 +201,7 @@ def configure_from_environment() -> CpuPlacement | None:
 def initialize_cpu_scheduling(
     *,
     role: Literal["trainer", "collector", "benchmark"],
-    placement: Literal["default", "topology"] | None = None,
+    placement: Literal["auto", "default", "topology"] | None = None,
 ) -> CpuPlacement | None:
     """Configure CPU waiting and optional placement in one pre-runtime call.
 
@@ -188,12 +210,40 @@ def initialize_cpu_scheduling(
     External callers such as benchmarks can request topology directly without
     managing environment markers. Call before importing Torch or simulators.
     """
-    requested = os.environ.get("MOTRIX_CPU_PLACEMENT", "default") if placement is None else placement
-    if requested not in ("default", "topology"):
+    requested = os.environ.get("MOTRIX_CPU_PLACEMENT", "auto") if placement is None else placement
+    if requested not in ("auto", "default", "topology"):
         raise ValueError(f"unsupported CPU placement: {requested!r}")
-    result = None
-    if role != "trainer" and requested == "topology":
-        result = get_configured_placement() or configure_cpu_placement()
+    result = get_configured_placement()
+    if requested == "default" and result is not None:
+        raise RuntimeError("CPU placement is already initialized; disable it in a fresh process")
+    if role != "trainer" and requested != "default" and result is None:
+        if requested == "auto":
+            # Automatic policy is optional: unsupported platforms/topology and
+            # explicit caller budgets keep their existing scheduling unchanged.
+            if sys.platform != "linux" or any(key in os.environ for key in _OVERRIDE_KEYS):
+                apply_default_wait_policy()
+                return None
+            if "torch" in sys.modules or "motrixsim" in sys.modules:
+                apply_default_wait_policy()
+                return None
+            try:
+                select_cpu_placement(os.sched_getaffinity(0))
+                torch_package = distribution("torch")
+                bundled_gnu = list(Path(torch_package.locate_file("torch/lib")).glob("libgomp*"))
+                loaded_runtime_paths = {
+                    Path(line.split(maxsplit=5)[-1]).resolve()
+                    for line in Path("/proc/self/maps").read_text().splitlines()
+                    if "libgomp" in line or "libiomp" in line or "libomp." in line
+                }
+                if len(bundled_gnu) != 1 or loaded_runtime_paths:
+                    apply_default_wait_policy()
+                    return None
+            except (OSError, RuntimeError, ValueError, PackageNotFoundError):
+                apply_default_wait_policy()
+                return None
+        result = configure_cpu_placement()
+    if result is not None:
+        os.environ["MOTRIX_CPU_COMPILE_WRAPPER"] = "1"
     apply_default_wait_policy()
     return result
 
@@ -230,15 +280,19 @@ def validate_gnu_runtime(torch_file: str) -> None:
     runtime.omp_get_proc_bind.restype = ctypes.c_int
     runtime.omp_get_max_threads.restype = ctypes.c_int
     runtime.omp_get_dynamic.restype = ctypes.c_int
+    placement = get_configured_placement()
+    if placement is None:
+        raise RuntimeError("OpenMP topology placement was not configured")
+    num_threads = placement.num_threads
     if (
         runtime.omp_get_num_places(),
         runtime.omp_get_proc_bind(),
         runtime.omp_get_max_threads(),
         runtime.omp_get_dynamic(),
-    ) != (8, 3, 8, 0):
-        raise RuntimeError("OpenMP did not apply the requested eight-thread close placement")
+    ) != (num_threads, 3, num_threads, 0):
+        raise RuntimeError(f"OpenMP did not apply the requested {num_threads}-thread close placement")
     places = []
-    for index in range(8):
+    for index in range(num_threads):
         size = runtime.omp_get_place_num_procs(index)
         cpus = (ctypes.c_int * size)()
         runtime.omp_get_place_proc_ids(index, cpus)
@@ -273,11 +327,11 @@ class CollectorCpuScheduling:
 
 @contextmanager
 def pinned_primary(placement: CpuPlacement) -> Iterator[None]:
-    """Pin the sampling caller until exit; reject compilation while pinned.
+    """Pin the sampling caller until exit without compiling new paths there.
 
-    The caller must warm its real paths first. A guard miss fails rather than
-    retrying a possibly partially executed sampling step. No env/RNG work is
-    performed by this context manager.
+    The caller must warm its real paths first. Cached graphs execute normally;
+    guard misses execute eagerly in that same call, never compiling or replaying
+    a partially executed sampling step. No env/RNG work is added by this scope.
     """
     import torch
 
@@ -286,7 +340,7 @@ def pinned_primary(placement: CpuPlacement) -> Iterator[None]:
         raise RuntimeError("collector CPU placement requires its original wide affinity")
     validate_gnu_runtime(torch.__file__)
     try:
-        with torch.compiler.set_stance("fail_on_recompile"):
+        with torch.compiler.set_stance("eager_on_recompile"):
             os.sched_setaffinity(0, {placement.primary})
             yield
     finally:

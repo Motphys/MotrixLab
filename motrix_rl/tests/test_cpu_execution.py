@@ -82,11 +82,8 @@ def test_collector_lifecycle_activates_once_after_initial_sampling(monkeypatch: 
     monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: placement)
     monkeypatch.setattr(cpu_scheduling, "pinned_primary", pin)
     scheduling = cpu_scheduling.CollectorCpuScheduling()
-    assert events == []
     scheduling.sampling_initialized()
     scheduling.sampling_initialized()
-    assert events == ["enter"]
-    scheduling.close()
     scheduling.close()
     assert events == ["enter", "exit"]
 

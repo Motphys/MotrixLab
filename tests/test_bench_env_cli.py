@@ -84,7 +84,7 @@ def test_env_step_runs_each_requested_batch(monkeypatch):
     assert [result.label for result in results] == ["cartpole (num_envs=4)", "cartpole (num_envs=8)"]
 
 
-@pytest.mark.parametrize("requested, forwarded", [("default", None), ("topology", "topology")])
+@pytest.mark.parametrize("requested, forwarded", [("auto", None), ("default", "default"), ("topology", "topology")])
 def test_public_prepare_applies_requested_cpu_placement_before_environment(monkeypatch, requested, forwarded):
     from motrix_rl import cpu_scheduling
 
