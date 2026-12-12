@@ -6,12 +6,56 @@
 import argparse
 import csv
 import xml.etree.ElementTree as ET
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 from motrix_envs.locomotion.wbt.k1_actuators import motor_parameters
+from motrix_robots.booster import BoosterK1
 
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
+
+
+def apply_k1_livery(root: ET.Element):
+    """Copy MotrixLab's visual-only K1 geoms onto the corresponding new links."""
+    original = ET.parse(BoosterK1().model.file)
+    assets = root.find("asset")
+    for material in original.findall("./asset/material"):
+        if material.get("name", "").startswith("k1_"):
+            assets.append(deepcopy(material))
+
+    aliases = {
+        "aahead_pitch": "head_pitch",
+        "aaleft_shoulder_pitch": "aleft_shoulder_pitch",
+        "aaright_shoulder_pitch": "aright_shoulder_pitch",
+    }
+    original_bodies = {
+        joint.attrib["name"].lower(): body
+        for body in original.findall(".//worldbody//body")
+        for joint in body.findall("joint")
+    }
+    original_bodies["world_joint"] = original.find("./worldbody/body[@name='Trunk']")
+    for body in root.findall(".//worldbody//body"):
+        joint = body.find("joint")
+        if joint is None:
+            continue
+        name = joint.attrib["name"].lower()
+        if joint.get("type") == "free":
+            name = "world_joint"
+        else:
+            name = name.removesuffix("_joint")
+        original_body = original_bodies[aliases.get(name, name)]
+        for geom in body.findall("geom"):
+            if geom.get("contype") == "0" and geom.get("conaffinity") == "0":
+                body.remove(geom)
+            else:
+                # Keep the contact shape and hide the duplicate surface in the viewer.
+                geom.set("rgba", "0 0 0 0")
+        for geom in original_body.findall("geom[@class='visual']"):
+            visual = deepcopy(geom)
+            visual.attrib.pop("class")
+            visual.attrib.update(contype="0", conaffinity="0", group="1", density="0")
+            body.append(visual)
 
 
 def prepare(source: Path, urdf: Path, output: Path):
@@ -92,6 +136,21 @@ def prepare(source: Path, urdf: Path, output: Path):
             geom.set("name", f"k1_collision_{i}")
             geom.set("priority", "2")
             geom.set("friction", "1 0.005 0.0001")
+    apply_k1_livery(root)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tree.write(output, encoding="unicode")
+
+
+def prepare_urdf(source: Path, output: Path):
+    """Keep the URDF geometry and give collisions stable names for runtime overrides."""
+    tree = ET.parse(source)
+    for i, geom in enumerate(tree.findall("./link/collision")):
+        geom.set("name", f"k1_collision_{i}")
+    for mesh in tree.findall(".//mesh"):
+        mesh.set(
+            "filename",
+            str((source.parent / mesh.attrib["filename"]).resolve(strict=True)),
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     tree.write(output, encoding="unicode")
 
@@ -151,7 +210,8 @@ def prepare_clip(source: Path, output: Path, clip_id: str):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mjcf", type=Path, required=True)
+    parser.add_argument("--mjcf", type=Path)
+    parser.add_argument("--direct-urdf", action="store_true")
     parser.add_argument("--urdf", type=Path, required=True)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -174,7 +234,12 @@ def main():
         parser.error(
             f"Output contains other clips: {', '.join(sorted(extra))}. Use a fresh directory."
         )
-    prepare(args.mjcf, args.urdf, args.output / "robot.xml")
+    if args.direct_urdf:
+        prepare_urdf(args.urdf, args.output / "robot.urdf")
+    else:
+        if args.mjcf is None:
+            parser.error("--mjcf is required unless --direct-urdf is set")
+        prepare(args.mjcf, args.urdf, args.output / "robot.xml")
     motions.mkdir(exist_ok=True)
     for clip in args.clips:
         prepare_clip(args.dataset / accepted[clip], motions / f"{clip}.npz", clip)
