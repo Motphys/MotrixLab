@@ -18,19 +18,19 @@ from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg, make_wbt_env_cfg
 
 _MOTION_DIR = Path(__file__).parent / "assets" / "motion" / "k1"
 _K1_TRACKED_BODY_NAMES = (
-    "Trunk",
-    "Left_Hip_Roll",
-    "Left_Shank",
-    "left_foot_link",
-    "Right_Hip_Roll",
-    "Right_Shank",
-    "right_foot_link",
-    "Left_Arm_2",
-    "Left_Arm_3",
-    "left_hand_link",
-    "Right_Arm_2",
-    "Right_Arm_3",
-    "right_hand_link",
+    "trunk",
+    "left_hip_roll_link",
+    "left_knee_pitch_link",
+    "left_ankle_roll_link",
+    "right_hip_roll_link",
+    "right_knee_pitch_link",
+    "right_ankle_roll_link",
+    "left_shoulder_roll_link",
+    "left_elbow_pitch_link",
+    "left_elbow_yaw_link",
+    "right_shoulder_roll_link",
+    "right_elbow_pitch_link",
+    "right_elbow_yaw_link",
 )
 
 
@@ -39,10 +39,10 @@ def make_k1_wbt_cfg(*, motion_files: tuple[str, ...] = ()) -> WbtEnvCfg:
     cfg = make_wbt_env_cfg(
         BoosterK1(),
         tracked_body_names=_K1_TRACKED_BODY_NAMES,
-        reference_body_name="Trunk",
+        reference_body_name="trunk",
         motion_files=motion_files,
-        bad_body_names=("left_foot_link", "right_foot_link", "left_hand_link", "right_hand_link"),
-        exclude_contact_links=("left_foot_link", "right_foot_link"),
+        bad_body_names=("left_ankle_roll_link", "right_ankle_roll_link", "left_elbow_yaw_link", "right_elbow_yaw_link"),
+        exclude_contact_links=("left_ankle_roll_link", "right_ankle_roll_link"),
     )
     # Clips span large offsets from the handoff pose: direct scaling preserves
     # the reachable range, while MJCF actuator force ranges enforce torque limits.
@@ -57,11 +57,11 @@ def make_k1_wbt_cfg(*, motion_files: tuple[str, ...] = ()) -> WbtEnvCfg:
 
 @registry.envcfg("k1-wbt-freekick")
 def make_k1_wbt_freekick_cfg() -> WbtEnvCfg:
-    """Track a free-kick reference motion with Booster K1.
+    """Track a push-shot reference motion with Booster K1.
 
-    zh_CN: 让 Booster K1 跟踪任意球射门参考动作。
+    zh_CN: 让 Booster K1 跟踪推射参考动作。
     """
-    cfg = make_k1_wbt_cfg(motion_files=(str(_MOTION_DIR / "freekick_shoot_arc_02.npz"),))
+    cfg = make_k1_wbt_cfg(motion_files=(str(_MOTION_DIR / "shoot_right_pushshot.npz"),))
     cfg.rewards["action_rate_l2"] = FuncRewardCfg(
         func=action_rate_reward, params={"action_name": "joint_position"}, weight=-0.1
     )
