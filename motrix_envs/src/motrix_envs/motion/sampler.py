@@ -250,7 +250,7 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         if kernel_size > 1:
             kernel = torch.tensor([self.kernel_lambda**i for i in range(kernel_size)], dtype=torch.float32)
             kernel /= kernel.sum()
-            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="rep")
+            padded = torch.nn.functional.pad(probabilities[None, None, :], (0, kernel_size - 1), mode="replicate")
             probability = (padded.unfold(2, kernel_size, 1) @ kernel)[0, 0]
         else:
             probability = probabilities
