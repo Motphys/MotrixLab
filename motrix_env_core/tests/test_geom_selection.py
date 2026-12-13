@@ -11,6 +11,7 @@ from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import SimModel
 from motrix_env_core.sim.read import GeomPairCollidingQuery, SimDataQueryCompiler
 from motrix_env_core.sim.selection.geom import GeomCartesianSelector, GeomPairSelector, GeomSelector
+from motrix_env_core.sim.write import GeomPoseWrite, SimWriteCompiler
 
 
 @pytest.fixture
@@ -25,6 +26,21 @@ def model() -> SimModel:
         ),
         query_values={},
     )
+
+
+@pytest.mark.parametrize("names", ["right", ("right",), ("right", "left")])
+def test_geom_pose_write_dispatch_preserves_scalar_and_ordered_targets(
+    names: str | tuple[str, ...],
+) -> None:
+    entity_map = SceneEntityMap(entities={"robot": EntityNames(geoms={"left": "robot_left", "right": "robot_right"})})
+    selection = GeomSelector(names=names)
+    declaration = selection.write.pose
+    assert declaration == GeomPoseWrite(selection=selection)
+    compiler = Mock(spec=SimWriteCompiler)
+    compiler.entity_map = entity_map
+    declaration.compile_with(compiler, "pose")
+    expected = "robot_right" if isinstance(names, str) else tuple(f"robot_{name}" for name in names)
+    compiler.compile_geom_pose.assert_called_once_with("pose", expected)
 
 
 def test_geom_selection_order_and_entity_scope(model: SimModel) -> None:

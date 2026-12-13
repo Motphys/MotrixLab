@@ -19,7 +19,12 @@ if TYPE_CHECKING:
         GeomPositionQuery,
         GeomQuaternionQuery,
     )
-    from motrix_env_core.sim.write import GeomContactImpedanceWrite, GeomContactResponseWrite, GeomFrictionWrite
+    from motrix_env_core.sim.write import (
+        GeomContactImpedanceWrite,
+        GeomContactResponseWrite,
+        GeomFrictionWrite,
+        GeomPoseWrite,
+    )
 
 
 @dataclass(frozen=True)
@@ -138,6 +143,13 @@ class GeomWriteAccessor:
     """Declaration-only parameter writes for selected geoms."""
 
     selection: GeomSelector
+
+    @property
+    def pose(self) -> GeomPoseWrite:
+        """Declare absolute parent-local xyz + xyzw pose overrides."""
+        from motrix_env_core.sim.write import GeomPoseWrite
+
+        return GeomPoseWrite(selection=self.selection)
 
     @property
     def friction(self) -> GeomFrictionWrite:
