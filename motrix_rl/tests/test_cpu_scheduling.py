@@ -83,6 +83,13 @@ def test_explicit_policy_is_not_overwritten(startup: None, monkeypatch: pytest.M
     assert os.environ[key] == "user-value"
 
 
+def test_simulator_module_import_does_not_block_startup(startup, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "motrixsim", None)
+    placement = cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
+    assert placement is not None
+    assert os.environ["OMP_PLACES"] == placement.omp_places
+
+
 def test_already_loaded_runtime_is_rejected(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "torch", None)
     with pytest.raises(RuntimeError, match="before importing"):

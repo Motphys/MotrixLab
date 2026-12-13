@@ -223,7 +223,7 @@ def initialize_cpu_scheduling(config: CpuSchedulingCfg | None = None) -> CpuPlac
     Without an explicit config, use the automatic policy. Launchers decide
     which processes receive this config; this module does not interpret
     application roles or role-specific environment variables. Call before
-    importing Torch or simulators.
+    importing Torch.
     """
     apply_default_wait_policy()
     requested = (config or CpuSchedulingCfg()).placement
@@ -238,8 +238,8 @@ def initialize_cpu_scheduling(config: CpuSchedulingCfg | None = None) -> CpuPlac
     try:
         if sys.platform != "linux":
             raise RuntimeError("topology CPU placement requires Linux")
-        if "torch" in sys.modules or "motrixsim" in sys.modules:
-            raise RuntimeError("topology CPU placement must be configured before importing Torch or MotrixSim")
+        if "torch" in sys.modules:
+            raise RuntimeError("topology CPU placement must be configured before importing Torch")
         overrides = [key for key in _OVERRIDE_KEYS if key in os.environ]
         if overrides:
             raise ValueError(f"topology CPU placement cannot override explicit settings: {', '.join(overrides)}")
