@@ -69,8 +69,6 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
 
     monkeypatch.setattr(worker, "Learner", Learner)
     monkeypatch.setattr(worker, "build_agent", lambda *args, **kwargs: agent)
-    monkeypatch.setattr(worker, "pin_worker_cpus", lambda *args: None)
-    monkeypatch.setattr(worker, "resolve_worker_cpus", lambda *args: None)
     monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
     ticks = itertools.count()
     monkeypatch.setattr(
@@ -153,8 +151,6 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
     monkeypatch.setattr(worker, "build_env", lambda *args, **kwargs: env)
     monkeypatch.setattr(worker, "Collector", lambda *args, **kwargs: collector)
     monkeypatch.setattr(worker, "weight_receiver_for", lambda *args: Mock())
-    monkeypatch.setattr(worker, "pin_worker_cpus", lambda *args: None)
-    monkeypatch.setattr(worker, "resolve_worker_cpus", lambda *args: set())
     monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
     task = worker.CollectorWorker(
         env_spec=Mock(),

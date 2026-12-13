@@ -35,7 +35,6 @@ from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
-from motrix_rl.numa import pin_worker_cpus, resolve_worker_cpus
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
@@ -188,12 +187,6 @@ class CollectorWorker(Worker):
         collector: Collector | None = None
         try:
             opts = self.cfg.trainer.async_options
-            # Managed placement was already applied before spawn imports. Do
-            # not cap Torch to logical-CPU count or reselect a second CPU slice.
-            from motrix_rl.cpu_scheduling import get_configured_placement
-
-            if get_configured_placement() is None:
-                pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
             obs_dim, critic_obs_dim, act_dim = self.dims
             device = torch.device("cpu")
             env_started = time.perf_counter()
@@ -352,7 +345,6 @@ class LearnerWorker(Worker):
         _install_graceful_sigint(self.control)
         try:
             opts = self.cfg.trainer.async_options
-            pin_worker_cpus(resolve_worker_cpus(opts.learner_cpu_cores, "learner_cpu_cores"))
             num_collectors = len(self.all_rings)
             device = self.learner_device
             if self.num_learners > 1:

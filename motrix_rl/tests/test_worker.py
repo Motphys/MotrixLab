@@ -186,6 +186,23 @@ def test_worker_without_log_path_keeps_default_stdio(tmp_path) -> None:
     assert handle.exitcode == 0 and done.get(timeout=5) is True
 
 
+def test_worker_resolves_cpu_spec_before_spawn_and_preserves_explicit_thread_budget(monkeypatch) -> None:
+    import torch
+
+    from motrix_rl.worker import WorkerPlacement, _run_worker
+
+    seen = []
+
+    class Task(Worker):
+        def run(self):
+            seen.append("run")
+
+    monkeypatch.setattr("motrix_rl.worker.apply_binding", lambda *args: None)
+    monkeypatch.setattr(torch, "set_num_threads", lambda n: seen.append(n))
+    _run_worker(Task(), WorkerPlacement(cpus=(2, 4), cpu_spec="2,4"), "test", WorkerRuntime(torch_num_threads=1))
+    assert seen == [1, "run"]
+
+
 class _FailingWorker(Worker):
     def run(self) -> None:
         raise ValueError("large report " + "x" * 100_000 + " failure-tail")

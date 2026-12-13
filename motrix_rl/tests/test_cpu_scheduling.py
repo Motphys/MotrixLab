@@ -42,8 +42,6 @@ def test_default_policy_does_not_configure_a_pool(startup, monkeypatch):
 def startup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cpu_placement, "_configured_placement", None)
     monkeypatch.delenv("MOTRIX_CPU_PLACEMENT", raising=False)
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT_CONFIGURED", "")
-    monkeypatch.delenv("MOTRIX_CPU_PLACEMENT_CONFIGURED")
     monkeypatch.setattr(cpu_placement.sys, "platform", "linux")
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     monkeypatch.delitem(sys.modules, "motrixsim", raising=False)
@@ -69,7 +67,7 @@ def test_startup_configures_wide_primary_without_changing_wait_policy(
     for key in ("OMP_NUM_THREADS", "OMP_PLACES", "OMP_PROC_BIND"):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
-    placement = cpu_placement.configure_cpu_placement()
+    placement = cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
     assert os.environ["OMP_NUM_THREADS"] == "32"
     assert os.environ["OMP_PROC_BIND"] == "close"
     assert os.environ["OMP_PLACES"] == placement.omp_places
@@ -81,24 +79,24 @@ def test_startup_configures_wide_primary_without_changing_wait_policy(
 def test_explicit_policy_is_not_overwritten(startup: None, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
     monkeypatch.setenv(key, "user-value")
     with pytest.raises(ValueError, match="explicit settings"):
-        cpu_placement.configure_cpu_placement()
+        cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
     assert os.environ[key] == "user-value"
 
 
 def test_already_loaded_runtime_is_rejected(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "torch", None)
     with pytest.raises(RuntimeError, match="before importing"):
-        cpu_placement.configure_cpu_placement()
+        cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
 
 
 def test_unsupported_platform_is_rejected(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cpu_placement.sys, "platform", "win32")
     with pytest.raises(RuntimeError, match="requires Linux"):
-        cpu_placement.configure_cpu_placement()
+        cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
 
 
 def test_initialize_reuses_explicit_startup_record(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    placement = cpu_placement.configure_cpu_placement()
+    placement = cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
     # A process can initialize another user after the runtime was imported.
     monkeypatch.setitem(sys.modules, "torch", None)
     config = CpuSchedulingCfg(placement="topology")
@@ -123,51 +121,8 @@ def test_initialize_does_not_infer_startup_record_from_omp_settings(
         cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg(placement="topology"))
 
 
-def test_spawn_adopts_verified_inherited_policy(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert cpu_placement.get_configured_placement() is None
-    parent = cpu_placement.configure_cpu_placement()
-    assert os.environ["MOTRIX_CPU_PLACEMENT_CONFIGURED"] == "1"
-    inherited = dict(os.environ)
-    # Model a fresh interpreter inheriting startup variables, not Python state.
+def test_fresh_process_does_not_adopt_existing_omp_state(startup, monkeypatch):
+    cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))
     monkeypatch.setattr(cpu_placement, "_configured_placement", None)
-    child = cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg(placement="topology"))
-    assert child == parent
-    assert cpu_placement.get_configured_placement() is child
-    assert all(os.environ[key] == inherited[key] for key in ("OMP_NUM_THREADS", "OMP_PLACES", "OMP_PROC_BIND"))
-
-
-@pytest.mark.parametrize(
-    "key,value",
-    [
-        ("MOTRIX_CPU_PLACEMENT_CONFIGURED", "bad"),
-        ("OMP_NUM_THREADS", "4"),
-        ("OMP_PLACES", "{0}"),
-        ("OMP_PROC_BIND", "spread"),
-    ],
-)
-def test_spawn_rejects_changed_startup_settings(
-    startup: None, monkeypatch: pytest.MonkeyPatch, key: str, value: str
-) -> None:
-    cpu_placement.configure_cpu_placement()
-    monkeypatch.setattr(cpu_placement, "_configured_placement", None)
-    monkeypatch.setenv(key, value)
-    with pytest.raises(ValueError, match="inherited topology"):
-        cpu_placement.configure_cpu_placement()
-    assert cpu_placement.get_configured_placement() is None
-    assert os.environ[key] == value
-
-
-def test_spawn_rejects_changed_affinity(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    cpu_placement.configure_cpu_placement()
-    monkeypatch.setattr(cpu_placement, "_configured_placement", None)
-    monkeypatch.setattr(cpu_placement.os, "sched_getaffinity", lambda _: set(range(8)))
-    with pytest.raises(ValueError, match="allowed CPUs"):
-        cpu_placement.configure_cpu_placement()
-
-
-def test_spawn_still_rejects_additional_explicit_policy(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    cpu_placement.configure_cpu_placement()
-    monkeypatch.setattr(cpu_placement, "_configured_placement", None)
-    monkeypatch.setenv("OMP_DYNAMIC", "TRUE")
     with pytest.raises(ValueError, match="explicit settings"):
-        cpu_placement.configure_cpu_placement()
+        cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg("topology"))

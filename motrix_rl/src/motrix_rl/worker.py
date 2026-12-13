@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from motrix_rl.cpu_scheduling import CpuSchedulingSession
 
-from motrix_rl.cpu_scheduling import CpuSchedulingCfg
+from motrix_rl.cpu_scheduling import CpuResourceConstraints, CpuSchedulingCfg, resolve_cpu_resources
 from motrix_rl.log.process_logging import configure_process_logging, inherit_log_stdio
 from motrix_rl.numa import apply_binding, spawn_placement
 
@@ -58,6 +58,7 @@ class WorkerPlacement:
 
     numa_node: int | None = None
     cpus: tuple[int, ...] = ()
+    cpu_spec: str | None = None
 
 
 class WorkerError(RuntimeError):
@@ -135,12 +136,18 @@ class WorkerHandle:
 
 
 @contextmanager
-def _cpu_scheduling_environment(config: CpuSchedulingCfg | None) -> Iterator[None]:
+def _cpu_scheduling_environment(
+    config: CpuSchedulingCfg | None, torch_num_threads: int | None = None
+) -> Iterator[None]:
     """Scope spawn's inherited policy; never configure the parent runtime."""
     from motrix_rl.cpu_scheduling import get_configured_placement
 
     if get_configured_placement() is not None:
         raise RuntimeError("worker spawning requires an unconfigured parent; use a fresh training process")
+    if torch_num_threads is not None and config is not None:
+        if config.placement == "topology":
+            raise ValueError("explicit Torch thread budget cannot combine with required topology placement")
+        config = CpuSchedulingCfg("default")
     key = "MOTRIX_WORKER_CPU_SCHEDULING"
     previous = os.environ.get(key)
     try:
@@ -197,6 +204,17 @@ class Worker(ABC):
         worker_name = name or type(self).__name__
         worker_placement = placement or WorkerPlacement()
         worker_runtime = runtime or WorkerRuntime()
+        if worker_placement.cpus or worker_placement.numa_node is not None or worker_placement.cpu_spec is not None:
+            resources = resolve_cpu_resources(
+                CpuResourceConstraints(
+                    cpus=worker_placement.cpus,
+                    numa_node=worker_placement.numa_node,
+                    cpu_spec=worker_placement.cpu_spec,
+                )
+            )
+            worker_placement = WorkerPlacement(
+                numa_node=resources.numa_node, cpus=resources.cpus, cpu_spec=worker_placement.cpu_spec
+            )
         error_rx, error_tx = ctx.Pipe(duplex=False)
         process = ctx.Process(
             target=_worker_bootstrap,
@@ -207,11 +225,11 @@ class Worker(ABC):
         # import-time output land in the worker log instead of the terminal.
         guard = inherit_log_stdio(worker_runtime.log_path) if worker_runtime.log_path is not None else nullcontext()
         try:
-            with guard, _cpu_scheduling_environment(worker_runtime.cpu_scheduling):
+            with guard, _cpu_scheduling_environment(worker_runtime.cpu_scheduling, worker_runtime.torch_num_threads):
                 with spawn_placement(
                     worker_placement.numa_node,
                     worker_name,
-                    worker_placement.cpus if worker_runtime.cpu_scheduling is not None else (),
+                    worker_placement.cpus if hasattr(os, "sched_getaffinity") else (),
                 ):
                     process.start()
         except BaseException:
@@ -257,11 +275,17 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
     if runtime.log_path is not None:
         configure_process_logging(runtime.log_path)
     apply_binding(worker_name, placement.numa_node, list(placement.cpus))
-    if runtime.torch_num_threads is not None or runtime.seed is not None:
+    thread_budget = runtime.torch_num_threads
+    if thread_budget is None and placement.cpu_spec is not None:
+        from motrix_rl.cpu_scheduling import get_configured_placement
+
+        if get_configured_placement() is None:
+            thread_budget = len(placement.cpus)
+    if thread_budget is not None or runtime.seed is not None:
         import torch
 
-        if runtime.torch_num_threads is not None:
-            torch.set_num_threads(runtime.torch_num_threads)
+        if thread_budget is not None:
+            torch.set_num_threads(thread_budget)
         if runtime.seed is not None:
             import random
 

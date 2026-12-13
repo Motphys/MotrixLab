@@ -22,6 +22,16 @@ def test_scheduling_config_is_scoped_to_spawn_and_restored(monkeypatch: pytest.M
     assert os.environ["MOTRIX_WORKER_CPU_SCHEDULING"] == "parent"
 
 
+def test_explicit_runtime_thread_budget_disables_auto_before_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MOTRIX_WORKER_CPU_SCHEDULING", raising=False)
+    with _cpu_scheduling_environment(CpuSchedulingCfg("auto"), 4):
+        assert os.environ["MOTRIX_WORKER_CPU_SCHEDULING"] == "default"
+    assert "MOTRIX_WORKER_CPU_SCHEDULING" not in os.environ
+    with pytest.raises(ValueError, match="explicit Torch thread budget"):
+        with _cpu_scheduling_environment(CpuSchedulingCfg("topology"), 4):
+            pytest.fail("conflict must be rejected before spawn")
+
+
 def test_configured_parent_cannot_leak_policy_into_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     from motrix_rl import cpu_scheduling
 

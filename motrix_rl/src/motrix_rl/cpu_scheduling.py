@@ -39,6 +39,48 @@ class CpuSchedulingCfg:
 
 
 @dataclass(frozen=True)
+class CpuResourceConstraints:
+    """Caller-requested limits; the framework detects the effective CPU set."""
+
+    cpus: tuple[int, ...] = ()
+    numa_node: int | None = None
+    cpu_spec: str | None = None
+
+
+@dataclass(frozen=True)
+class CpuResources:
+    """Available CPUs after inherited and requested limits have been intersected."""
+
+    cpus: tuple[int, ...]
+    numa_node: int | None
+
+
+def resolve_cpu_resources(constraints: CpuResourceConstraints | None = None) -> CpuResources:
+    """Resolve CPU constraints without changing affinity or expanding availability.
+
+    An empty ``cpus`` tuple means no CPU-ID restriction. A provided ``cpu_spec``
+    is an explicit request, including an empty string; a request with no usable
+    CPUs fails instead of silently disabling pinning.
+    """
+    from motrix_rl.numa import available_cpu_ids, numa_node_cpus, resolve_worker_cpus
+
+    requested = constraints or CpuResourceConstraints()
+    available = available_cpu_ids()
+    if not available:
+        raise ValueError("no inherited CPUs are available")
+    effective = available.copy()
+    if requested.numa_node is not None:
+        effective &= set(numa_node_cpus(requested.numa_node))
+    if requested.cpus:
+        effective &= set(requested.cpus)
+    if requested.cpu_spec is not None:
+        effective &= resolve_worker_cpus(requested.cpu_spec, "cpu_spec")
+    if not effective:
+        raise ValueError("CPU resource constraints contain no available CPUs")
+    return CpuResources(cpus=tuple(sorted(effective)), numa_node=requested.numa_node)
+
+
+@dataclass(frozen=True)
 class CpuPlacement:
     """One primary and physical-core workers, preserving the caller's CPU mask."""
 
@@ -154,37 +196,15 @@ def get_configured_placement() -> CpuPlacement | None:
     return _configured_placement
 
 
-def configure_cpu_placement() -> CpuPlacement:
-    """Configure process-owned placement before importing Torch.
-
-    This is process-owned OpenMP configuration, not a temporary pool lease.
-    Existing runtime imports or explicit budgets/placement are never overridden.
-    """
+def _apply_cpu_placement(placement: CpuPlacement) -> CpuPlacement:
     global _configured_placement
-
-    if sys.platform != "linux":
-        raise RuntimeError("topology CPU placement requires Linux")
-    if "torch" in sys.modules or "motrixsim" in sys.modules:
-        raise RuntimeError("topology CPU placement must be configured before importing Torch or MotrixSim")
-    marker = os.environ.get("MOTRIX_CPU_PLACEMENT_CONFIGURED")
-    managed_keys = ("OMP_NUM_THREADS", "OMP_PLACES", "OMP_PROC_BIND")
-    overrides = [key for key in _OVERRIDE_KEYS if key in os.environ and (marker is None or key not in managed_keys)]
-    if overrides:
-        raise ValueError(f"topology CPU placement cannot override explicit settings: {', '.join(overrides)}")
-    placement = select_cpu_placement(os.sched_getaffinity(0))
-    settings = {
-        "OMP_NUM_THREADS": str(placement.num_threads),
-        "OMP_PLACES": placement.omp_places,
-        "OMP_PROC_BIND": "close",
-    }
-    if marker is not None:
-        # A cooperation marker, not a security boundary: recompute against this
-        # process's affinity rather than trusting inherited places blindly.
-        if marker != "1" or any(os.environ.get(key) != value for key, value in settings.items()):
-            raise ValueError("inherited topology CPU placement does not match this process's allowed CPUs and settings")
-    else:
-        os.environ.update(settings)
-        os.environ["MOTRIX_CPU_PLACEMENT_CONFIGURED"] = "1"
+    os.environ.update(
+        {
+            "OMP_NUM_THREADS": str(placement.num_threads),
+            "OMP_PLACES": placement.omp_places,
+            "OMP_PROC_BIND": "close",
+        }
+    )
     _configured_placement = placement
     return placement
 
@@ -197,41 +217,40 @@ def initialize_cpu_scheduling(config: CpuSchedulingCfg | None = None) -> CpuPlac
     application roles or role-specific environment variables. Call before
     importing Torch or simulators.
     """
+    apply_default_wait_policy()
     requested = (config or CpuSchedulingCfg()).placement
     if requested not in ("auto", "default", "topology"):
         raise ValueError(f"unsupported CPU placement: {requested!r}")
-    result = get_configured_placement()
-    if requested == "default" and result is not None:
-        raise RuntimeError("CPU placement is already initialized; disable it in a fresh process")
-    if requested != "default" and result is None:
+    if _configured_placement is not None:
+        if requested == "default":
+            raise RuntimeError("CPU placement is already initialized; disable it in a fresh process")
+        return _configured_placement
+    if requested == "default":
+        return None
+    try:
+        if sys.platform != "linux":
+            raise RuntimeError("topology CPU placement requires Linux")
+        if "torch" in sys.modules or "motrixsim" in sys.modules:
+            raise RuntimeError("topology CPU placement must be configured before importing Torch or MotrixSim")
+        overrides = [key for key in _OVERRIDE_KEYS if key in os.environ]
+        if overrides:
+            raise ValueError(f"topology CPU placement cannot override explicit settings: {', '.join(overrides)}")
+        placement = select_cpu_placement(resolve_cpu_resources().cpus)
         if requested == "auto":
-            # Automatic policy is optional: unsupported platforms/topology and
-            # explicit caller budgets keep their existing scheduling unchanged.
-            if sys.platform != "linux" or any(key in os.environ for key in _OVERRIDE_KEYS):
-                apply_default_wait_policy()
+            torch_package = distribution("torch")
+            bundled_gnu = list(Path(torch_package.locate_file("torch/lib")).glob("libgomp*"))
+            loaded = any(
+                "libgomp" in line or "libiomp" in line or "libomp." in line
+                for line in Path("/proc/self/maps").read_text().splitlines()
+            )
+            if len(bundled_gnu) != 1 or loaded:
                 return None
-            if "torch" in sys.modules or "motrixsim" in sys.modules:
-                apply_default_wait_policy()
-                return None
-            try:
-                select_cpu_placement(os.sched_getaffinity(0))
-                torch_package = distribution("torch")
-                bundled_gnu = list(Path(torch_package.locate_file("torch/lib")).glob("libgomp*"))
-                loaded_runtime_paths = {
-                    Path(line.split(maxsplit=5)[-1]).resolve()
-                    for line in Path("/proc/self/maps").read_text().splitlines()
-                    if "libgomp" in line or "libiomp" in line or "libomp." in line
-                }
-                if len(bundled_gnu) != 1 or loaded_runtime_paths:
-                    apply_default_wait_policy()
-                    return None
-            except (OSError, RuntimeError, ValueError, PackageNotFoundError):
-                apply_default_wait_policy()
-                return None
-        result = configure_cpu_placement()
-    if result is not None:
-        os.environ["MOTRIX_CPU_COMPILE_WRAPPER"] = "1"
-    apply_default_wait_policy()
+    except (OSError, RuntimeError, ValueError, PackageNotFoundError):
+        if requested == "auto":
+            return None
+        raise
+    result = _apply_cpu_placement(placement)
+    os.environ["MOTRIX_CPU_COMPILE_WRAPPER"] = "1"
     return result
 
 
@@ -300,6 +319,10 @@ class CpuSchedulingSession:
         self._placement = placement
         self._scope = ExitStack()
         self._active = False
+
+    @property
+    def enabled(self) -> bool:
+        return self._placement is not None
 
     def activate(self) -> None:
         """Activate caller placement once initialization has succeeded."""

@@ -12,7 +12,7 @@ place0为完整有效allowed集，其余31个helpers为singleton。设置32线�
 
 ## Worker与生命周期
 
-trainer决定给哪个Worker传入 `WorkerRuntime.cpu_scheduling` 配置；CPU调度模块不认识trainer、collector、benchmark等业务角色。父trainer只设置现有等待默认，不建立布局。spawn前通用Worker将inherited cpuset、Worker CPU预算与NUMA约束求交，在启动环境中传递明确的配置值，使子进程在导入Torch前基于该集合应用布局；未传配置的Worker不启用该策略。FastSAC将配置传给collector而不传给learner。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
+trainer决定给哪个Worker传入 `WorkerRuntime.cpu_scheduling` 配置；CPU调度模块不认识trainer、collector、benchmark等业务角色。父trainer只设置现有等待默认，不建立布局。资源检测统一由框架 `resolve_cpu_resources(CpuResourceConstraints(...))` 完成；调用方只给CPU范围、NUMA或CPU spec约束。spawn前通用Worker将inherited cpuset、Worker CPU预算与NUMA约束求交，在启动环境中传递明确的配置值，使子进程在导入Torch前基于该集合应用布局；未传配置的Worker不启用该策略。FastSAC将配置传给collector而不传给learner。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
 
 collector完成初始化与inference warmup后，首次成功真实采样保持宽mask；随后通过框架生命周期事件持续固定primary。会话由Worker创建、持有、清理；退出先恢复caller再清理env。没有固定步数门槛，不额外执行reset/step，不重放physics/RNG。
 

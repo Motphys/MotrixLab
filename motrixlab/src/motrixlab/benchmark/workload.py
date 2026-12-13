@@ -53,15 +53,14 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
             generator = torch.Generator(device=low.device).manual_seed(config.seed)
             draws = torch.rand(shape, dtype=torch.float64, generator=generator, device=low.device)
             actions = (draws * (high.to(draws.dtype) - low) + low).to(dtype=low.dtype)
-        from motrix_rl.cpu_scheduling import get_configured_placement
+        from motrix_rl.cpu_scheduling import CpuSchedulingSession, get_configured_placement
 
-        placement = get_configured_placement()
-        if placement is not None:
-            from motrix_rl.cpu_scheduling import pinned_primary
-
+        scheduling = CpuSchedulingSession(get_configured_placement())
+        cpu_scope.callback(scheduling.close)
+        if scheduling.enabled:
             env.step(actions)
             env.reset(torch.tensor([0]))
-            cpu_scope.enter_context(pinned_primary(placement))
+            scheduling.activate()
 
         def close() -> None:
             try:
