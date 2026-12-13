@@ -14,4 +14,4 @@
 - [x] 自动32核、用户覆盖回退与Manager-only C++ wrapper；EPYC默认CLI及200步训练smoke。
 - [ ] 长程评估正常补编译与其他native惰性初始化对性能和线程继承的影响。
 - [x] 通用 Worker 在 Torch 导入前应用 CPU/NUMA 有效交集，topology 在同一集合内选核。
-- [ ] 多 collector/learner 布局验收；当前仍明确拒绝该组合。
+- [ ] 多 collector/learner 的布局与性能验收；支持各collector独立启用，短程运行验收不等于吞吐或长程质量验收。

@@ -688,18 +688,21 @@ def test_async_topology_accepts_resolved_worker_cpu_budget(tmp_path, monkeypatch
     assert all(tuple(process.args[1].cpus) == cpus for process in workers.ctx.processes)
 
 
-def test_async_topology_rejects_multiple_collectors_before_spawn(tmp_path, monkeypatch):
+def test_async_topology_passes_scheduling_to_each_collector_only(tmp_path, monkeypatch):
     from dataclasses import replace
 
     from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 
     sink = _RecordingSink(tmp_path / "metrics.jsonl")
-    workers = _Workers(sink, [])
+    workers = _Workers(sink, [_Stage((10, 10), updates=0)])
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
     trainer._context = replace(trainer._context, cpu_scheduling=CpuSchedulingCfg("topology"))
-    with pytest.raises(ValueError, match="one collector and one learner"):
-        trainer.train()
-    assert not workers.ctx.processes
+    trainer.train()
+    collectors = [process for process in workers.ctx.processes if "collector" in process.name]
+    learners = [process for process in workers.ctx.processes if "learner" in process.name]
+    assert len(collectors) == NUM_COLLECTORS
+    assert all(process.args[3].cpu_scheduling == CpuSchedulingCfg("topology") for process in collectors)
+    assert all(process.args[3].cpu_scheduling is None for process in learners)
 
 
 def test_async_panel_waits_for_first_learner_update(tmp_path, monkeypatch):

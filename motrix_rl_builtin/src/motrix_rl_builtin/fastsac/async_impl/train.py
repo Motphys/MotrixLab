@@ -210,9 +210,6 @@ class Trainer(TrainerBase):
             param_numel,
             cpus_per_collector=cpus_per_collector,
         )
-        if self._context.cpu_scheduling.placement == "topology":
-            if num_collectors != 1 or num_learners != 1:
-                raise ValueError("experimental topology CPU placement currently requires one collector and one learner")
         learner_devices = [learner.device for learner in topology.learners]
         collector_devices = [collector.infer_device for collector in topology.collectors]
         numa_nodes = [collector.numa_node for collector in topology.collectors]
@@ -463,9 +460,7 @@ class Trainer(TrainerBase):
                         runtime=WorkerRuntime(
                             seed=task.seed,
                             log_path=worker_logs[name],
-                            cpu_scheduling=self._context.cpu_scheduling
-                            if num_collectors == 1 and num_learners == 1
-                            else None,
+                            cpu_scheduling=self._context.cpu_scheduling,
                         ),
                     )
                 )
