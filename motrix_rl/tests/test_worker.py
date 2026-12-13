@@ -7,6 +7,7 @@ import multiprocessing as mp
 import os
 import random
 from dataclasses import dataclass
+from multiprocessing.queues import Queue
 
 import numpy as np
 import pytest
@@ -37,6 +38,37 @@ class _SlottedWorker(Worker):
 
     def run(self) -> None:
         self.result_queue.put(self.value)
+
+
+@dataclass(frozen=True)
+class _FrozenWorker(Worker):
+    result_queue: Queue
+    value: int
+
+    def run(self) -> None:
+        self.sampling_initialized()
+        self.result_queue.put(self.value)
+        self.sampling_finished()
+
+
+@pytest.mark.integration
+def test_frozen_worker_spawn_preserves_state() -> None:
+    ctx = mp.get_context("spawn")
+    result_queue = ctx.Queue()
+    task = _FrozenWorker(result_queue, 42)
+    handle = task.start(ctx, name="frozen-worker")
+    try:
+        handle.join(timeout=10)
+        handle.check()
+        assert handle.exitcode == 0
+        assert result_queue.get(timeout=2) == task.value
+    finally:
+        if handle.is_alive:
+            handle.terminate()
+            handle.join(timeout=5)
+        handle.close()
+        result_queue.close()
+        result_queue.join_thread()
 
 
 class _RuntimeProbe(Worker):

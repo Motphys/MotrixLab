@@ -16,6 +16,7 @@ import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
 from motrix_rl.cpu_scheduling import CpuResourceConstraints, CpuSchedulingCfg, resolve_cpu_resources
 from motrix_rl.log.process_logging import configure_process_logging, inherit_log_stdio
 from motrix_rl.numa import apply_binding, spawn_placement
+
+# Runtime state belongs to the child execution context, not the task description
+# (which may be a frozen dataclass).
+_sampling_session: ContextVar[CpuSchedulingSession | None] = ContextVar("worker_sampling_session", default=None)
 
 
 @dataclass(frozen=True)
@@ -171,21 +176,21 @@ class Worker(ABC):
     handles belong in :meth:`run`.
     """
 
-    _sampling_session: CpuSchedulingSession | None = None
-
     def sampling_initialized(self) -> None:
         """Report the first successful sampling path to the worker runtime.
 
         Algorithms report lifecycle progress, not CPU policy. Direct/unmanaged
         runs and workers without a sampling session treat this as a no-op.
         """
-        if self._sampling_session is not None:
-            self._sampling_session.activate()
+        session = _sampling_session.get()
+        if session is not None:
+            session.activate()
 
     def sampling_finished(self) -> None:
         """End sampling before algorithm-owned environment/resource cleanup."""
-        if self._sampling_session is not None:
-            self._sampling_session.close()
+        session = _sampling_session.get()
+        if session is not None:
+            session.close()
 
     @abstractmethod
     def run(self) -> None:
@@ -299,7 +304,7 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
 
     placement_plan = get_configured_placement() if runtime.cpu_scheduling is not None else None
     session = CpuSchedulingSession(placement_plan) if placement_plan is not None else None
-    worker._sampling_session = session
+    token = _sampling_session.set(session)
     try:
         worker.run()
     finally:
@@ -307,4 +312,4 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
             if session is not None:
                 session.close()
         finally:
-            worker._sampling_session = None
+            _sampling_session.reset(token)

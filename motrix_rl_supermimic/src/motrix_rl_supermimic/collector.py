@@ -267,15 +267,19 @@ class CollectorWorker(Worker):
                                 completed_episodes=episode_stats.take_episodes(),
                             )
                         )
+                        self.sampling_initialized()
                         if self.stop.is_set():
                             return
         finally:
-            # Shutdown may leave records after the parent stops consuming. Never
-            # wait for the child queue feeder while joining this worker.
-            self.timings.cancel_join_thread()
-            self.timings.close()
-            if perf_window is not None:
-                perf_window.close()
-            if inputs is not None:
-                inputs.finish()
-            self.startup.close()
+            try:
+                self.sampling_finished()
+            finally:
+                # Shutdown may leave records after the parent stops consuming. Never
+                # wait for the child queue feeder while joining this worker.
+                self.timings.cancel_join_thread()
+                self.timings.close()
+                if perf_window is not None:
+                    perf_window.close()
+                if inputs is not None:
+                    inputs.finish()
+                self.startup.close()

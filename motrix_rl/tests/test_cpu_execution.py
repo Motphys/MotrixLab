@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+from dataclasses import dataclass
 
 import pytest
 
@@ -93,7 +94,8 @@ def test_collector_lifecycle_activates_once_after_initial_sampling(monkeypatch: 
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, fail: bool) -> None:
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, fail: bool, scheduled: bool) -> None:
     from motrix_rl import cpu_scheduling
     from motrix_rl.worker import Worker, WorkerPlacement, WorkerRuntime, _run_worker
 
@@ -109,8 +111,10 @@ def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, f
         def close(self):
             events.append("closed")
 
+    @dataclass(frozen=True)
     class Task(Worker):
-        def run(self):
+        def run(self) -> None:
+            events.append("run")
             self.sampling_initialized()
             if fail:
                 raise ValueError("task failed")
@@ -119,10 +123,14 @@ def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: CpuPlacement(0, (), (0,)))
     monkeypatch.setattr("motrix_rl.worker.apply_binding", lambda *args: None)
     task = Task()
+    runtime = WorkerRuntime(cpu_scheduling=CpuSchedulingCfg() if scheduled else None)
     if fail:
         with pytest.raises(ValueError, match="task failed"):
-            _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
+            _run_worker(task, WorkerPlacement(), "collector", runtime)
     else:
-        _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
-    assert events == ["ready", "closed"]
-    assert task._sampling_session is None
+        _run_worker(task, WorkerPlacement(), "collector", runtime)
+    assert events == (["run", "ready", "closed"] if scheduled else ["run"])
+    # Unmanaged calls after both normal and failed runs must not reuse a session.
+    task.sampling_initialized()
+    task.sampling_finished()
+    assert events == (["run", "ready", "closed"] if scheduled else ["run"])
