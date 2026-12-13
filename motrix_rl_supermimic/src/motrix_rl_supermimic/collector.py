@@ -11,6 +11,7 @@ bundle before every block."""
 from __future__ import annotations
 
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
@@ -30,7 +31,7 @@ from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
-from motrix_rl.worker import Worker
+from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.collector_inputs import CollectorInputs
 from motrix_rl_supermimic.config import AgentCfg
@@ -94,7 +95,7 @@ class CollectorWorker(Worker):
     timings: Queue
     amp_dtype: torch.dtype | None = None
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         env: SuperMimicEnv | None = None
         inputs: CollectorInputs | None = None
         perf_window: PerfTimingWindow | None = None
@@ -148,7 +149,8 @@ class CollectorWorker(Worker):
             )
             result = env.state
             receiver.maybe_load(modules, norm_views, flat_params)
-            with torch.inference_mode():
+            affinity_active = False
+            with torch.inference_mode(), ExitStack() as affinity_scope:
                 history = CollectorHistory(self.num_envs, self.policy_input_spec, inference_dev)
                 if env_device.type == "cpu" and inference_dev.type == "cuda":
                     inputs = CollectorInputs(
@@ -267,6 +269,9 @@ class CollectorWorker(Worker):
                                 completed_episodes=episode_stats.take_episodes(),
                             )
                         )
+                        if not affinity_active:
+                            affinity_scope.enter_context(context.cpu_affinity())
+                            affinity_active = True
                         if self.stop.is_set():
                             return
         finally:

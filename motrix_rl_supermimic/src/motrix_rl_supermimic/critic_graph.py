@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Fixed-shape critic minibatch capture; normalization and sampling stay outside."""
+"""Fixed-shape full critic fit capture; normalization stays outside."""
 
 from __future__ import annotations
 
@@ -13,17 +13,27 @@ from torch import nn
 from motrix_rl_supermimic.networks import Critic, run_mlp
 
 
-class CriticStepGraph:
+class CriticFitGraph:
     """Borrow live model/Adam storage; the learner owns the graph's lifetime.
 
     Loading optimizer state invalidates these storage references. The caller must
     discard all graphs after load. Inputs are already normalized and detached.
     """
 
-    def __init__(self, critic: Critic, optimizer: torch.optim.Adam, x: torch.Tensor, y: torch.Tensor) -> None:
+    def __init__(
+        self,
+        critic: Critic,
+        optimizer: torch.optim.Adam,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        epochs: int,
+        minibatches: int,
+    ) -> None:
         self.critic, self.optimizer = critic, optimizer
         self.x, self.y = x.detach().clone(), y.detach().clone()
+        self.epochs, self.minibatches = epochs, minibatches
         parameters = list(critic.parameters())
+        saved_grads = [(p.grad, None if p.grad is None else p.grad.clone()) for p in parameters]
         model = parameters + list(critic.buffers())
         saved_model = [p.detach().clone() for p in model]
         saved_state = copy.deepcopy(optimizer.state_dict())
@@ -33,6 +43,7 @@ class CriticStepGraph:
                 p.grad = torch.zeros_like(p)
             else:
                 p.grad.zero_()
+        self.grads = [p.grad for p in parameters]
         # Allocate standard Adam state before capture, then roll back this step.
         optimizer.step()
         keys = saved_state["param_groups"][0]["params"]
@@ -68,18 +79,29 @@ class CriticStepGraph:
             stream.synchronize()
         finally:
             restore()
+            for p, (original, saved) in zip(parameters, saved_grads, strict=True):
+                p.grad = original
+                if original is not None:
+                    original.copy_(saved)
 
     def _step(self) -> None:
-        prediction = run_mlp(self.critic.net, self.x, self.critic.amp_dtype).squeeze(-1)
-        loss = (prediction - self.y).square().mean()
-        self.optimizer.zero_grad(set_to_none=False)
-        loss.backward()
-        nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
-        self.optimizer.step()
-        self.loss = loss.detach()
+        self.loss = self.x.new_zeros(())
+        for _ in range(self.epochs):
+            for ids in torch.randperm(len(self.y), device=self.x.device).tensor_split(self.minibatches):
+                if not len(ids):
+                    continue
+                prediction = run_mlp(self.critic.net, self.x[ids], self.critic.amp_dtype).squeeze(-1)
+                loss = (prediction - self.y[ids]).square().mean()
+                self.optimizer.zero_grad(set_to_none=False)
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
+                self.optimizer.step()
+                self.loss = loss.detach()
 
     def __call__(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         self.x.copy_(x)
         self.y.copy_(y)
+        for p, grad in zip(self.critic.parameters(), self.grads, strict=True):
+            p.grad = grad
         self.graph.replay()
         return self.loss.clone()

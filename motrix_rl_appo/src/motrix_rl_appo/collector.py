@@ -25,7 +25,7 @@ from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import weight_receiver_for
-from motrix_rl.worker import Worker
+from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
 from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
@@ -237,7 +237,7 @@ class CollectorWorker(Worker):
     startup: Connection
     metrics: Queue
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         try:
             env = env_registry.make(self.env_name, sim=self.sim, num_envs=self.num_envs, mode="train", seed=self.seed)
             if not isinstance(env, ArrayEnv):

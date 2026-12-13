@@ -10,7 +10,7 @@ import pytest
 import torch
 from _helpers import make_toy_task
 from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
-from motrix_rl_supermimic.critic_graph import CriticStepGraph
+from motrix_rl_supermimic.critic_graph import CriticFitGraph
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.networks import Critic, run_mlp
 from torch import nn
@@ -114,9 +114,9 @@ def test_plain_checkpoint_restores_state_and_discards_graph_cache(tmp_path):
     group = ck["opt_v"]["param_groups"][0]
     group.update(fused=True, capturable=True, foreach=None, lr=torch.tensor(group["lr"]))
     b = make_learner(tmp_path / "destination")
-    b._critic_step_graphs[(3, x.shape[-1])] = object()
+    b._critic_fit_graph = object()
     b.load_checkpoint(ck)
-    assert b._critic_step_graphs == {}
+    assert b._critic_fit_graph is None
     assert b.opt_v.param_groups[0]["capturable"] is False
     assert isinstance(b.opt_v.param_groups[0]["lr"], float)
     compare(a, b, 0, 0)
@@ -168,7 +168,8 @@ def test_cuda_adam_shared_gradient_oracle(fused):
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("amp_dtype,rtol,atol", [(None, 2e-5, 2e-6), (torch.bfloat16, 5e-3, 5e-4)])
-def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
+@pytest.mark.parametrize("n,cached", [(1024, True), (1023, False), (3, True)])
+def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol, n, cached):
     """BF16 has separate explicit bounds; it never relaxes the FP32 comparison."""
     if amp_dtype is torch.bfloat16 and not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 unsupported")
@@ -186,7 +187,7 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
     b.opt_v = torch.optim.Adam(
         b.critic.parameters(), lr=torch.tensor(0.001, device="cuda"), fused=True, capturable=True
     )
-    x, y = torch.randn(1024, 914, device="cuda"), torch.randn(1024, device="cuda")
+    x, y = torch.randn(n, 914, device="cuda"), torch.randn(n, device="cuda")
     a.critic.norm.update(x * 3 + 2)
     reference_fit(a, x, y, True)
     b.critic.load_state_dict(a.critic.state_dict())
@@ -197,7 +198,15 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
     before = copy.deepcopy(b.opt_v.state_dict())
     model_before = copy.deepcopy(b.critic.state_dict())
     cpu_rng, gpu_rng = torch.get_rng_state(), torch.cuda.get_rng_state()
-    graph = CriticStepGraph(b.critic, b.opt_v, z[:256], y[:256])
+    # Capture must preserve both absent gradients and existing gradient storage.
+    for index, p in enumerate(b.critic.parameters()):
+        p.grad = torch.full_like(p, 0.25) if index % 2 else None
+    grads_before = [(p.grad, p.grad.clone() if p.grad is not None else None) for p in b.critic.parameters()]
+    graph = CriticFitGraph(b.critic, b.opt_v, z, y, 5, 4)
+    for p, (original, saved) in zip(b.critic.parameters(), grads_before, strict=True):
+        assert p.grad is original
+        if saved is not None:
+            torch.testing.assert_close(p.grad, saved, rtol=0, atol=0)
     for name, value in model_before.items():
         torch.testing.assert_close(value, b.critic.state_dict()[name], rtol=0, atol=0)
     for key, values in before["state"].items():
@@ -205,7 +214,7 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
             torch.testing.assert_close(value, b.opt_v.state_dict()["state"][key][name], rtol=0, atol=0)
     assert torch.equal(cpu_rng, torch.get_rng_state())
     assert torch.equal(gpu_rng, torch.cuda.get_rng_state())
-    b._critic_step_graphs[(256, 914)] = graph
+    b._critic_fit_graph = graph
     lr_ptr = b.opt_v.param_groups[0]["lr"].data_ptr()
     for iteration in (8, 31):
         a.iteration = b.iteration = iteration
@@ -215,9 +224,13 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
         rng = torch.cuda.get_rng_state()
         expected = reference_fit(a, x, y, True)
         expected_rng = torch.cuda.get_rng_state()
+        next_expected = torch.rand(7, device="cuda")
+        cpu_rng = torch.get_rng_state()
         torch.cuda.set_rng_state(rng)
-        actual = b._critic_fit(x, y, b.critic.norm(x).detach())
+        actual = b._critic_fit(x, y, b.critic.norm(x).detach() if cached else None)
         assert torch.equal(expected_rng, torch.cuda.get_rng_state())
+        assert torch.equal(cpu_rng, torch.get_rng_state())
+        assert torch.equal(next_expected, torch.rand(7, device="cuda"))
         torch.testing.assert_close(expected, actual, rtol=rtol, atol=atol)
         compare(a, b, rtol, atol)
         x, y = x.roll(1, 0) + 0.01, y.roll(1) - 0.02
@@ -231,7 +244,7 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
         destination.critic = copy.deepcopy(b.critic)
         destination.opt_v = torch.optim.Adam(destination.critic.parameters(), lr=0.001)
         destination.load_checkpoint(ck)
-        assert not destination._critic_step_graphs
+        assert destination._critic_fit_graph is None
         compare(b, destination, 0, 0)
         group = destination.opt_v.param_groups[0]
         assert group["capturable"] == captured
@@ -247,5 +260,5 @@ def test_cuda_fit_capture_lr_and_checkpoint(tmp_path, amp_dtype, rtol, atol):
             destination.save(time.monotonic())
             ordinary_ck = torch.load(destination.output / "last.pt", map_location="cuda", weights_only=False)
             b.load_checkpoint(ordinary_ck)
-            assert not b._critic_step_graphs
+            assert b._critic_fit_graph is None
             compare(destination, b, 0, 0)

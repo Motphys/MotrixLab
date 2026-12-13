@@ -31,6 +31,33 @@ from motrix_rl.numa import apply_binding, spawn_placement
 
 
 @dataclass(frozen=True)
+class WorkerContext:
+    """Borrowed child runtime; the framework owns its sampling session.
+
+    Direct calls use an empty context. Affinity scopes then leave CPU placement
+    untouched, just like workers started without CPU scheduling.
+    """
+
+    _sampling_session: CpuSchedulingSession | None = None
+
+    @contextmanager
+    def cpu_affinity(self) -> Iterator[None]:
+        """Pin the calling thread to the configured primary CPU, then restore it.
+
+        OpenMP helpers retain their startup placement; this only binds the caller.
+        Enter after the first successful sample if it must run with wide affinity.
+        Leave this scope before cleaning up algorithm-owned environments/resources.
+        """
+        try:
+            if self._sampling_session is not None:
+                self._sampling_session.activate()
+            yield
+        finally:
+            if self._sampling_session is not None:
+                self._sampling_session.close()
+
+
+@dataclass(frozen=True)
 class WorkerRuntime:
     """Optional child initialization, applied before the task runs.
 
@@ -171,25 +198,9 @@ class Worker(ABC):
     handles belong in :meth:`run`.
     """
 
-    _sampling_session: CpuSchedulingSession | None = None
-
-    def sampling_initialized(self) -> None:
-        """Report the first successful sampling path to the worker runtime.
-
-        Algorithms report lifecycle progress, not CPU policy. Direct/unmanaged
-        runs and workers without a sampling session treat this as a no-op.
-        """
-        if self._sampling_session is not None:
-            self._sampling_session.activate()
-
-    def sampling_finished(self) -> None:
-        """End sampling before algorithm-owned environment/resource cleanup."""
-        if self._sampling_session is not None:
-            self._sampling_session.close()
-
     @abstractmethod
-    def run(self) -> None:
-        """Run the worker body inside the child process."""
+    def run(self, context: WorkerContext) -> None:
+        """Run the child task with an explicitly borrowed runtime context."""
         raise NotImplementedError
 
     def start(
@@ -299,12 +310,8 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
 
     placement_plan = get_configured_placement() if runtime.cpu_scheduling is not None else None
     session = CpuSchedulingSession(placement_plan) if placement_plan is not None else None
-    worker._sampling_session = session
     try:
-        worker.run()
+        worker.run(WorkerContext(session))
     finally:
-        try:
-            if session is not None:
-                session.close()
-        finally:
-            worker._sampling_session = None
+        if session is not None:
+            session.close()

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+from dataclasses import dataclass
 
 import pytest
 
@@ -93,36 +94,72 @@ def test_collector_lifecycle_activates_once_after_initial_sampling(monkeypatch: 
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, fail: bool) -> None:
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("close_scope", [False, True])
+def test_worker_runtime_owns_sampling_session(
+    monkeypatch: pytest.MonkeyPatch, fail: bool, scheduled: bool, close_scope: bool
+) -> None:
+    from contextlib import ExitStack, contextmanager, nullcontext
+
     from motrix_rl import cpu_scheduling
-    from motrix_rl.worker import Worker, WorkerPlacement, WorkerRuntime, _run_worker
+    from motrix_rl.worker import Worker, WorkerContext, WorkerPlacement, WorkerRuntime, _run_worker
 
     events = []
+    abandoned_scopes = []
+    placement = CpuPlacement(0, (), (0,))
 
-    class Session:
-        def __init__(self, placement):
-            pass
-
-        def activate(self):
-            events.append("ready")
-
-        def close(self):
+    @contextmanager
+    def pin(value):
+        assert value is placement
+        events.append("ready")
+        try:
+            yield
+        finally:
             events.append("closed")
 
+    @dataclass(frozen=True)
     class Task(Worker):
-        def run(self):
-            self.sampling_initialized()
-            if fail:
-                raise ValueError("task failed")
+        def run(self, context: WorkerContext) -> None:
+            events.append("run")
+            scope = ExitStack()
+            if not close_scope:
+                abandoned_scopes.append(scope)
+            try:
+                # An abandoned scope exercises the framework's finally backstop.
+                with scope if close_scope else nullcontext():
+                    events.append("first_sample")
+                    scope.enter_context(context.cpu_affinity())
+                    events.append("sampling")
+                    if fail:
+                        raise ValueError("task failed")
+            finally:
+                events.append("cleanup")
 
-    monkeypatch.setattr(cpu_scheduling, "CpuSchedulingSession", Session)
-    monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: CpuPlacement(0, (), (0,)))
+    monkeypatch.setattr(cpu_scheduling, "pinned_primary", pin)
+    monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: placement)
     monkeypatch.setattr("motrix_rl.worker.apply_binding", lambda *args: None)
     task = Task()
+    runtime = WorkerRuntime(cpu_scheduling=CpuSchedulingCfg() if scheduled else None)
     if fail:
         with pytest.raises(ValueError, match="task failed"):
-            _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
+            _run_worker(task, WorkerPlacement(), "collector", runtime)
     else:
-        _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
-    assert events == ["ready", "closed"]
-    assert task._sampling_session is None
+        _run_worker(task, WorkerPlacement(), "collector", runtime)
+    if scheduled:
+        assert events == (
+            ["run", "first_sample", "ready", "sampling", "closed", "cleanup"]
+            if close_scope
+            else ["run", "first_sample", "ready", "sampling", "cleanup", "closed"]
+        )
+    else:
+        assert events == ["run", "first_sample", "sampling", "cleanup"]
+    # Direct calls explicitly opt out of scheduling, independent of prior runs.
+    events.clear()
+    if fail:
+        with pytest.raises(ValueError, match="task failed"):
+            task.run(WorkerContext())
+    else:
+        task.run(WorkerContext())
+    assert events == ["run", "first_sample", "sampling", "cleanup"]
+    for scope in abandoned_scopes:
+        scope.close()

@@ -22,7 +22,7 @@ from torch import nn
 from motrix_env_core.observations import append_observation
 from motrix_rl_supermimic.actor_graph import ActorLossGraph, ActorModels
 from motrix_rl_supermimic.config import SuperMimicCfg
-from motrix_rl_supermimic.critic_graph import CriticStepGraph
+from motrix_rl_supermimic.critic_graph import CriticFitGraph
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import Critic, WorldModel, build_policy, resolve_amp_dtype, run_mlp
 from motrix_rl_supermimic.optim import MuonAdam, policy_multiplier
@@ -54,6 +54,20 @@ def _make_optimizer(
     if opt == "adam":
         return torch.optim.Adam(model.parameters(), lr=lr, betas=betas, fused=on_cuda)
     raise ValueError(f"Unknown optimizer {opt!r}; expected 'adam' or 'muon'")
+
+
+def _lambda_returns(
+    rewards: torch.Tensor, terminations: torch.Tensor, values: torch.Tensor, gamma: float, lam: float
+) -> torch.Tensor:
+    """Time-major detached targets, including the last state's bootstrap value."""
+    target = values[-1]
+    targets = []
+    for step in reversed(range(rewards.shape[0])):
+        target = rewards[step].detach() + gamma * (1 - terminations[step].detach()) * (
+            (1 - lam) * values[step + 1] + lam * target
+        )
+        targets.append(target)
+    return torch.stack(targets[::-1]).flatten()
 
 
 class Learner:
@@ -144,7 +158,7 @@ class Learner:
             self.opt_v = torch.optim.Adam(self.critic.parameters(), lr=critic_lr, fused=True, capturable=True)
         else:
             self.opt_v = torch.optim.Adam(self.critic.parameters(), lr=t.lr)
-        self._critic_step_graphs: dict[tuple[int, ...], CriticStepGraph] = {}
+        self._critic_fit_graph: CriticFitGraph | None = None
         # overlap_wm: frozen iteration-start WM for the actor; live WM updates
         # run on a side stream driven by the async loop.
         self.wm_imag = copy.deepcopy(self.wm) if t.overlap_wm else self.wm
@@ -179,12 +193,14 @@ class Learner:
                 t.wm_batch,
                 compile_kernel=t.compile_wm_kernel,
             )
+        self._nonfinite_actor = torch.zeros((), device=device)
         self._actor_loss_graph = None
         if t.cuda_graph_actor_loss:
-            self._actor_loss_graph = ActorLossGraph(self.pi, ActorModels(self.wm_imag, self.critic), self.task, t)
+            self._actor_loss_graph = ActorLossGraph(
+                self.pi, ActorModels(self.wm_imag, self.critic), self.task, t, nonfinite=self._nonfinite_actor
+            )
         self.iteration = self.sim_steps = 0
         self.decay_at: int | None = None
-        self._nonfinite_actor = torch.zeros((), device=device)
         self.output = Path(output_dir)
         self._last_imag_survival = torch.zeros(())
         if t.compile or t.compile_wm:
@@ -199,6 +215,8 @@ class Learner:
         # this live model's normalizer storage and must not be deep-copied.
         if t.compile_wm_norms:
             self.wm.compile_norm_updates()
+        if on_cuda and t.compile_actor_kernel:
+            self._prepare_critic = torch.compile(self._prepare_critic, fullgraph=True, dynamic=False)
 
     @torch.no_grad()
     def ingest_step(self, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None) -> torch.Tensor:
@@ -432,21 +450,22 @@ class Learner:
                     self.critic_input(state, frame, context, goal)
                 )
                 loss = -objective.mean()
-            # Backward/clip/step run outside the graphed forward; the graphed
-            # loss is differentiable w.r.t. the live policy parameters.
-            self.opt_pi.zero_grad(set_to_none=True)
-            loss.backward()
-            norm = nn.utils.clip_grad_norm_(self.pi.parameters(), 1.0)
-            nn.utils.clip_grad_value_(self.pi.parameters(), 0.1)
-            # On-GPU non-finite guard (no host sync): sanitize gradients and
-            # count occurrences; the counters surface at logging cadence.
-            finite = torch.isfinite(norm)
-            self._nonfinite_actor += (~finite).to(self._nonfinite_actor.dtype)
-            for parameter in self.pi.parameters():
-                if parameter.grad is not None:
-                    parameter.grad = torch.where(
-                        torch.isfinite(parameter.grad), parameter.grad, torch.zeros_like(parameter.grad)
-                    )
+            if self._actor_loss_graph is not None:
+                # Partial update graph: backward/clip/guard share one capture.
+                # Fixed .grad buffers are overwritten, never accumulated.
+                norm = self._actor_loss_graph.backward(loss)
+            else:
+                self.opt_pi.zero_grad(set_to_none=True)
+                loss.backward()
+                norm = nn.utils.clip_grad_norm_(self.pi.parameters(), 1.0)
+                nn.utils.clip_grad_value_(self.pi.parameters(), 0.1)
+                finite = torch.isfinite(norm)
+                self._nonfinite_actor += (~finite).to(self._nonfinite_actor.dtype)
+                for parameter in self.pi.parameters():
+                    if parameter.grad is not None:
+                        parameter.grad = torch.where(
+                            torch.isfinite(parameter.grad), parameter.grad, torch.zeros_like(parameter.grad)
+                        )
             self.opt_pi.step()
             if self.pi_avg is not None:
                 with torch.no_grad():
@@ -462,19 +481,7 @@ class Learner:
             fs = torch.cat((start["f"][None], torch.stack(frames)), 0).flatten()
             gs = torch.cat((initial_goal[None], torch.stack(goals)), 0).flatten(0, 1)
             cs = context[None].expand(cfg.horizon + 1, -1, -1).flatten(0, 1)
-            features = self.critic_input(stacked, fs, cs, gs).view(cfg.horizon + 1, cfg.pi_batch, -1)
-            self.critic.norm.update(features)
-            values = self.critic(features)
-            target = values[-1]
-            targets = []
-            for t in reversed(range(cfg.horizon)):
-                target = r[t].detach() + cfg.gamma * (1 - d[t].detach()) * (
-                    (1 - cfg.lam) * values[t + 1] + cfg.lam * target
-                )
-                targets.append(target)
-            targets = torch.stack(targets[::-1]).flatten()
-            features = features[:-1].flatten(0, 1)
-            normalized_features = self.critic.norm(features) if self.cfg.trainer.cache_critic_features else None
+            features, targets, normalized_features = self._prepare_critic(stacked, fs, cs, gs, r, d)
         value_loss = self._critic_fit(features, targets, normalized_features)
         self._last_imag_survival = before[-1].detach().mean()
         return (
@@ -484,6 +491,26 @@ class Learner:
             norm.detach(),
         )
 
+    @torch.no_grad()
+    def _prepare_critic(
+        self,
+        state: torch.Tensor,
+        frame: torch.Tensor,
+        context: torch.Tensor,
+        goal: torch.Tensor,
+        rewards: torch.Tensor,
+        terminations: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Update statistics once, then build targets and inputs with those statistics."""
+        cfg = self.cfg.trainer
+        features = self.critic_input(state, frame, context, goal).view(cfg.horizon + 1, cfg.pi_batch, -1)
+        self.critic.norm.update(features)
+        values = self.critic(features)
+        targets = _lambda_returns(rewards, terminations, values, cfg.gamma, cfg.lam)
+        features = features[:-1].flatten(0, 1)
+        normalized_features = self.critic.norm(features) if cfg.cache_critic_features else None
+        return features, targets, normalized_features
+
     def _critic_fit(
         self, features: torch.Tensor, targets: torch.Tensor, normalized_features: torch.Tensor | None
     ) -> torch.Tensor:
@@ -491,17 +518,16 @@ class Learner:
         if cfg.cuda_graph_critic_step and normalized_features is None:
             with torch.no_grad():
                 normalized_features = self.critic.norm(features).detach()
+        if cfg.cuda_graph_critic_step:
+            if self._critic_fit_graph is None:
+                self._critic_fit_graph = CriticFitGraph(
+                    self.critic, self.opt_v, normalized_features, targets, cfg.critic_epochs, cfg.critic_minibatches
+                )
+            return self._critic_fit_graph(normalized_features, targets)
         value_loss = torch.zeros((), device=self.dev)
         for _ in range(cfg.critic_epochs):
             for ids in torch.randperm(len(targets), device=self.dev).tensor_split(cfg.critic_minibatches):
                 if not len(ids):
-                    continue
-                if cfg.cuda_graph_critic_step:
-                    x, y = normalized_features[ids], targets[ids]
-                    shape = tuple(x.shape)
-                    if shape not in self._critic_step_graphs:
-                        self._critic_step_graphs[shape] = CriticStepGraph(self.critic, self.opt_v, x, y)
-                    value_loss = self._critic_step_graphs[shape](x, y)
                     continue
                 if normalized_features is not None:
                     prediction = run_mlp(self.critic.net, normalized_features[ids], self.critic.amp_dtype).squeeze(-1)
@@ -586,6 +612,8 @@ class Learner:
         self.critic.load_state_dict(ck["critic"])
         self.opt_wm.load_state_dict(ck["opt_wm"])
         self.opt_pi.load_state_dict(ck["opt_pi"])
+        if self._actor_loss_graph is not None:
+            self._actor_loss_graph.reset()
         # Execution flags/LR storage belong to the destination learner, while
         # moments, counters and mathematical hyperparameters come from the file.
         critic_state = copy.deepcopy(ck["opt_v"])
@@ -594,7 +622,7 @@ class Learner:
             group.update(fused=True if captured else None, capturable=captured, foreach=None)
             lr = group["lr"]
             group["lr"] = torch.as_tensor(lr, device=self.dev).detach().clone().reshape(()) if captured else float(lr)
-        self._critic_step_graphs.clear()
+        self._critic_fit_graph = None
         self.opt_v.load_state_dict(critic_state)
         self.pi.load_state_dict(ck["pi_live"] if "pi_live" in ck else ck["pi"])
         if self.pi_avg is not None and "pi_avg" in ck:

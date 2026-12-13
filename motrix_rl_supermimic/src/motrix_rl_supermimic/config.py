@@ -78,8 +78,9 @@ class TrainerCfg:
     compile_wm: bool = False
     # Fuse per-transition WM statistics and norm updates; requires CUDA.
     compile_wm_norms: bool = True
-    # torch.compile tensor-only loss kernels inside the corresponding CUDA
-    # graph path; each option requires its cuda_graph_*_loss flag.
+    # Compile tensor-only kernels for each CUDA graph path; actor compilation
+    # also fuses critic feature/target preparation outside the loss graph.
+    # Each option requires its corresponding cuda_graph_*_loss flag.
     compile_actor_kernel: bool = True
     compile_wm_kernel: bool = True
     # CUDA-graph capture of the WM/actor loss kernels (mutually exclusive with

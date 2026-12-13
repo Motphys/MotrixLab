@@ -220,6 +220,52 @@ def test_kernel_data_base_class_field_accepts_subclass_instance() -> None:
         list(iter_leaves(_Command(_Impostor(torch.zeros(1)))))  # type: ignore[arg-type]
 
 
+def test_kernel_data_validation_compiles_with_forward_annotations() -> None:
+    @dataclass(frozen=True, slots=True)
+    class _ForwardState:
+        pose: "_Pose"
+        scale: "float"
+
+    def evaluate(tensor: torch.Tensor) -> torch.Tensor:
+        state = _ForwardState(_Pose(tensor, tensor), 0.5)
+        validate_kernel_data(state, context="compiled state")
+        return state.pose.position * state.scale
+
+    compiled = torch.compile(evaluate, backend="aot_eager", fullgraph=True, dynamic=False)
+    tensor = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    torch.testing.assert_close(compiled(tensor), tensor * 0.5)
+    torch.testing.assert_close(compiled(tensor + 1), (tensor + 1) * 0.5)
+
+
+def test_manager_context_construction_compiles_and_preserves_live_tensors() -> None:
+    from motrix_env_core.manager.context import ManagerContext
+    from motrix_env_core.manager.random import RandomSource
+
+    rand = RandomSource()
+
+    def evaluate(tensor: torch.Tensor) -> torch.Tensor:
+        ctx = ManagerContext(
+            env_id=torch.arange(tensor.shape[0]),
+            actions={},
+            commands={},
+            metrics={"value": tensor},
+            dt=0.02,
+            sim_reset_requested=torch.zeros(tensor.shape[0], dtype=torch.bool),
+            terminated=torch.zeros(tensor.shape[0], dtype=torch.bool),
+            rand=rand,
+            reward=tensor,
+        )
+        ctx.metrics["value"].add_(ctx.dt)
+        return ctx.reward
+
+    compiled = torch.compile(evaluate, backend="aot_eager", fullgraph=True, dynamic=False)
+    for initial in (0.0, 1.0):
+        tensor = torch.full((2,), initial)
+        actual = compiled(tensor)
+        torch.testing.assert_close(actual, torch.full((2,), initial + 0.02))
+        assert actual.data_ptr() == tensor.data_ptr()
+
+
 @pytest.mark.parametrize("field,value", [("dt", "invalid"), ("reward", [0.0]), ("metrics", {"bad": "invalid"})])
 def test_manager_context_rejects_invalid_leaves_at_construction(field: str, value) -> None:
     from motrix_env_core.manager.context import ManagerContext

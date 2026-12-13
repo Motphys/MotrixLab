@@ -4,6 +4,8 @@
 """Collector snapshots preserve policy bundles and reset boundaries."""
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from threading import Event
@@ -20,6 +22,7 @@ from motrix_rl_supermimic.randomness import derive_seed
 from motrix_rl_supermimic.replay import transition_schema
 
 from motrix_env_core.array.env import ArrayEnvState
+from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import (
@@ -29,6 +32,7 @@ from motrix_rl.transport.weight_channel import (
     HostWeightSender,
     WeightChannelShared,
 )
+from motrix_rl.worker import WorkerContext
 from motrix_rl_supermimic import collector
 
 
@@ -138,6 +142,20 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     sender = GpuIpcWeightSender(shared, torch.device(policy_device)) if weight_ipc else HostWeightSender(shared)
     sender.publish(modules, normalizers)
     stop = Event()
+    sampling_active = False
+    sampling_entries = []
+
+    @contextmanager
+    def pin(placement: CpuPlacement) -> Iterator[None]:
+        nonlocal sampling_active
+        sampling_entries.append(len(actions))
+        sampling_active = True
+        try:
+            yield
+        finally:
+            sampling_active = False
+
+    monkeypatch.setattr("motrix_rl.cpu_scheduling.pinned_primary", pin)
     actions = []
     snapshots = []
     original_snapshot = env.snapshot_transition
@@ -210,6 +228,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
     def step(action: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
         nonlocal clock
         assert capture_final_obs is False
+        assert sampling_active == (bool(actions) and not stop.is_set())
         actions.append(action.clone())
         result = original_step(action, capture_final_obs=capture_final_obs)
         result.metrics.update(manager._term_metrics)
@@ -286,7 +305,9 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         stop=stop,
         startup=Startup(),
         timings=timings,
-    ).run()
+    ).run(WorkerContext(CpuSchedulingSession(CpuPlacement(0, (), (0,)))))
+    assert sampling_entries == [1]
+    assert not sampling_active
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 4
     _assert_collector_timings(timings, parent_ring.write_completed_count)
@@ -362,7 +383,7 @@ def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
     )
 
     with pytest.raises(ValueError, match="supermimic-missing-collector-task.*not registered"):
-        worker.run()
+        worker.run(WorkerContext())
 
     assert closed == [True]
     _assert_collector_timings(timings, successful_pushes=0)
@@ -494,7 +515,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         stop=stop,
         startup=Startup(),
         timings=timings,
-    ).run()
+    ).run(WorkerContext())
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 2
     _assert_collector_timings(timings, parent_ring.write_completed_count)
