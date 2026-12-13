@@ -213,10 +213,8 @@ class Learner:
         # this live model's normalizer storage and must not be deep-copied.
         if t.compile_wm_norms:
             self.wm.compile_norm_updates()
-        self._lambda_returns = _lambda_returns
         if on_cuda and t.compile_actor_kernel:
-            self.critic_input = torch.compile(self.critic_input, fullgraph=True, dynamic=False)
-            self._lambda_returns = torch.compile(_lambda_returns, fullgraph=True, dynamic=False)
+            self._prepare_critic = torch.compile(self._prepare_critic, fullgraph=True, dynamic=False)
 
     @torch.no_grad()
     def ingest_step(self, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None) -> torch.Tensor:
@@ -480,12 +478,7 @@ class Learner:
             fs = torch.cat((start["f"][None], torch.stack(frames)), 0).flatten()
             gs = torch.cat((initial_goal[None], torch.stack(goals)), 0).flatten(0, 1)
             cs = context[None].expand(cfg.horizon + 1, -1, -1).flatten(0, 1)
-            features = self.critic_input(stacked, fs, cs, gs).view(cfg.horizon + 1, cfg.pi_batch, -1)
-            self.critic.norm.update(features)
-            values = self.critic(features)
-            targets = self._lambda_returns(r, d, values, cfg.gamma, cfg.lam)
-            features = features[:-1].flatten(0, 1)
-            normalized_features = self.critic.norm(features) if self.cfg.trainer.cache_critic_features else None
+            features, targets, normalized_features = self._prepare_critic(stacked, fs, cs, gs, r, d)
         value_loss = self._critic_fit(features, targets, normalized_features)
         self._last_imag_survival = before[-1].detach().mean()
         return (
@@ -494,6 +487,26 @@ class Learner:
             (before * r).detach().mean() / self.return_normalizer,
             norm.detach(),
         )
+
+    @torch.no_grad()
+    def _prepare_critic(
+        self,
+        state: torch.Tensor,
+        frame: torch.Tensor,
+        context: torch.Tensor,
+        goal: torch.Tensor,
+        rewards: torch.Tensor,
+        terminations: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Update statistics once, then build targets and inputs with those statistics."""
+        cfg = self.cfg.trainer
+        features = self.critic_input(state, frame, context, goal).view(cfg.horizon + 1, cfg.pi_batch, -1)
+        self.critic.norm.update(features)
+        values = self.critic(features)
+        targets = _lambda_returns(rewards, terminations, values, cfg.gamma, cfg.lam)
+        features = features[:-1].flatten(0, 1)
+        normalized_features = self.critic.norm(features) if cfg.cache_critic_features else None
+        return features, targets, normalized_features
 
     def _critic_fit(
         self, features: torch.Tensor, targets: torch.Tensor, normalized_features: torch.Tensor | None
