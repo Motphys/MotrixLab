@@ -5,9 +5,6 @@
     <geom solimp="0.90 0.95 0.001" solref="0.010 1" />
   </default>
   <asset>
-    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="512" />
-    <texture name="texplane" type="2d" builtin="checker" rgb1=".2 .3 .4" rgb2=".1 0.15 0.2" width="512" height="512" mark="cross" markrgb=".8 .8 .8" />
-    <material name="matplane" reflectance="0.3" texture="texplane" texrepeat="1 1" texuniform="true" />
     <mesh name="Trunk" file="Trunk.STL" />
     <mesh name="K1logo" file="K1logo.STL" />
     <mesh name="Head_1" file="Head_1.STL" />
