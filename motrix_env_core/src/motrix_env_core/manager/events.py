@@ -265,7 +265,7 @@ class EventManager:
             writes = term.write_declarations()
             if any(isinstance(write, CtrlTargetsWrite) for write in writes.values()):
                 raise ValueError(f"Manager event {name!r} must not write actuator controls; use an ActionTerm.")
-            if not writes:
+            if not writes and term.mode != "step":
                 raise ValueError(f"Manager event {name!r} must declare at least one simulator write.")
             self.terms[name] = term
             self._write_declarations[name] = writes

@@ -543,6 +543,7 @@ def _scene_entity_map(
         entities=entities,
         root_links=root_links,
         actuator_names=actuator_names,
+        sensor_names=tuple(model.sensors.names),
         actuator_joint_targets=actuator_joint_targets,
     )
 

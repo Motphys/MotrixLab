@@ -18,7 +18,7 @@
 - [Motrix Deploy 框架设计](./motrix-deploy.md)
   独立策略部署的组件职责、artifact 与配置所有权、控制生命周期、硬件交接和安全不变量，以及仿真与真机的扩展边界。
 - [Deploy Runtime Command Input 分层设计](./deploy-command-input.md)
-  面向 Go2 的最小 command input 抽象：batch-first `PlanarVelocityCommand` 统一表达 training 与 deploy；core 内置 keyboard/gamepad/constant bindings，带 standing probability 的 `RandomPlanarVelocityBinding` 作为 task-specific 训练策略留在四足环境模块。
+  面向 Go2 的最小 command input 抽象：部署侧 batch-first `PlanarVelocityCommand` 与 core keyboard/gamepad/constant bindings；四足训练侧由独立的 Manager command term 负责随机采样、standing 与步态。
 - [RL 多算法架构设计](./rl-multi-algorithm-architecture.md)
   在 RL 集成层引入 `rllib/train_backend/algo` 正交维度的架构：配置注册表、`RlFramework`/`AgentProvider`、`TrainerContext` 与通用 runner、算法配置与模型/memory 工厂、run metadata、checkpoint manifest 与 play 自动发现，以及内置 framework 矩阵（skrl / rslrl / motrix）；明确 `motrix_rl` 控制平面与 `motrix_rl.contracts` 契约、三个 provider 插件包的单向依赖和 entry-point discovery 边界。
 - [FastSAC 异构（Collector/Learner 分进程）训练器设计](./fastsac-async-heterogeneous-trainer.md)

@@ -9,7 +9,7 @@ import torch
 
 from motrix_env_core.manager import ManagerEnv
 from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
+from motrix_envs.locomotion.humanoid.mdp.randomization import WalkRandomizationCfg
 
 
 def test_walk_randomization_cfg_rejects_invalid_ranges():
@@ -46,7 +46,7 @@ def test_walk_env_randomized_reset_samples_within_ranges():
         env.reset(torch.tensor([1], dtype=torch.long))
         for name in ("randomize_kp", "randomize_damping", "randomize_friction", "randomize_link_mass"):
             default = nominal[name]
-            interval = events[name].params["scale_range"]
+            interval = events[name].params["scale_range" if name == "randomize_friction" else "ranges"]
             values = program.buffer(f"{name}.params['output']")
             assert bool((values >= default * interval[0] - 1e-6).all())
             assert bool((values <= default * interval[1] + 1e-6).all())
@@ -54,9 +54,9 @@ def test_walk_env_randomized_reset_samples_within_ranges():
         interval = events["randomize_base_mass"].params["offset_range"]
         assert bool((mass >= nominal["randomize_base_mass"] + interval[0]).all())
         assert bool((mass <= nominal["randomize_base_mass"] + interval[1]).all())
-        com = program.buffer("randomize_base_com.params['output']")[:, 0]
-        noise = events["randomize_base_com"].params["noise"]
-        assert bool(((com - nominal["randomize_base_com"]).abs() <= torch.tensor(noise)).all())
+        com = program.buffer("randomize_base_com.params['output']")
+        noise = events["randomize_base_com"].params["amplitude"]
+        assert bool(((com - nominal["randomize_base_com"]).abs() <= noise).all())
         walk = env.command_terms["walk"]
         # Phase increments invert the configured gait-period interval.
         command_cfg = cfg.command_cfgs()["walk"]
@@ -73,7 +73,7 @@ def test_walk_env_randomized_reset_samples_within_ranges():
 def test_randomization_uses_nominal_and_compact_rows_without_accumulation() -> None:
     from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
-    from motrix_envs.locomotion.humanoid.walk_manager_mdp.reset import randomize_walk_scale
+    from motrix_env_core.mdp.randomization import randomize_parameter
 
     ctx = ManagerContext(
         env_id=torch.arange(8),
@@ -90,7 +90,7 @@ def test_randomization_uses_nominal_and_compact_rows_without_accumulation() -> N
     output = torch.full((2, 2), -100.0)
     ids = torch.tensor([7, 2])
     for _ in range(3):
-        randomize_walk_scale(ctx, ids, nominal=nominal, scale_range=(1.1, 1.2), output=output)
+        randomize_parameter(ctx, ids, nominal=nominal, ranges=(1.1, 1.2), output=output)
         assert bool((output >= nominal * 1.1).all())
         assert bool((output <= nominal * 1.2).all())
     torch.testing.assert_close(nominal, torch.tensor([2.0, 4.0]))
@@ -122,7 +122,7 @@ def test_spawn_uses_highest_nine_point_height_on_compact_rows(rough: bool) -> No
     from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
     from motrix_env_core.sim.terrain import HeightFieldGrid
-    from motrix_envs.locomotion.humanoid.walk_manager_mdp.reset import reset_walk_state
+    from motrix_envs.locomotion.humanoid.mdp.reset import reset_walk_state
 
     ctx = ManagerContext(
         env_id=torch.arange(8),

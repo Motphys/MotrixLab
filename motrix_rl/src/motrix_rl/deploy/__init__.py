@@ -6,9 +6,8 @@
 from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
-
 from motrix_deploy.profile import DeploymentProfile
+from motrix_env_core.registry import EnvBuildSpec
 from motrix_rl.config import OnnxParityConfig
 from motrix_rl.deploy.api import (
     DeploymentExportResult,
@@ -96,20 +95,18 @@ def export_deploy_run(
 def validate_motrixsim_source_rollout(
     artifact_path: str | Path,
     *,
-    env_name: str,
+    env_spec: EnvBuildSpec,
     steps: int,
     seed: int,
-    command: np.ndarray,
 ) -> SourceRolloutResult:
     """Run an optional bounded source-environment regression rollout."""
     from motrix_rl.deploy.source_rollout import validate_motrixsim_source_rollout as _validate
 
     return _validate(
         artifact_path,
-        env_name=env_name,
+        env_spec=env_spec,
         steps=steps,
         seed=seed,
-        command=command,
     )
 
 

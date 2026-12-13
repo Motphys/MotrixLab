@@ -287,6 +287,20 @@ def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager
     return manager, backend, ctx
 
 
+def _mark_step(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+    ctx.reward[env_ids] += 1.0
+
+
+def test_state_only_step_event_does_not_submit_simulator_writes() -> None:
+    manager, backend, ctx = _manager({"mark": FuncEventCfg(func=_mark_step, mode="step")})
+    assert manager.step_write_declarations() == {"mark": {}}
+    manager.bind_step_buffers({"mark": {}})
+    manager.apply_step(ctx, sim_states={})
+    manager.apply_step(ctx, sim_states={})
+    torch.testing.assert_close(ctx.reward, torch.full((4,), 2.0))
+    assert backend.writes == []
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for cross-device event regression")
 def test_velocity_kick_uses_backend_device_not_default_device() -> None:

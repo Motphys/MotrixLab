@@ -21,7 +21,7 @@ from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_core.sim.terrain import HeightFieldGrid, heightfield_lookup
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import feet_phase_reward, penalty_feet_ori_reward
+from motrix_envs.locomotion.humanoid.mdp.rewards import feet_phase_reward, penalty_feet_ori_reward
 
 
 def test_feet_orientation_penalty_uses_declared_initial_quaternions_in_link_order() -> None:

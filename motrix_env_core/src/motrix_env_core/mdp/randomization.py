@@ -61,6 +61,26 @@ def randomize_parameter(
         output.copy_(nominal * (ranges[0] + (ranges[1] - ranges[0]) * unit))
 
 
+def randomize_parameter_offset(
+    ctx: ManagerContext,
+    env_ids: torch.Tensor,
+    *,
+    nominal: torch.Tensor,
+    amplitude: torch.Tensor,
+    output: torch.Tensor,
+) -> None:
+    """Add independent uniform component offsets to read-only nominal values.
+
+    ``output`` has compact shape ``(K, T, *components)`` and ``nominal`` has
+    shape ``(T, *components)``. Keep the target axis even for one target by
+    binding collection selectors, such as ``LinkSelector(names=("pelvis",))``.
+    ``amplitude`` broadcasts to the output shape and gives symmetric offset
+    bounds: each component samples independently within ``[-amplitude, amplitude]``.
+    Every call starts from nominal values, never previous effective parameters.
+    """
+    output.copy_(nominal + (2.0 * ctx.rand.uniform_like(output) - 1.0) * amplitude)
+
+
 def randomize_contact_impedance(
     ctx: ManagerContext,
     env_ids: torch.Tensor,

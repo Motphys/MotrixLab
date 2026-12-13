@@ -9,7 +9,7 @@ import torch
 
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.sim.terrain import HeightFieldGrid, heightfield_lookup
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.command import _uniform_range
+from motrix_envs.locomotion.humanoid.mdp.command import _uniform_range
 
 
 def reset_walk_state(
@@ -58,19 +58,6 @@ def reset_walk_state(
     writes["joints_velocity"][:] = 0.0
 
 
-def randomize_walk_scale(
-    ctx: ManagerContext,
-    env_ids: torch.Tensor,
-    *,
-    nominal: torch.Tensor,
-    scale_range: tuple[float, float],
-    output: torch.Tensor,
-) -> None:
-    """Independently scale nominal scalar parameters on each selected column."""
-    u = ctx.rand.uniform((env_ids.numel(), nominal.numel()), dtype=nominal.dtype, device=nominal.device)
-    output[:] = nominal * _uniform_range(u, *scale_range)
-
-
 def randomize_walk_friction(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
@@ -95,17 +82,3 @@ def randomize_walk_base_mass(
     """Add a sampled offset to the nominal single base-link mass."""
     u = ctx.rand.uniform((env_ids.numel(), 1), dtype=nominal.dtype, device=nominal.device)
     output[:] = nominal + _uniform_range(u, *offset_range)
-
-
-def randomize_walk_base_com(
-    ctx: ManagerContext,
-    env_ids: torch.Tensor,
-    *,
-    nominal: torch.Tensor,
-    noise: tuple[float, float, float],
-    output: torch.Tensor,
-) -> None:
-    """Offset nominal base COM independently within each configured axis width."""
-    u = ctx.rand.uniform((env_ids.numel(), 3), dtype=nominal.dtype, device=nominal.device)
-    width = torch.tensor(noise, dtype=nominal.dtype, device=nominal.device)
-    output[:, 0] = nominal + _uniform_range(u, -1.0, 1.0) * width

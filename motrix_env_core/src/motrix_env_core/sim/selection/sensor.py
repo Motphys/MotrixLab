@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from motrix_env_core.sim.entity_map import SceneEntityMap
-from motrix_env_core.sim.selection._names import _resolve_engine_names
+from motrix_env_core.sim.selection._names import _resolve_engine_names, _resolve_names
 
 if TYPE_CHECKING:
     from motrix_env_core.sim.read import SensorValuesQuery
@@ -17,14 +17,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class SensorSelector:
-    """Select exact engine sensors in declared order for concatenated values.
+    """Select engine sensors by exact names or full-match regexes.
 
     ``names`` declares the targets: a ``str`` selects exactly one sensor and
     resolves to a scalar engine name; a tuple selects a collection retaining
-    the declared order.
+    the declared order. Patterns match engine names from the compiled sensor
+    inventory and return a collection in model order, or pattern-group order
+    with ``preserve_order=True``. Each pattern must match without overlaps.
+    Exact-name selection remains independent of inventory discovery.
     """
 
-    names: tuple[str, ...] | str
+    names: tuple[str, ...] | str | None = None
+    patterns: tuple[str, ...] | None = None
+    preserve_order: bool = False
 
     @property
     def values(self) -> SensorValuesQuery:
@@ -34,6 +39,9 @@ class SensorSelector:
         return SensorValuesQuery(selection=self)
 
     def resolve(self, entity_map: SceneEntityMap, *, context: str = "selection") -> str | tuple[str, ...]:
+        if self.patterns is not None:
+            names = (self.names,) if isinstance(self.names, str) else self.names
+            return _resolve_names(entity_map.sensor_names, names, self.patterns, self.preserve_order, context=context)
         if isinstance(self.names, str):
             return _resolve_engine_names((self.names,), None, context=context)[0]
         return _resolve_engine_names(self.names, None, context=context)

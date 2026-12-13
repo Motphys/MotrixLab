@@ -12,6 +12,8 @@
 :align: center
 ```
 
+当前统一配方尚未完成训练验证；已有视频和旧策略不代表新配方的训练或真机效果。重新训练并完成仿真与硬件安全验收后再部署。
+
 ## 1. 训练并导出策略
 
 如果还没有训练结果，在仓库根目录执行：
@@ -32,6 +34,8 @@ mxlab deploy inspect artifact=artifacts/go2-walk-flat.deploy
 ```
 
 检查结果必须包含 `valid: true`。如需自定义输出位置，再添加 `output=<artifact-path>`。
+导出的部署 Up-vector 安全阈值来自 `terminations["fallen"].params["minimum"]`（默认 `0.5`）。
+导出要求使用标准 `fallen` 函数与 `upvector` 传感器；缺失或不支持的声明会被拒绝。训练还启用对地碰撞终止，该条件不导出。
 
 部署需要安装 `motrix_deploy_tasks`，并安装目标对应的后端插件。部署配方使用 `runtime.transport.network_interface` 指定真机网卡。
 

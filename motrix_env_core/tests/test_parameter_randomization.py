@@ -17,6 +17,7 @@ from motrix_env_core.mdp.randomization import (
     randomize_contact_impedance,
     randomize_link_inertia,
     randomize_parameter,
+    randomize_parameter_offset,
 )
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import LinkCenterOfMassQuery, LinkMassQuery, ModelQuery, SimModel, SimModelDeclaration
@@ -125,6 +126,55 @@ def test_single_link_collection_retains_target_axis_and_shared_scale(parameter: 
     torch.testing.assert_close(ratios, ratios[..., :1].expand_as(ratios))
     assert torch.all((ratios >= 0.5) & (ratios <= 1.5))
     torch.testing.assert_close(nominal, original)
+
+
+@pytest.mark.parametrize(
+    ("names", "nominal", "amplitude"),
+    [
+        (("torso",), torch.tensor([[1.0, -2.0, 3.0]]), torch.tensor([0.1, 0.0, 0.3])),
+        (("a", "torso"), torch.tensor([[1.0, 2.0, 3.0], [-1.0, -2.0, -3.0]]), torch.tensor(0.2)),
+        (("a", "torso"), torch.ones(2, 3), torch.tensor([[0.1], [0.4]])),
+    ],
+)
+def test_parameter_offset_broadcasts_bounds_and_restarts_from_readonly_nominal(
+    names: tuple[str, ...], nominal: torch.Tensor, amplitude: torch.Tensor
+) -> None:
+    selection = LinkSelector(names=names)
+    config = FuncEventCfg(
+        mode="reset",
+        func=randomize_parameter_offset,
+        params={
+            "nominal": LinkCenterOfMassQuery(selection=selection),
+            "amplitude": amplitude,
+            "output": selection.write.center_of_mass,
+        },
+    )
+    term = _prepare(config, nominal)
+    output = torch.empty(2, *nominal.shape)
+    before = nominal.clone()
+    amplitude_before = amplitude.clone()
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(23)
+        for _ in range(3):
+            output.fill_(123.0)
+            term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": output})
+            assert torch.all(output >= nominal - amplitude)
+            assert torch.all(output <= nominal + amplitude)
+            torch.testing.assert_close(nominal, before)
+            torch.testing.assert_close(amplitude, amplitude_before)
+
+
+def test_parameter_offset_samples_components_targets_and_rows_independently() -> None:
+    nominal = torch.zeros(2, 3)
+    amplitude = torch.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+    output = torch.empty(2, 2, 3)
+    compiled = torch.compile(randomize_parameter_offset, backend="eager", fullgraph=True)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(17)
+        compiled(_runtime(), torch.tensor([4, 1]), nominal=nominal, amplitude=amplitude, output=output)
+    normalized = output / amplitude
+    assert torch.unique(normalized).numel() == output.numel()
+    assert torch.all((normalized >= -1.0) & (normalized <= 1.0))
 
 
 def test_force_range_scaling_preserves_asymmetric_ratio_and_order() -> None:

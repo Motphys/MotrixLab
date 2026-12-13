@@ -215,3 +215,29 @@ def test_camera_requires_scalar_selection_before_backend_dispatch() -> None:
     with pytest.raises(ValueError, match="[Cc]amera selection"):
         query.compile_with(compiler)
     compiler.compile_raycast_camera_image.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("preserve_order", "expected"),
+    [(False, ("FR_pos", "FL_pos")), (True, ("FL_pos", "FR_pos"))],
+)
+def test_sensor_patterns_compile_in_selected_order(preserve_order: bool, expected: tuple[str, ...]) -> None:
+    compiler = Mock(spec=SimDataQueryCompiler)
+    compiler.entity_map = SceneEntityMap(sensor_names=("gyro", "FR_pos", "FL_pos", "RL_pos"))
+    selector = SensorSelector(patterns=("FL_.*", "FR_.*"), preserve_order=preserve_order)
+    selector.values.compile_with(compiler)
+    compiler.compile_sensor_values.assert_called_once_with(expected)
+
+
+@pytest.mark.parametrize(
+    ("selector", "message"),
+    [
+        (SensorSelector(names="FL_pos", patterns=("FL_.*",)), "mutually exclusive"),
+        (SensorSelector(patterns=("missing.*",)), "matches no names"),
+        (SensorSelector(patterns=(".*_pos", "FL_.*")), "overlaps"),
+        (SensorSelector(patterns=("[",)), "invalid regex"),
+    ],
+)
+def test_sensor_patterns_reject_ambiguous_or_invalid_selection(selector: SensorSelector, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        selector.resolve(SceneEntityMap(sensor_names=("FR_pos", "FL_pos")))

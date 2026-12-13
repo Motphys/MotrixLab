@@ -25,7 +25,7 @@ from motrix_envs.locomotion.humanoid.cfg import (
     make_humanoid_walk_cfg,
     make_walk_events_cfg,
 )
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
+from motrix_envs.locomotion.humanoid.mdp.randomization import WalkRandomizationCfg
 
 # Pinned G1 termination collision inventory, owned by the G1 walk task.
 _G1_TERMINATION_GEOMS = (

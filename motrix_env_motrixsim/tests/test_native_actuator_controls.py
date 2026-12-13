@@ -29,6 +29,7 @@ class _Model:
         self.actuators = [SimpleNamespace(index=0, name="motor", target_name="joint", target_type="joint")]
         self.num_actuators = 1
         self.sites = ()
+        self.sensors = SimpleNamespace(names=[])
         self.calls = []
         self.statuses = []
 

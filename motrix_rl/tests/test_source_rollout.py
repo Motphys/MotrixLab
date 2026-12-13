@@ -21,8 +21,7 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
 
     class SourceEnv:
         def __init__(self) -> None:
-            self.cfg = SimpleNamespace(noise_config=SimpleNamespace(level=1.0), spawn_xy_range=1.0)
-            self._commands = torch.zeros((1, 3))
+            self.command_terms = {"velocity": SimpleNamespace(command=torch.from_numpy(command.copy()).unsqueeze(0))}
             self.actions: list[torch.Tensor] = []
             self.state = ArrayEnvState(
                 obs=EnvObs({"policy": torch.zeros((1, 4))}),
@@ -33,15 +32,15 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
             )
 
         def initialize(self) -> ArrayEnvState:
+            self.state.obs.policy[0, :3].copy_(self.command_terms["velocity"].command[0])
             return self.state
 
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
-            torch.testing.assert_close(self._commands[0], torch.from_numpy(command))
+            torch.testing.assert_close(self.command_terms["velocity"].command[0], torch.from_numpy(command))
             torch.testing.assert_close(actions, torch.from_numpy(policy_action.copy()).unsqueeze(0))
             self.actions.append(actions.clone())
-            # Source tasks may mutate their action state and resample commands.
+            # A borrowed policy action must remain isolated from environment mutation.
             actions.zero_()
-            self._commands.zero_()
             self.state.obs.policy.add_(1.0)
             return self.state
 
@@ -59,15 +58,20 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
     )
     monkeypatch.setattr(source_rollout, "read_artifact", lambda path: artifact)
     monkeypatch.setattr(source_rollout, "OnnxPolicy", lambda *args: Policy())
-    monkeypatch.setattr(source_rollout.registry, "make", lambda *args, **kwargs: env)
 
-    result = source_rollout.validate_motrixsim_source_rollout(
-        "artifact", env_name="source-walk", steps=2, seed=0, command=command
-    )
+    def make_env(*, num_envs, seed, headless):
+        assert num_envs == 1
+        assert seed == 0
+        assert headless
+        return env
+
+    env_spec = SimpleNamespace(make=make_env)
+
+    result = source_rollout.validate_motrixsim_source_rollout("artifact", env_spec=env_spec, steps=2, seed=0)
 
     assert result.success
     assert result.completed_steps == 2
     assert len(env.actions) == 2
-    assert result.reset_observation == [0.0] * 4
+    assert result.reset_observation == command.tolist() + [0.0]
     assert result.first_policy_outputs == [[0.25, -0.5]] * 2
     np.testing.assert_array_equal(policy_action, [0.25, -0.5])

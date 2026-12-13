@@ -1,8 +1,7 @@
 # 新增机器人任务
 
-`QuadrupedWalkTask` 通过 `QuadrupedWalkEnvCfg` 读取机器人与场景差异。接入新机器人任务时，核心工作是定义
-`QuadrupedRobotCfg` 的四足语义，提供共享任务所需的传感器，再注册一份平地环境配置。完成后，新机器人会复用速度
-命令、动作与观察构造、对角小跑奖励、reset 和终止逻辑。
+在配置函数中创建 `QuadrupedWalkCfg(scene=...)` 实例，再直接修改机器人所需的 Manager 声明。
+该配置已提供完整观察、动作、命令、奖励、事件和终止组；无需派生任务配置类或复制环境实现。
 
 推荐使用以下目录布局：
 
@@ -11,7 +10,7 @@ motrix_robots/src/motrix_robots/
 ├── <robot>.py                    # QuadrupedRobotCfg 与默认关键姿态
 └── assets/<robot>/               # 可跨任务复用的机器人资产
 
-motrix_envs/src/motrix_envs/locomotion/quadruped/
+motrix_envs/src/motrix_envs/locomotion/quadruped/walk/
 └── <robot>.py                    # 平地/粗糙地形配置与环境注册
 
 configs/task/
@@ -40,7 +39,7 @@ robot = registry.make_robot_config("go2")
 ```python
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import KeyPoseCfg, MjcfFileCfg
-from motrix_robots import QuadrupedLegCfg, QuadrupedLegsCfg, QuadrupedRobotCfg
+from motrix_robots.quadruped import QuadrupedLegCfg, QuadrupedLegsCfg, QuadrupedRobotCfg
 
 
 @configclass(kw_only=True)
@@ -60,8 +59,13 @@ class MyQuadruped(QuadrupedRobotCfg):
 ```
 
 四个 `contact_geom_name` 必须非空且互不相同。`key_pose.poses["default"]` 应给出稳定站立姿态；任务构造时，
-关键姿态的 joint 名称必须与所有 actuator 的 joint target 完全一致，缺少或多出关节都会报错。每个 actuator 还必须
-以 joint 为目标并提供有效控制范围。
+动作的 `ActuatorSelector` 与相关 `JointSelector` 必须声明对应的策略顺序；每个 actuator 必须以对应 joint 为目标并提供有效控制范围。
+
+足端依赖由 `command.py` 中的 `FootTrackingCfg` 组合在 `commands["velocity"].feet` 下，
+包含 `contacts`、`feet_positions`、`world_positions`、`joint_velocity`、`num_joints` 和 `contact_force_threshold`。
+`commands["velocity"].feet.num_joints` 默认是 `12`。其他关节数量须将它设为所选 joint 数量，
+并同步核对动作 selector、默认姿态、观察与 reset 的 joint 绑定。基础配方还使用面向
+12 关节的髋索引和 12 个执行器力 sensor；其他布局不能直接套用这些声明。
 
 完成 robot registry 注册后，先独立预览模型：
 
@@ -79,92 +83,67 @@ mxlab view robot=<robot-config-id>
 | 足端位置                          | 前左、前右、后左、后右各一个 3 维 sensor | 机体参考系中的摆动脚高度 |
 | 足地接触                          | 前左、前右、后左、后右各一个             | 支撑与摆动接触奖励       |
 
-`QuadrupedSceneCfg` 会读取 `QuadrupedRobotCfg.legs`，自动创建名为 `front_left_contact`、
-`front_right_contact`、`rear_left_contact` 和 `rear_right_contact` 的接触 sensor，因此不要在环境实现中重复定义
-接触逻辑。内置配置使用名为 `floor` 的地面 geom。
+场景中显式声明四个接触 sensor，并在 `commands["velocity"].feet.contacts` 中按 FL、FR、RL、RR 顺序绑定其精确 engine 查询。
+共享配置的默认名称是 `front_left_contact`、`front_right_contact`、`rear_left_contact`、`rear_right_contact`。
+如使用力阈值，sensor 必须为 `netforce` 且前两通道依次为 `found`、`force`；在 `commands["velocity"].feet.contact_force_threshold` 中设置阈值。
+执行器力读数同样通过场景 `ActuatorForceSensorCfg` 显式提供，不通过奖励名称推断资源。
 
-若 MJCF 已经提供其余 sensor，只需用 `Sensor` 映射组装后的名称：
-
-```python
-sensor = Sensor(
-    local_linvel="local_linvel",
-    gyro="gyro",
-    upvector="upvector",
-    foot_positions=("FL_pos", "FR_pos", "RL_pos", "RR_pos"),
-)
-```
-
-若资产缺少某个状态，应像 `AnymalCWalkSensorsCfg` 一样继承 `QuadrupedTaskSensorsCfg`，在场景配置中加入
-`FrameSensorCfg`。足端 `framepos` 必须以机体或 IMU site 为参考，使其 z 分量能表示相对机体的足端高度。
+MJCF 已有 sensor 使用 `SensorSelector(names=(robot.resolve_name("gyro"),)).values`；场景新建 sensor 使用其精确名称，
+例如 `SensorSelector(names=("upvector",)).values`。没有 local/scene 名称 fallback。
+若资产缺少状态，参考 `AnymalCWalkSensorsCfg` 在场景中添加 `FrameSensorCfg`。
+足端 `framepos` 必须以机体或 IMU site 为参考；名称不同时，应同步覆盖观察 term、奖励 params、命令足端查询及倾倒 term 的绑定。
 
 ## 3. 定义平地环境配置
 
-在 `locomotion/quadruped/walk/<robot>.py` 中注册一份完整的平地配置：
+下例展示配置函数入口；`make_scene()` 返回包含新机器人、地面与显式 sensor 声明的 `QuadrupedSceneCfg`。
+例子只适用于沿用默认名称与顺序的模型；不同名称须按上一节调整所有消费者。
 
 ```python
 from motrix_env_core import registry
-from motrix_env_core.config import configclass
-from motrix_env_core.config.scene import FlatTerrainCfg
-from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.walk.cfg import (
-    ControlConfig,
-    QuadrupedSceneCfg,
-    QuadrupedWalkEnvCfg,
-    RewardConfig,
-    Sensor,
-)
+from motrix_env_core.manager.env import ManagerEnv
+from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedWalkCfg, QuadrupedSceneCfg
+
+
+def make_scene() -> QuadrupedSceneCfg:
+    # Declare robot, floor, and the task's exact sensor resources here.
+    ...
 
 
 @registry.envcfg("<robot>-walk-flat")
-@configclass
-class RobotWalkCfg(QuadrupedWalkEnvCfg):
-    scene: QuadrupedSceneCfg = QuadrupedSceneCfg(
-        objs=StandardSceneObjsCfg(
-            floor=FlatTerrainCfg(material="mat_ground"),
-            robot=registry.make_robot_config("<robot-config-id>"),
-        ),
-    )
-    control_config: ControlConfig = ControlConfig(action_scale=...)
-    sensor: Sensor = Sensor(...)
-    reward_config: RewardConfig = RewardConfig(...)
-    initial_base_position: tuple[float, float, float] = (0.0, 0.0, ...)
-    spawn_xy_range: float = 4.0
+def make_robot_walk_flat_cfg() -> QuadrupedWalkCfg:
+    cfg = QuadrupedWalkCfg(scene=make_scene())
+    cfg.actions["joints"].action_scale = 0.25
+    cfg.commands["velocity"].feet.num_joints = len(cfg.scene.objs.robot.key_pose.joint_names)
+    # Adjust the real queries and groups here for this robot's names and layout.
+    return cfg
 ```
 
-先根据默认站立姿态填写 `initial_base_position[2]` 和 `reward_config.base_height_target`，再选择动作缩放、足端
-目标高度与奖励权重。字段含义与调节关系见[“配置覆盖与调参”](config_tuning.md)。
+每份配置实例都有独立声明。按需修改 `actions["joints"].action_scale`、`commands["velocity"].velocity`、
+观察 `terms`、奖励 `weight` / `params`、reset 参数和终止项。
+reset term 的 `params["initial_position"]` 应与机器人站姿匹配；如启用 `base_height`，也须调整其 `target`。
+基础配置已声明 13 个奖励项、4 个 netforce 接触 sensor 和 12 个执行器力 sensor；须与新模型接线逐项匹配。
+`for_play()` 保留自定义物理随机化事件；应显式定义它们的回放行为。
+名义脚宽或 COM 参考直接进入对应奖励 params，不放在 command 状态中。
 
 ## 4. 派生粗糙地形配置
 
-粗糙地形配置应继承平地配置并只覆盖 `scene`：
-
-```python
-@registry.envcfg("<robot>-walk-rough")
-@configclass
-class RobotWalkRoughCfg(RobotWalkCfg):
-    scene: QuadrupedSceneCfg = QuadrupedSceneCfg(
-        assets=QuadrupedWalkTerrainSceneAssetsCfg(),
-        objs=StandardSceneObjsCfg(
-            floor=HFieldTerrainCfg(hfield="terrain", material="mat_ground"),
-            robot=registry.make_robot_config("<robot-config-id>"),
-        ),
-    )
-```
-
-内置高度场使用固定 seed `0`、`32 m × 32 m` 尺寸、`320 × 320` 采样点和 `0.1 m` 高度尺度。若使用自定义
-高度场，应继续保留 `floor` 地面 geom，并验证出生高度和机体高度奖励都能正确查询地形。
+在配置函数中创建基础实例并设置场景：使用 `QuadrupedWalkTerrainSceneAssetsCfg` 与
+`HFieldTerrainCfg(hfield="terrain", material="mat_ground")`，并将 reset term 的 `spawn_xy_range` 设为所需范围。
+内置同一机器人的平地与粗糙地形配置共用配方，仅地形与出生范围不同。
+内置高度场为固定 seed `0`、`64 m × 64 m`、`320 × 320` 网格、`0.1 m` 高度尺度。
+自定义高度场应保留 `floor` geom 或同步更新奖励、reset 与接触查询，验证出生高度和机体高度奖励。
 
 ## 5. 注册共享环境实现
 
-在同一个模块中将 Env ID 绑定到 `QuadrupedWalkTask`：
+在同一个模块中将 Env ID 绑定到 `ManagerEnv`：
 
 ```python
-registry.env("<robot>-walk-flat")(QuadrupedWalkTask)
-registry.env("<robot>-walk-rough")(QuadrupedWalkTask)
+registry.env("<robot>-walk-flat")(ManagerEnv)
+registry.env("<robot>-walk-rough")(ManagerEnv)
 ```
 
-随后从 `motrix_envs/locomotion/quadruped/__init__.py` 导入新模块，让内置注册回调包含它。
-独立 package 的发布方式见[环境注册](../../tutorial/building_envs/direct_env.md#环境注册)。
+随后将新模块纳入内置注册加载路径。
+独立 package 的发布方式见[环境注册](../../tutorial/building_envs/direct_env.md#环境注册)；此处注册的是 Manager 环境，不是 Direct 子类。
 `registry.env(...)` 与 `@registry.envcfg(...)` 的 ID 必须完全一致；只提供平地配置时，只注册平地 Env ID。
 
 ## 6. 增加训练配置

@@ -2,7 +2,7 @@
 
 ## 摘要
 
-ArrayEnv 在时间截断自动 reset 前捕获当前 transition 的终态观测，通过 `ArrayEnvState.final_obs` 发布稀疏行快照。该结果不绑定 RL provider；ManagerEnv 与 QuadrupedWalkTask 实现捕获，FastSAC/APPO adapter 只负责传递或消费，不修改环境结果。本设计覆盖 Torch 张量前端（DirectEnv/ManagerEnv，见 Torch executor 迁移）与 truncated 行，不扩展纯 terminated 行。
+ArrayEnv 在时间截断自动 reset 前捕获当前 transition 的终态观测，通过 `ArrayEnvState.final_obs` 发布稀疏行快照。该结果不绑定 RL provider；ManagerEnv 提供统一捕获，包括标准 Manager 四足 walk 任务，FastSAC/APPO adapter 只负责传递或消费，不修改环境结果。本设计覆盖 Torch 张量前端（DirectEnv/ManagerEnv，见 Torch executor 迁移）与 truncated 行，不扩展纯 terminated 行。
 
 ## 结果结构与生命周期
 
@@ -20,9 +20,7 @@ Observation term 应仅读取上下文并写观测输出，不推进 command 或
 
 当前 compiled observe 不支持行子集，因此少量截断仍有整批执行成本。性能优化必须先分别测量 kernel 与 compact row gather 成本，不为了潜在用途新增编译入口。
 
-## Quadruped DirectEnv 捕获
-
-QuadrupedWalkTask 的正常观测与终态捕获复用同一只读构造函数，捕获读取 transition 刷新后的 sim 数据、当前 command/action/phase，按原始 env_ids 返回独立的 policy/value 紧凑行。不调用正常 observation 发布，不覆盖交替缓冲，不推进 command/phase。噪声与正常观测使用同一默认 Torch 流，不备份或恢复 RNG；启用捕获会改变同 seed 后续采样顺序，因此训练效果对照应使用同一捕获实现重新建立基准。其他 DirectEnv 子类仍须显式实现自己的捕获语义。
+四足 walk 任务直接使用标准 ManagerEnv 捕获，不提供任务专属 hook。velocity command 在 transition 求值前更新，终态 observe 读取当前 command/action/phase，不推进采样时钟或步态；随后 auto-reset 才重置选中行的 command 与 phase。DirectEnv 子类如需终态快照，仍须显式实现自己的捕获语义。
 
 ## FastSAC 边界
 

@@ -25,12 +25,15 @@ class SceneEntityMap:
     ``entities`` is keyed by scene object name, including standalone geoms.
     ``root_links`` maps body entities to engine root link names.
     ``actuator_names`` retains the whole scene's backend actuator order,
-    including actuators outside configured entities. Consumers borrow these
-    mappings without mutation for the lifetime of the compiled scene.
+    including actuators outside configured entities. ``sensor_names`` retains
+    compiled engine sensor names in backend order for pattern selection.
+    Consumers borrow these mappings without mutation for the lifetime of the
+    compiled scene.
     """
 
     entities: Mapping[str, EntityNames] = field(default_factory=dict)
     root_links: Mapping[str, str] = field(default_factory=dict)
     actuator_names: tuple[str, ...] = ()
+    sensor_names: tuple[str, ...] = ()
     # Engine actuator -> engine JOINT; non-joint transmissions are absent.
     actuator_joint_targets: Mapping[str, str] = field(default_factory=dict)
