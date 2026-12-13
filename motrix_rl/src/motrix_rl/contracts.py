@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
@@ -53,6 +54,7 @@ class TrainerContext(Generic[CfgT]):
     resume_from: str | None = None
     # Live metrics for this run; disabled unless the control plane enabled it for training.
     metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
+    cpu_scheduling: CpuSchedulingCfg = field(default_factory=CpuSchedulingCfg)
 
 
 @dataclass(frozen=True)

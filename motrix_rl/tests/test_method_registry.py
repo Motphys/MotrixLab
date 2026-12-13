@@ -70,6 +70,7 @@ def test_framework_rejects_backend_config_type_mismatch():
 
 
 def test_frameworks_create_standard_trainer(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "default")
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
     provider = _UnitProvider("skrl", "torch", "unit")
@@ -103,6 +104,7 @@ def test_frameworks_create_standard_trainer(monkeypatch, tmp_path):
     assert trainer.trainer.args[0].seed == 7
     assert trainer.trainer.args[0].rl_cfg == _UnitCfg(value=4)
     assert trainer.trainer.args[0].resume_from == "checkpoint.pt"
+    assert trainer.trainer.args[0].cpu_scheduling.placement == "default"
 
 
 def test_frameworks_pass_trainer_context(monkeypatch, tmp_path):

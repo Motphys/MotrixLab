@@ -17,6 +17,8 @@ Build helpers (``build_env`` / ``build_agent``) are shared with the single-proce
 
 from __future__ import annotations
 
+# ruff: noqa: I001 -- inherited CPU startup import must precede Torch
+
 import logging
 import time
 from dataclasses import dataclass
@@ -24,14 +26,15 @@ from multiprocessing.queues import Queue
 from pathlib import Path
 from queue import Empty, Full
 
+# Import the framework bootstrap before this module's first Torch import.
+from motrix_rl.worker import Worker
+
 import torch
 
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
-from motrix_rl.numa import pin_worker_cpus, resolve_worker_cpus
-from motrix_rl.worker import Worker
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
@@ -184,7 +187,6 @@ class CollectorWorker(Worker):
         collector: Collector | None = None
         try:
             opts = self.cfg.trainer.async_options
-            pin_worker_cpus(resolve_worker_cpus(opts.collector_cpu_cores, "collector_cpu_cores"))
             obs_dim, critic_obs_dim, act_dim = self.dims
             device = torch.device("cpu")
             env_started = time.perf_counter()
@@ -261,6 +263,7 @@ class CollectorWorker(Worker):
                 if not collector.step_once():
                     time.sleep(opts.idle_sleep_s)  # ring full -> backpressure
                     continue
+                self.sampling_initialized()
                 steps = self.control.collector_steps_at(self.collector_id)
                 if not first_stats_sent and steps >= first_stats_steps:
                     first_stats_sent = True
@@ -274,13 +277,16 @@ class CollectorWorker(Worker):
                         pass
                     self.collector_data_queue.put(collector.snapshot_stats())
         finally:
-            self.control.set_stop()  # signal the learner if the collector exits for any reason
             try:
-                if collector is not None:
-                    collector.close()
+                self.sampling_finished()
             finally:
-                if env is not None:
-                    env.close()
+                self.control.set_stop()  # stop even if restoring affinity fails
+                try:
+                    if collector is not None:
+                        collector.close()
+                finally:
+                    if env is not None:
+                        env.close()
 
 
 # ------------------------------------------------------------------ learner process
@@ -339,7 +345,6 @@ class LearnerWorker(Worker):
         _install_graceful_sigint(self.control)
         try:
             opts = self.cfg.trainer.async_options
-            pin_worker_cpus(resolve_worker_cpus(opts.learner_cpu_cores, "learner_cpu_cores"))
             num_collectors = len(self.all_rings)
             device = self.learner_device
             if self.num_learners > 1:

@@ -439,7 +439,8 @@ class Trainer(TrainerBase):
                         name=name,
                         placement=WorkerPlacement(
                             numa_node=learner_numa_nodes[rank] if learner_numa_nodes else None,
-                            cpus=tuple(topology.learners[rank].cpus) if learner_numa_nodes else (),
+                            cpus=tuple(topology.learners[rank].cpus),
+                            cpu_spec=async_options.learner_cpu_cores,
                         ),
                         runtime=WorkerRuntime(seed=None if seed is None else seed + rank, log_path=worker_logs[name]),
                     )
@@ -451,8 +452,16 @@ class Trainer(TrainerBase):
                     task.start(
                         ctx,
                         name=name,
-                        placement=WorkerPlacement(numa_node=numa_nodes[i], cpus=tuple(topology.collectors[i].cpus)),
-                        runtime=WorkerRuntime(seed=task.seed, log_path=worker_logs[name]),
+                        placement=WorkerPlacement(
+                            numa_node=numa_nodes[i],
+                            cpus=tuple(topology.collectors[i].cpus),
+                            cpu_spec=async_options.collector_cpu_cores,
+                        ),
+                        runtime=WorkerRuntime(
+                            seed=task.seed,
+                            log_path=worker_logs[name],
+                            cpu_scheduling=self._context.cpu_scheduling,
+                        ),
                     )
                 )
         except BaseException:

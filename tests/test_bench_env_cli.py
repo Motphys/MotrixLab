@@ -84,6 +84,71 @@ def test_env_step_runs_each_requested_batch(monkeypatch):
     assert [result.label for result in results] == ["cartpole (num_envs=4)", "cartpole (num_envs=8)"]
 
 
+@pytest.mark.parametrize("requested, forwarded", [("auto", "auto"), ("default", "default"), ("topology", "topology")])
+def test_public_prepare_applies_requested_cpu_placement_before_environment(monkeypatch, requested, forwarded):
+    from motrix_rl import cpu_scheduling
+
+    startup_calls = []
+    prepared = PreparedCase(step=lambda: None, items_per_step=4.0)
+
+    def initialize(config):
+        startup_calls.append(config.placement)
+
+    def fake_prepare_case(config, num_envs):
+        assert startup_calls == [forwarded]
+        assert config.cpu_placement == requested
+        assert config.num_envs == (4,)
+        assert num_envs == 4
+        return object(), prepared
+
+    monkeypatch.setattr(cpu_scheduling, "initialize_cpu_scheduling", initialize)
+    monkeypatch.setattr(env_benchmark.workload, "prepare_case", fake_prepare_case)
+    config = env_benchmark.EnvStepConfig(
+        steps=2, warmup=0, env_name="reference", num_envs=(4, 8), cpu_placement=requested
+    )
+    assert env_benchmark.register().prepare(config) is prepared
+    prepared.close_once()
+
+
+def test_run_uses_public_prepare_startup_without_duplicate_initialization(monkeypatch):
+    from motrix_rl import cpu_scheduling
+
+    startup_calls = []
+    monkeypatch.setattr(
+        cpu_scheduling,
+        "initialize_cpu_scheduling",
+        lambda config: startup_calls.append(config.placement),
+    )
+    monkeypatch.setattr(
+        env_benchmark.workload,
+        "prepare_case",
+        lambda config, num_envs: (object(), PreparedCase(step=lambda: None, items_per_step=float(num_envs))),
+    )
+    config = env_benchmark.EnvStepConfig(
+        steps=2, warmup=0, env_name="reference", num_envs=(4,), cpu_placement="topology"
+    )
+    results = env_benchmark.register().run(config)
+    assert len(results) == 1
+    assert startup_calls == ["topology"]
+
+
+def test_public_prepare_propagates_cpu_placement_failure_before_environment(monkeypatch):
+    from motrix_rl import cpu_scheduling
+
+    def reject(config):
+        raise ValueError("placement conflicts with explicit policy")
+
+    prepare_case = Mock()
+    monkeypatch.setattr(cpu_scheduling, "initialize_cpu_scheduling", reject)
+    monkeypatch.setattr(env_benchmark.workload, "prepare_case", prepare_case)
+    config = env_benchmark.EnvStepConfig(
+        steps=2, warmup=0, env_name="reference", num_envs=(4,), cpu_placement="topology"
+    )
+    with pytest.raises(ValueError, match="placement conflicts"):
+        env_benchmark.register().prepare(config)
+    prepare_case.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

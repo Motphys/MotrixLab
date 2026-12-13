@@ -62,6 +62,35 @@ def test_spawn_placement_keeps_memory_policy_when_snapshot_denied(monkeypatch):
         pass
 
 
+@pytest.mark.parametrize("node,requested,expected", [(None, (2, 4, 99), {2, 4}), (0, (2, 4, 99), {4})])
+def test_spawn_intersects_cpu_budget_with_inherited_and_numa(monkeypatch, node, requested, expected):
+    mask = {2, 4, 6, 8}
+    original = mask.copy()
+
+    def set_mask(pid, cpus):
+        mask.clear()
+        mask.update(cpus)
+
+    monkeypatch.setattr(numa.os, "sched_getaffinity", lambda pid: mask.copy())
+    monkeypatch.setattr(numa.os, "sched_setaffinity", set_mask)
+    monkeypatch.setattr(numa, "numa_node_cpus", lambda node: [4, 6, 8])
+    monkeypatch.setattr(numa, "get_memory_policy", lambda: numa.MemoryPolicy(0, (0,)))
+    monkeypatch.setattr(numa, "apply_memory_policy", lambda *args: False)
+    with spawn_placement(node, "collector", requested):
+        assert mask == expected
+    assert mask == original
+
+
+def test_spawn_rejects_empty_effective_budget_and_restores(monkeypatch):
+    mask = {2, 4}
+    monkeypatch.setattr(numa.os, "sched_getaffinity", lambda pid: mask.copy())
+    monkeypatch.setattr(numa.os, "sched_setaffinity", lambda pid, cpus: None)
+    with pytest.raises(ValueError, match="no inherited allowed CPUs"):
+        with spawn_placement(None, "collector", (99,)):
+            pytest.fail("empty CPU plan must not spawn")
+    assert mask == {2, 4}
+
+
 def test_default_memory_policy_restore_uses_null_mask(monkeypatch):
     calls = []
 
