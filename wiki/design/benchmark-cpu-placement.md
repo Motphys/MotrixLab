@@ -6,13 +6,13 @@
 
 ## 自动准入
 
-统一入口为 `motrix_rl.cpu_scheduling.initialize_cpu_scheduling(role=..., placement=...)`，模块导入不加载Torch。默认 `auto` 只对Linux、尚未导入Torch/simulator、没有显式线程或placement overrides、安装包带GNU OpenMP且进程尚未加载其他OpenMP运行时的情形尝试启用。sysfs必须能在一个NUMA节点内找到32个不同物理核；SMT siblings不重复计数，优先填充大L3以尽量减少跨L3数量。缺失拓扑、预算不足、平台不支持或已有用户设置时auto不绑核；显式topology请求则明确报错。
+统一入口为 `motrix_rl.cpu_scheduling.initialize_cpu_scheduling(CpuSchedulingCfg(placement=...))`，模块导入不加载Torch。默认 `auto` 只对Linux、尚未导入Torch/simulator、没有显式线程或placement overrides、安装包带GNU OpenMP且进程尚未加载其他OpenMP运行时的情形尝试启用。sysfs必须能在一个NUMA节点内找到32个不同物理核；SMT siblings不重复计数，优先填充大L3以尽量减少跨L3数量。缺失拓扑、预算不足、平台不支持或已有用户设置时auto不绑核；显式topology请求则明确报错。
 
 place0为完整有效allowed集，其余31个helpers为singleton。设置32线程预算并仅在Manager CPU `compile_options`启用 `cpp_wrapper=True`，不设置全局 `TORCHINDUCTOR_CPP_WRAPPER`，避免改变GPU policy的编译或要求额外CUDA toolkit。用户显式global wrapper取值保留。
 
 ## Worker与生命周期
 
-父trainer只设置现有等待默认，不建立collector布局。spawn前通用Worker将inherited cpuset、角色CPU预算与NUMA约束求交；collector在导入Torch前基于该集合应用布局，learner不获得collector role。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
+trainer决定给哪个Worker传入 `WorkerRuntime.cpu_scheduling` 配置；CPU调度模块不认识trainer、collector、benchmark等业务角色。父trainer只设置现有等待默认，不建立布局。spawn前通用Worker将inherited cpuset、Worker CPU预算与NUMA约束求交，在启动环境中传递明确的配置值，使子进程在导入Torch前基于该集合应用布局；未传配置的Worker不启用该策略。FastSAC将配置传给collector而不传给learner。已配置placement的父进程不能再spawn worker，要求fresh训练进程。自动模式仅为单collector/learner接入，其他拓扑保留原策略；显式topology多角色请求拒绝。
 
 collector完成初始化与inference warmup后，首次成功真实采样保持宽mask；随后通过框架生命周期事件持续固定primary。会话由Worker创建、持有、清理；退出先恢复caller再清理env。没有固定步数门槛，不额外执行reset/step，不重放physics/RNG。
 

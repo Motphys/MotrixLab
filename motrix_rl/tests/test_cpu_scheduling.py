@@ -9,23 +9,31 @@ import sys
 import pytest
 
 import motrix_rl.cpu_scheduling as cpu_placement
-from motrix_rl.cpu_scheduling import CpuPlacement
+from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingCfg
 
 
-@pytest.mark.parametrize("role", ["collector", "benchmark"])
-def test_unified_startup_configures_policy_and_is_reusable(startup, monkeypatch, role):
+def test_unified_startup_configures_policy_and_is_reusable(startup, monkeypatch):
     monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
-    first = cpu_placement.initialize_cpu_scheduling(role=role, placement="topology")
+    config = CpuSchedulingCfg(placement="topology")
+    first = cpu_placement.initialize_cpu_scheduling(config)
     assert first is not None
-    assert cpu_placement.initialize_cpu_scheduling(role=role, placement="topology") is first
+    assert cpu_placement.initialize_cpu_scheduling(config) is first
     assert os.environ["OMP_PLACES"] == first.omp_places
     assert os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
 
 
-def test_trainer_startup_does_not_configure_collector_pool(startup, monkeypatch):
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
+@pytest.mark.parametrize("mode", ["", "off", "TOPOLOGY"])
+def test_invalid_scheduling_config_is_rejected_before_initialization(startup, mode):
+    config = CpuSchedulingCfg(placement=mode)
+    with pytest.raises(ValueError, match="unsupported CPU placement"):
+        cpu_placement.initialize_cpu_scheduling(config)
+    assert cpu_placement.get_configured_placement() is None
+    assert "OMP_PLACES" not in os.environ
+
+
+def test_default_policy_does_not_configure_a_pool(startup, monkeypatch):
     monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
-    assert cpu_placement.initialize_cpu_scheduling(role="trainer") is None
+    assert cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg(placement="default")) is None
     assert "OMP_PLACES" not in os.environ
     assert cpu_placement.get_configured_placement() is None
 
@@ -89,40 +97,30 @@ def test_unsupported_platform_is_rejected(startup: None, monkeypatch: pytest.Mon
         cpu_placement.configure_cpu_placement()
 
 
-@pytest.mark.parametrize("mode", [None, "", "off", "TOPOLOGY"])
-def test_environment_requires_exact_opt_in(startup: None, monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
-    if mode is not None:
-        monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", mode)
-    monkeypatch.setitem(sys.modules, "torch", None)
-    assert cpu_placement.configure_from_environment() is None
-    assert "OMP_NUM_THREADS" not in os.environ
-
-
-def test_environment_entry_reuses_explicit_startup_record(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_initialize_reuses_explicit_startup_record(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
     placement = cpu_placement.configure_cpu_placement()
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
-    # An environment may be built after Torch import. Reconfiguration would fail.
+    # A process can initialize another user after the runtime was imported.
     monkeypatch.setitem(sys.modules, "torch", None)
-    assert cpu_placement.configure_from_environment() is placement
-    assert cpu_placement.configure_from_environment() is placement
+    config = CpuSchedulingCfg(placement="topology")
+    assert cpu_placement.initialize_cpu_scheduling(config) is placement
+    assert cpu_placement.initialize_cpu_scheduling(config) is placement
 
 
-def test_environment_entry_configures_once(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
-    placement = cpu_placement.configure_from_environment()
+def test_initialize_configures_once(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = CpuSchedulingCfg(placement="topology")
+    placement = cpu_placement.initialize_cpu_scheduling(config)
     assert placement is not None
     assert os.environ["OMP_PLACES"] == placement.omp_places
     monkeypatch.setitem(sys.modules, "torch", None)
-    assert cpu_placement.configure_from_environment() is placement
+    assert cpu_placement.initialize_cpu_scheduling(config) is placement
 
 
-def test_environment_does_not_infer_startup_record_from_omp_settings(
+def test_initialize_does_not_infer_startup_record_from_omp_settings(
     startup: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
     monkeypatch.setenv("OMP_NUM_THREADS", "8")
     with pytest.raises(ValueError, match="explicit settings"):
-        cpu_placement.configure_from_environment()
+        cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg(placement="topology"))
 
 
 def test_spawn_adopts_verified_inherited_policy(startup: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,8 +130,7 @@ def test_spawn_adopts_verified_inherited_policy(startup: None, monkeypatch: pyte
     inherited = dict(os.environ)
     # Model a fresh interpreter inheriting startup variables, not Python state.
     monkeypatch.setattr(cpu_placement, "_configured_placement", None)
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
-    child = cpu_placement.configure_from_environment()
+    child = cpu_placement.initialize_cpu_scheduling(CpuSchedulingCfg(placement="topology"))
     assert child == parent
     assert cpu_placement.get_configured_placement() is child
     assert all(os.environ[key] == inherited[key] for key in ("OMP_NUM_THREADS", "OMP_PLACES", "OMP_PROC_BIND"))

@@ -31,6 +31,7 @@ from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.contracts import TrainerBase, TrainerContext
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.device import resolve_default_device
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -473,7 +474,9 @@ class Trainer(TrainerBase):
                         runtime=WorkerRuntime(
                             seed=task.seed,
                             log_path=worker_logs[name],
-                            cpu_placement_role="collector" if num_collectors == 1 and num_learners == 1 else None,
+                            cpu_scheduling=CpuSchedulingCfg(placement=os.environ.get("MOTRIX_CPU_PLACEMENT", "auto"))
+                            if num_collectors == 1 and num_learners == 1
+                            else None,
                         ),
                     )
                 )

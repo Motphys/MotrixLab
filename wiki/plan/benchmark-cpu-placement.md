@@ -7,7 +7,7 @@
 - [x] 将拓扑选择/进程配置迁到 RL，等待默认与启动入口统一在 RL。
 - [x] 接入 FastSAC collector 生命周期与 benchmark 共享工具，修复 spawn 导入顺序。
 - [x] collector 首次真实采样成功后通知共享调度激活，无任意步数门槛，退出恢复；env无调度包装。
-- [x] spawn role仅传collector，learner不建立collector布局。
+- [x] trainer显式选择Worker调度配置；调度模块无业务role，未传配置的learner不建立该布局。
 - [x] 框架 Worker 持有调度会话并兜底清理；算法仅报告采样生命周期事件。
 - [x] 针对性测试、真实 benchmark smoke、独立审查。
 - [x] 移除compiler stance干预，新guard正常补编译并缓存，不重跑physics/RNG。

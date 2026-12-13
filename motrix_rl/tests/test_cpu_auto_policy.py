@@ -10,7 +10,15 @@ def test_default_cannot_silently_disable_initialized_pool(monkeypatch: pytest.Mo
     placement = scheduling.CpuPlacement(0, (1,), (0, 1))
     monkeypatch.setattr(scheduling, "_configured_placement", placement)
     with pytest.raises(RuntimeError, match="fresh process"):
-        scheduling.initialize_cpu_scheduling(role="benchmark", placement="default")
+        scheduling.initialize_cpu_scheduling(scheduling.CpuSchedulingCfg(placement="default"))
+
+
+def test_implicit_config_is_auto_not_an_environment_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    placement = scheduling.CpuPlacement(0, tuple(range(1, 32)), tuple(range(64)))
+    monkeypatch.setattr(scheduling, "_configured_placement", placement)
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "default")
+    monkeypatch.setenv("MOTRIX_CPU_COMPILE_WRAPPER", "")
+    assert scheduling.initialize_cpu_scheduling() is placement
 
 
 def test_auto_enables_manager_wrapper_without_affecting_gpu_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -19,7 +27,7 @@ def test_auto_enables_manager_wrapper_without_affecting_gpu_policy(monkeypatch: 
     monkeypatch.delenv("MOTRIX_CPU_PLACEMENT", raising=False)
     monkeypatch.delenv("TORCHINDUCTOR_CPP_WRAPPER", raising=False)
     monkeypatch.setenv("MOTRIX_CPU_COMPILE_WRAPPER", "")
-    assert scheduling.initialize_cpu_scheduling(role="collector") is placement
+    assert scheduling.initialize_cpu_scheduling() is placement
     assert scheduling.os.environ["MOTRIX_CPU_COMPILE_WRAPPER"] == "1"
     assert "TORCHINDUCTOR_CPP_WRAPPER" not in scheduling.os.environ
 
@@ -44,6 +52,6 @@ def test_auto_preserves_existing_runtime_when_inapplicable(monkeypatch: pytest.M
 
         monkeypatch.setattr(scheduling, "select_cpu_placement", unavailable)
     monkeypatch.setattr(scheduling, "configure_cpu_placement", lambda: pytest.fail("must retain caller policy"))
-    assert scheduling.initialize_cpu_scheduling(role="collector") is None
+    assert scheduling.initialize_cpu_scheduling() is None
     if reason == "override":
         assert scheduling.os.environ["OMP_NUM_THREADS"] == "12"

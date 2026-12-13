@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in CPU placement and collector-owned primary affinity.
+"""Process CPU placement and caller-owned primary affinity.
 
 Startup configuration stays runtime-free; Torch is imported only when entering
 sampling. The OpenMP pool is process-owned, not environment-private.
@@ -29,6 +29,13 @@ def apply_default_wait_policy() -> None:
     if "OMP_WAIT_POLICY" not in os.environ:
         os.environ.setdefault("GOMP_SPINCOUNT", "10000")
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+
+
+@dataclass(frozen=True)
+class CpuSchedulingCfg:
+    """Process-start CPU scheduling request, independent of application roles."""
+
+    placement: Literal["auto", "default", "topology"] = "auto"
 
 
 @dataclass(frozen=True)
@@ -182,41 +189,21 @@ def configure_cpu_placement() -> CpuPlacement:
     return placement
 
 
-def configure_from_environment() -> CpuPlacement | None:
-    """Apply explicit ``MOTRIX_CPU_PLACEMENT=topology`` startup opt-in.
+def initialize_cpu_scheduling(config: CpuSchedulingCfg | None = None) -> CpuPlacement | None:
+    """Configure waiting and optional placement in one pre-runtime call.
 
-    Without that exact value this does nothing. A successful explicit launcher
-    configuration is reused, including after runtime imports. Spawn children can
-    adopt marked startup settings only after verifying them against their own
-    topology and affinity; unmarked OMP variables are not adopted. This is a
-    single-threaded process-start entry point, not concurrent reconfiguration.
+    Without an explicit config, use the automatic policy. Launchers decide
+    which processes receive this config; this module does not interpret
+    application roles or role-specific environment variables. Call before
+    importing Torch or simulators.
     """
-    if os.environ.get("MOTRIX_CPU_PLACEMENT") != "topology":
-        return None
-    if _configured_placement is not None:
-        return _configured_placement
-    return configure_cpu_placement()
-
-
-def initialize_cpu_scheduling(
-    *,
-    role: Literal["trainer", "collector", "benchmark"],
-    placement: Literal["auto", "default", "topology"] | None = None,
-) -> CpuPlacement | None:
-    """Configure CPU waiting and optional placement in one pre-runtime call.
-
-    ``None`` reads the placement request from the environment. A trainer only
-    establishes waiting defaults; placement belongs to collector children.
-    External callers such as benchmarks can request topology directly without
-    managing environment markers. Call before importing Torch or simulators.
-    """
-    requested = os.environ.get("MOTRIX_CPU_PLACEMENT", "auto") if placement is None else placement
+    requested = (config or CpuSchedulingCfg()).placement
     if requested not in ("auto", "default", "topology"):
         raise ValueError(f"unsupported CPU placement: {requested!r}")
     result = get_configured_placement()
     if requested == "default" and result is not None:
         raise RuntimeError("CPU placement is already initialized; disable it in a fresh process")
-    if role != "trainer" and requested != "default" and result is None:
+    if requested != "default" and result is None:
         if requested == "auto":
             # Automatic policy is optional: unsupported platforms/topology and
             # explicit caller budgets keep their existing scheduling unchanged.
@@ -301,21 +288,21 @@ def validate_gnu_runtime(torch_file: str) -> None:
         raise RuntimeError("OpenMP effective CPU places differ from the requested topology")
 
 
-class CollectorCpuScheduling:
-    """Own placement activation after a real sampling path succeeds.
+class CpuSchedulingSession:
+    """Own caller placement between explicit activation and session close.
 
-    The first sampling call stays wide, so lazy environment kernels can compile
-    without adding a synthetic transition. This is a lifecycle boundary, not a
-    promise that all possible future reset/shape branches have been compiled.
+    The caller completes initialization while its affinity remains wide, then
+    activates the session at its execution boundary. This does not promise that
+    all possible future runtime/shape branches have been initialized.
     """
 
-    def __init__(self) -> None:
-        self._placement = get_configured_placement()
+    def __init__(self, placement: CpuPlacement | None) -> None:
+        self._placement = placement
         self._scope = ExitStack()
         self._active = False
 
-    def sampling_initialized(self) -> None:
-        """Activate after successful initial sampling; failed calls do not activate."""
+    def activate(self) -> None:
+        """Activate caller placement once initialization has succeeded."""
         if self._placement is not None and not self._active:
             self._scope.enter_context(pinned_primary(self._placement))
             self._active = True
@@ -338,7 +325,7 @@ def pinned_primary(placement: CpuPlacement) -> Iterator[None]:
 
     previous = os.sched_getaffinity(0)
     if previous != set(placement.allowed):
-        raise RuntimeError("collector CPU placement requires its original wide affinity")
+        raise RuntimeError("CPU placement requires its original wide affinity")
     validate_gnu_runtime(torch.__file__)
     try:
         os.sched_setaffinity(0, {placement.primary})

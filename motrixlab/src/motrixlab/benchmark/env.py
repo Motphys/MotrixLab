@@ -79,11 +79,14 @@ def prepare(config: EnvStepConfig) -> PreparedCase:
     Both the public prepare hook and run orchestration use this entry point.
     The shared initializer reuses an existing compatible topology placement.
     """
-    from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+    import os
 
-    initialize_cpu_scheduling(
-        role="benchmark", placement=None if config.cpu_placement == "auto" else config.cpu_placement
+    from motrix_rl.cpu_scheduling import CpuSchedulingCfg, initialize_cpu_scheduling
+
+    requested = (
+        os.environ.get("MOTRIX_CPU_PLACEMENT", "auto") if config.cpu_placement == "auto" else config.cpu_placement
     )
+    initialize_cpu_scheduling(CpuSchedulingCfg(placement=requested))
     single = replace(config, num_envs=(config.num_envs[0],))
     _, case = workload.prepare_case(single, single.num_envs[0])
     return case

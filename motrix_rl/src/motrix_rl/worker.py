@@ -20,11 +20,12 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from motrix_rl.cpu_scheduling import CollectorCpuScheduling
+    from motrix_rl.cpu_scheduling import CpuSchedulingSession
 
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.log.process_logging import configure_process_logging, inherit_log_stdio
 from motrix_rl.numa import apply_binding, spawn_placement
 
@@ -44,7 +45,7 @@ class WorkerRuntime:
     torch_num_threads: int | None = None
     seed: int | None = None
     log_path: Path | None = None
-    cpu_placement_role: Literal["collector"] | None = None
+    cpu_scheduling: CpuSchedulingCfg | None = None
 
     def __post_init__(self) -> None:
         if self.torch_num_threads is not None and self.torch_num_threads < 1:
@@ -134,19 +135,19 @@ class WorkerHandle:
 
 
 @contextmanager
-def _cpu_role_environment(role: str | None) -> Iterator[None]:
+def _cpu_scheduling_environment(config: CpuSchedulingCfg | None) -> Iterator[None]:
     """Scope spawn's inherited policy; never configure the parent runtime."""
     from motrix_rl.cpu_scheduling import get_configured_placement
 
     if get_configured_placement() is not None:
         raise RuntimeError("worker spawning requires an unconfigured parent; use a fresh training process")
-    key = "MOTRIX_CPU_PLACEMENT_ROLE"
+    key = "MOTRIX_WORKER_CPU_SCHEDULING"
     previous = os.environ.get(key)
     try:
-        if role is None:
+        if config is None:
             os.environ.pop(key, None)
         else:
-            os.environ[key] = role
+            os.environ[key] = config.placement
         yield
     finally:
         if previous is None:
@@ -163,7 +164,7 @@ class Worker(ABC):
     handles belong in :meth:`run`.
     """
 
-    _sampling_session: CollectorCpuScheduling | None = None
+    _sampling_session: CpuSchedulingSession | None = None
 
     def sampling_initialized(self) -> None:
         """Report the first successful sampling path to the worker runtime.
@@ -172,7 +173,7 @@ class Worker(ABC):
         runs and workers without a sampling session treat this as a no-op.
         """
         if self._sampling_session is not None:
-            self._sampling_session.sampling_initialized()
+            self._sampling_session.activate()
 
     def sampling_finished(self) -> None:
         """End sampling before algorithm-owned environment/resource cleanup."""
@@ -206,11 +207,11 @@ class Worker(ABC):
         # import-time output land in the worker log instead of the terminal.
         guard = inherit_log_stdio(worker_runtime.log_path) if worker_runtime.log_path is not None else nullcontext()
         try:
-            with guard, _cpu_role_environment(worker_runtime.cpu_placement_role):
+            with guard, _cpu_scheduling_environment(worker_runtime.cpu_scheduling):
                 with spawn_placement(
                     worker_placement.numa_node,
                     worker_name,
-                    worker_placement.cpus if worker_runtime.cpu_placement_role == "collector" else (),
+                    worker_placement.cpus if worker_runtime.cpu_scheduling is not None else (),
                 ):
                     process.start()
         except BaseException:
@@ -270,9 +271,10 @@ def _run_worker(worker: Worker, placement: WorkerPlacement, worker_name: str, ru
             # NumPy's legacy global RNG accepts only unsigned 32-bit seeds.
             np.random.seed(runtime.seed % (2**32))
             torch.manual_seed(runtime.seed)
-    from motrix_rl.cpu_scheduling import CollectorCpuScheduling
+    from motrix_rl.cpu_scheduling import CpuSchedulingSession, get_configured_placement
 
-    session = CollectorCpuScheduling() if runtime.cpu_placement_role == "collector" else None
+    placement_plan = get_configured_placement() if runtime.cpu_scheduling is not None else None
+    session = CpuSchedulingSession(placement_plan) if placement_plan is not None else None
     worker._sampling_session = session
     try:
         worker.run()

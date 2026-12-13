@@ -84,18 +84,18 @@ def test_env_step_runs_each_requested_batch(monkeypatch):
     assert [result.label for result in results] == ["cartpole (num_envs=4)", "cartpole (num_envs=8)"]
 
 
-@pytest.mark.parametrize("requested, forwarded", [("auto", None), ("default", "default"), ("topology", "topology")])
+@pytest.mark.parametrize("requested, forwarded", [("auto", "auto"), ("default", "default"), ("topology", "topology")])
 def test_public_prepare_applies_requested_cpu_placement_before_environment(monkeypatch, requested, forwarded):
     from motrix_rl import cpu_scheduling
 
     startup_calls = []
     prepared = PreparedCase(step=lambda: None, items_per_step=4.0)
 
-    def initialize(*, role, placement):
-        startup_calls.append((role, placement))
+    def initialize(config):
+        startup_calls.append(config.placement)
 
     def fake_prepare_case(config, num_envs):
-        assert startup_calls == [("benchmark", forwarded)]
+        assert startup_calls == [forwarded]
         assert config.cpu_placement == requested
         assert config.num_envs == (4,)
         assert num_envs == 4
@@ -117,7 +117,7 @@ def test_run_uses_public_prepare_startup_without_duplicate_initialization(monkey
     monkeypatch.setattr(
         cpu_scheduling,
         "initialize_cpu_scheduling",
-        lambda **kwargs: startup_calls.append(kwargs),
+        lambda config: startup_calls.append(config.placement),
     )
     monkeypatch.setattr(
         env_benchmark.workload,
@@ -129,13 +129,13 @@ def test_run_uses_public_prepare_startup_without_duplicate_initialization(monkey
     )
     results = env_benchmark.register().run(config)
     assert len(results) == 1
-    assert startup_calls == [{"role": "benchmark", "placement": "topology"}]
+    assert startup_calls == ["topology"]
 
 
 def test_public_prepare_propagates_cpu_placement_failure_before_environment(monkeypatch):
     from motrix_rl import cpu_scheduling
 
-    def reject(*, role, placement):
+    def reject(config):
         raise ValueError("placement conflicts with explicit policy")
 
     prepare_case = Mock()

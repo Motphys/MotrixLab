@@ -4,9 +4,9 @@
 import logging
 
 # Establish shared CPU startup policy before plugin imports initialize Torch.
-from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+from motrix_rl.cpu_scheduling import apply_default_wait_policy
 
-initialize_cpu_scheduling(role="trainer")
+apply_default_wait_policy()
 
 import hydra  # noqa: E402
 from omegaconf import DictConfig  # noqa: E402

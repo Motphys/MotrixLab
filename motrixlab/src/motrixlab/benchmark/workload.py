@@ -18,9 +18,9 @@ if TYPE_CHECKING:
 
 
 def load_runtime():
-    from motrix_rl.cpu_scheduling import initialize_cpu_scheduling
+    from motrix_rl.cpu_scheduling import apply_default_wait_policy
 
-    initialize_cpu_scheduling(role="trainer")
+    apply_default_wait_policy()
     import torch
 
     from motrix_env_core import registry

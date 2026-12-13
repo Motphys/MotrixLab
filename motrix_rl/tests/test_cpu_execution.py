@@ -5,21 +5,21 @@ import os
 
 import pytest
 
-from motrix_rl.cpu_scheduling import CpuPlacement
-from motrix_rl.worker import _cpu_role_environment
+from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingCfg
+from motrix_rl.worker import _cpu_scheduling_environment
 
 
-def test_role_is_scoped_to_spawn_and_restored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MOTRIX_CPU_PLACEMENT_ROLE", raising=False)
-    with _cpu_role_environment("collector"):
-        assert os.environ["MOTRIX_CPU_PLACEMENT_ROLE"] == "collector"
-    assert "MOTRIX_CPU_PLACEMENT_ROLE" not in os.environ
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT_ROLE", "parent")
+def test_scheduling_config_is_scoped_to_spawn_and_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MOTRIX_WORKER_CPU_SCHEDULING", raising=False)
+    with _cpu_scheduling_environment(CpuSchedulingCfg()):
+        assert os.environ["MOTRIX_WORKER_CPU_SCHEDULING"] == "auto"
+    assert "MOTRIX_WORKER_CPU_SCHEDULING" not in os.environ
+    monkeypatch.setenv("MOTRIX_WORKER_CPU_SCHEDULING", "parent")
     with pytest.raises(ValueError):
-        with _cpu_role_environment(None):
-            assert "MOTRIX_CPU_PLACEMENT_ROLE" not in os.environ
+        with _cpu_scheduling_environment(None):
+            assert "MOTRIX_WORKER_CPU_SCHEDULING" not in os.environ
             raise ValueError("spawn failed")
-    assert os.environ["MOTRIX_CPU_PLACEMENT_ROLE"] == "parent"
+    assert os.environ["MOTRIX_WORKER_CPU_SCHEDULING"] == "parent"
 
 
 def test_configured_parent_cannot_leak_policy_into_workers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -31,7 +31,7 @@ def test_configured_parent_cannot_leak_policy_into_workers(monkeypatch: pytest.M
         lambda: CpuPlacement(primary=0, workers=(1,), allowed=(0, 1)),
     )
     with pytest.raises(RuntimeError, match="fresh training process"):
-        with _cpu_role_environment(None):
+        with _cpu_scheduling_environment(None):
             raise AssertionError("must reject before spawn")
 
 
@@ -75,9 +75,9 @@ def test_collector_lifecycle_activates_once_after_initial_sampling(monkeypatch: 
 
     monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: placement)
     monkeypatch.setattr(cpu_scheduling, "pinned_primary", pin)
-    scheduling = cpu_scheduling.CollectorCpuScheduling()
-    scheduling.sampling_initialized()
-    scheduling.sampling_initialized()
+    scheduling = cpu_scheduling.CpuSchedulingSession(placement)
+    scheduling.activate()
+    scheduling.activate()
     scheduling.close()
     assert events == ["enter", "exit"]
 
@@ -90,7 +90,10 @@ def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, f
     events = []
 
     class Session:
-        def sampling_initialized(self):
+        def __init__(self, placement):
+            pass
+
+        def activate(self):
             events.append("ready")
 
         def close(self):
@@ -102,13 +105,14 @@ def test_worker_runtime_owns_sampling_session(monkeypatch: pytest.MonkeyPatch, f
             if fail:
                 raise ValueError("task failed")
 
-    monkeypatch.setattr(cpu_scheduling, "CollectorCpuScheduling", Session)
+    monkeypatch.setattr(cpu_scheduling, "CpuSchedulingSession", Session)
+    monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: CpuPlacement(0, (), (0,)))
     monkeypatch.setattr("motrix_rl.worker.apply_binding", lambda *args: None)
     task = Task()
     if fail:
         with pytest.raises(ValueError, match="task failed"):
-            _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_placement_role="collector"))
+            _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
     else:
-        _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_placement_role="collector"))
+        _run_worker(task, WorkerPlacement(), "collector", WorkerRuntime(cpu_scheduling=CpuSchedulingCfg()))
     assert events == ["ready", "closed"]
     assert task._sampling_session is None
