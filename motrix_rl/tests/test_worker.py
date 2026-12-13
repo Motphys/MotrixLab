@@ -46,9 +46,8 @@ class _FrozenWorker(Worker):
     value: int
 
     def run(self, context: WorkerContext) -> None:
-        context.sampling_initialized()
-        self.result_queue.put(self.value)
-        context.sampling_finished()
+        with context.cpu_affinity():
+            self.result_queue.put(self.value)
 
 
 @pytest.mark.integration

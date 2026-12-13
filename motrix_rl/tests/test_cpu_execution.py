@@ -95,16 +95,17 @@ def test_collector_lifecycle_activates_once_after_initial_sampling(monkeypatch: 
 
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("scheduled", [False, True])
-@pytest.mark.parametrize("finish_sampling", [False, True])
+@pytest.mark.parametrize("close_scope", [False, True])
 def test_worker_runtime_owns_sampling_session(
-    monkeypatch: pytest.MonkeyPatch, fail: bool, scheduled: bool, finish_sampling: bool
+    monkeypatch: pytest.MonkeyPatch, fail: bool, scheduled: bool, close_scope: bool
 ) -> None:
-    from contextlib import contextmanager
+    from contextlib import ExitStack, contextmanager, nullcontext
 
     from motrix_rl import cpu_scheduling
     from motrix_rl.worker import Worker, WorkerContext, WorkerPlacement, WorkerRuntime, _run_worker
 
     events = []
+    abandoned_scopes = []
     placement = CpuPlacement(0, (), (0,))
 
     @contextmanager
@@ -120,14 +121,18 @@ def test_worker_runtime_owns_sampling_session(
     class Task(Worker):
         def run(self, context: WorkerContext) -> None:
             events.append("run")
+            scope = ExitStack()
+            if not close_scope:
+                abandoned_scopes.append(scope)
             try:
-                context.sampling_initialized()
-                context.sampling_initialized()
-                if fail:
-                    raise ValueError("task failed")
+                # An abandoned scope exercises the framework's finally backstop.
+                with scope if close_scope else nullcontext():
+                    events.append("first_sample")
+                    scope.enter_context(context.cpu_affinity())
+                    events.append("sampling")
+                    if fail:
+                        raise ValueError("task failed")
             finally:
-                if finish_sampling:
-                    context.sampling_finished()
                 events.append("cleanup")
 
     monkeypatch.setattr(cpu_scheduling, "pinned_primary", pin)
@@ -142,10 +147,12 @@ def test_worker_runtime_owns_sampling_session(
         _run_worker(task, WorkerPlacement(), "collector", runtime)
     if scheduled:
         assert events == (
-            ["run", "ready", "closed", "cleanup"] if finish_sampling else ["run", "ready", "cleanup", "closed"]
+            ["run", "first_sample", "ready", "sampling", "closed", "cleanup"]
+            if close_scope
+            else ["run", "first_sample", "ready", "sampling", "cleanup", "closed"]
         )
     else:
-        assert events == ["run", "cleanup"]
+        assert events == ["run", "first_sample", "sampling", "cleanup"]
     # Direct calls explicitly opt out of scheduling, independent of prior runs.
     events.clear()
     if fail:
@@ -153,4 +160,6 @@ def test_worker_runtime_owns_sampling_session(
             task.run(WorkerContext())
     else:
         task.run(WorkerContext())
-    assert events == ["run", "cleanup"]
+    assert events == ["run", "first_sample", "sampling", "cleanup"]
+    for scope in abandoned_scopes:
+        scope.close()

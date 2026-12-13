@@ -11,6 +11,7 @@ bundle before every block."""
 from __future__ import annotations
 
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
@@ -148,7 +149,8 @@ class CollectorWorker(Worker):
             )
             result = env.state
             receiver.maybe_load(modules, norm_views, flat_params)
-            with torch.inference_mode():
+            affinity_active = False
+            with torch.inference_mode(), ExitStack() as affinity_scope:
                 history = CollectorHistory(self.num_envs, self.policy_input_spec, inference_dev)
                 if env_device.type == "cpu" and inference_dev.type == "cuda":
                     inputs = CollectorInputs(
@@ -267,19 +269,18 @@ class CollectorWorker(Worker):
                                 completed_episodes=episode_stats.take_episodes(),
                             )
                         )
-                        context.sampling_initialized()
+                        if not affinity_active:
+                            affinity_scope.enter_context(context.cpu_affinity())
+                            affinity_active = True
                         if self.stop.is_set():
                             return
         finally:
-            try:
-                context.sampling_finished()
-            finally:
-                # Shutdown may leave records after the parent stops consuming. Never
-                # wait for the child queue feeder while joining this worker.
-                self.timings.cancel_join_thread()
-                self.timings.close()
-                if perf_window is not None:
-                    perf_window.close()
-                if inputs is not None:
-                    inputs.finish()
-                self.startup.close()
+            # Shutdown may leave records after the parent stops consuming. Never
+            # wait for the child queue feeder while joining this worker.
+            self.timings.cancel_join_thread()
+            self.timings.close()
+            if perf_window is not None:
+                perf_window.close()
+            if inputs is not None:
+                inputs.finish()
+            self.startup.close()

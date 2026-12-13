@@ -206,15 +206,50 @@ class ActorLoss(nn.Module):
         )
 
 
+class ActorGradients:
+    """Fixed actor gradient buffers; optimizer and EMA are deliberately excluded."""
+
+    def __init__(self, parameters: tuple[nn.Parameter, ...], nonfinite: torch.Tensor) -> None:
+        self.parameters = parameters
+        self.buffers: tuple[torch.Tensor | None, ...] = tuple(None for _ in parameters)
+        self.nonfinite = nonfinite
+        self.norm = torch.zeros_like(nonfinite)
+        # Capture executes the body once. Enable counting only for real replays.
+        self.count_enabled = torch.zeros_like(nonfinite)
+
+    @torch.no_grad()
+    def __call__(self, gradients: tuple[torch.Tensor | None, ...]) -> None:
+        for parameter, gradient in zip(self.parameters, gradients, strict=True):
+            if gradient is None:
+                parameter.grad = None
+            else:
+                if parameter.grad is None:
+                    parameter.grad = torch.empty_like(gradient)
+                parameter.grad.copy_(gradient)
+        self.norm.copy_(nn.utils.clip_grad_norm_(self.parameters, 1.0))
+        nn.utils.clip_grad_value_(self.parameters, 0.1)
+        self.nonfinite.add_((~torch.isfinite(self.norm)).to(self.nonfinite.dtype) * self.count_enabled)
+        for parameter in self.parameters:
+            if parameter.grad is not None:
+                parameter.grad.copy_(
+                    torch.where(torch.isfinite(parameter.grad), parameter.grad, torch.zeros_like(parameter.grad))
+                )
+
+
 class ActorLossGraph:
     """Per-learner lazy capture cache, deliberately not an nn.Module.
 
     Capture warmup must not consume training randomness. Input signatures are
     fixed after capture; changing them is an error, never an eager fallback.
     This manager is an ordinary learner attribute, not checkpoint payload.
+    Its loss must be consumed once by ``backward(loss)`` as a complete actor
+    update, not composed with other losses: gradient clipping is nonlinear.
     """
 
-    def __init__(self, pi: Policy, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg) -> None:
+    def __init__(
+        self, pi: Policy, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg, *, nonfinite: torch.Tensor
+    ) -> None:
+        self.gradients = ActorGradients(tuple(p for p in pi.parameters() if p.requires_grad), nonfinite)
         self.pi = pi
         self.models = models
         self.task = task
@@ -242,9 +277,25 @@ class ActorLossGraph:
         shaped = states.reshape(self.cfg.horizon, self.cfg.pi_batch, self.models.wm.world_state.size)
         return ActorUpdate(loss, list(shaped.unbind(0)), list(frames.unbind(0)), list(goals.unbind(0)), r, d, before)
 
+    def backward(self, loss: torch.Tensor) -> torch.Tensor:
+        """Replay backward, clipping and sanitization once; leave native step outside."""
+        for parameter, gradient in zip(self.gradients.parameters, self.gradients.buffers, strict=True):
+            parameter.grad = gradient
+        loss.backward()
+        return self.gradients.norm.clone()
+
+    def reset(self) -> None:
+        """Discard ephemeral capture state when restoring a checkpoint."""
+        self.capture = None
+        self.gradients = ActorGradients(self.gradients.parameters, self.gradients.nonfinite)
+        self.pi.zero_grad(set_to_none=True)
+
     def _capture(self, args: GraphInputs, signature: InputSignature) -> CapturedActorLoss:
         module = ActorLoss(self.pi, self.models, self.task, self.cfg)
         module.sync_norms()
+        prior_grads = tuple(p.grad for p in self.gradients.parameters)
+        self.pi.zero_grad(set_to_none=True)
+        self.gradients.count_enabled.zero_()
         rng_cpu = torch.get_rng_state().clone()
         rng_cuda = torch.cuda.get_rng_state_all()
         # Third-party capability detection: supported Torch versions do not all
@@ -253,9 +304,14 @@ class ActorLossGraph:
         try:
             if override is not None:
                 override(True)
-            replay = capture_loss_graph(module, args, warmup_iters=1)
+            replay = capture_loss_graph(module, args, warmup_iters=1, parameter_grad_callback=self.gradients)
+            self.gradients.buffers = tuple(p.grad for p in self.gradients.parameters)
+            self.gradients.norm.zero_()
+            self.gradients.count_enabled.fill_(1)
             torch.cuda.synchronize()
         finally:
+            for parameter, gradient in zip(self.gradients.parameters, prior_grads, strict=True):
+                parameter.grad = gradient
             if override is not None:
                 override(False)
             torch.set_rng_state(rng_cpu)

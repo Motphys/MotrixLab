@@ -34,21 +34,27 @@ from motrix_rl.numa import apply_binding, spawn_placement
 class WorkerContext:
     """Borrowed child runtime; the framework owns its sampling session.
 
-    Direct calls use an empty context. Sampling events then leave CPU placement
+    Direct calls use an empty context. Affinity scopes then leave CPU placement
     untouched, just like workers started without CPU scheduling.
     """
 
     _sampling_session: CpuSchedulingSession | None = None
 
-    def sampling_initialized(self) -> None:
-        """Report the first successful sampling path, after initialization."""
-        if self._sampling_session is not None:
-            self._sampling_session.activate()
+    @contextmanager
+    def cpu_affinity(self) -> Iterator[None]:
+        """Pin the calling thread to the configured primary CPU, then restore it.
 
-    def sampling_finished(self) -> None:
-        """End sampling before algorithm-owned environment/resource cleanup."""
-        if self._sampling_session is not None:
-            self._sampling_session.close()
+        OpenMP helpers retain their startup placement; this only binds the caller.
+        Enter after the first successful sample if it must run with wide affinity.
+        Leave this scope before cleaning up algorithm-owned environments/resources.
+        """
+        try:
+            if self._sampling_session is not None:
+                self._sampling_session.activate()
+            yield
+        finally:
+            if self._sampling_session is not None:
+                self._sampling_session.close()
 
 
 @dataclass(frozen=True)

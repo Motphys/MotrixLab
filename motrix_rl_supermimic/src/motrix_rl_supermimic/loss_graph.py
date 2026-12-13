@@ -14,12 +14,23 @@ from torch.autograd.function import once_differentiable
 TensorTuple = tuple[torch.Tensor, ...]
 
 
-def capture_loss_graph(module: nn.Module, sample_args: TensorTuple, *, warmup_iters: int) -> Callable[..., TensorTuple]:
+def capture_loss_graph(
+    module: nn.Module,
+    sample_args: TensorTuple,
+    *,
+    warmup_iters: int,
+    parameter_grad_callback: Callable[[tuple[torch.Tensor | None, ...]], None] | None = None,
+) -> Callable[..., TensorTuple]:
     """Capture a scalar loss (first output) and optional detached auxiliary outputs.
 
     Each loss owns a capture stream and memory pool. cuBLAS keys workspace by
     capture stream, so the WM and actor must capture separately to replay on
     different streams without sharing scratch memory.
+
+    A parameter-gradient callback owns parameter ``.grad`` writes and processing;
+    those gradients are not returned to AccumulateGrad. Such a loss must be
+    consumed once by its update owner, not treated as a composable autograd loss
+    when the callback performs nonlinear processing such as clipping.
     """
     device = sample_args[0].device
     parameters = tuple(p for p in module.parameters() if p.requires_grad)
@@ -48,6 +59,10 @@ def capture_loss_graph(module: nn.Module, sample_args: TensorTuple, *, warmup_it
         grad_loss = torch.ones_like(static_outputs[0])
         with torch.cuda.graph(backward_graph, pool=pool, stream=capture_stream):
             static_grads = torch.autograd.grad(static_outputs[0], grad_inputs, grad_loss, allow_unused=True)
+            if parameter_grad_callback is not None:
+                # The callback owns parameter .grad storage and processing. Do
+                # not return these gradients to AccumulateGrad a second time.
+                parameter_grad_callback(static_grads[len(grad_arg_indices) :])
 
     class ReplayLoss(torch.autograd.Function):
         @staticmethod
@@ -67,7 +82,10 @@ def capture_loss_graph(module: nn.Module, sample_args: TensorTuple, *, warmup_it
             arg_grads = [None] * len(static_args)
             for i, arg_grad in zip(grad_arg_indices, static_grads[: len(grad_arg_indices)], strict=True):
                 arg_grads[i] = arg_grad
-            return (*arg_grads, *static_grads[len(grad_arg_indices) :])
+            parameter_grads = static_grads[len(grad_arg_indices) :]
+            if parameter_grad_callback is not None:
+                parameter_grads = (None,) * len(parameters)
+            return (*arg_grads, *parameter_grads)
 
     def replay(*args: torch.Tensor) -> TensorTuple:
         return ReplayLoss.apply(*args, *parameters)
