@@ -30,7 +30,7 @@ from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
-from motrix_rl.worker import Worker
+from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.collector_inputs import CollectorInputs
 from motrix_rl_supermimic.config import AgentCfg
@@ -94,7 +94,7 @@ class CollectorWorker(Worker):
     timings: Queue
     amp_dtype: torch.dtype | None = None
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         env: SuperMimicEnv | None = None
         inputs: CollectorInputs | None = None
         perf_window: PerfTimingWindow | None = None
@@ -267,12 +267,12 @@ class CollectorWorker(Worker):
                                 completed_episodes=episode_stats.take_episodes(),
                             )
                         )
-                        self.sampling_initialized()
+                        context.sampling_initialized()
                         if self.stop.is_set():
                             return
         finally:
             try:
-                self.sampling_finished()
+                context.sampling_finished()
             finally:
                 # Shutdown may leave records after the parent stops consuming. Never
                 # wait for the child queue feeder while joining this worker.

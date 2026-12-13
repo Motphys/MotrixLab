@@ -22,6 +22,7 @@ from motrix_rl.config import LoggingConfig
 from motrix_rl.console.panel import TimingNode, TrainingPanelSession, TrainingPanelStats, render_training_panel
 from motrix_rl.log.timing import TimingReport
 from motrix_rl.log.training_metrics import TrainingMetrics
+from motrix_rl.worker import WorkerContext
 
 pytestmark = pytest.mark.integration
 
@@ -29,9 +30,9 @@ pytestmark = pytest.mark.integration
 class _ToyCollectorWorker(CollectorWorker):
     """Register the simulator-free fixture only inside its spawned test worker."""
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         register_toy()
-        super().run()
+        super().run(context)
 
 
 def _capture_training_panel(

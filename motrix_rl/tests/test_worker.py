@@ -12,7 +12,7 @@ from multiprocessing.queues import Queue
 import numpy as np
 import pytest
 
-from motrix_rl.worker import Worker, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
+from motrix_rl.worker import Worker, WorkerContext, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
 
 
 @dataclass
@@ -25,7 +25,7 @@ class _ExampleWorker(Worker):
         self.result_queue = result_queue
         self.config = config
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         self.result_queue.put(self.config.value)
 
 
@@ -36,7 +36,7 @@ class _SlottedWorker(Worker):
         self.result_queue = result_queue
         self.value = value
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         self.result_queue.put(self.value)
 
 
@@ -45,10 +45,10 @@ class _FrozenWorker(Worker):
     result_queue: Queue
     value: int
 
-    def run(self) -> None:
-        self.sampling_initialized()
+    def run(self, context: WorkerContext) -> None:
+        context.sampling_initialized()
         self.result_queue.put(self.value)
-        self.sampling_finished()
+        context.sampling_finished()
 
 
 @pytest.mark.integration
@@ -75,7 +75,7 @@ class _RuntimeProbe(Worker):
     def __init__(self, results) -> None:
         self.results = results
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         import torch
 
         self.results.put(
@@ -174,7 +174,7 @@ class _NoisyWorker(Worker):
         self.log_path = log_path
         self.done = done
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         import logging
         import os
         import sys
@@ -210,7 +210,7 @@ def test_worker_without_log_path_keeps_default_stdio(tmp_path) -> None:
         def __init__(self, done) -> None:
             self.done = done
 
-        def run(self) -> None:
+        def run(self, context: WorkerContext) -> None:
             self.done.put(True)
 
     handle = _QuietWorker(done).start(ctx, name="quiet", runtime=WorkerRuntime())
@@ -226,7 +226,7 @@ def test_worker_resolves_cpu_spec_before_spawn_and_preserves_explicit_thread_bud
     seen = []
 
     class Task(Worker):
-        def run(self):
+        def run(self, context: WorkerContext) -> None:
             seen.append("run")
 
     monkeypatch.setattr("motrix_rl.worker.apply_binding", lambda *args: None)
@@ -236,12 +236,12 @@ def test_worker_resolves_cpu_spec_before_spawn_and_preserves_explicit_thread_bud
 
 
 class _FailingWorker(Worker):
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         raise ValueError("large report " + "x" * 100_000 + " failure-tail")
 
 
 class _NativeExitWorker(Worker):
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         os._exit(7)
 
 

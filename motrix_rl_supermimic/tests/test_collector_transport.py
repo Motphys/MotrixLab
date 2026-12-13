@@ -29,6 +29,7 @@ from motrix_rl.transport.weight_channel import (
     HostWeightSender,
     WeightChannelShared,
 )
+from motrix_rl.worker import WorkerContext
 from motrix_rl_supermimic import collector
 
 
@@ -286,7 +287,7 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         stop=stop,
         startup=Startup(),
         timings=timings,
-    ).run()
+    ).run(WorkerContext())
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 4
     _assert_collector_timings(timings, parent_ring.write_completed_count)
@@ -362,7 +363,7 @@ def test_collector_run_propagates_failure_and_closes_owned_resources() -> None:
     )
 
     with pytest.raises(ValueError, match="supermimic-missing-collector-task.*not registered"):
-        worker.run()
+        worker.run(WorkerContext())
 
     assert closed == [True]
     _assert_collector_timings(timings, successful_pushes=0)
@@ -494,7 +495,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         stop=stop,
         startup=Startup(),
         timings=timings,
-    ).run()
+    ).run(WorkerContext())
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 2
     _assert_collector_timings(timings, parent_ring.write_completed_count)

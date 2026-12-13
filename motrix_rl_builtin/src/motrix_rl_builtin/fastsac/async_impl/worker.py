@@ -27,7 +27,7 @@ from pathlib import Path
 from queue import Empty, Full
 
 # Import the framework bootstrap before this module's first Torch import.
-from motrix_rl.worker import Worker
+from motrix_rl.worker import Worker, WorkerContext
 
 import torch
 
@@ -180,7 +180,7 @@ class CollectorWorker(Worker):
     collector_id: int = 0
     final_store: FinalObsStorage | None = None
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         ring = self.ring
         _install_graceful_sigint(self.control)
         env: FastSacEnvWrap | None = None
@@ -263,7 +263,7 @@ class CollectorWorker(Worker):
                 if not collector.step_once():
                     time.sleep(opts.idle_sleep_s)  # ring full -> backpressure
                     continue
-                self.sampling_initialized()
+                context.sampling_initialized()
                 steps = self.control.collector_steps_at(self.collector_id)
                 if not first_stats_sent and steps >= first_stats_steps:
                     first_stats_sent = True
@@ -278,7 +278,7 @@ class CollectorWorker(Worker):
                     self.collector_data_queue.put(collector.snapshot_stats())
         finally:
             try:
-                self.sampling_finished()
+                context.sampling_finished()
             finally:
                 self.control.set_stop()  # stop even if restoring affinity fails
                 try:
@@ -336,7 +336,7 @@ class LearnerWorker(Worker):
     notify_checkpoints: bool = False
     observation_spec: ObservationSpec | None = None
 
-    def run(self) -> None:
+    def run(self, context: WorkerContext) -> None:
         is_primary = self.num_learners == 1 or self.rank == 0
         if self.num_learners > 1:
             import torch.distributed as dist

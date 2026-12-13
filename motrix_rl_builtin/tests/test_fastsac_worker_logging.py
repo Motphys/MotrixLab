@@ -11,6 +11,7 @@ import torch
 from motrix_rl_builtin.fastsac.async_impl import worker
 
 from motrix_rl.log.timing import TimingReport, TimingScope
+from motrix_rl.worker import WorkerContext
 
 
 @pytest.mark.parametrize("resume_step", [0, 10])
@@ -108,7 +109,7 @@ def test_learner_reports_initial_and_first_update_without_shifting_aligned_windo
         weight_ipc=[],
         collector_ids=[],
         learner_data_queue=payloads,
-    ).run()
+    ).run(WorkerContext())
     assert observed_steps == [resume_step, resume_step + 2, resume_step + 5, resume_step + 6]
     # Sampling shared cursors is restricted to emitted windows, never every loop.
     assert ring.size.call_count == len(observed_steps)
@@ -172,7 +173,7 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
     )
 
     with pytest.raises(RuntimeError, match=failure_point):
-        task.run()
+        task.run(WorkerContext())
 
     control.set_stop.assert_called_once_with()
     collector.close.assert_called_once_with()
