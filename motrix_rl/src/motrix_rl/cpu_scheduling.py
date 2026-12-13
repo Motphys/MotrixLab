@@ -38,6 +38,14 @@ class CpuSchedulingCfg:
     placement: Literal["auto", "default", "topology"] = "auto"
 
 
+def resolve_cpu_scheduling(placement: Literal["auto", "default", "topology"] | None = None) -> CpuSchedulingCfg:
+    """Resolve launcher options once; an explicit non-auto selection wins over the environment."""
+    requested = os.environ.get("MOTRIX_CPU_PLACEMENT", "auto") if placement in (None, "auto") else placement
+    if requested not in ("auto", "default", "topology"):
+        raise ValueError(f"unsupported CPU placement: {requested!r}")
+    return CpuSchedulingCfg(placement=requested)
+
+
 @dataclass(frozen=True)
 class CpuResourceConstraints:
     """Caller-requested limits; the framework detects the effective CPU set."""

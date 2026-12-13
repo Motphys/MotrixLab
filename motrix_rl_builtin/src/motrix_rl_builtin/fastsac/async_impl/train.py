@@ -31,7 +31,6 @@ from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.device import resolve_default_device
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -211,7 +210,7 @@ class Trainer(TrainerBase):
             param_numel,
             cpus_per_collector=cpus_per_collector,
         )
-        if os.environ.get("MOTRIX_CPU_PLACEMENT") == "topology":
+        if self._context.cpu_scheduling.placement == "topology":
             if num_collectors != 1 or num_learners != 1:
                 raise ValueError("experimental topology CPU placement currently requires one collector and one learner")
         learner_devices = [learner.device for learner in topology.learners]
@@ -464,7 +463,7 @@ class Trainer(TrainerBase):
                         runtime=WorkerRuntime(
                             seed=task.seed,
                             log_path=worker_logs[name],
-                            cpu_scheduling=CpuSchedulingCfg(placement=os.environ.get("MOTRIX_CPU_PLACEMENT", "auto"))
+                            cpu_scheduling=self._context.cpu_scheduling
                             if num_collectors == 1 and num_learners == 1
                             else None,
                         ),

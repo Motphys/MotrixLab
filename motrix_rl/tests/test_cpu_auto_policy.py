@@ -6,6 +6,16 @@ import pytest
 from motrix_rl import cpu_scheduling as scheduling
 
 
+@pytest.mark.parametrize("requested,expected", [(None, "default"), ("auto", "default"), ("topology", "topology")])
+def test_launcher_request_precedence(monkeypatch, requested, expected) -> None:
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "default")
+    assert scheduling.resolve_cpu_scheduling(requested).placement == expected
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "invalid")
+    with pytest.raises(ValueError, match="unsupported CPU placement"):
+        scheduling.resolve_cpu_scheduling()
+    assert scheduling.resolve_cpu_scheduling("default").placement == "default"
+
+
 def test_default_cannot_silently_disable_initialized_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     placement = scheduling.CpuPlacement(0, (1,), (0, 1))
     monkeypatch.setattr(scheduling, "_configured_placement", placement)

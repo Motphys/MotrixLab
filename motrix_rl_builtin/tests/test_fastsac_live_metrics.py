@@ -669,10 +669,12 @@ def test_async_topology_accepts_resolved_worker_cpu_budget(tmp_path, monkeypatch
     from motrix_rl_builtin.fastsac.async_impl import train as async_train
 
     monkeypatch.setattr(sys.modules[__name__], "NUM_COLLECTORS", 1)
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
+    from motrix_rl.cpu_scheduling import CpuSchedulingCfg
+
     sink = _RecordingSink(tmp_path / "metrics.jsonl")
     workers = _Workers(sink, [_Stage((10,), updates=0)])
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
+    trainer._context = replace(trainer._context, cpu_scheduling=CpuSchedulingCfg("topology"))
     resolve = async_train.resolve_fastsac_topology
     topology = resolve()
     topology = replace(
@@ -687,10 +689,14 @@ def test_async_topology_accepts_resolved_worker_cpu_budget(tmp_path, monkeypatch
 
 
 def test_async_topology_rejects_multiple_collectors_before_spawn(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "topology")
+    from dataclasses import replace
+
+    from motrix_rl.cpu_scheduling import CpuSchedulingCfg
+
     sink = _RecordingSink(tmp_path / "metrics.jsonl")
     workers = _Workers(sink, [])
     trainer, _ = _train_async(tmp_path, monkeypatch, workers, num_iterations=10)
+    trainer._context = replace(trainer._context, cpu_scheduling=CpuSchedulingCfg("topology"))
     with pytest.raises(ValueError, match="one collector and one learner"):
         trainer.train()
     assert not workers.ctx.processes

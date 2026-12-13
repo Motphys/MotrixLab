@@ -173,6 +173,8 @@ def create_trainer_context(
     resume_from: str | None = None,
     metrics: MotrixLiveLogger | None = None,
 ) -> TrainerContext[Any]:
+    from motrix_rl.cpu_scheduling import resolve_cpu_scheduling
+
     _validate_runtime_config(logging, checkpoint)
     metadata = run.metadata
     return TrainerContext(
@@ -191,6 +193,7 @@ def create_trainer_context(
         render=render,
         resume_from=resume_from,
         metrics=metrics or MotrixLiveLogger.disabled(),
+        cpu_scheduling=resolve_cpu_scheduling(),
     )
 
 
