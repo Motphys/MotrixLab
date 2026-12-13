@@ -21,6 +21,7 @@ import torch
 from motrix_env_core.sim.read import SimDataQuery
 
 KernelDataType = TypeVar("KernelDataType")
+_SCALAR_TYPES = {"bool": bool, "int": int, "float": float}
 
 
 def is_kernel_data_type(value_type: object) -> bool:
@@ -61,6 +62,27 @@ def iter_leaves(value: Any) -> Iterator[tuple[tuple[str, ...], Any, Any]]:
     yield from _iter_class_leaves(type(value), value, (), ())
 
 
+@torch.compiler.assume_constant_result
+def _class_fields(value_type: type) -> tuple[tuple[str, Any, bool, bool, str], ...]:
+    """Resolve and classify static annotations without tracing Python type introspection.
+
+    Builtin scalar types are restored from module globals by the walker: Dynamo
+    cannot install builtin identity guards on an assume-constant result's items.
+    Only class metadata is constant; instances and mapping contents stay live.
+    """
+    hints = get_type_hints(value_type, include_extras=True)
+    return tuple(
+        (
+            data_field.name,
+            None if hints[data_field.name] in (bool, int, float) else hints[data_field.name],
+            hints[data_field.name] in (Mapping, dict) or get_origin(hints[data_field.name]) in (Mapping, dict),
+            is_kernel_data_type(hints[data_field.name]),
+            hints[data_field.name].__name__ if hints[data_field.name] in (bool, int, float) else "",
+        )
+        for data_field in fields(value_type)
+    )
+
+
 def _iter_class_leaves(
     declared_type: type,
     value: Any,
@@ -74,16 +96,16 @@ def _iter_class_leaves(
         raise TypeError(f"KernelData value must be {declared_type.__name__}, got {type(value).__name__}.")
     value_type = type(value)
     stack = (*stack, value_type)
-    hints = get_type_hints(value_type, include_extras=True)
-    for data_field in fields(value_type):
-        annotation = hints[data_field.name]
-        field_path = (*path, data_field.name)
-        field_value = getattr(value, data_field.name)
-        if annotation in (Mapping, dict) or get_origin(annotation) in (Mapping, dict):
+    for field_name, annotation, is_mapping, is_nested, scalar_name in _class_fields(value_type):
+        if scalar_name:
+            annotation = _SCALAR_TYPES[scalar_name]
+        field_path = (*path, field_name)
+        field_value = getattr(value, field_name)
+        if is_mapping:
             if not isinstance(field_value, Mapping):
                 raise TypeError(f"KernelData {declared_type.__name__}.{'.'.join(field_path)} requires a Mapping value.")
             yield from _iter_map_leaves(field_value, field_path, stack)
-        elif is_kernel_data_type(annotation):
+        elif is_nested:
             yield from _iter_class_leaves(annotation, field_value, field_path, stack)
         else:
             yield field_path, annotation, field_value
