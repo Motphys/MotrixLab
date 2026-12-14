@@ -40,7 +40,13 @@ from motrix_env_core.mdp.observations import (
     body_projected_gravity_obs,
     command_obs,
 )
-from motrix_env_core.mdp.rewards import action_rate_reward, tracking_ang_vel_z_reward, tracking_lin_vel_xy_reward
+from motrix_env_core.mdp.rewards import (
+    action_rate_reward,
+    ang_vel_xy_reward,
+    lin_vel_z_reward,
+    tracking_ang_vel_z_reward,
+    tracking_lin_vel_xy_reward,
+)
 from motrix_env_core.mdp.terminations import colliding_termination
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
@@ -60,9 +66,7 @@ from motrix_envs.locomotion.quadruped.navigation.mdp.rewards import (
     navigation_arrival_reward,
     navigation_distance_reward,
     navigation_stop_reward,
-    penalty_ang_vel_xy_reward,
     penalty_ctrl_reward,
-    penalty_lin_vel_z_reward,
     penalty_orientation_reward,
     penalty_termination_reward,
 )
@@ -140,13 +144,13 @@ def make_navigation_rewards_cfg() -> dict[str, FuncRewardCfg]:
             weight=2.5,
         ),
         "penalty_lin_vel_z": FuncRewardCfg(
-            func=penalty_lin_vel_z_reward,
-            params={"base_lin_vel": base.linear_velocity},
+            func=lin_vel_z_reward,
+            params={"linear_velocity": base.linear_velocity},
             weight=-2.0,
         ),
         "penalty_ang_vel_xy": FuncRewardCfg(
-            func=penalty_ang_vel_xy_reward,
-            params={"base_ang_vel": base.angular_velocity},
+            func=ang_vel_xy_reward,
+            params={"angular_velocity": base.angular_velocity},
             weight=-0.05,
         ),
         "penalty_orientation": FuncRewardCfg(

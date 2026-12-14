@@ -7,8 +7,7 @@ import torch
 
 from motrix_env_core import registry
 from motrix_env_core.mdp.action_space import joint_position_action_space_from_ctrl_ranges
-from motrix_env_core.sim.model import ActuatorControlRangeQuery
-from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.model import ActuatorJointPositionQuery
 
 
 def test_joint_position_action_space_uses_symmetric_position_ranges():
@@ -46,27 +45,27 @@ def test_joint_position_action_space_subset_indices_keep_their_own_bounds():
         "go2-walk-rough",
     ],
 )
-def test_quadruped_action_space_maps_to_actuator_control_limits(env_name):
-    env = registry.make(env_name, num_envs=2, mode="train")
-    control_ranges = (
-        ActuatorControlRangeQuery(selection=ActuatorSelector(entity=None))
-        .resolve(env.model, context="action bounds")
-        .numpy()
-    )
-    action_scale = env.cfg.control_config.action_scale
-
+@pytest.mark.integration
+def test_quadruped_action_space_maps_to_actuator_control_limits(env_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch.compiler.reset()
+    compile_torch = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True))
+    # Play disables actuator delay, isolating the action-to-target mapping.
+    env = registry.make(env_name, num_envs=2, mode="play")
+    action = env.cfg.actions["joints"]
+    default_query = ActuatorJointPositionQuery(selection=action.actuators, key_pose=action.key_pose)
+    model = env.sim.compile_model((action.actuators.range, default_query))
+    control_ranges = action.actuators.range.resolve(model, context="action bounds")
+    default = default_query.resolve(model, context="action default")
+    reads = env.sim.compile_reads({"ctrl": action.actuators.ctrl})
     env.initialize()
-
-    state = env.state
-    env.apply_action(torch.zeros((2, env._num_action), dtype=torch.float32), state)
-    env.sim_data.execute()
-    torch.testing.assert_close(
-        env.sim_data["actuator_ctrls"], env.default_angles.expand(2, env._num_action), rtol=1e-7, atol=0
-    )
+    env.step(torch.zeros((2, *env.action_space.shape), dtype=torch.float32))
+    reads.execute()
+    torch.testing.assert_close(reads["ctrl"], default.expand(2, -1), rtol=1e-7, atol=0)
 
     action_low = torch.as_tensor(env.action_space.low)
     action_high = torch.as_tensor(env.action_space.high)
-    target_low = env.default_angles + action_scale * action_low
-    target_high = env.default_angles + action_scale * action_high
-    torch.testing.assert_close(target_low, torch.as_tensor(control_ranges[:, 0]), rtol=1e-7, atol=0)
-    torch.testing.assert_close(target_high, torch.as_tensor(control_ranges[:, 1]), rtol=1e-7, atol=0)
+    target_low = default + action.action_scale * action_low
+    target_high = default + action.action_scale * action_high
+    torch.testing.assert_close(target_low, control_ranges[:, 0], rtol=1e-7, atol=0)
+    torch.testing.assert_close(target_high, control_ranges[:, 1], rtol=1e-7, atol=0)

@@ -14,6 +14,7 @@ subclass is needed.
 
 import re
 
+import torch
 from motrix_robots.humanoid import HumanoidRobotCfg
 
 from motrix_env_core.base import SimCfg
@@ -41,6 +42,7 @@ from motrix_env_core.mdp.observations import (
     body_projected_gravity_obs,
     command_obs,
 )
+from motrix_env_core.mdp.randomization import randomize_parameter, randomize_parameter_offset
 from motrix_env_core.mdp.rewards import (
     alive_reward,
     tracking_ang_vel_z_reward,
@@ -77,17 +79,15 @@ from motrix_env_core.sim.write import (
     LinkMassWrite,
 )
 from motrix_envs.config.scene import StandardSceneAssetsCfg, StandardSceneCfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.command import WalkCommandCfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.reset import (
-    randomize_walk_base_com,
+from motrix_envs.locomotion.humanoid.mdp.command import WalkCommandCfg
+from motrix_envs.locomotion.humanoid.mdp.observations import gait_phase_obs
+from motrix_envs.locomotion.humanoid.mdp.randomization import WalkRandomizationCfg
+from motrix_envs.locomotion.humanoid.mdp.reset import (
     randomize_walk_base_mass,
     randomize_walk_friction,
-    randomize_walk_scale,
     reset_walk_state,
 )
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import (
+from motrix_envs.locomotion.humanoid.mdp.rewards import (
     feet_phase_reward,
     make_pose_reward_cfg,
     penalty_action_rate_reward,
@@ -153,21 +153,21 @@ def make_walk_events_cfg(
         return events
     if randomization.kp_scale_range[1] > randomization.kp_scale_range[0]:
         events["randomize_kp"] = FuncEventCfg(
-            func=randomize_walk_scale,
+            func=randomize_parameter,
             mode="reset",
             params={
                 "nominal": ActuatorKpQuery(selection=ActuatorSelector(entity=None)),
-                "scale_range": randomization.kp_scale_range,
+                "ranges": randomization.kp_scale_range,
                 "output": ActuatorKpWrite(selection=ActuatorSelector(entity=None)),
             },
         )
     if randomization.damping_scale_range[1] > randomization.damping_scale_range[0]:
         events["randomize_damping"] = FuncEventCfg(
-            func=randomize_walk_scale,
+            func=randomize_parameter,
             mode="reset",
             params={
                 "nominal": ActuatorDampingQuery(selection=ActuatorSelector(entity=None)),
-                "scale_range": randomization.damping_scale_range,
+                "ranges": randomization.damping_scale_range,
                 "output": ActuatorDampingWrite(selection=ActuatorSelector(entity=None)),
             },
         )
@@ -187,11 +187,11 @@ def make_walk_events_cfg(
     if randomization.link_mass_scale_range[1] > randomization.link_mass_scale_range[0]:
         nonbase = LinkSelector("robot", patterns=(f"(?!{re.escape(robot.base_link_name)}$).*",))
         events["randomize_link_mass"] = FuncEventCfg(
-            func=randomize_walk_scale,
+            func=randomize_parameter,
             mode="reset",
             params={
                 "nominal": LinkMassQuery(selection=nonbase),
-                "scale_range": randomization.link_mass_scale_range,
+                "ranges": randomization.link_mass_scale_range,
                 "output": LinkMassWrite(selection=nonbase),
             },
         )
@@ -208,13 +208,13 @@ def make_walk_events_cfg(
         )
     if any(width > 0.0 for width in randomization.base_com_offset_noise):
         events["randomize_base_com"] = FuncEventCfg(
-            func=randomize_walk_base_com,
+            func=randomize_parameter_offset,
             mode="reset",
             params={
                 "nominal": LinkCenterOfMassQuery(
-                    selection=LinkSelector(entity=None, names=robot.resolved_base_link_name)
+                    selection=LinkSelector(entity=None, names=(robot.resolved_base_link_name,))
                 ),
-                "noise": randomization.base_com_offset_noise,
+                "amplitude": torch.tensor(randomization.base_com_offset_noise),
                 "output": LinkComWrite(selection=LinkSelector(entity=None, names=(robot.resolved_base_link_name,))),
             },
         )

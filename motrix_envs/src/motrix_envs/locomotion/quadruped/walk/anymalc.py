@@ -1,19 +1,20 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""ANYmal-C flat- and rough-terrain walk configuration and environment registration.
+"""ANYmal-C presets provide explicit frame/contact resources and task differences."""
 
-The ANYmal-C MJCF only ships base linear-velocity and gyro sensors, so the frame
-sensors that :class:`QuadrupedWalkTask` expects (local linear velocity, up vector,
-per-foot position) are declared here via :class:`FrameSensorCfg` instead of edited
-into the robot file.
-"""
+from copy import deepcopy
 
+import torch
 from motrix_robots.anymal import AnymalC
 
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
+    ActuatorForceSensorCfg,
+    ContactReportField,
+    ContactSensorCfg,
+    ContactSensorReduce,
     FlatTerrainCfg,
     FrameObjectKind,
     FrameRefKind,
@@ -21,22 +22,65 @@ from motrix_env_core.config.scene import (
     FrameSensorType,
     HFieldTerrainCfg,
 )
+from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.manager.events import FuncEventCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.mdp.terminations import colliding_termination
+from motrix_env_core.sim.model import LinkMassQuery
+from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.quadruped.walk.cfg import (
     QuadrupedSceneCfg,
     QuadrupedTaskSensorsCfg,
-    QuadrupedWalkEnvCfg,
+    QuadrupedWalkCfg,
     QuadrupedWalkTerrainSceneAssetsCfg,
-    RewardConfig,
-    RewardScales,
-    Sensor,
 )
-from motrix_envs.locomotion.quadruped.walk.walk import QuadrupedWalkTask
+from motrix_envs.locomotion.quadruped.walk.mdp.events import randomize_walk_base_mass
 
 
 @configclass
 class AnymalCWalkSensorsCfg(QuadrupedTaskSensorsCfg):
     """Quadruped contact sensors plus the ANYmal-C frame sensors its MJCF lacks."""
+
+    front_left_contact: ContactSensorCfg = ContactSensorCfg(
+        geom1="floor",
+        geom2="LF_FOOT",
+        reduce=ContactSensorReduce.netforce,
+        data=[ContactReportField.found, ContactReportField.force],
+    )
+    front_right_contact: ContactSensorCfg = ContactSensorCfg(
+        geom1="floor",
+        geom2="RF_FOOT",
+        reduce=ContactSensorReduce.netforce,
+        data=[ContactReportField.found, ContactReportField.force],
+    )
+    rear_left_contact: ContactSensorCfg = ContactSensorCfg(
+        geom1="floor",
+        geom2="LH_FOOT",
+        reduce=ContactSensorReduce.netforce,
+        data=[ContactReportField.found, ContactReportField.force],
+    )
+    rear_right_contact: ContactSensorCfg = ContactSensorCfg(
+        geom1="floor",
+        geom2="RH_FOOT",
+        reduce=ContactSensorReduce.netforce,
+        data=[ContactReportField.found, ContactReportField.force],
+    )
+
+    force_0: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LF_HAA")
+    force_1: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LF_HFE")
+    force_2: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LF_KFE")
+    force_3: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RF_HAA")
+    force_4: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RF_HFE")
+    force_5: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RF_KFE")
+    force_6: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LH_HAA")
+    force_7: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LH_HFE")
+    force_8: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="LH_KFE")
+    force_9: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RH_HAA")
+    force_10: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RH_HFE")
+    force_11: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="RH_KFE")
 
     local_linvel: FrameSensorCfg = FrameSensorCfg(
         object_type=FrameObjectKind.site,
@@ -83,76 +127,64 @@ class AnymalCWalkSensorsCfg(QuadrupedTaskSensorsCfg):
     )
 
 
-@configclass
-class AnymalCWalkSceneCfg(QuadrupedSceneCfg):
-    """Walk scene whose sensors include the ANYmal-C frame sensors."""
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        base = self.sensors
-        self.sensors = AnymalCWalkSensorsCfg(
-            front_left_contact=base.front_left_contact,
-            front_right_contact=base.front_right_contact,
-            rear_left_contact=base.rear_left_contact,
-            rear_right_contact=base.rear_right_contact,
+def _make_cfg() -> QuadrupedWalkCfg:
+    cfg = QuadrupedWalkCfg(
+        scene=QuadrupedSceneCfg(
+            objs=StandardSceneObjsCfg(
+                floor=FlatTerrainCfg(material="mat_ground", friction=(0.6, 0.005, 0.0001)), robot=AnymalC()
+            ),
+            sensors=AnymalCWalkSensorsCfg(),
         )
+    )
+    gyro = SensorSelector(names=("base_gyro",)).values
+    cfg.commands["velocity"].feet.world_positions = GeomSelector(
+        names=("LF_FOOT", "RF_FOOT", "LH_FOOT", "RH_FOOT"), preserve_order=True
+    ).position
+    for group in cfg.observations.values():
+        group.terms["gyro"].params["signal"] = gyro
+    cfg.events["reset_state"].params.update(initial_position=torch.tensor((0.0, 0.0, 0.5)), spawn_xy_range=0.0)
+    cfg.rewards["tracking_ang_vel"].params["gyro"] = gyro
+    cfg.rewards["ang_vel_xy"].params["angular_velocity"] = gyro
+    cfg.rewards["swing_feet_z"].params["target_foot_height"] = 0.05
+    base = LinkSelector(names="base")
+    cfg.events["randomize_mass"] = FuncEventCfg(
+        mode="reset",
+        func=randomize_walk_base_mass,
+        params={
+            "nominal": LinkMassQuery(selection=base),
+            "scale_range": (1.0, 1.0),
+            "offset_range": (-1.5, 1.5),
+            "output": base.write.mass,
+        },
+    )
+    cfg.terminations["collision"] = FuncTerminationCfg(
+        func=colliding_termination,
+        params={"colliding": GeomPairSelector(pairs=(("floor", "base"),)).colliding},
+    )
+    return cfg
 
 
 @registry.envcfg("anymalc-walk-flat")
-@configclass
-class AnymalCWalkDirectEnvCfg(QuadrupedWalkEnvCfg):
+def make_anymalc_walk_flat_cfg() -> QuadrupedWalkCfg:
     """Track locomotion commands with ANYmal-C on flat ground.
 
-    zh_CN: 控制 ANYmal-C 在平地上跟踪移动速度指令。
+    zh_CN: 控制 ANYmal-C 在平地上跟踪行走指令。
     """
-
-    render_spacing: float = 0.0
-    spawn_xy_range: float = 4.0
-    scene: AnymalCWalkSceneCfg = AnymalCWalkSceneCfg(
-        objs=StandardSceneObjsCfg(
-            floor=FlatTerrainCfg(
-                material="mat_ground",
-                friction=(0.6, 0.005, 0.0001),
-            ),
-            robot=AnymalC(),
-        ),
-    )
-
-    # Reward/action tuning mirrors the proven Go2 walk recipe; only the base
-    # height and spawn z are adapted for ANYmal-C. action_scale stays at the
-    # QuadrupedWalkEnvCfg default (0.25) instead of the navigation task's 0.06,
-    # which was too small to express a stepping gait.
-    reward_config: RewardConfig = RewardConfig(
-        scales=RewardScales(similar_to_default=-0.05),
-        tracking_ang_vel_sigma=0.05,
-        target_foot_height=0.05,
-        base_height_target=0.5,
-    )
-    initial_base_position: tuple[float, float, float] = (0.0, 0.0, 0.5)
-    # ANYmal-C MJCF names its gyro ``base_gyro``; reuse it instead of adding a new one.
-    sensor: Sensor = Sensor(gyro="base_gyro")
+    return _make_cfg()
 
 
 @registry.envcfg("anymalc-walk-rough")
-@configclass
-class AnymalCWalkRoughDirectEnvCfg(AnymalCWalkDirectEnvCfg):
+def make_anymalc_walk_rough_cfg() -> QuadrupedWalkCfg:
     """Track walking commands with ANYmal-C on a procedural rough height field.
 
     zh_CN: 控制 ANYmal-C 在程序化粗糙高度场上跟踪行走指令。
     """
-
-    scene: AnymalCWalkSceneCfg = AnymalCWalkSceneCfg(
-        assets=QuadrupedWalkTerrainSceneAssetsCfg(),
-        objs=StandardSceneObjsCfg(
-            floor=HFieldTerrainCfg(
-                hfield="terrain",
-                material="mat_ground",
-                friction=(0.6, 0.005, 0.0001),
-            ),
-            robot=AnymalC(),
-        ),
-    )
+    cfg = deepcopy(_make_cfg())
+    cfg.scene.assets = QuadrupedWalkTerrainSceneAssetsCfg()
+    cfg.scene.objs.floor = HFieldTerrainCfg(hfield="terrain", material="mat_ground", friction=(0.6, 0.005, 0.0001))
+    cfg.events["reset_state"].params["spawn_xy_range"] = 4.0
+    return cfg
 
 
-registry.env("anymalc-walk-flat")(QuadrupedWalkTask)
-registry.env("anymalc-walk-rough")(QuadrupedWalkTask)
+registry.env("anymalc-walk-flat")(ManagerEnv)
+registry.env("anymalc-walk-rough")(ManagerEnv)

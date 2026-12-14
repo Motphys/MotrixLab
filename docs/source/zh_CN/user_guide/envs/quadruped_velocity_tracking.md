@@ -1,9 +1,10 @@
 # 通用四足速度跟踪环境
 
-`QuadrupedWalkTask` 是 MotrixLab 面向四足机器人的通用速度跟踪环境。它将机体坐标系下的
+`QuadrupedWalkCfg` 声明 MotrixLab 的通用四足速度跟踪任务，并使用标准 `ManagerEnv` 运行。任务将机体坐标系下的
 `[vx, vy, yaw_rate]` 命令、四脚对角小跑参考、动作与观察构造、奖励、终止和 reset 统一为一套共享任务，
-不绑定具体机器人模型，也不假设固定的关节数量。接入新机器人时，只需提供 `QuadrupedRobotCfg`、任务所需传感器
-和一份 `QuadrupedWalkEnvCfg` 配置，无需复制环境实现。
+不绑定具体机器人模型。默认命令声明使用 12 个关节；其他关节数量须显式调整命令状态维度、selector 和模型相关奖励声明，
+具体要求见[新增机器人任务](quadruped_velocity_tracking/adding_robot.md)。接入时提供 `QuadrupedRobotCfg`、任务所需传感器
+和基于 `QuadrupedWalkCfg` 的具体配置，无需复制环境实现。
 
 ## 粗糙地形演示
 
@@ -70,7 +71,7 @@ quadruped_velocity_tracking/go2_flat_sim2real
 ## 内置机器人
 
 MotrixLab 已为下列机器人提供平地和程序化粗糙高度场配置。所有 Env ID 都注册到同一个
-`QuadrupedWalkTask`，但分别选择一份完整配置。点击训练曲线缩略图可查看 SVG 大图。
+`ManagerEnv`，但分别选择一份完整配置。点击训练曲线缩略图可查看 SVG 大图。
 
 :::{div} task-table
 | Env ID | 机器人 | 地形 | 已提供的训练配置 | 训练曲线 |
@@ -101,10 +102,12 @@ MotrixLab 已为下列机器人提供平地和程序化粗糙高度场配置。�
   <p id="anymalc-walk-rough-curve-caption">ANYmal-C（<code>anymalc-walk-rough</code>）训练曲线</p>
 </dialog>
 
-同一机器人的平地与粗糙地形配置复用机器人、控制、命令、奖励、出生范围和终止逻辑，仅在场景地形上区分。
-表中的曲线展示粗糙地形任务的训练过程：横轴为累计环境步数，纵轴为平均 Episode 回报，可用于观察策略的学习进展
-和收敛趋势。整体回报在训练早期快速提升并趋于稳定，说明策略能够较快学会持续的粗糙地形行走。在当前训练配置与
-硬件条件下，本页展示的任务约 1 ～ 2 分钟内即可收敛，体现出并行仿真与训练流程的高吞吐效率。
+平地与粗糙地形分别注册完整配置，但同一机器人的控制、命令、观察、奖励和随机化配方一致；粗糙地形只替换地形并将出生范围设为 `4 m`。
+六个 preset 共用 13 个奖励项、6 个事件、`dt=0.005 s`、`ctrl_dt=0.02 s`、`solver_iterations=3` 和零执行器延迟。
+ANYmal-C 保留原生模型/执行器、传感器接线与尺寸适配。具体契约见[任务环境设计](quadruped_velocity_tracking/env_design.md)。
+
+现有曲线与视频来自旧配方（包括 `solver_iterations=1` 和不同终止阈值），不代表当前统一配方的效果。
+当前新配方尚未完成训练验证，不能据此宣称收敛、性能或部署可用性。
 
 ## 执行命令
 

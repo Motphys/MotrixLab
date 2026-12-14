@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 import motrixsim as mtx
@@ -24,6 +25,9 @@ from motrix_robots.unitree import (
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
+    ContactReportField,
+    ContactSensorCfg,
+    ContactSensorReduce,
     KeyPoseCfg,
     MjcfFileCfg,
     RobotCfg,
@@ -32,9 +36,12 @@ from motrix_env_core.config.scene import (
     SiteCfg,
     UrdfFileCfg,
 )
+from motrix_env_core.config.scene.actuator import RefActuatorCfg
+from motrix_env_core.sim.model import TerrainHeightQuery
+from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_motrixsim.compiler import build_scene_model
 from motrix_envs.config.scene import StandardSceneObjsCfg
-from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedSceneCfg
+from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedSceneCfg, QuadrupedWalkCfg
 
 
 @configclass
@@ -208,25 +215,164 @@ def test_quadruped_leg_model_references_are_optional():
 
     assert robot.foot_contact_geom_names == (None, "robot_FR_foot", "robot_RL_foot", "robot_RR_foot")
 
-    with pytest.raises(ValueError, match="requires a contact geom name for every leg"):
-        QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=robot))
+
+def test_walk_presets_declare_contacts_for_their_robot() -> None:
+    for name in ("go1-walk-flat", "go2-walk-flat", "anymalc-walk-flat"):
+        cfg = registry.make_env_config(name)
+        command = cfg.commands["velocity"]
+        sensors = cfg.scene.sensors
+        declared_geoms = tuple(sensors[query.selection.names[0]].geom2 for query in command.feet.contacts)
+        assert declared_geoms == cfg.scene.objs.robot.foot_contact_geom_names
 
 
-def test_quadruped_scene_derives_contact_sensors_from_robot():
-    scene = QuadrupedSceneCfg(
-        objs=StandardSceneObjsCfg(
-            robot=UnitreeGo2Robot(prefix="robot_"),
+def test_walk_presets_share_control_recipe_across_robots_and_terrain() -> None:
+    reference = registry.make_env_config("go2-walk-flat")
+    for robot in ("go1", "go2", "anymalc"):
+        flat = registry.make_env_config(f"{robot}-walk-flat")
+        rough = registry.make_env_config(f"{robot}-walk-rough")
+        assert flat.scene.objs.robot.actuators == rough.scene.objs.robot.actuators
+        assert flat.scene.objs.robot.key_pose == rough.scene.objs.robot.key_pose
+        for cfg in (flat, rough):
+            assert cfg.sim == reference.sim
+            assert cfg.ctrl_dt == reference.ctrl_dt
+            assert cfg.actions["joints"].action_scale == reference.actions["joints"].action_scale
+            assert cfg.commands["velocity"].velocity == reference.commands["velocity"].velocity
+            assert set(cfg.rewards) == set(reference.rewards)
+            for name, term in cfg.rewards.items():
+                assert term.func is reference.rewards[name].func
+                assert term.weight == reference.rewards[name].weight
+            assert set(cfg.events) == set(reference.events)
+            for name, group in cfg.observations.items():
+                expected = reference.observations[name]
+                assert tuple(group.terms) == tuple(expected.terms)
+                assert group.enable_corruption == expected.enable_corruption
+                for term_name, term in group.terms.items():
+                    assert term.func is expected.terms[term_name].func
+                    assert term.scale == expected.terms[term_name].scale
+                    assert term.noise == expected.terms[term_name].noise
+            assert cfg.terminations["fallen"].params["minimum"] == reference.terminations["fallen"].params["minimum"]
+        assert (
+            rough.events["reset_state"].params["spawn_xy_range"] > flat.events["reset_state"].params["spawn_xy_range"]
         )
-    )
 
-    assert list(scene.sensors) == [
-        "front_left_contact",
-        "front_right_contact",
-        "rear_left_contact",
-        "rear_right_contact",
-    ]
-    assert scene.sensors.front_left_contact.geom2 == "robot_FL_foot"
-    assert scene.sensors.rear_right_contact.geom2 == "robot_RR_foot"
+
+def test_walk_base_preserves_explicit_scene_and_term_parameters() -> None:
+    robot = UnitreeGo2Robot()
+    robot.actuators = {"servos": RefActuatorCfg(delay_min_lag=2, delay_max_lag=4)}
+    scene = QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=robot))
+    scene.sensors.front_left_contact = ContactSensorCfg(
+        geom1="test_ground",
+        geom2="custom_foot",
+        reduce=ContactSensorReduce.netforce,
+        data=[ContactReportField.found, ContactReportField.force],
+    )
+    cfg = QuadrupedWalkCfg(scene=scene)
+    ground = TerrainHeightQuery(selection=GeomSelector(entity=None, names="test_ground"))
+    cfg.events["reset_state"].params["heightfield"] = ground
+    cfg.events["reset_state"].params["spawn_xy_range"] = 0.2
+    cfg.terminations["fallen"].params["minimum"] = 0.25
+    cfg.validate()
+
+    play = cfg.for_play()
+    assert play.scene.sensors.front_left_contact == scene.sensors.front_left_contact
+    assert play.events["reset_state"].params["heightfield"].selection.names == "test_ground"
+    assert play.events["reset_state"].params["spawn_xy_range"] == 0.2
+    assert play.terminations["fallen"].params["minimum"] == 0.25
+    assert all(group.delay_max_lag == 0 for group in play.scene.objs.robot.actuators.values())
+    assert cfg.scene.objs.robot.actuators["servos"].delay_min_lag == 2
+    assert cfg.scene.objs.robot.actuators["servos"].delay_max_lag == 4
+
+
+@pytest.mark.parametrize(
+    ("threshold", "reduce", "data", "valid"),
+    [
+        (0.0, ContactSensorReduce.mindist, [ContactReportField.found], True),
+        (1.0, ContactSensorReduce.netforce, [ContactReportField.found, ContactReportField.force], True),
+        (0.0, ContactSensorReduce.netforce, [ContactReportField.force, ContactReportField.found], False),
+        (1.0, ContactSensorReduce.mindist, [ContactReportField.found, ContactReportField.force], False),
+        (1.0, ContactSensorReduce.netforce, [ContactReportField.found], False),
+    ],
+)
+def test_walk_validates_explicit_contact_threshold_layout(
+    threshold: float, reduce: ContactSensorReduce, data: list[ContactReportField], valid: bool
+) -> None:
+    cfg = registry.make_env_config("go2-walk-rough")
+    declared = ContactSensorCfg(geom1="custom_ground", geom2="custom_foot", reduce=reduce, data=data)
+    cfg.scene.sensors.front_left_contact = declared
+    command = cfg.commands["velocity"]
+    cfg.commands["velocity"] = replace(command, feet=replace(command.feet, contact_force_threshold=threshold))
+    if threshold > 0:
+        declarations = {
+            name: replace(
+                cfg.scene.sensors[name],
+                reduce=ContactSensorReduce.netforce,
+                data=[ContactReportField.found, ContactReportField.force],
+            )
+            for name in ("front_right_contact", "rear_left_contact", "rear_right_contact")
+        }
+        cfg.scene.sensors = replace(cfg.scene.sensors, **declarations)
+    if not valid:
+        with pytest.raises(ValueError, match="(found|force|netforce)"):
+            cfg.validate()
+        return
+    cfg.validate()
+    assert cfg.scene.sensors.front_left_contact == declared
+    assert cfg.commands["velocity"].feet.contact_force_threshold == threshold
+
+
+def test_walk_base_groups_are_independent_and_play_removes_noise() -> None:
+    cfg = QuadrupedWalkCfg(scene=QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=UnitreeGo2Robot())))
+    other = QuadrupedWalkCfg(scene=QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=UnitreeGo2Robot())))
+    cfg.rewards["tracking_lin_vel"].params["sigma"] = 0.91
+    assert other.rewards["tracking_lin_vel"].params["sigma"] != 0.91
+    original_noise = cfg.observations["policy"].terms["gyro"].noise
+    assert original_noise is not None
+
+    play = cfg.for_play()
+
+    for name, group in cfg.observations.items():
+        for term_name, term in group.terms.items():
+            assert play.observations[name].terms[term_name].noise is None
+    assert cfg.observations["policy"].terms["gyro"].noise == original_noise
+
+
+def test_flat_preset_instances_are_independent_and_support_repeated_play() -> None:
+    cfg = registry.make_env_config("go2-walk-flat")
+    other = registry.make_env_config("go2-walk-flat")
+    base = QuadrupedWalkCfg(scene=QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=UnitreeGo2Robot())))
+    cfg.rewards["tracking_lin_vel"].params["sigma"] = 0.91
+    assert other.rewards["tracking_lin_vel"].params["sigma"] != 0.91
+    assert base.rewards["tracking_lin_vel"].params["sigma"] != 0.91
+    cfg.scene.objs.robot.actuators = {"servos": RefActuatorCfg(delay_min_lag=1, delay_max_lag=2)}
+    cfg.validate()
+
+    play = cfg.for_play()
+    repeated = play.for_play()
+
+    play.validate()
+    repeated.validate()
+    assert set(play.events) == set(cfg.events) - {"randomize_kp", "randomize_damping", "randomize_mass", "push"}
+    assert set(repeated.events) == set(play.events)
+    assert repeated.commands["velocity"].velocity.resampling_seconds_range is None
+    assert cfg.scene.objs.robot.actuators["servos"].delay_max_lag == 2
+
+
+def test_walk_play_preserves_custom_events_and_accepts_removed_push() -> None:
+    cfg = registry.make_env_config("go2-walk-rough")
+    retained = "randomize_user_hook"
+    cfg.events[retained] = replace(cfg.events["bootstrap_foot_history"])
+    del cfg.events["push"]
+
+    play = cfg.for_play()
+
+    assert set(play.events) == set(cfg.events) - {"randomize_kp", "randomize_damping", "randomize_mass"}
+    assert retained in play.events
+    assert play.events["reset_state"].params["joint_pos_noise"] == 0.0
+    assert play.commands["velocity"].velocity.resampling_seconds_range is None
+    assert "randomize_kp" in cfg.events
+    repeated = play.for_play()
+    assert set(repeated.events) == set(play.events)
+    assert repeated.commands["velocity"].velocity.resampling_seconds_range is None
 
 
 def test_builtin_k1_robot_builds_model():

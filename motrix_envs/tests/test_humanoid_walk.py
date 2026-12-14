@@ -35,11 +35,11 @@ from motrix_envs.locomotion.humanoid.k1 import (
     make_k1_walk_flat_cfg,
     make_k1_walk_rough_cfg,
 )
+from motrix_envs.locomotion.humanoid.mdp.command import WalkCommandCfg
 from motrix_envs.locomotion.humanoid.microduck import (
     make_microduck_walk_flat_cfg,
     make_microduck_walk_rough_cfg,
 )
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.command import WalkCommandCfg
 
 
 def test_walk_command_resamples_and_resets_only_selected_rows():
@@ -122,7 +122,18 @@ def test_walk_rough_only_overrides_scene_spawn_range_and_render_spacing(make_fla
     flat_state = flat_events.pop("humanoid_state")
     rough_state = rough_events.pop("humanoid_state")
     # Terrain variation must not drop or retune the flat preset dynamics events.
-    assert rough_events == flat_events
+    assert rough_events.keys() == flat_events.keys()
+    for name, flat_event in flat_events.items():
+        rough_event = rough_events[name]
+        assert rough_event.func is flat_event.func
+        assert rough_event.mode == flat_event.mode
+        assert rough_event.params.keys() == flat_event.params.keys()
+        for key, flat_value in flat_event.params.items():
+            rough_value = rough_event.params[key]
+            if isinstance(flat_value, torch.Tensor):
+                torch.testing.assert_close(rough_value, flat_value)
+            else:
+                assert rough_value == flat_value
     flat_state_params, rough_state_params = dict(flat_state.params), dict(rough_state.params)
     flat_spawn = flat_state_params.pop("spawn_xy_range")
     rough_spawn = rough_state_params.pop("spawn_xy_range")
@@ -155,7 +166,7 @@ def test_walk_explicit_scene_targets_bind_termination_rewards_and_reset() -> Non
     assert term.kwargs["colliding"].selection.pairs == (("torso", "terrain"), ("head", "terrain"))
     colliding = torch.tensor([[False, False], [True, False], [False, True]])
     torch.testing.assert_close(term.dispatch(None, colliding=colliding), torch.tensor([False, True, True]))
-    from motrix_envs.locomotion.humanoid.walk_manager_mdp.randomization import WalkRandomizationCfg
+    from motrix_envs.locomotion.humanoid.mdp.randomization import WalkRandomizationCfg
 
     cfg.events = make_walk_events_cfg(
         cfg.scene.objs.robot,
@@ -188,7 +199,7 @@ def test_humanoid_walk_rejects_incomplete_joint_preset():
 @pytest.mark.integration
 def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions() -> None:
     from motrix_env_core.manager.resolver import ManagerTermResolver
-    from motrix_envs.locomotion.humanoid.walk_manager_mdp.rewards import make_pose_reward_cfg
+    from motrix_envs.locomotion.humanoid.mdp.rewards import make_pose_reward_cfg
 
     cfg = make_g129dof_walk_flat_cfg()
     weights_input = cfg.reward_cfgs()["pose"].params["pose_weights"]

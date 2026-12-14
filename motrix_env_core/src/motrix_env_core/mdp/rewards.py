@@ -19,6 +19,16 @@ def action_rate_reward(ctx: ManagerContext, action_name: str) -> torch.Tensor:
     return (delta * delta).sum(dim=1)
 
 
+def lin_vel_z_reward(ctx: ManagerContext, linear_velocity: torch.Tensor) -> torch.Tensor:
+    """Squared vertical velocity in the frame supplied by the caller."""
+    return linear_velocity[:, 2].square()
+
+
+def ang_vel_xy_reward(ctx: ManagerContext, angular_velocity: torch.Tensor) -> torch.Tensor:
+    """Squared roll/pitch rates in the frame supplied by the caller."""
+    return angular_velocity[:, :2].square().sum(dim=1)
+
+
 def tracking_lin_vel_xy_reward(
     ctx: ManagerContext,
     sigma: float,
@@ -74,6 +84,8 @@ def undesired_contacts_reward(
 __all__ = [
     "action_rate_reward",
     "alive_reward",
+    "ang_vel_xy_reward",
+    "lin_vel_z_reward",
     "dof_limit_reward",
     "undesired_contacts_reward",
     "tracking_ang_vel_z_reward",

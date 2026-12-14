@@ -21,8 +21,10 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.mdp.observations import command_obs
 from motrix_envs.deploy.g1_walk import _single_joint_position_action_term, _validate_gait_phase_observation
 from motrix_envs.deploy.g1_wbt import build_g1_wbt_profile
+from motrix_envs.deploy.go2_walk import build_go2_walk_profile
 from motrix_envs.deploy.robot import (
     build_robot_model,
     build_robot_spec,
@@ -30,7 +32,7 @@ from motrix_envs.deploy.robot import (
     validate_position_joint_control_bounds,
 )
 from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
+from motrix_envs.locomotion.humanoid.mdp.observations import gait_phase_obs
 
 
 @dataclass
@@ -53,14 +55,92 @@ def test_go2_walk_environments_compile_shared_deployment_profiles(
     assert {"go2-walk-flat", "go2-walk-rough"} <= set(registered_profile_compilers())
     assert isinstance(profile.task, Go2WalkTaskSpec)
     assert profile.task.name == "go2_walk/v1"
-    env = registry.make(env_name, num_envs=1, mode="train")
-    assert profile.observation_size == env.observation_spec.policy.space.shape[0]
-    assert profile.action_size == env.action_space.shape[0]
+    # The v1 policy interface is fixed independently of simulator construction.
+    assert profile.observation_size == 49
+    assert profile.action_size == profile.robot.joint_count == 12
     assert profile.control.period_s == pytest.approx(env_cfg.ctrl_dt)
-    assert profile.task.command_lower == pytest.approx(env_cfg.commands.velocity.lower)
-    assert profile.task.command_upper == pytest.approx(env_cfg.commands.velocity.upper)
+    velocity_cfg = env_cfg.command_cfgs()["velocity"].velocity
+    assert profile.task.command_lower == pytest.approx(velocity_cfg.lower)
+    assert profile.task.command_upper == pytest.approx(velocity_cfg.upper)
     # Command scale is an artifact/runtime input contract and intentionally differs by deployment environment.
     assert profile.task.command_scale == command_scale
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    [
+        "reordered",
+        "group_history",
+        "term_history",
+        "clip",
+        "scale",
+        "gravity_sign",
+        "action_function",
+        "position_params",
+        "velocity_params",
+    ],
+)
+def test_go2_deploy_rejects_unrepresentable_policy_encoding(encoding: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = registry.make_env_config("go2-walk-flat")
+    group = cfg.observation_group_cfgs()["policy"]
+    if encoding == "reordered":
+        group.terms = dict(reversed(group.terms.items()))
+    elif encoding == "group_history":
+        group.history_length = 2
+    elif encoding == "term_history":
+        group.terms["gyro"].history_length = 2
+    elif encoding == "clip":
+        group.terms["gyro"].clip = (-1.0, 1.0)
+    elif encoding == "scale":
+        group.terms["actions"].scale = 2.0
+    elif encoding == "gravity_sign":
+        group.terms["gravity"].params["sign"] = 1.0
+    elif encoding == "action_function":
+        group.terms["actions"].func = command_obs
+    elif encoding == "position_params":
+        params = group.terms["joint_position"].params
+        params["defaults"] = params["joint_pos"]
+    else:
+        group.terms["joint_velocity"].params["sign"] = -1.0
+    monkeypatch.setattr(registry, "make_env_config", lambda name: cfg)
+    reason = {
+        "reordered": "ordered policy terms",
+        "group_history": "observation history",
+        "term_history": "history or clipping",
+        "clip": "history or clipping",
+        "scale": "extra policy term 'actions' scaling",
+        "gravity_sign": "policy term 'gravity' encoding",
+        "action_function": "policy term 'actions' encoding",
+        "position_params": "policy term 'joint_position' encoding",
+        "velocity_params": "policy term 'joint_velocity' encoding",
+    }[encoding]
+    with pytest.raises(ValueError, match=reason):
+        build_go2_walk_profile("go2-walk-flat")
+
+
+@pytest.mark.parametrize("minimum", [0.25, 0.8])
+def test_go2_deployment_exports_training_tilt_threshold(monkeypatch: pytest.MonkeyPatch, minimum: float) -> None:
+    cfg = registry.make_env_config("go2-walk-rough")
+    cfg.terminations["fallen"].params["minimum"] = minimum
+    monkeypatch.setattr(registry, "make_env_config", lambda name: cfg)
+    profile = build_go2_walk_profile("go2-walk-rough")
+    assert profile.task.termination_min_up_z == pytest.approx(minimum)
+
+
+@pytest.mark.parametrize("encoding", ["missing", "function", "sensor", "parameter"])
+def test_go2_deployment_rejects_unsupported_fallen_termination(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    cfg = registry.make_env_config("go2-walk-flat")
+    if encoding == "missing":
+        del cfg.terminations["fallen"]
+    elif encoding == "function":
+        cfg.terminations["fallen"].func = command_obs
+    elif encoding == "sensor":
+        cfg.terminations["fallen"].params["upvector"] = cfg.observations["policy"].terms["gyro"].params["signal"]
+    else:
+        del cfg.terminations["fallen"].params["minimum"]
+    monkeypatch.setattr(registry, "make_env_config", lambda name: cfg)
+    with pytest.raises(ValueError, match="standard fallen termination"):
+        build_go2_walk_profile("go2-walk-flat")
 
 
 def _other_action_process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
@@ -180,3 +260,14 @@ def test_joint_actuator_resolution_is_canonical_and_strict() -> None:
         resolve_joint_actuators_in_canonical_order([_ActuatorStub("joint_a")], ["joint_a", "joint_b"])
     with pytest.raises(ValueError, match="Canonical joint names must be unique"):
         resolve_joint_actuators_in_canonical_order([_ActuatorStub("joint_a")], ["joint_a", "joint_a"])
+
+
+@pytest.mark.parametrize("lag", [1, 3])
+def test_go2_deployment_rejects_actuator_delay(monkeypatch: pytest.MonkeyPatch, lag: int) -> None:
+    cfg = registry.make_env_config("go2-walk-flat")
+    actuator = next(iter(cfg.scene.objs.robot.actuators.values()))
+    actuator.delay_min_lag = lag
+    actuator.delay_max_lag = lag
+    monkeypatch.setattr(registry, "make_env_config", lambda name: cfg)
+    with pytest.raises(ValueError, match="does not support actuator delay"):
+        build_go2_walk_profile("go2-walk-flat")

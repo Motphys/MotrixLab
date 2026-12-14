@@ -24,7 +24,7 @@ from motrix_envs.deploy.robot import (
     validate_position_joint_control_bounds,
 )
 from motrix_envs.locomotion.humanoid.cfg import HumanoidVelocityTrackingManagerEnvCfg
-from motrix_envs.locomotion.humanoid.walk_manager_mdp.observations import gait_phase_obs
+from motrix_envs.locomotion.humanoid.mdp.observations import gait_phase_obs
 
 _ACTION_TERM_NAME = "joint_position"
 _COMMAND_TERM_NAME = "walk"

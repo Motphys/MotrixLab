@@ -1,162 +1,142 @@
 # Config Overrides and Tuning
 
-`QuadrupedWalkEnvCfg` provides defaults for the shared velocity-tracking logic. A robot config usually subclasses this
-config and overrides only its robot, sensor mapping, action scale, reward targets, and terrain. Define one complete
-flat-ground config first and derive the rough-terrain config from it so that the two tasks differ only where intended.
+`QuadrupedWalkCfg` directly declares complete `actions`, `observations`, `commands`, `events`, `rewards`, and `terminations`.
+Robot-specific config functions create a base instance and directly modify its model, name mappings, and actual task differences.
+All six built-in presets share the base recipe and directly adjust robot wiring, dimensions, and terrain. Tune the real Manager declarations on a config
+instance rather than maintaining a separate recipe or a long-argument assembly factory.
 
 ## 1. Define a config
 
-This skeleton shows the common override points. Fields not declared here retain the `QuadrupedWalkEnvCfg` defaults:
+Start from the registered Go2 flat config and edit its actual declarations:
 
 ```python
-@registry.envcfg("<robot>-walk-flat")
-@configclass
-class RobotWalkCfg(QuadrupedWalkEnvCfg):
-    scene: QuadrupedSceneCfg = ...
-    control_config: ControlConfig = ControlConfig(action_scale=0.25)
-    commands: Commands = Commands(...)
-    sensor: Sensor = Sensor(...)
-    noise_config: NoiseConfig = NoiseConfig(...)
-    reward_config: RewardConfig = RewardConfig(...)
-    key_pose_name: str = "default"
-    initial_base_position: tuple[float, float, float] = (0.0, 0.0, 0.3)
-    spawn_xy_range: float = 4.0
+from motrix_env_core import registry
+from motrix_env_core.manager.observations import UniformNoiseCfg
+
+cfg = registry.make_env_config("go2-walk-flat")
+cfg.actions["joints"].action_scale = 0.25
+velocity = cfg.commands["velocity"].velocity
+velocity.lower = (-0.5, -0.3, -0.8)
+velocity.upper = (1.0, 0.3, 0.8)
+velocity.resampling_seconds_range = (5.0, 10.0)
+cfg.observations["policy"].terms["gyro"].noise = UniformNoiseCfg(amplitude=0.2)
+cfg.observations["policy"].terms["gyro"].scale = 0.25
 ```
 
-See [Add a Robot Task](adding_robot.md) for the full `scene` and `sensor` integration contract.
+## 2. Control and delay
 
-## 2. `control_config`: action scale and latency
+Actions produce target angles through `q_target = q_key_pose + action_scale * action`. Increasing `action_scale`
+amplifies physical response to the same action and inversely reduces numerical action-space bounds. The robot config owns
+the default pose and actuator position/effort limits. Verify pose and joint limits before tuning scale with PD response.
 
-The policy action is a joint-position residual around the selected key pose:
-
-$$
-q_{target}=q_{key\_pose}+action\_scale\cdot a
-$$
-
-| Field                     | Meaning                                                                                             |
-| ------------------------- | --------------------------------------------------------------------------------------------------- |
-| `action_scale`            | Target-angle change produced by a unit policy action; action-space numerical bounds scale inversely |
-| `simulate_action_latency` | When `true`, physics control uses the previous control-step action, creating a fixed one-step delay |
-
-Increasing `action_scale` makes the same network output produce a larger target-angle change while automatically reducing
-the numerical action-space bounds. First verify that the default pose lies within every actuator control range, then
-choose a scale according to joint range and PD response. Latency is not randomized; changing it alters the control
-contract, so training and playback must use the same setting.
-
-## 3. `commands`: velocity distribution
-
-`Commands.velocity` groups the body-frame `[vx, vy, yaw_rate]` distribution and standing semantics. `lower` and `upper`
-use that axis order:
+`scene.objs.robot.actuators` is the sole delay configuration source. Each actuator group declares control-step lags
+with `delay_min_lag` / `delay_max_lag`: both `0` disables delay, both `1` fixes one step, and `(0, 1)` samples 0/1 step per episode.
+For example, declare random delay for an imported actuator group before assembling the scene:
 
 ```python
-commands = Commands(
-    velocity=VelocityCommandCfg(
-        lower=np.array([-0.5, -0.3, -0.8], dtype=np.float32),
-        upper=np.array([1.0, 0.3, 0.8], dtype=np.float32),
-        standing_probability=0.1,
-        standing_threshold=0.05,
-    )
-)
+from motrix_env_core.config.scene.actuator import RefActuatorCfg
+
+robot.actuators = {
+    "walk": RefActuatorCfg(names=actuator_names, delay_min_lag=0, delay_max_lag=1),
+}
 ```
 
-The three axes are sampled independently at reset and remain fixed for the episode. After sampling, the command is set
-exactly to zero with `standing_probability`. A command whose Euclidean norm is below `standing_threshold` holds the gait
-phase at zero so every foot uses the stance reference.
+Robot configs directly declare actuator groups. Delay is independent of randomization events and affects actuator targets; observations and action-rate rewards retain raw
+policy action history. Keep action scale, order, and delay assumptions consistent with deployment.
 
-The shared config defaults to fixed `[0.5, 0.0, 0.0]`. Go2 overrides it with forward/backward, lateral, and turning ranges
-and a nonzero standing probability. When changing those ranges, also check `tracking_ang_vel_sigma`, terrain boundaries,
-spawn range, and whether runtime play/deploy command bindings stay inside the trained range.
+## 3. Velocity commands and gait
 
-## 4. `noise_config`: observation noise
+`cfg.commands["velocity"].velocity` (`VelocityCommandCfg`) configures body-frame `[vx, vy, yaw_rate]` (m/s, m/s, rad/s).
+Built-in defaults use `[-1,1]` bounds per axis. `resampling_seconds_range=None` disables in-episode resampling; otherwise each lane samples
+a timer in seconds and resamples on the control step when elapsed control time reaches it. Uniform sampling comes first,
+optional `hard_cases` replacement next, and standing sampling last.
+`hard_case_curriculum` linearly interpolates probabilities between training-iteration points, using control-step counts and
+`hard_case_curriculum_steps_per_iteration`, not an implicit runner iteration callback.
 
-The environment transforms every affected component as
+With `standing_episode=True`, reset samples standing once; standing episodes retain zero commands across resampling.
+Otherwise standing is sampled with every new command. Below `standing_threshold`, hidden phase freezes while published
+phase is zero plus diagonal offsets, not permanently all-zero feet.
+All six presets use `[-1,1]` bounds, standing probability `0.1`, threshold `0.1`, and `10 s` resampling.
+Before widening ranges, check tracking kernels, terrain extent, and whether play/deploy bindings remain inside the training distribution.
+
+`commands["velocity"].gait_frequency` is in Hz; increasing it shortens the cycle. `trot_pairs=((0,3),(1,2))` indexes FL, FR, RL, RR.
+`cfg.commands["velocity"].swing_fraction` sets the swing fraction, with stance boundary `1-swing_fraction`.
+Optional `gait_schedule_enabled` adjusts frequency and swing fraction with command speed; all six built-in presets disable it.
+These parameters change reward references, not direct foot-control trajectories. Check clearance and swing duration together.
+
+## 4. Observation scales and noise
+
+For affected raw signals, standard Manager computes:
 
 $$
-x_{obs}=x_{raw}+u\cdot level\cdot scale,\qquad u\sim U(-1,1)
+x_{obs}=s\,(x_{raw}+u\,amplitude),\qquad u\sim U(-1,1)
 $$
 
-| Field               | Applies to                                                                  |
-| ------------------- | --------------------------------------------------------------------------- |
-| `level`             | Global multiplier for all observation noise; set it to `0` to disable noise |
-| `scale_joint_angle` | Joint-position residual                                                     |
-| `scale_joint_vel`   | Joint velocity                                                              |
-| `scale_gyro`        | Body-frame angular velocity                                                 |
-| `scale_gravity`     | Up-vector                                                                   |
-| `scale_linvel`      | Body-frame linear velocity in the critic observation                        |
+Noise is declared directly on each `FuncObservationCfg.noise=UniformNoiseCfg(amplitude=...)`; the formula uses that configured amplitude directly. `noise=None` or group `enable_corruption=False` disables it.
+Policy and value sample independently. `term.scale` sets signal scale; three-axis command scales live in
+`terms["command"].params["scales"]`. The insertion order of value `terms` determines linear-velocity placement.
+Larger scales amplify network inputs and smaller scales attenuate them; neither changes simulation state, commands, or rewards.
+Training uses 49-dimensional policy and 52-dimensional value inputs; deployment consumes only the 49-dimensional policy
+input and must reproduce its scales and component order. Go1 joint observations, actions, default angles, reset, and rewards
+share native FR, FL, RR, RL order; feet/contacts/phases remain FL, FR, RL, RR. Older Go1 checkpoints are incompatible and
+require retraining. Go2/ANYmal-C orders are unchanged.
 
-These are absolute amplitudes added directly to raw observations; there is no separate observation-normalization scale.
-Actor and critic fields share the same noisy values, and the critic's local linear velocity is also noisy, so it is not a
-fully noise-free privileged state. A useful integration sequence is to verify the model and rewards with `level=0`, then
-increase noise gradually.
+## 5. Reward tuning
 
-## 5. `gait_frequency` and `trot_pairs`: gait reference
-
-`gait_frequency` specifies cycle frequency in Hz; increasing it shortens stance and swing. The default `2.0` is used by
-the built-in configs. `trot_pairs` uses zero-based indices in front-left, front-right, rear-left, rear-right order. Its
-default `((0, 3), (1, 2))` defines the two diagonal pairs.
-
-These fields only change the reward reference; they do not generate a foot trajectory or low-level control signal. When
-tuning frequency, also check `target_foot_height`, contact rewards, and whether the policy can lift a foot within the new
-swing duration. Keep the default pairing unless the intended reference gait changes.
-
-## 6. `reward_config`: tracking, posture, and gait
+`cfg.rewards` is the actual `dict[str, FuncRewardCfg]`. Edit term `weight` / `params` directly, or remove an entry to disable it:
 
 ```python
-reward_config = RewardConfig(
-    scales=RewardScales(
-        tracking_lin_vel=1.0,
-        tracking_ang_vel=1.0,
-        base_height=-100.0,
-        # Override other shared terms as needed.
-    ),
-    tracking_lin_vel_sigma=0.25,
-    tracking_ang_vel_sigma=0.05,
-    target_foot_height=0.1,
-    swing_feet_height_sigma=0.05,
-    base_height_target=0.3,
-)
+cfg.rewards["tracking_ang_vel"].params["sigma"] = 0.05
+cfg.rewards["similar_to_default"].weight = -0.03
 ```
 
-| Field                     | Tuning consideration                                                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `scales`                  | Weights for raw reward terms; constraints use negative values, and the final sum is scaled by `ctrl_dt` |
-| `tracking_lin_vel_sigma`  | Denominator of the XY velocity-error exponential kernel; smaller is stricter                            |
-| `tracking_ang_vel_sigma`  | Denominator of the yaw-rate-error exponential kernel; smaller is stricter                               |
-| `target_foot_height`      | Target swing-foot lift relative to stance, in meters                                                    |
-| `swing_feet_height_sigma` | Foot-height exponential-kernel scale; the computation uses its square                                   |
-| `base_height_target`      | Target body height above local ground, in meters                                                        |
+Actuator-force readings require explicit `ActuatorForceSensorCfg` declarations in `scene.sensors` and matching exact names in reward sensor queries.
+Each contribution is `raw * weight * ctrl_dt`, already including dt in `state.reward_terms`. Total reward is not positive-clamped;
+changing control period also requires checking control response,
+difference terms, and delay duration in seconds.
 
-`base_height_target` and `initial_base_position[2]` should normally be close to the robot's default standing height.
-Choose `target_foot_height` according to leg length and terrain variation: too little encourages dragging, while too much
-can require unreasonable joint motion. When tuning a reward weight, inspect the matching value in `state.reward_terms`
-rather than comparing configuration numbers alone.
+The following are keys in the corresponding `FuncRewardCfg.params`, not fields on a separate reward config class.
 
-## 7. `sensor`: sensor-name mapping
+| Term / parameter | Tuning consideration |
+| --- | --- |
+| `tracking_lin_vel.sigma` / `tracking_ang_vel.sigma` | Exponential-kernel denominators without another square; linear `sigma` controls non-positive vx only, while angular `sigma` controls yaw tracking |
+| `tracking_lin_vel.forward_sigma` / `lateral_sigma` | Required denominators for positive vx / all vy respectively; set both explicitly to `sigma` for isotropic tracking, or decrease the relevant denominator for stricter tracking |
+| `base_height.target` / `swing_feet_z.base_height_target` | Height above ground in m; couple to standing pose and initial z |
+| `swing_feet_z.target_foot_height` | Foot-lift target in m; balance leg length and terrain against dragging or excessive range |
+| `swing_feet_z.height_sigma` | Height-kernel scale, squared in computation; smaller narrows tolerance |
+| `swing_feet_z.penalty` | `True` (default) selects squared world-z height error with a negative weight; `False` switches to the body-relative exponential kernel: also change `weight` to a positive value and retune its magnitude; `height_sigma` and `base_height_target` then apply |
+| `similar_to_default.standing_gain` | Standing posture multiplier; excessive values can hinder recovery |
+| `dof_acc.reduction` | `max` constrains the peak; `sum` aggregates all joints |
 
-`Sensor` maps state required by the shared task to sensor names in the assembled scene:
+A declared `feet_spacing` term requires a `default_feet_width` Tensor (front/rear widths, m) in its `params`;
+`base_com_position` requires a `default_base_com_forward_offset` Tensor (m). Derive these from the unrandomized nominal
+stance, not the first randomized reset. They are neither extra base-config parameters nor `FootState` state.
 
-| Field            | Expected output                                                                                           |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `local_linvel`   | Three-dimensional body-frame linear velocity                                                              |
-| `gyro`           | Three-dimensional body-frame angular velocity                                                             |
-| `upvector`       | Three-dimensional body up-vector                                                                          |
-| `foot_positions` | Four three-dimensional foot-position sensor names in front-left, front-right, rear-left, rear-right order |
+## 6. Randomization, terrain, and playback
 
-`foot_positions` must contain four non-empty, unique names. The swing-height reward expects positions in a body reference
-frame. When a robot asset lacks these sensors, add `FrameSensorCfg` entries in the scene config instead of copying the
-environment implementation.
+Randomization is declared by real reset / interval entries in `cfg.events`; commands, spawn positions, and observation noise are independent.
+kp/damping multiply nominal values; base mass is `nominal * scale + offset`; COM receives symmetric per-axis offsets.
+Friction replaces only ground sliding friction, retaining torsional/rolling components.
+Friction-event `params["high_traction_sampling"]=True` uses `sqrt(U)` to favor higher friction. Widen ranges gradually and verify
+physical validity and policy robustness separately; successful config construction is not training evidence.
 
-## 8. Terrain, spawn range, and episode length
+`events["push"].interval_range_s` declares the standard pre-physics interval in seconds. Push overwrites world XY velocity and sets z to zero.
+To disable push, remove the event:
 
-| Field                   | Meaning                                                                         |
-| ----------------------- | ------------------------------------------------------------------------------- |
-| `ground_geom_name`      | Plane or height-field geom used for height queries; built-in scenes use `floor` |
-| `initial_base_position` | Default world position of the floating base, in meters                          |
-| `spawn_xy_range`        | Half-width of uniform reset sampling along x and y; `0` fixes the position      |
-| `max_episode_seconds`   | Episode duration that produces truncation                                       |
-| `ctrl_dt`               | Policy control period and the timestep scale applied to the reward sum          |
+```python
+del cfg.events["push"]
+```
 
-Built-in flat and rough configs both use `spawn_xy_range=4.0`. A rough config inherits the complete flat config and
-overrides only `scene`, replacing `FlatTerrainCfg` with `QuadrupedWalkTerrainSceneAssetsCfg` and `HFieldTerrainCfg`.
-At reset, the environment raises the base above the highest of nine terrain samples near the spawn point; the body-height
-reward also remains relative to local terrain during the episode.
+With `spawn_xy_range>0`, spawn z is raised by the highest of nine nearby terrain samples;
+zero uses the configured position without extra terrain raising.
+The built-in height field uses seed `0`, a `64 m × 64 m` area, `320 × 320` grid, and `0.1 m` height scale.
+`max_episode_seconds` defaults to `20 s` and only causes truncation; collision/tip-over rules are selected independently per preset.
+Configure the training threshold directly in `terminations["fallen"].params["minimum"]`.
+Go2 deployment exports that same threshold (default `0.5`). Export requires the standard `fallen` function with the `upvector` sensor and `minimum` parameter; missing or unsupported declarations are rejected.
+
+`cfg.for_play()` replaces real declarations: it disables command resampling and hard cases, initial-state/physical randomization,
+and push, and sets actuator delays to zero. Spawn-position sampling remains.
+`cfg.for_play()` removes observation noise from all groups without modifying the original training configuration.
+Playback removes the task-owned events `"randomize_kp"`, `"randomize_damping"`, `"randomize_mass"`, and `"push"` by exact name; events already removed are allowed.
+It updates the fixed `"reset_state"` event and `"velocity"` command. Other custom events remain unchanged, regardless of their name prefix; define any custom playback behavior explicitly.
+This does not alter observation/action encoding contracts in deployment artifacts.

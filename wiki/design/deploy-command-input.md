@@ -2,11 +2,11 @@
 
 ## 摘要
 
-本文定义当前 Go2 training/deploy 共用的 command input 最小抽象。`motrix_env_core.input` 提供
+本文定义当前 Go2 deploy 的 command input 最小抽象，以及它与训练侧 Manager command 的边界。`motrix_env_core.input` 提供
 `InputDevice`、`KeyboardDevice`、`GamePadDevice`、batch-first `PlanarVelocityCommand`、泛型
 `CommandBinding[CommandT]`，以及平面速度的内置 bindings。binding 通过
 `read_command(batch_size=...) -> CommandT` 输出高层 command；只有 device-backed binding 才持有 device，
-constant binding 直接绑定配置。带 standing probability 的 random binding 属于四足训练任务，不进入 core。
+constant binding 直接绑定配置。四足训练的随机采样、standing 与步态由任务的标准 Manager command term 负责，不经过 deploy input binding。
 
 Go2 deploy task 直接消费公共 `PlanarVelocityCommand`，不定义 `Go2WalkCommand`。`InputDevice` 不定义通用
 `read()`；keyboard、gamepad 等 subtype 各自暴露 event polling、边沿事件和持续状态语义。command 不需要公共
@@ -15,8 +15,8 @@ ABC。第一版也不引入 capabilities、统一 lifecycle、插件 registry、
 ## 1. 范围与术语
 
 command input 是 `RobotState` 之外、用于生成策略 observation 的高层目标。当前范围只有 Go2 velocity tracking
-所需的平面线速度与 yaw 角速度。公共 command 同时服务 vectorized training environment 和单实例 deploy
-runtime，因此 batch 维度是 command contract 的一部分。
+所需的平面线速度与 yaw 角速度。公共 input command 支持 batch-first 数据，单实例 deploy runtime 使用
+batch size 1；训练侧则由 Manager command 持有整批 Torch 状态，二者共享速度分量的语义而非运行时对象。
 
 高层 command 与 `RobotCommand` 是不同方向的契约：
 
@@ -37,14 +37,14 @@ GamePadDevice  ──> GamePadPlanarVelocityBinding  ──> PlanarVelocityComma
 constant config ──> ConstantPlanarVelocityBinding ──> PlanarVelocityCommand
 
 motrix_envs locomotion training:
-range + RNG     ──> RandomPlanarVelocityBinding   ──> PlanarVelocityCommand
+VelocityCommandCfg + ctx.rand ──> Manager CommandTerm ──> command tensor (N, 3)
 ```
 
 | 概念 | 负责 | 不负责 |
 | --- | --- | --- |
 | `InputDevice` | 标识输入设备，并承载 subtype-specific API | 通用 `read()`、command 的维度、单位和范围 |
 | command dataclass | 表达一类强类型高层目标 | 键位、手柄轴和设备读取 |
-| `CommandBinding` | 把 device state、常量或随机采样配置转换成 `CommandT` | observation 和 `RobotCommand` |
+| `CommandBinding` | 把 device state 或常量配置转换成 `CommandT` | 训练 command 生命周期、observation 和 `RobotCommand` |
 
 必须保持以下不变量：
 
@@ -52,8 +52,8 @@ range + RNG     ──> RandomPlanarVelocityBinding   ──> PlanarVelocityComm
 2. command dataclass 不得包含 key code、gamepad axis 或设备实现。
 3. device 与 command 的组合只出现在 concrete device-backed binding 中；binding 本身不要求 device。
 4. runtime 只调用 `CommandBinding.read_command(batch_size=1)`，不包含设备或任务分支。
-5. Go2 使用的通用平面速度 command 与 device/constant bindings 放在 `motrix_env_core`；带训练采样策略的 binding
-   放在 `motrix_envs` 对应任务模块。
+5. Go2 使用的通用平面速度 command 与 device/constant bindings 放在 `motrix_env_core`；训练采样策略与状态
+   放在 `motrix_envs` 对应任务的 Manager command term。
 
 ## 3. InputDevice 与设备专属接口
 
@@ -196,13 +196,14 @@ class PlanarVelocityCommand:
 | `2` | `yaw_rate_rad_s` | rad/s |
 
 使用单个矩阵而不是三个 component arrays，可以从结构上保证三个分量共享同一个 batch size，并直接匹配训练环境
-现有的 commands layout。训练侧构造 `values.shape == (num_envs, 3)`，deploy binding 构造
-`values.shape == (1, 3)`。不接受 `(3,)`，也不在 command 内执行隐式 broadcast；consumer 必须校验预期 batch
-size。constructor 统一复制为 read-only float32 并拒绝非有限值。task 自己的训练范围仍由 versioned task config
+现有的 commands layout。input binding 可构造 `values.shape == (batch_size, 3)`，deploy 使用
+`values.shape == (1, 3)`；训练 command 的 `(num_envs, 3)` Torch tensor 不包装为该 dataclass。
+不接受 `(3,)`，也不在 command 内执行隐式 broadcast；consumer 必须校验预期 batch size。
+constructor 统一复制为 read-only float32 并拒绝非有限值。task 自己的训练范围仍由 versioned task config
 定义，不放进 command 或 device。
 
-训练侧 task-specific `RandomPlanarVelocityBinding.read_command(batch_size=num_reset)` 为本次 reset 的 env 子集采样，
-并通过 `command.values` 获得 `(num_reset, 3)` 矩阵。deploy task 则在确认 `batch_size == 1` 后使用
+训练侧通过 Manager command 的 `reset(ctx, env_ids, episode_reset)` 更新选中行，
+通过 `update(ctx)` 推进重采样时钟和步态。deploy task 则在确认 `batch_size == 1` 后使用
 `command.values[0]` 构造单实例 observation。
 
 Go2 deploy task 直接消费该类型，不再定义同构的 `Go2WalkCommand`。第一版不设计其他 command 类型，也不增加
@@ -224,9 +225,9 @@ class CommandBinding(ABC, Generic[CommandT]):
         """Produce one command batch of the requested size."""
 ```
 
-`CommandBinding` 的构造契约不包含 device。concrete binding 可以持有 `InputDevice`、constant value、采样范围或
-RNG。`batch_size` 在调用时传入，是因为 vectorized training 的 partial reset 每次需要采样的 env 数量不同；
-deploy runtime 使用默认值 `1`。所有 binding 必须拒绝非正 batch size，并返回 batch size 完全匹配的 command，
+`CommandBinding` 的构造契约不包含 device。concrete binding 可以持有 `InputDevice` 或 constant value。
+`batch_size` 在调用时显式指定输出批次；deploy runtime 使用默认值 `1`。训练 partial reset 属于 Manager
+command 生命周期，不调用该接口。所有 binding 必须拒绝非正 batch size，并返回 batch size 完全匹配的 command，
 不能依赖 consumer 隐式 broadcast。
 
 第一版不声明 required channels、capabilities、reset 或 lifecycle；配置合法性由 concrete binding constructor
@@ -281,43 +282,16 @@ device `poll()`，确保所有按键或轴查询属于同一个 event frame；co
 Go2 速度使用 held-state `is_pressing()`；需要单次触发的操作可以使用 down/up 边沿。内置 binding 不 import
 任何 deploy task。Go2 task package 只消费它们，不再实现自己的平面速度 binding。
 
-### 5.3 Task-specific random training binding
+### 5.3 训练侧 Manager command 边界
 
-`RandomPlanarVelocityBinding` 定义在 `motrix_envs.locomotion.quadruped.walk.velocity_command`，不属于
-`motrix_env_core.input`。它复用公共 `CommandBinding` 与 `PlanarVelocityCommand`，同时持有四足训练配置中的
-velocity ranges、`standing_probability` 和 RNG：
+四足训练使用 `motrix_envs.locomotion.quadruped.walk.mdp.command` 的 `CommandCfg` 与 `CommandTerm`，
+经 `command_cfgs()["velocity"]` 组装到标准 ManagerEnv。配置在构建期创建完整 runtime；term 持有整批 Torch
+command、standing、重采样时钟与步态状态，不持有 input device 或 `PlanarVelocityCommand`。
 
-```python
-class RandomPlanarVelocityBinding(CommandBinding[PlanarVelocityCommand]):
-    def __init__(
-        self,
-        lower: Sequence[float],
-        upper: Sequence[float],
-        *,
-        rng: np.random.Generator,
-        standing_probability: float = 0.0,
-    ) -> None:
-        self._lower = validated_float32_vector(lower, size=3)
-        self._upper = validated_float32_vector(upper, size=3)
-        if np.any(self._lower > self._upper):
-            raise ValueError("lower must not exceed upper")
-        self._standing_probability = validated_probability(standing_probability)
-        self._rng = rng
-
-    def read_command(self, *, batch_size: int = 1) -> PlanarVelocityCommand:
-        if batch_size <= 0:
-            raise ValueError("batch_size must be positive")
-        values = self._rng.uniform(self._lower, self._upper, size=(batch_size, 3))
-        standing = self._rng.random(batch_size) < self._standing_probability
-        values[standing] = 0.0
-        return PlanarVelocityCommand(values=values)
-```
-
-`standing_probability` 表达训练样本分布，不是 `PlanarVelocityCommand` 的固有属性，也不是所有平面速度任务都
-共享的 mapping 规则，因此留在 task package。RNG 由 training application 注入，binding 不定义 `reset(seed)`。
-每次 `read_command()` 产生一个新 batch；训练环境只在 command resampling point 调用它，不能在每个
-physics/control step 无条件重新采样。partial reset 时传入 `batch_size=num_reset`，因此不需要把固定 batch size
-绑定在 constructor 中。
+采样使用 `ctx.rand`，按 uniform、hard-case 覆盖、standing 覆盖的顺序生成速度。reset 只写选中行，
+整回合 standing 与逐命令 standing 按配置择一；全局 curriculum 控制时钟不随局部 reset 清零。
+step event 仅为刚 reset 的行初始化物理步前历史。command `update` 刷新足端状态，reward 使用本步动作对应的命令和相位；`advance` 在 reward 后提交历史、推进重采样与 gait/phase，供下一步观察使用。
+初始化、正常 observe 和 final observation 不推进 command 或 phase。
 
 ## 6. Runtime 组合
 
@@ -380,20 +354,15 @@ PolicyController 持有 `policy_io` 与 Policy，不持有完整 task，避免�
 `range * scale` 后的映射端点；scale 属于 artifact 的 task contract，不在 runtime recipe 重复配置。内置交互式
 keyboard path 要求 backend 提供具有焦点的 viewer window；headless CLI 使用 constant binding，程序化调用也可传入其他 binding。
 
-training command sampling 使用：
-
-```yaml
-command_binding:
-  type: random_planar_velocity
-  lower: [-1.0, -0.5, -1.0]
-  upper: [1.0, 0.5, 1.0]
-  standing_probability: 0.1
-```
+训练通过 Manager 的 `command_cfgs()["velocity"]` 声明采样与步态配置，不使用 deploy `command_binding` 配置。
+Go2 deployment compiler 从真实配置的 `action_cfgs()["joints"]`、`command_cfgs()["velocity"]` 和
+`observation_cfgs()["policy"]` 读取声明，不构造训练环境。command 的速度范围、standing threshold、trot offsets
+与 gait schedule 编译到 `Go2WalkTaskSpec`；部署输入仍由 core binding 产生，训练随机分布不成为部署输入 API。
 
 deploy application 使用 core 的 keyboard、constant 或 bounded gamepad binding；viewer device 和 window 的生命周期由仿真 runtime
 持有，Unitree gamepad 由硬件端口提供，binding 不负责关闭 device。
-training task 直接创建自己的 `RandomPlanarVelocityBinding`，RNG 由训练入口按现有 seed 机制注入。等第二个外部
-package 确实需要独立注册 device/binding 时，再引入 entry point 或 registry。
+训练 command 使用 Manager 的 `ctx.rand`，其 seed 与随机流遵循[随机性与 seed 所有权](./randomness-and-seeding.md)。
+等第二个外部 package 确实需要独立注册 device/binding 时，再引入 entry point 或 registry。
 
 ## 8. 包与依赖边界
 
@@ -412,8 +381,8 @@ motrix_deploy_tasks/src/motrix_deploy_tasks/
 └── tasks/
     └── go2_walk.py             # Go2WalkTaskSpec 与 task 同置；直接消费 PlanarVelocityCommand
 
-motrix_envs/src/motrix_envs/locomotion/quadruped/
-└── velocity_command.py         # task-specific RandomPlanarVelocityBinding、standing sampling
+motrix_envs/src/motrix_envs/locomotion/quadruped/walk/
+└── mdp/command.py              # Manager CommandCfg/CommandTerm；训练采样、standing 与步态
 ```
 
 依赖方向为：
@@ -428,7 +397,7 @@ motrix_env_core <- motrix_envs
 其 `Go2WalkTaskSpec` 持有 typed command range/scale，由 task 类的 `spec_type` 关联；manifest 保持
 `{name, config}`，具体 spec 解码与 task class discovery 的边界见
 [Manifest 内容](./motrix-deploy.md#82-manifest-内容)。`motrix_envs` 复用公共
-contract，并在四足训练模块中实现带训练分布语义的 random binding。
+速度分量语义，但通过独立的 Manager command term 实现训练分布与生命周期，不依赖 deploy binding。
 
 ## 9. 第一版测试边界
 
@@ -447,16 +416,16 @@ contract，并在四足训练模块中实现带训练分布语义的 random bind
 - constant 与 keyboard binding 可以产生数值相同的 command；
 - 非正 batch size、非有限 scale和错误 vector length 时失败。
 
-### 9.3 Task-specific training binding
+### 9.3 Manager training command
 
-- random binding 的 range、standing probability、seeded reproducibility 与逐 env 独立采样；
-- partial reset 请求的 batch size 与返回 shape 一致；
-- 非正 batch size、非法 range/probability 时失败；
-- `motrix_env_core` 的测试不依赖 standing sampling，相关测试留在四足训练 task package。
+- range、hard-case curriculum、standing 与逐 env 采样遵循训练配置；
+- partial reset 只重置选中行，不回退全局控制时钟；
+- 初始化、正常 observe 与 final observation 不推进 command/phase，真实控制步只推进一次；
+- `motrix_env_core.input` 的测试不依赖训练采样，相关测试留在四足训练 task package。
 
 ### 9.4 Command batch contract
 
-- `(num_envs, 3)` 构造训练 batch，三个命名 property 均为 `(num_envs,)`；
+- `(batch_size, 3)` 构造 input command batch，三个命名 property 均为 `(batch_size,)`；
 - `(1, 3)` 构造 deploy command，`batch_size == 1`；
 - `(3,)`、`(batch_size, 2)`、空 batch 和非有限值均拒绝；
 - constructor 复制输入并转为 read-only float32，外部输入数组后续修改不影响 command；
@@ -466,7 +435,7 @@ contract，并在四足训练模块中实现带训练分布语义的 random bind
 
 - fake `CommandBinding` 可以驱动 control loop，不需要真实 device；
 - 替换 keyboard、gamepad 或 constant binding 不修改 `Controller`、`DeployTask` 或 backend；
-- training 使用 random binding 不依赖 `InputDevice` 或 deploy runtime；
+- training 使用 Manager command term，不依赖 `InputDevice`、input binding 或 deploy runtime；
 - Go2 task 直接消费公共 `PlanarVelocityCommand`；
 - binding 异常产生 `input_error`，用户中断产生 `interrupted`。
 

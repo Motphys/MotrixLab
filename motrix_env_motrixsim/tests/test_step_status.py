@@ -16,6 +16,7 @@ from motrix_env_motrixsim import runtime
 
 class _EngineModel:
     actuators = ()
+    sensors = SimpleNamespace(names=[])
 
     def __init__(self):
         self.statuses = np.array([0, 1, 2], dtype=np.int32)

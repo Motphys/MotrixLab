@@ -49,16 +49,6 @@ def navigation_distance_reward(ctx: ManagerContext, command_name: str) -> torch.
     return ctx.commands[command_name].distance
 
 
-def penalty_lin_vel_z_reward(ctx: ManagerContext, base_lin_vel: torch.Tensor) -> torch.Tensor:
-    del ctx
-    return base_lin_vel[:, 2] * base_lin_vel[:, 2]
-
-
-def penalty_ang_vel_xy_reward(ctx: ManagerContext, base_ang_vel: torch.Tensor) -> torch.Tensor:
-    del ctx
-    return (base_ang_vel[:, :2] * base_ang_vel[:, :2]).sum(dim=1)
-
-
 def penalty_orientation_reward(ctx: ManagerContext, base_quat: torch.Tensor) -> torch.Tensor:
     del ctx
     gravity = base_quat.new_zeros(base_quat.shape[0], 3)
@@ -78,9 +68,7 @@ __all__ = [
     "navigation_arrival_reward",
     "navigation_distance_reward",
     "navigation_stop_reward",
-    "penalty_ang_vel_xy_reward",
     "penalty_ctrl_reward",
-    "penalty_lin_vel_z_reward",
     "penalty_orientation_reward",
     "penalty_termination_reward",
 ]
