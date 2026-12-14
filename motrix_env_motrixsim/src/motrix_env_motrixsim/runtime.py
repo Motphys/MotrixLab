@@ -654,15 +654,15 @@ class MotrixSimBackend(SimBackend):
         )
 
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
-        """Advance the simulator and optionally write per-row status codes."""
+        """Advance with endpoint link kinematics and optional per-row status codes."""
         if result is None:
-            self._model.step_n(self._data, substeps)
+            self._model.step_n(self._data, substeps, post_kinematics=True)
             return
         if result.device.type == "cpu" and result.is_contiguous():
             # The NumPy view lets the engine write directly into caller-owned storage.
-            self._model.step_n(self._data, substeps, result=result.numpy())
+            self._model.step_n(self._data, substeps, result=result.numpy(), post_kinematics=True)
             return
-        self._model.step_n(self._data, substeps, result=self._step_status)
+        self._model.step_n(self._data, substeps, result=self._step_status, post_kinematics=True)
         result.copy_(torch.from_numpy(self._step_status))
 
     def sample_terrain_height(self, geom_name: str, env_ids: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:

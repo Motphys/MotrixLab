@@ -20,7 +20,7 @@ class _EngineModel:
     def __init__(self):
         self.statuses = np.array([0, 1, 2], dtype=np.int32)
 
-    def step_n(self, data, substeps, *, result=None):
+    def step_n(self, data, substeps, *, result=None, post_kinematics=False):
         # Mirror the engine boundary: healthy rows finish all substeps, failed
         # rows may be partially advanced. Every result element is overwritten.
         status = self.statuses if substeps else np.zeros_like(self.statuses)
