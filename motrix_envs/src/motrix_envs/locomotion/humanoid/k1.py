@@ -5,8 +5,12 @@
 """Booster K1 humanoid velocity-tracking presets and registration."""
 
 from dataclasses import replace
+from xml.etree import ElementTree as ET
 
-from motrix_robots.booster import BoosterK1
+from motrix_robots.booster import (
+    K1_22DOF_MJCF,
+    BoosterK1,
+)
 
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
@@ -25,27 +29,17 @@ def _make_k1_robot() -> BoosterK1:
     return BoosterK1(translation=(0.0, 0.0, -0.46))
 
 
-# Pinned K1 termination collision inventory, owned by the K1 walk task.
-_K1_TERMINATION_GEOMS = (
-    "trunk_upper_collision",
-    "trunk_lower_collision",
-    "head_yaw_collision",
-    "head_pitch_collision",
-    "left_shoulder_collision",
-    "left_elbow_collision",
-    "left_hand_collision",
-    "right_shoulder_collision",
-    "right_elbow_collision",
-    "right_hand_collision",
-    "left_hip_roll_collision",
-    "left_hip_yaw_collision",
-    "left_shank_upper_collision",
-    "left_shank_lower_collision",
-    "right_hip_roll_collision",
-    "right_hip_yaw_collision",
-    "right_shank_upper_collision",
-    "right_shank_lower_collision",
-)
+def _k1_termination_geoms(robot: BoosterK1) -> tuple[str, ...]:
+    """Collect all k1_collision_* geom names except those on the foot links."""
+    foot_links = (robot.left_foot_link_name, robot.right_foot_link_name)
+    trunk = ET.parse(K1_22DOF_MJCF).find("./worldbody/body[@name='trunk']")
+    return tuple(
+        geom.attrib["name"]
+        for link in trunk.iter("body")
+        if link.attrib["name"] not in foot_links
+        for geom in link.findall("geom")
+        if geom.get("name", "").startswith("k1_collision_")
+    )
 
 
 @registry.envcfg("k1-walk-flat")
@@ -58,31 +52,31 @@ def make_k1_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     cfg = make_humanoid_walk_cfg(
         robot,
         scene=humanoid_cfg.HumanoidWalkSceneCfg(objs=StandardSceneObjsCfg(robot=robot)),
-        termination_geoms=_K1_TERMINATION_GEOMS,
+        termination_geoms=_k1_termination_geoms(robot),
         sole_sites=("left_foot", "right_foot"),
         pose_weights={
-            "AAHead_yaw": 50.0,
-            "Head_pitch": 50.0,
-            "ALeft_Shoulder_Pitch": 50.0,
-            "Left_Shoulder_Roll": 50.0,
-            "Left_Elbow_Pitch": 50.0,
-            "Left_Elbow_Yaw": 50.0,
-            "ARight_Shoulder_Pitch": 50.0,
-            "Right_Shoulder_Roll": 50.0,
-            "Right_Elbow_Pitch": 50.0,
-            "Right_Elbow_Yaw": 50.0,
-            "Left_Hip_Pitch": 0.01,
-            "Left_Hip_Roll": 1.0,
-            "Left_Hip_Yaw": 5.0,
-            "Left_Knee_Pitch": 0.01,
-            "Left_Ankle_Pitch": 5.0,
-            "Left_Ankle_Roll": 5.0,
-            "Right_Hip_Pitch": 0.01,
-            "Right_Hip_Roll": 1.0,
-            "Right_Hip_Yaw": 5.0,
-            "Right_Knee_Pitch": 0.01,
-            "Right_Ankle_Pitch": 5.0,
-            "Right_Ankle_Roll": 5.0,
+            "aahead_yaw_joint": 50.0,
+            "aahead_pitch_joint": 50.0,
+            "aaleft_shoulder_pitch_joint": 50.0,
+            "left_shoulder_roll_joint": 50.0,
+            "left_elbow_pitch_joint": 50.0,
+            "left_elbow_yaw_joint": 50.0,
+            "aaright_shoulder_pitch_joint": 50.0,
+            "right_shoulder_roll_joint": 50.0,
+            "right_elbow_pitch_joint": 50.0,
+            "right_elbow_yaw_joint": 50.0,
+            "left_hip_pitch_joint": 0.01,
+            "left_hip_roll_joint": 1.0,
+            "left_hip_yaw_joint": 5.0,
+            "left_knee_pitch_joint": 0.01,
+            "left_ankle_pitch_joint": 5.0,
+            "left_ankle_roll_joint": 5.0,
+            "right_hip_pitch_joint": 0.01,
+            "right_hip_roll_joint": 1.0,
+            "right_hip_yaw_joint": 5.0,
+            "right_knee_pitch_joint": 0.01,
+            "right_ankle_pitch_joint": 5.0,
+            "right_ankle_roll_joint": 5.0,
         },
     )
     cfg.sim = SimCfg(dt=0.005, solver_iterations=6, solver_tolerance=0.0001)

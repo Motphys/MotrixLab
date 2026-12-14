@@ -926,8 +926,8 @@ def test_composite_terrain_supports_hydra_overrides():
         (make_g129dof_walk_rough_cfg(), "pelvis", 1),
         (make_dex_evt_walk_flat_cfg(), "pelvis", 0),
         (make_dex_evt_walk_rough_cfg(), "pelvis", 1),
-        (make_k1_walk_flat_cfg(), "Trunk", 0),
-        (make_k1_walk_rough_cfg(), "Trunk", 1),
+        (make_k1_walk_flat_cfg(), "trunk", 0),
+        (make_k1_walk_rough_cfg(), "trunk", 1),
     ],
 )
 def test_humanoid_walk_scene_is_assembled_from_robot_and_floor(cfg, expected_body, expected_hfields):

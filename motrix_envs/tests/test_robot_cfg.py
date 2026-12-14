@@ -129,7 +129,7 @@ def test_builtin_robot_configs_use_robot_only_files():
     [
         (UnitreeG129Dof(), ("left_ankle_roll_link", "right_ankle_roll_link")),
         (DexEvt(), ("ankle_roll_l_link", "ankle_roll_r_link")),
-        (BoosterK1(), ("left_foot_link", "right_foot_link")),
+        (BoosterK1(), ("left_ankle_roll_link", "right_ankle_roll_link")),
         (Microduck(), ("ankle_left", "ankle_right")),
     ],
 )
@@ -233,14 +233,14 @@ def test_builtin_k1_robot_builds_model():
     robot = BoosterK1()
     model = build_scene_model(SceneCfg(objs=K1SceneObjsCfg(robot=robot)))
 
-    assert model.body_names == ["Trunk"]
-    assert model.get_body("Trunk").floatingbase is not None
-    assert "Left_Hip_Pitch" in model.joint_names
-    assert "Right_Ankle_Roll" in model.joint_names
+    assert model.body_names == ["trunk"]
+    assert model.get_body("trunk").floatingbase is not None
+    assert "left_hip_pitch_joint" in model.joint_names
+    assert "right_ankle_roll_joint" in model.joint_names
     assert model.num_actuators == 22
-    assert model.get_site("left_foot").parent_link.name == "left_foot_link"
+    assert model.get_site("left_foot").parent_link.name == "left_ankle_roll_link"
     assert model.get_site("left_foot").local_pos == pytest.approx([0.026, 0.0, -0.038])
-    assert model.get_site("right_foot").parent_link.name == "right_foot_link"
+    assert model.get_site("right_foot").parent_link.name == "right_ankle_roll_link"
     assert model.get_site("right_foot").local_pos == pytest.approx([0.026, 0.0, -0.038])
     assert all(actuator.ctrl_range is not None for actuator in model.actuators)
     assert all(actuator.force_range is not None for actuator in model.actuators)
@@ -249,7 +249,7 @@ def test_builtin_k1_robot_builds_model():
 
 
 def test_builtin_k1_asset_contains_only_referenced_meshes():
-    root = ET.parse(BOOSTER_K1_ASSET_DIR / "k1_22dof.xml").getroot()
+    root = ET.parse(BoosterK1().model.file).getroot()
     referenced_meshes = {mesh.get("file") for mesh in root.findall("./asset/mesh")}
     packaged_meshes = {path.name for path in (BOOSTER_K1_ASSET_DIR / "meshes").iterdir() if path.is_file()}
 
@@ -257,9 +257,11 @@ def test_builtin_k1_asset_contains_only_referenced_meshes():
 
 
 def test_builtin_k1_mjcf_names_every_collision_geom():
-    root = ET.parse(BOOSTER_K1_ASSET_DIR / "k1_22dof.xml").getroot()
+    root = ET.parse(BoosterK1().model.file).getroot()
     collision_names = [
-        geom.get("name") for geom in root.findall("./worldbody//geom") if geom.get("class") == "collision"
+        geom.get("name")
+        for geom in root.findall("./worldbody//geom")
+        if geom.get("contype", "1") != "0" or geom.get("conaffinity", "1") != "0"
     ]
 
     assert collision_names

@@ -1,28 +1,10 @@
-<!-- Robot-only fragment of BoosterRobotics/booster_assets robots/K1/K1_22dof.xml
-     (skybox/ground/lights stripped; the including scene provides them). 22 DoF. -->
-<mujoco model="K1_22dof">
+<mujoco model="K1">
   <compiler angle="radian" meshdir="meshes/" autolimits="true" />
-  <option timestep="0.001" tolerance="1e-6" />
+  <option timestep="0.005" tolerance="1e-6" />
   <default>
-    <geom solimp="0.90 0.95 0.001" solref="0.01 1" />
-    <position inheritrange="1" />
-    <default class="visual">
-      <geom contype="0" conaffinity="0" group="1" density="0" />
-    </default>
-    <default class="collision">
-      <geom group="3" />
-    </default>
+    <geom solimp="0.90 0.95 0.001" solref="0.010 1" />
   </default>
   <asset>
-    <!-- PBR palette based on the production K1: ceramic-white bodywork, layered graphite
-         polymers/metals, a glossy dark face panel, and restrained anodized-orange accents. -->
-    <material name="k1_white_shell" rgba="0.82 0.84 0.88 1" reflectance="0.22" metallic="0.0" roughness="0.28" />
-    <material name="k1_graphite_shell" rgba="0.055 0.065 0.085 1" reflectance="0.20" metallic="0.12" roughness="0.38" />
-    <material name="k1_graphite_metal" rgba="0.09 0.10 0.13 1" reflectance="0.34" metallic="0.58" roughness="0.25" />
-    <material name="k1_face_glass" rgba="0.012 0.018 0.032 1" reflectance="0.62" metallic="0.04" roughness="0.14" />
-    <material name="k1_rubber" rgba="0.022 0.026 0.034 1" reflectance="0.06" metallic="0.0" roughness="0.72" />
-    <material name="k1_logo" rgba="0.075 0.08 0.095 1" reflectance="0.12" metallic="0.08" roughness="0.42" />
-    <material name="k1_orange_accent" rgba="0.94 0.39 0.075 1" reflectance="0.38" metallic="0.68" roughness="0.23" />
     <mesh name="Trunk" file="Trunk.STL" />
     <mesh name="K1logo" file="K1logo.STL" />
     <mesh name="Head_1" file="Head_1.STL" />
@@ -47,206 +29,192 @@
     <mesh name="Right_Shank" file="Right_Shank.STL" />
     <mesh name="Right_Ankle_Cross" file="Right_Ankle_Cross.STL" />
     <mesh name="Right_Foot" file="Right_Foot.STL" />
+    <mesh name="left_ankle_roll_link_official_collision" file="Left_Foot.STL" scale="1 1 1" />
+    <mesh name="right_ankle_roll_link_official_collision" file="Right_Foot.STL" scale="1 1 1" />
+    <material name="k1_white_shell" rgba="0.82 0.84 0.88 1" reflectance="0.22" metallic="0.0" roughness="0.28" />
+    <material name="k1_graphite_shell" rgba="0.055 0.065 0.085 1" reflectance="0.20" metallic="0.12" roughness="0.38" />
+    <material name="k1_graphite_metal" rgba="0.09 0.10 0.13 1" reflectance="0.34" metallic="0.58" roughness="0.25" />
+    <material name="k1_face_glass" rgba="0.012 0.018 0.032 1" reflectance="0.62" metallic="0.04" roughness="0.14" />
+    <material name="k1_rubber" rgba="0.022 0.026 0.034 1" reflectance="0.06" metallic="0.0" roughness="0.72" />
+    <material name="k1_logo" rgba="0.075 0.08 0.095 1" reflectance="0.12" metallic="0.08" roughness="0.42" />
+    <material name="k1_orange_accent" rgba="0.94 0.39 0.075 1" reflectance="0.38" metallic="0.68" roughness="0.23" />
   </asset>
   <worldbody>
-    <body name="Trunk" pos="0 0 1.0">
+    <body name="trunk" pos="0 0 1.0">
       <site name="imu" size="0.01" pos="0.0 0.0 0.0" />
       <inertial pos="-0.0043392 -0.00065534 0.065686" quat="0.999896 -0.00411546 0.0137413 -0.00168959" mass="6.5" diaginertia="0.0962166 0.0895166 0.0201248" />
       <joint name="world_joint" type="free" limited="false" actuatorfrclimited="false" />
-      <geom type="mesh" class="visual" material="k1_white_shell" mesh="Trunk" />
-      <geom name="trunk_upper_collision" size="0.06 0.08 0.1" pos="0 0 0.1" type="box" class="collision" />
-      <geom size="0.05 0.05" pos="0 0 -0.06" quat="0.707105 0.707108 0 0" type="cylinder" class="visual" material="k1_graphite_metal" />
-      <geom name="trunk_lower_collision" size="0.05 0.05" pos="0 0 -0.06" quat="0.707105 0.707108 0 0" type="cylinder" class="collision" />
-      <geom type="mesh" class="visual" material="k1_logo" mesh="K1logo" />
-      <body name="Head_1" pos="0.0056 0 0.2149">
+      <geom size="0.06 0.08 0.1" pos="0 0 0.1" type="box" rgba="0 0 0 0" name="k1_collision_1" priority="2" friction="1 0.005 0.0001" />
+      <geom size="0.05 0.05" pos="0 0 -0.06" quat="0.707105 0.707108 0 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_2" priority="2" friction="1 0.005 0.0001" />
+      <body name="aahead_yaw_link" pos="0.0056 0 0.2149">
         <inertial pos="-0.00069503 -0.00038527 0.031688" quat="0.993827 -0.00957801 0.00894723 -0.110168" mass="0.3" diaginertia="0.000429546 0.000420659 0.000125795" />
-        <joint name="AAHead_yaw" pos="0 0 0" axis="0 0 1" range="-1 1" armature="0.002" />
-        <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Head_1" />
-        <geom name="head_yaw_collision" type="mesh" class="collision" mesh="Head_1" />
-        <body name="Head_2" pos="0 0 0.033">
+        <joint name="aahead_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.012 1.012" armature="0.001" damping="0" frictionloss="0" />
+        <geom type="mesh" rgba="0 0 0 0" mesh="Head_1" name="k1_collision_5" priority="2" friction="1 0.005 0.0001" />
+        <body name="aahead_pitch_link" pos="0 0 0.033">
           <inertial pos="0.011042 -0.00092871 0.080698" quat="0.996402 -0.00118413 -0.0779414 -0.0332651" mass="0.7" diaginertia="0.00603249 0.00577511 0.0017024" />
-          <joint name="Head_pitch" pos="0 0 0" axis="0 1 0" range="-0.349 0.855" armature="0.002" />
-          <geom type="mesh" class="visual" material="k1_face_glass" mesh="Head_2" />
-          <geom name="head_pitch_collision" type="mesh" class="collision" mesh="Head_2" />
+          <joint name="aahead_pitch_joint" pos="0 0 0" axis="0 1 0" range="-0.314 0.794" armature="0.001" damping="0" frictionloss="0" />
+          <geom type="mesh" rgba="0 0 0 0" mesh="Head_2" name="k1_collision_7" priority="2" friction="1 0.005 0.0001" />
+          <body name="head_realsense_rgb_link" pos="0.053617 -0.0115 0.10231" quat="0.42967577 -0.56158605 0.56158587 -0.42967563" />
+          <body name="head_booster_stereo_rgb_link" pos="0.060138 0.0351 0.092774" quat="0.50000016 -0.5 0.49999984 -0.5" />
+          <geom type="mesh" material="k1_face_glass" mesh="Head_2" contype="0" conaffinity="0" group="1" density="0" />
         </body>
+        <geom type="mesh" material="k1_graphite_metal" mesh="Head_1" contype="0" conaffinity="0" group="1" density="0" />
       </body>
-      <body name="Left_Arm_1" pos="0 0.077 0.1845">
+      <body name="aaleft_shoulder_pitch_link" pos="0 0.077 0.1845">
         <inertial pos="-0.002701 0.062383 -0.011965" quat="0.578658 0.689818 -0.347436 0.261905" mass="0.5" diaginertia="0.00223871 0.00217107 0.000254225" />
-        <joint name="ALeft_Shoulder_Pitch" pos="0 0 0" axis="0 1 0" range="-3.316 1.22" armature="0.001" />
-        <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Left_Arm_1" />
-        <body name="Left_Arm_2" pos="0.0025 0.068 -0.0135">
+        <joint name="aaleft_shoulder_pitch_joint" pos="0 0 0" axis="0 1 0" range="-2.932 1.196" armature="0.001" damping="0" frictionloss="0" />
+        <body name="left_shoulder_roll_link" pos="0.0025 0.068 -0.0135">
           <inertial pos="0.01729 0.018221 -4.329e-05" quat="0.413453 0.573635 -0.413453 0.573635" mass="0.09" diaginertia="0.000113 9.5e-05 6.5e-05" />
-          <joint name="Left_Shoulder_Roll" pos="0 0 0" axis="1 0 0" range="-1.74 1.57" armature="0.001" />
-          <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Left_Arm_2" />
-          <geom name="left_shoulder_collision" size="0.035 0.034" pos="-0.007 0 0" quat="0.707105 0 0.707108 0" type="cylinder" class="collision" />
-          <geom type="cylinder" size="0.032 0.034" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" class="visual" material="k1_orange_accent" />
-          <geom type="cylinder" size="0.027 0.0345" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" class="visual" material="k1_graphite_metal" />
-          <body name="Left_Arm_3" pos="0 0.044428 0">
+          <joint name="left_shoulder_roll_joint" pos="0 0 0" axis="1 0 0" range="-1.642 1.629" armature="0.001" damping="0" frictionloss="0" />
+          <geom size="0.035 0.034" pos="-0.007 0 0" quat="0.707105 0 0.707108 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_10" priority="2" friction="1 0.005 0.0001" />
+          <body name="left_elbow_pitch_link" pos="0 0.044428 0">
             <inertial pos="-0.0003979 0.072617 -0.00066218" quat="0.679502 0.689551 0.177403 -0.176989" mass="0.8" diaginertia="0.00606947 0.00606767 0.000385851" />
-            <joint name="Left_Elbow_Pitch" pos="0 0 0" axis="0 1 0" range="-2.27 2.27" armature="0.001" />
-            <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Left_Arm_3" />
-            <geom name="left_elbow_collision" type="mesh" class="collision" mesh="Left_Arm_3" />
-            <body name="left_hand_link" pos="0 0.1215 0">
+            <joint name="left_elbow_pitch_joint" pos="0 0 0" axis="0 1 0" range="-1.885 1.885" armature="0.001" damping="0" frictionloss="0" />
+            <geom type="mesh" rgba="0 0 0 0" mesh="Left_Arm_3" name="k1_collision_12" priority="2" friction="1 0.005 0.0001" />
+            <body name="left_elbow_yaw_link" pos="0 0.1215 0">
               <inertial pos="-0.0015751 0.084637 0.0087033" quat="0.712106 0.700961 0.0264125 -0.0293496" mass="0.19" diaginertia="0.00205619 0.00202933 8.1482e-05" />
-              <joint name="Left_Elbow_Yaw" pos="0 0 0" axis="0 0 1" range="-2.44 0" armature="0.001" />
-              <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Left_Arm_4" />
-              <geom name="left_hand_collision" type="mesh" class="collision" mesh="Left_Arm_4" />
+              <joint name="left_elbow_yaw_joint" pos="0 0 0" axis="0 0 1" range="-2.242 0.816" armature="0.001" damping="0" frictionloss="0" />
+              <geom type="mesh" rgba="0 0 0 0" mesh="Left_Arm_4" name="k1_collision_14" priority="2" friction="1 0.005 0.0001" />
+              <geom type="mesh" material="k1_graphite_shell" mesh="Left_Arm_4" contype="0" conaffinity="0" group="1" density="0" />
             </body>
+            <geom type="mesh" material="k1_graphite_shell" mesh="Left_Arm_3" contype="0" conaffinity="0" group="1" density="0" />
           </body>
+          <geom type="mesh" material="k1_graphite_shell" mesh="Left_Arm_2" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.032 0.034" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" material="k1_orange_accent" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.027 0.0345" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" material="k1_graphite_metal" contype="0" conaffinity="0" group="1" density="0" />
         </body>
+        <geom type="mesh" material="k1_graphite_metal" mesh="Left_Arm_1" contype="0" conaffinity="0" group="1" density="0" />
       </body>
-      <body name="Right_Arm_1" pos="0 -0.077 0.1845">
+      <body name="aaright_shoulder_pitch_link" pos="0 -0.077 0.1845">
         <inertial pos="-0.0026302 -0.06251 -0.01199" quat="0.689302 0.577958 -0.263425 0.348475" mass="0.5" diaginertia="0.00224439 0.00217742 0.000255199" />
-        <joint name="ARight_Shoulder_Pitch" pos="0 0 0" axis="0 1 0" range="-3.316 1.22" armature="0.001" />
-        <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Right_Arm_1" />
-        <body name="Right_Arm_2" pos="0.0025 -0.068 -0.0135">
+        <joint name="aaright_shoulder_pitch_joint" pos="0 0 0" axis="0 1 0" range="-2.932 1.196" armature="0.001" damping="0" frictionloss="0" />
+        <body name="right_shoulder_roll_link" pos="0.0025 -0.068 -0.0135">
           <inertial pos="0.017229 -0.018428 4.3784e-05" quat="0.573635 0.413453 -0.573635 0.413453" mass="0.09" diaginertia="0.000113 9.5e-05 6.5e-05" />
-          <joint name="Right_Shoulder_Roll" pos="0 0 0" axis="1 0 0" range="-1.57 1.74" armature="0.001" />
-          <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Right_Arm_2" />
-          <geom name="right_shoulder_collision" size="0.035 0.034" pos="-0.007 0 0" quat="0.707105 0 0.707108 0" type="cylinder" class="collision" />
-          <geom type="cylinder" size="0.032 0.034" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" class="visual" material="k1_orange_accent" />
-          <geom type="cylinder" size="0.027 0.0345" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" class="visual" material="k1_graphite_metal" />
-          <body name="Right_Arm_3" pos="0 -0.044428 0">
+          <joint name="right_shoulder_roll_joint" pos="0 0 0" axis="1 0 0" range="-1.642 1.629" armature="0.001" damping="0" frictionloss="0" />
+          <geom size="0.035 0.034" pos="-0.007 0 0" quat="0.707105 0 0.707108 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_17" priority="2" friction="1 0.005 0.0001" />
+          <body name="right_elbow_pitch_link" pos="0 -0.044428 0">
             <inertial pos="-0.00039919 -0.072601 -0.00065629" quat="0.689551 0.679502 0.176989 -0.177403" mass="0.8" diaginertia="0.00607047 0.00606867 0.000386851" />
-            <joint name="Right_Elbow_Pitch" pos="0 0 0" axis="0 1 0" range="-2.27 2.27" armature="0.001" />
-            <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Right_Arm_3" />
-            <geom name="right_elbow_collision" type="mesh" class="collision" mesh="Right_Arm_3" />
-            <body name="right_hand_link" pos="0 -0.1215 0">
+            <joint name="right_elbow_pitch_joint" pos="0 0 0" axis="0 1 0" range="-1.885 1.885" armature="0.001" damping="0" frictionloss="0" />
+            <geom type="mesh" rgba="0 0 0 0" mesh="Right_Arm_3" name="k1_collision_19" priority="2" friction="1 0.005 0.0001" />
+            <body name="right_elbow_yaw_link" pos="0 -0.1215 0">
               <inertial pos="-0.0015177 -0.084536 0.0086733" quat="0.700925 0.712091 0.0296562 -0.0274245" mass="0.19" diaginertia="0.00205618 0.00203032 8.14943e-05" />
-              <joint name="Right_Elbow_Yaw" pos="0 0 0" axis="0 0 1" range="0 2.44" armature="0.001" />
-              <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Right_Arm_4" />
-              <geom name="right_hand_collision" type="mesh" class="collision" mesh="Right_Arm_4" />
+              <joint name="right_elbow_yaw_joint" pos="0 0 0" axis="0 0 1" range="-0.816 2.242" armature="0.001" damping="0" frictionloss="0" />
+              <geom type="mesh" rgba="0 0 0 0" mesh="Right_Arm_4" name="k1_collision_21" priority="2" friction="1 0.005 0.0001" />
+              <geom type="mesh" material="k1_graphite_shell" mesh="Right_Arm_4" contype="0" conaffinity="0" group="1" density="0" />
             </body>
+            <geom type="mesh" material="k1_graphite_shell" mesh="Right_Arm_3" contype="0" conaffinity="0" group="1" density="0" />
           </body>
+          <geom type="mesh" material="k1_graphite_shell" mesh="Right_Arm_2" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.032 0.034" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" material="k1_orange_accent" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.027 0.0345" pos="-0.004 0 0" quat="0.707105 0 0.707108 0" material="k1_graphite_metal" contype="0" conaffinity="0" group="1" density="0" />
         </body>
+        <geom type="mesh" material="k1_graphite_metal" mesh="Right_Arm_1" contype="0" conaffinity="0" group="1" density="0" />
       </body>
-      <body name="Left_Hip_Pitch" pos="0 0.096 -0.077">
+      <body name="left_hip_pitch_link" pos="0 0.096 -0.077">
         <inertial pos="-0.010093 -0.0019934 -0.024713" quat="0.704206 -0.178798 -0.198986 0.65767" mass="0.69" diaginertia="0.000987585 0.000880963 0.000503452" />
-        <joint name="Left_Hip_Pitch" pos="0 0 0" axis="0 1 0" range="-3 2.21" armature="0.0478125" />
-        <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Left_Hip_Pitch" />
-        <body name="Left_Hip_Roll" pos="0 0 -0.026">
+        <joint name="left_hip_pitch_joint" pos="0 0 0" axis="0 1 0" range="-2.958 2.226" armature="0.0478125" damping="0" frictionloss="0" />
+        <body name="left_hip_roll_link" pos="0 0 -0.026">
           <inertial pos="0.023585 4.9e-05 -0.024996" quat="0.677218 0.203412 0.203412 0.677218" mass="0.13" diaginertia="0.000262 0.000222694 0.000118306" />
-          <joint name="Left_Hip_Roll" pos="0 0 0" axis="1 0 0" range="-0.4 1.57" armature="0.0339552" />
-          <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Left_Hip_Roll" />
-          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" class="visual" material="k1_orange_accent" />
-          <geom name="left_hip_roll_collision" size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" class="collision" />
-          <geom type="cylinder" size="0.028 0.0475" quat="0.707105 0 0.707108 0" class="visual" material="k1_graphite_metal" />
-          <body name="Left_Hip_Yaw" pos="0.012 0 -0.0485">
+          <joint name="left_hip_roll_joint" pos="0 0 0" axis="1 0 0" range="-0.375 1.536" armature="0.0339552" damping="0" frictionloss="0" />
+          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_24" priority="2" friction="1 0.005 0.0001" />
+          <body name="left_hip_yaw_link" pos="0.012 0 -0.0485">
             <inertial pos="-0.0084744 -0.0040494 -0.087906" quat="0.857995 -0.00590801 -0.0582713 0.510308" mass="1.65" diaginertia="0.0162716 0.0158564 0.00134895" />
-            <joint name="Left_Hip_Yaw" pos="0 0 0" axis="0 0 1" range="-1 1" armature="0.0282528" />
-            <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Left_Hip_Yaw" />
-            <geom name="left_hip_yaw_collision" size="0.04 0.033" pos="0 0 -0.03" type="cylinder" class="collision" />
-            <body name="Left_Shank" pos="-0.014 0 -0.117">
+            <joint name="left_hip_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.012 1.012" armature="0.0282528" damping="0" frictionloss="0" />
+            <geom size="0.04 0.033" pos="0 0 -0.03" type="cylinder" rgba="0 0 0 0" name="k1_collision_26" priority="2" friction="1 0.005 0.0001" />
+            <body name="left_knee_pitch_link" pos="-0.014 0 -0.117">
               <inertial pos="-0.00081083 0.0031459 -0.10922" quat="0.940563 -0.00388906 -0.00385774 0.339574" mass="1.5" diaginertia="0.0237114 0.0236423 0.00123731" />
-              <joint name="Left_Knee_Pitch" pos="0 0 0" axis="0 1 0" range="0 2.23" armature="0.095625" />
-              <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Left_Shank" />
-              <geom name="left_shank_upper_collision" size="0.045 0.035" quat="0.707105 0.707108 0 0" type="cylinder" class="collision" />
-              <geom name="left_shank_lower_collision" size="0.03 0.03 0.05" pos="0 0 -0.13" type="box" class="collision" />
-              <body name="Left_Ankle_Cross" pos="0.00019706 0.0002 -0.24519">
+              <joint name="left_knee_pitch_joint" pos="0 0 0" axis="0 1 0" range="0 2.321" armature="0.095625" damping="0" frictionloss="0" />
+              <geom size="0.045 0.035" quat="0.707105 0.707108 0 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_28" priority="2" friction="1 0.005 0.0001" />
+              <geom size="0.03 0.03 0.05" pos="0 0 -0.13" type="box" rgba="0 0 0 0" name="k1_collision_29" priority="2" friction="1 0.005 0.0001" />
+              <body name="left_ankle_pitch_link" pos="0.00019706 0.0002 -0.24519">
                 <inertial pos="0 0 0" quat="0.5 0.5 0.5 0.5" mass="0.039" diaginertia="4e-06 4e-06 2e-06" />
-                <joint name="Left_Ankle_Pitch" pos="0 0 0" axis="0 1 0" range="-0.87 0.345" armature="0.0565" />
-                <geom type="mesh" class="visual" material="k1_orange_accent" mesh="Left_Ankle_Cross" />
-                <body name="left_foot_link">
+                <joint name="left_ankle_pitch_joint" pos="0 0 0" axis="0 1 0" range="-0.87 0.345" armature="0.03955392" damping="0" frictionloss="0" />
+                <body name="left_ankle_roll_link">
                   <inertial pos="0.011662 0.000244 -0.014364" quat="-0.00144487 0.663983 -0.00148176 0.747745" mass="0.494" diaginertia="0.0012267 0.00117 0.000247305" />
-                  <joint name="Left_Ankle_Roll" pos="0 0 0" axis="1 0 0" range="-0.345 0.345" armature="0.0565" />
-                  <geom type="mesh" class="visual" material="k1_rubber" mesh="Left_Foot" />
-                  <geom name="left_foot_collision" type="box" pos="0.026 0 -0.02" size="0.09 0.035 0.018" class="collision" />
-                  <!-- Locomotion machinery (mirrors g1): foot center site + 4 heel/toe contact spheres.
-                       Box sole footprint: x in [-0.064, 0.116], y in [-0.035, 0.035], bottom z = -0.038. -->
-                  <site name="left_foot" pos="0.026 0 -0.038" size="0.01" rgba="0 0 0 0" />
-                  <geom name="left_foot_contact_0_geom" type="sphere" size="0.005" pos="-0.05 0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="left_foot_contact_1_geom" type="sphere" size="0.005" pos="-0.05 -0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="left_foot_contact_2_geom" type="sphere" size="0.005" pos="0.11 0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="left_foot_contact_3_geom" type="sphere" size="0.005" pos="0.11 -0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
+                  <joint name="left_ankle_roll_joint" pos="0 0 0" axis="1 0 0" range="-0.345 0.345" armature="0.011301120000000001" damping="0" frictionloss="0" />
+                  <geom type="mesh" mesh="left_ankle_roll_link_official_collision" density="0" pos="0 0 0" group="3" rgba="0 0 0 0" name="k1_collision_32" priority="2" friction="1 0.005 0.0001" />
+                  <geom type="mesh" material="k1_rubber" mesh="Left_Foot" contype="0" conaffinity="0" group="1" density="0" />
                 </body>
+                <geom type="mesh" material="k1_orange_accent" mesh="Left_Ankle_Cross" contype="0" conaffinity="0" group="1" density="0" />
               </body>
+              <geom type="mesh" material="k1_graphite_shell" mesh="Left_Shank" contype="0" conaffinity="0" group="1" density="0" />
             </body>
+            <geom type="mesh" material="k1_graphite_shell" mesh="Left_Hip_Yaw" contype="0" conaffinity="0" group="1" density="0" />
           </body>
+          <geom type="mesh" material="k1_graphite_metal" mesh="Left_Hip_Roll" contype="0" conaffinity="0" group="1" density="0" />
+          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" material="k1_orange_accent" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.028 0.0475" quat="0.707105 0 0.707108 0" material="k1_graphite_metal" contype="0" conaffinity="0" group="1" density="0" />
         </body>
+        <geom type="mesh" material="k1_graphite_metal" mesh="Left_Hip_Pitch" contype="0" conaffinity="0" group="1" density="0" />
       </body>
-      <body name="Right_Hip_Pitch" pos="0 -0.096 -0.077">
+      <body name="right_hip_pitch_link" pos="0 -0.096 -0.077">
         <inertial pos="-0.010065 0.0020086 -0.024739" quat="0.656712 -0.199052 -0.176963 0.705544" mass="0.69" diaginertia="0.000988671 0.000880749 0.00050458" />
-        <joint name="Right_Hip_Pitch" pos="0 0 0" axis="0 1 0" range="-3 2.21" armature="0.0478125" />
-        <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Right_Hip_Pitch" />
-        <body name="Right_Hip_Roll" pos="0 0 -0.026">
+        <joint name="right_hip_pitch_joint" pos="0 0 0" axis="0 1 0" range="-2.958 2.226" armature="0.0478125" damping="0" frictionloss="0" />
+        <body name="right_hip_roll_link" pos="0 0 -0.026">
           <inertial pos="0.023585 4.9e-05 -0.024996" quat="0.677218 0.203412 0.203412 0.677218" mass="0.13" diaginertia="0.000262 0.000222694 0.000118306" />
-          <joint name="Right_Hip_Roll" pos="0 0 0" axis="1 0 0" range="-1.57 0.4" armature="0.0339552" />
-          <geom type="mesh" class="visual" material="k1_graphite_metal" mesh="Right_Hip_Roll" />
-          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" class="visual" material="k1_orange_accent" />
-          <geom name="right_hip_roll_collision" size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" class="collision" />
-          <geom type="cylinder" size="0.028 0.0475" quat="0.707105 0 0.707108 0" class="visual" material="k1_graphite_metal" />
-          <body name="Right_Hip_Yaw" pos="0.012 0 -0.0485">
+          <joint name="right_hip_roll_joint" pos="0 0 0" axis="1 0 0" range="-1.536 0.375" armature="0.0339552" damping="0" frictionloss="0" />
+          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_35" priority="2" friction="1 0.005 0.0001" />
+          <body name="right_hip_yaw_link" pos="0.012 0 -0.0485">
             <inertial pos="-0.008475 0.0040392 -0.087906" quat="0.510308 -0.0582713 -0.00590801 0.857995" mass="1.65" diaginertia="0.0162716 0.0158564 0.00134895" />
-            <joint name="Right_Hip_Yaw" pos="0 0 0" axis="0 0 1" range="-1 1" armature="0.0282528" />
-            <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Right_Hip_Yaw" />
-            <geom name="right_hip_yaw_collision" size="0.04 0.033" pos="0 0 -0.03" type="cylinder" class="collision" />
-            <body name="Right_Shank" pos="-0.014 0 -0.117">
+            <joint name="right_hip_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.012 1.012" armature="0.0282528" damping="0" frictionloss="0" />
+            <geom size="0.04 0.033" pos="0 0 -0.03" type="cylinder" rgba="0 0 0 0" name="k1_collision_37" priority="2" friction="1 0.005 0.0001" />
+            <body name="right_knee_pitch_link" pos="-0.014 0 -0.117">
               <inertial pos="-0.000805 -0.003146 -0.109215" quat="0.940537 0.00388176 -0.00383651 -0.339646" mass="1.5" diaginertia="0.0237114 0.0236423 0.00123733" />
-              <joint name="Right_Knee_Pitch" pos="0 0 0" axis="0 1 0" range="0 2.23" armature="0.095625" />
-              <geom type="mesh" class="visual" material="k1_graphite_shell" mesh="Right_Shank" />
-              <geom name="right_shank_upper_collision" size="0.045 0.035" quat="0.707105 0.707108 0 0" type="cylinder" class="collision" />
-              <geom name="right_shank_lower_collision" size="0.03 0.03 0.05" pos="0 0 -0.13" type="box" class="collision" />
-              <body name="Right_Ankle_Cross" pos="0.00019706 -0.0002 -0.24519">
+              <joint name="right_knee_pitch_joint" pos="0 0 0" axis="0 1 0" range="0 2.321" armature="0.095625" damping="0" frictionloss="0" />
+              <geom size="0.045 0.035" quat="0.707105 0.707108 0 0" type="cylinder" rgba="0 0 0 0" name="k1_collision_39" priority="2" friction="1 0.005 0.0001" />
+              <geom size="0.03 0.03 0.05" pos="0 0 -0.13" type="box" rgba="0 0 0 0" name="k1_collision_40" priority="2" friction="1 0.005 0.0001" />
+              <body name="right_ankle_pitch_link" pos="0.00019706 -0.0002 -0.24519">
                 <inertial pos="0 0 0" quat="0.5 0.5 0.5 0.5" mass="0.039" diaginertia="4e-06 4e-06 2e-06" />
-                <joint name="Right_Ankle_Pitch" pos="0 0 0" axis="0 1 0" range="-0.87 0.345" armature="0.0565" />
-                <geom type="mesh" class="visual" material="k1_orange_accent" mesh="Right_Ankle_Cross" />
-                <body name="right_foot_link">
+                <joint name="right_ankle_pitch_joint" pos="0 0 0" axis="0 1 0" range="-0.87 0.345" armature="0.03955392" damping="0" frictionloss="0" />
+                <body name="right_ankle_roll_link">
                   <inertial pos="0.011662 -0.000244 -0.014364" quat="0.00144487 0.663983 0.00148176 0.747745" mass="0.494" diaginertia="0.0012267 0.00117 0.000247305" />
-                  <joint name="Right_Ankle_Roll" pos="0 0 0" axis="1 0 0" range="-0.345 0.345" armature="0.0565" />
-                  <geom type="mesh" class="visual" material="k1_rubber" mesh="Right_Foot" />
-                  <geom name="right_foot_collision" type="box" pos="0.026 0 -0.02" size="0.09 0.035 0.018" class="collision" />
-                  <!-- Locomotion machinery (mirrors g1): foot center site + 4 heel/toe contact spheres. -->
-                  <site name="right_foot" pos="0.026 0 -0.038" size="0.01" rgba="0 0 0 0" />
-                  <geom name="right_foot_contact_0_geom" type="sphere" size="0.005" pos="-0.05 0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="right_foot_contact_1_geom" type="sphere" size="0.005" pos="-0.05 -0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="right_foot_contact_2_geom" type="sphere" size="0.005" pos="0.11 0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
-                  <geom name="right_foot_contact_3_geom" type="sphere" size="0.005" pos="0.11 -0.03 -0.038" priority="1" friction="0.6" condim="3" class="collision" />
+                  <joint name="right_ankle_roll_joint" pos="0 0 0" axis="1 0 0" range="-0.345 0.345" armature="0.011301120000000001" damping="0" frictionloss="0" />
+                  <geom type="mesh" mesh="right_ankle_roll_link_official_collision" density="0" pos="0 0 0" group="3" rgba="0 0 0 0" name="k1_collision_43" priority="2" friction="1 0.005 0.0001" />
+                  <geom type="mesh" material="k1_rubber" mesh="Right_Foot" contype="0" conaffinity="0" group="1" density="0" />
                 </body>
+                <geom type="mesh" material="k1_orange_accent" mesh="Right_Ankle_Cross" contype="0" conaffinity="0" group="1" density="0" />
               </body>
+              <geom type="mesh" material="k1_graphite_shell" mesh="Right_Shank" contype="0" conaffinity="0" group="1" density="0" />
             </body>
+            <geom type="mesh" material="k1_graphite_shell" mesh="Right_Hip_Yaw" contype="0" conaffinity="0" group="1" density="0" />
           </body>
+          <geom type="mesh" material="k1_graphite_metal" mesh="Right_Hip_Roll" contype="0" conaffinity="0" group="1" density="0" />
+          <geom size="0.036 0.047" quat="0.707105 0 0.707108 0" type="cylinder" material="k1_orange_accent" contype="0" conaffinity="0" group="1" density="0" />
+          <geom type="cylinder" size="0.028 0.0475" quat="0.707105 0 0.707108 0" material="k1_graphite_metal" contype="0" conaffinity="0" group="1" density="0" />
         </body>
+        <geom type="mesh" material="k1_graphite_metal" mesh="Right_Hip_Pitch" contype="0" conaffinity="0" group="1" density="0" />
       </body>
+      <geom type="mesh" material="k1_white_shell" mesh="Trunk" contype="0" conaffinity="0" group="1" density="0" />
+      <geom size="0.05 0.05" pos="0 0 -0.06" quat="0.707105 0.707108 0 0" type="cylinder" material="k1_graphite_metal" contype="0" conaffinity="0" group="1" density="0" />
+      <geom type="mesh" material="k1_logo" mesh="K1logo" contype="0" conaffinity="0" group="1" density="0" />
     </body>
   </worldbody>
-  <!-- Position (PD) actuators: action = target joint angle. kv = kp/15.7 (G1's consistent
-       stiffness/damping ratio). forcerange = the motor torque limits from the official URDF. -->
   <actuator>
-    <position name="AAHead_yaw" joint="AAHead_yaw" kp="20" kv="1.27" forcerange="-6.0 6.0" />
-    <position name="Head_pitch" joint="Head_pitch" kp="20" kv="1.27" forcerange="-6.0 6.0" />
-    <position name="ALeft_Shoulder_Pitch" joint="ALeft_Shoulder_Pitch" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Left_Shoulder_Roll" joint="Left_Shoulder_Roll" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Left_Elbow_Pitch" joint="Left_Elbow_Pitch" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Left_Elbow_Yaw" joint="Left_Elbow_Yaw" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="ARight_Shoulder_Pitch" joint="ARight_Shoulder_Pitch" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Right_Shoulder_Roll" joint="Right_Shoulder_Roll" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Right_Elbow_Pitch" joint="Right_Elbow_Pitch" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Right_Elbow_Yaw" joint="Right_Elbow_Yaw" kp="40" kv="2.55" forcerange="-14.0 14.0" />
-    <position name="Left_Hip_Pitch" joint="Left_Hip_Pitch" kp="80" kv="5.10" forcerange="-30.0 30.0" />
-    <position name="Left_Hip_Roll" joint="Left_Hip_Roll" kp="80" kv="5.10" forcerange="-35.0 35.0" />
-    <position name="Left_Hip_Yaw" joint="Left_Hip_Yaw" kp="80" kv="5.10" forcerange="-20.0 20.0" />
-    <position name="Left_Knee_Pitch" joint="Left_Knee_Pitch" kp="120" kv="7.64" forcerange="-40.0 40.0" />
-    <position name="Left_Ankle_Pitch" joint="Left_Ankle_Pitch" kp="40" kv="2.55" forcerange="-20.0 20.0" />
-    <position name="Left_Ankle_Roll" joint="Left_Ankle_Roll" kp="40" kv="2.55" forcerange="-20.0 20.0" />
-    <position name="Right_Hip_Pitch" joint="Right_Hip_Pitch" kp="80" kv="5.10" forcerange="-30.0 30.0" />
-    <position name="Right_Hip_Roll" joint="Right_Hip_Roll" kp="80" kv="5.10" forcerange="-35.0 35.0" />
-    <position name="Right_Hip_Yaw" joint="Right_Hip_Yaw" kp="80" kv="5.10" forcerange="-20.0 20.0" />
-    <position name="Right_Knee_Pitch" joint="Right_Knee_Pitch" kp="120" kv="7.64" forcerange="-40.0 40.0" />
-    <position name="Right_Ankle_Pitch" joint="Right_Ankle_Pitch" kp="40" kv="2.55" forcerange="-20.0 20.0" />
-    <position name="Right_Ankle_Roll" joint="Right_Ankle_Roll" kp="40" kv="2.55" forcerange="-20.0 20.0" />
+    <position name="aahead_yaw_joint" joint="aahead_yaw_joint" forcerange="-6.0 6.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="aahead_pitch_joint" joint="aahead_pitch_joint" forcerange="-6.0 6.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="aaleft_shoulder_pitch_joint" joint="aaleft_shoulder_pitch_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="left_shoulder_roll_joint" joint="left_shoulder_roll_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="left_elbow_pitch_joint" joint="left_elbow_pitch_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="left_elbow_yaw_joint" joint="left_elbow_yaw_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="aaright_shoulder_pitch_joint" joint="aaright_shoulder_pitch_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="right_shoulder_roll_joint" joint="right_shoulder_roll_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="right_elbow_pitch_joint" joint="right_elbow_pitch_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="right_elbow_yaw_joint" joint="right_elbow_yaw_joint" forcerange="-14.0 14.0" gear="1" inheritrange="1" kp="3.947841760435743" kv="0.25132741228718347" />
+    <position name="left_hip_pitch_joint" joint="left_hip_pitch_joint" forcerange="-68.0 68.0" gear="1" inheritrange="1" kp="30.200989467333436" kv="3.6049775699942876" />
+    <position name="left_hip_roll_joint" joint="left_hip_roll_joint" forcerange="-43.0 43.0" gear="1" inheritrange="1" kp="21.447961047031637" kv="2.5601617649081314" />
+    <position name="left_hip_yaw_joint" joint="left_hip_yaw_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="17.846013390278234" kv="2.130210934160201" />
+    <position name="left_knee_pitch_joint" joint="left_knee_pitch_joint" forcerange="-112.0 112.0" gear="1" inheritrange="1" kp="60.40197893466687" kv="4.806636759992384" />
+    <position name="left_ankle_pitch_joint" joint="left_ankle_pitch_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="24.98441874638953" kv="2.9822953078242813" />
+    <position name="left_ankle_roll_joint" joint="left_ankle_roll_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="7.138405356111295" kv="0.8520843736640805" />
+    <position name="right_hip_pitch_joint" joint="right_hip_pitch_joint" forcerange="-68.0 68.0" gear="1" inheritrange="1" kp="30.200989467333436" kv="3.6049775699942876" />
+    <position name="right_hip_roll_joint" joint="right_hip_roll_joint" forcerange="-43.0 43.0" gear="1" inheritrange="1" kp="21.447961047031637" kv="2.5601617649081314" />
+    <position name="right_hip_yaw_joint" joint="right_hip_yaw_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="17.846013390278234" kv="2.130210934160201" />
+    <position name="right_knee_pitch_joint" joint="right_knee_pitch_joint" forcerange="-112.0 112.0" gear="1" inheritrange="1" kp="60.40197893466687" kv="4.806636759992384" />
+    <position name="right_ankle_pitch_joint" joint="right_ankle_pitch_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="24.98441874638953" kv="2.9822953078242813" />
+    <position name="right_ankle_roll_joint" joint="right_ankle_roll_joint" forcerange="-38.3 38.3" gear="1" inheritrange="1" kp="7.138405356111295" kv="0.8520843736640805" />
   </actuator>
   <sensor>
-    <velocimeter site="imu" name="trunk_local_linvel" />
-    <gyro name="trunk_gyro" site="imu" noise="0.005" />
     <framequat name="orientation" objtype="site" noise="0.001" objname="imu" />
-    <!-- Locomotion machinery (mirrors g1): trunk up-vector for gravity/tilt + per-foot
-         frame sensors consumed by the joystick gait rewards. -->
-    <framezaxis objtype="site" objname="imu" name="trunk_upvector" />
-    <framepos objtype="site" objname="left_foot" name="left_foot_pos" />
-    <framequat objtype="site" objname="left_foot" name="left_foot_quat" />
-    <framezaxis objtype="site" objname="left_foot" name="left_foot_upvector" />
-    <framepos objtype="site" objname="right_foot" name="right_foot_pos" />
-    <framequat objtype="site" objname="right_foot" name="right_foot_quat" />
-    <framezaxis objtype="site" objname="right_foot" name="right_foot_upvector" />
+    <gyro name="angular-velocity" site="imu" noise="0.005" />
   </sensor>
 </mujoco>
