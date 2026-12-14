@@ -20,7 +20,7 @@ Observation term 应仅读取上下文并写观测输出，不推进 command 或
 
 当前 compiled observe 不支持行子集，因此少量截断仍有整批执行成本。性能优化必须先分别测量 kernel 与 compact row gather 成本，不为了潜在用途新增编译入口。
 
-四足 walk 任务直接使用标准 ManagerEnv 捕获，不提供任务专属 hook。velocity command 在 transition 求值前更新，终态 observe 读取当前 command/action/phase，不推进采样时钟或步态；随后 auto-reset 才重置选中行的 command 与 phase。DirectEnv 子类如需终态快照，仍须显式实现自己的捕获语义。
+四足 walk 任务直接使用标准 ManagerEnv 捕获，不提供任务专属 hook。velocity command 的 `update` 刷新足端状态，`advance` 在奖励后准备下一步 command/phase；终态 observe 读取 transition 结束后的 command/action/phase，不再次推进采样时钟或步态；随后 auto-reset 才重置选中行的 command 与 phase。DirectEnv 子类如需终态快照，仍须显式实现自己的捕获语义。
 
 ## FastSAC 边界
 

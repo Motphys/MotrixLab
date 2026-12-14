@@ -135,16 +135,13 @@ class VelocityCommandCfg:
 class QuadrupedWalkCommand(BaseCommandTerm):
     """Own command state without retaining configuration or simulator handles.
 
-    ``mark_control_step`` arms ``pending`` in a step event before physics.
-    ``update`` runs before rewards and consumes that gate; initialization-only
-    updates never advance commands or phase, including repeated initialization.
-    ``advance`` clears the gate, so observation publication (including final
-    observations) cannot move commands or phase after rewards.
-    Reset rows publish *all-zero* foot phases until their next evaluate update.
-    Standing freezes the hidden ``phase`` but publishes trot offsets at zero.
+    ``update`` refreshes foot state without advancing command clocks, including
+    during initialization. ``advance`` commits transition history and prepares
+    the next command/phase after rewards. Reset rows publish zero foot phases.
+    Standing freezes the hidden phase but publishes trot offsets at zero.
 
     Per-row state uses shape ``(N,)`` except ``command`` (N, 3) and
-    ``feet_phase`` (N, 4). Curriculum time and lifecycle gates are 0-d tensors;
+    ``feet_phase`` (N, 4). The global curriculum clock is a 0-d tensor;
     neither episode nor simulator-only reset rewinds the global control clock.
     """
 
@@ -184,7 +181,6 @@ class QuadrupedWalkCommand(BaseCommandTerm):
     swing_fraction: torch.Tensor
     control_steps: torch.Tensor
     hard_case_probability: torch.Tensor
-    pending: torch.Tensor
 
     def _sample(self, ctx: ManagerContext, standing_episode: torch.Tensor) -> torch.Tensor:
         count = standing_episode.numel()
@@ -223,16 +219,14 @@ class QuadrupedWalkCommand(BaseCommandTerm):
             self.hard_case_probability.copy_(probability)
 
     def _resample(self, ctx: ManagerContext) -> None:
-        active = self.pending
         if self.resampling_enabled:
-            remaining = self.remaining - active.to(self.remaining.dtype) * ctx.dt
-            due = active & (remaining <= 0.0)
+            remaining = self.remaining - ctx.dt
+            due = remaining <= 0.0
             sampled = self._sample(ctx, self.standing_episode)
             self.command.copy_(torch.where(due[:, None], sampled, self.command))
             self.remaining.copy_(torch.where(due, self._sample_remaining(ctx, self.remaining.numel()), remaining))
 
     def _update_gait(self, ctx: ManagerContext) -> None:
-        active = self.pending
         if self.gait_schedule_enabled:
             speed = torch.maximum(
                 torch.maximum(self.command[:, 0].abs(), self.lateral_weight * self.command[:, 1].abs()),
@@ -249,32 +243,30 @@ class QuadrupedWalkCommand(BaseCommandTerm):
             alpha = torch.zeros_like(self.gait_schedule_alpha)
             frequency = torch.full_like(self.gait_frequency, self.base_frequency)
             swing_fraction = torch.full_like(self.swing_fraction, self.base_swing_fraction)
-        self.gait_schedule_alpha.copy_(torch.where(active, alpha, self.gait_schedule_alpha))
-        self.gait_frequency.copy_(torch.where(active, frequency, self.gait_frequency))
-        self.swing_fraction.copy_(torch.where(active, swing_fraction, self.swing_fraction))
+        self.gait_schedule_alpha.copy_(alpha)
+        self.gait_frequency.copy_(frequency)
+        self.swing_fraction.copy_(swing_fraction)
         standing = torch.linalg.vector_norm(self.command, dim=1) < self.standing_threshold
         phase = torch.remainder(self.phase + ctx.dt * self.gait_frequency, 1.0)
-        self.phase.copy_(torch.where(active & ~standing, phase, self.phase))
+        self.phase.copy_(torch.where(~standing, phase, self.phase))
         observed = torch.where(standing, torch.zeros_like(self.phase), self.phase)
         feet_phase = torch.remainder(observed[:, None] + self.foot_offsets, 1.0)
-        self.feet_phase.copy_(torch.where(active, feet_phase, self.feet_phase))
+        self.feet_phase.copy_(feet_phase)
 
     def update(self, ctx: ManagerContext) -> None:
-        self.control_steps.add_(self.pending.to(self.control_steps.dtype))
+        self.feet.update(self.sim, self.command)
+
+    def advance(self, ctx: ManagerContext) -> None:
+        # Rewards consume the command/phase used to choose this transition's
+        # action. Only afterward prepare the reference for the next observation.
+        self.feet.advance(self.sim)
+        self.control_steps.add_(1)
         self._update_curriculum()
         self._resample(ctx)
         self._update_gait(ctx)
-        self.feet.update(self.sim, self.command)
-        self.pending.fill_(False)
-
-    def advance(self, ctx: ManagerContext) -> None:
-        self.feet.advance(self.sim)
-        self.pending.fill_(False)
 
     def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
-        # Both reset kinds reset command state; neither changes global time.
-        # The next real step event, not an initialization update, rearms it.
-        self.pending.fill_(False)
+        # Both reset kinds reset selected command rows without changing global time.
         self.feet.reset(env_ids)
         count = env_ids.numel()
         standing = torch.zeros((count,), dtype=torch.bool, device=self.command.device)
@@ -292,16 +284,10 @@ class QuadrupedWalkCommand(BaseCommandTerm):
         )
 
 
-def mark_control_step(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
-    """Arm the velocity clock from a ``mode='step'`` event before physics.
-
-    The standard step event runs once for the entire batch. Keeping this marker
-    outside ``update`` distinguishes an actual transition from ManagerEnv's
-    initialization update without reading actions or private lifecycle state.
-    """
+def bootstrap_foot_history(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+    """Seed fresh reset rows from refreshed reads before their first physics step."""
     walk = ctx.commands["velocity"]
     walk.feet.bootstrap(walk.sim)
-    walk.pending.fill_(True)
 
 
 @configclass(kw_only=True)
@@ -473,5 +459,4 @@ class QuadrupedWalkCommandCfg(BaseCommandCfg):
                 else velocity.hard_case_probability,
                 dtype=torch.float32,
             ),
-            pending=torch.zeros((), dtype=torch.bool),
         )

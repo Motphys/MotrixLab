@@ -114,7 +114,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
 在每个控制步对全部环境触发；`mode="reset"` 在初始化、显式/自动回合重置以及 sim-only
-reset 时对选中行触发。step/reset 不使用 `interval_range_s`。step 事件也可仅更新任务状态而不声明 simulator write；interval/reset 事件仍须至少声明一个 write。自定义配置构造
+reset 时对选中行触发。step/reset 不使用 `interval_range_s`。所有模式都允许仅更新任务状态而不声明 simulator write；只有声明了写入的事件才提交相应 simulator write。reset 生命周期本身仍执行环境的 simulator reset。自定义配置构造
 `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`；函数式配置在 `params` 中声明依赖。
 写入仅从完整参数树统一收集一次，reset 事件的 mode 为 `"reset"`。
 调度模式以 `EventCfg.mode` 为准，由 manager

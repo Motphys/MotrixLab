@@ -63,6 +63,11 @@ def test_go2_training_and_deployment_task_golden_probe(env_name: str) -> None:
     profile = build_deployment_profile(env_name)
     cfg = registry.make_env_config(env_name, mode="play")
     cfg.event_cfgs()["reset_state"].params["spawn_xy_range"] = 0.0
+    # Keep this encoding probe away from deployment's near-zero command deadband.
+    velocity = cfg.command_cfgs()["velocity"].velocity
+    command_lower, command_upper = velocity.lower, velocity.upper
+    velocity.lower = velocity.upper = (0.5, 0.0, 0.0)
+    velocity.standing_probability = 0.0
     env = ManagerEnv(cfg, num_envs=1, headless=True)
     env_state = env.initialize()
     probe = _make_env_probe(env)
@@ -77,9 +82,8 @@ def test_go2_training_and_deployment_task_golden_probe(env_name: str) -> None:
     assert isinstance(profile.task, Go2WalkTaskSpec)
     command_scale = np.asarray(profile.task.command_scale, dtype=np.float32)
     assert command_scale.shape == (3,)
-    velocity_cfg = env.cfg.command_cfgs()["velocity"].velocity
-    np.testing.assert_allclose(task.command_lower, np.asarray(velocity_cfg.lower) * command_scale)
-    np.testing.assert_allclose(task.command_upper, np.asarray(velocity_cfg.upper) * command_scale)
+    np.testing.assert_allclose(task.command_lower, np.asarray(command_lower) * command_scale)
+    np.testing.assert_allclose(task.command_upper, np.asarray(command_upper) * command_scale)
     task.validate_command(context.command)
     task.reset(robot_state, context)
     assert profile.task.termination_min_up_z == env.cfg.terminations["fallen"].params["minimum"]

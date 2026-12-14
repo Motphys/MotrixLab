@@ -64,7 +64,9 @@ apart. With default `swing_fraction=0.4`, phase below `1-swing_fraction=0.6` req
 When the command norm is below `commands["velocity"].velocity.standing_threshold`, the hidden shared phase freezes rather than
 resetting to zero. Published observation/reward phases use zero plus the diagonal offsets, normally `[0,0.5,0.5,0]`.
 All four feet request stance at the default swing fraction. Immediately after reset all four published phases are zero;
-offsets appear on the next real control step. Motion resumes from the frozen phase.
+offsets appear after the next real control step. Motion resumes from the frozen phase.
+Rewards use the command and phase from the observation that selected the action; after reward evaluation,
+`advance()` commits history and prepares the next command and phase. Initialization and observation publication do not advance clocks.
 
 Four contact sensors determine whether the feet touch the ground, and four foot-position sensors report foot positions in
 a body reference frame. Contact matching, swing clearance, and early swing-contact rewards all consume these states.

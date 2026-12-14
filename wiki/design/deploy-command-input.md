@@ -290,7 +290,7 @@ command、standing、重采样时钟与步态状态，不持有 input device 或
 
 采样使用 `ctx.rand`，按 uniform、hard-case 覆盖、standing 覆盖的顺序生成速度。reset 只写选中行，
 整回合 standing 与逐命令 standing 按配置择一；全局 curriculum 控制时钟不随局部 reset 清零。
-step event 标记实际控制步，command `update` 在 reward 求值前推进重采样与 gait/phase，`advance` 清除推进标记。
+step event 仅为刚 reset 的行初始化物理步前历史。command `update` 刷新足端状态，reward 使用本步动作对应的命令和相位；`advance` 在 reward 后提交历史、推进重采样与 gait/phase，供下一步观察使用。
 初始化、正常 observe 和 final observation 不推进 command 或 phase。
 
 ## 6. Runtime 组合

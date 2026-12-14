@@ -177,7 +177,7 @@ def _validate_dispatch(name: str, term: EventTerm) -> None:
 class _IntervalEvent:
     call: TermCall
     interval_range_s: tuple[float, float]
-    write_program: WriteProgram
+    write_program: WriteProgram | None
     buffers: dict[str, torch.Tensor]
     scratch: dict[str, torch.Tensor]
     deadlines: torch.Tensor
@@ -207,7 +207,8 @@ class _IntervalEvent:
         self.call.invoke(ctx, env_ids, sim_states=sim_states, sim_writes=compact)
         for key, buffer in self.buffers.items():
             buffer[env_ids] = compact[key]
-        self.write_program.execute(env_ids)
+        if self.write_program is not None:
+            self.write_program.execute(env_ids)
         self.reschedule(env_ids, elapsed)
 
 
@@ -220,7 +221,9 @@ class EventManager:
     :meth:`reset`. A due lane fires at most once per apply call, resampling from
     the current clock rather than replaying missed intervals after a large dt.
     Events run in declaration order. Explicit simulator inputs remain the normal task
-    snapshot; event execution does not refresh simulator reads.
+    snapshot; event execution does not refresh simulator reads. All modes may
+    update task state without declaring simulator writes; state-only interval
+    events retain normal per-lane scheduling without a backend write program.
 
     ``mode="step"`` events hold no per-lane clock: the environment merges all
     their write declarations with the action ctrl writes into one pre-physics
@@ -242,7 +245,8 @@ class EventManager:
         self._interval_events: dict[str, _IntervalEvent] = {}
         self._step_calls: dict[str, TermCall] = {}
         self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
-        self._pending_intervals: dict[str, tuple[tuple[float, float], WriteProgram]] = {}
+        self._pending_intervals: dict[str, tuple[tuple[float, float], WriteProgram | None]] = {}
+        self._num_envs = build_context.num_envs
         self._elapsed = 0.0
         for name, cfg in cfgs.items():
             if not isinstance(cfg, EventCfg):
@@ -265,12 +269,11 @@ class EventManager:
             writes = term.write_declarations()
             if any(isinstance(write, CtrlTargetsWrite) for write in writes.values()):
                 raise ValueError(f"Manager event {name!r} must not write actuator controls; use an ActionTerm.")
-            if not writes and term.mode != "step":
-                raise ValueError(f"Manager event {name!r} must declare at least one simulator write.")
             self.terms[name] = term
             self._write_declarations[name] = writes
             if term.mode == "interval":
-                self._pending_intervals[name] = (tuple(cfg.interval_range_s), sim.compile_writes(writes, reset=False))
+                program = sim.compile_writes(writes, reset=False) if writes else None
+                self._pending_intervals[name] = (tuple(cfg.interval_range_s), program)
 
     def bind_calls(
         self,
@@ -309,12 +312,18 @@ class EventManager:
                 self._step_calls[name] = call
                 continue
             interval_range, write_program = self._pending_intervals[name]
-            buffers = {key: write_program.buffer(key) for key in self._write_declarations[name]}
+            buffers = (
+                {key: write_program.buffer(key) for key in self._write_declarations[name]}
+                if write_program is not None
+                else {}
+            )
+            # Write-backed clocks follow backend storage; state-only clocks use
+            # the assembly default device, like task-owned command tensors.
             deadlines = torch.full(
-                (next(iter(buffers.values())).shape[0],),
+                (self._num_envs,),
                 math.inf,
                 dtype=torch.float64,
-                device=next(iter(buffers.values())).device,
+                device=next(iter(buffers.values())).device if buffers else None,
             )
             self._interval_events[name] = _IntervalEvent(
                 call=call,

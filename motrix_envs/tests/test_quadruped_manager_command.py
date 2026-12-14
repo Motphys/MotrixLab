@@ -17,7 +17,7 @@ from motrix_envs.locomotion.quadruped.walk.mdp.command import (
     QuadrupedWalkCommand,
     QuadrupedWalkCommandCfg,
     VelocityCommandCfg,
-    mark_control_step,
+    bootstrap_foot_history,
 )
 
 
@@ -68,7 +68,7 @@ def _build(cfg: QuadrupedWalkCommandCfg, count: int = 4) -> tuple[QuadrupedWalkC
 
 
 def _step(term: QuadrupedWalkCommand, ctx: ManagerContext) -> None:
-    mark_control_step(ctx, ctx.env_id)
+    bootstrap_foot_history(ctx, ctx.env_id)
     term.update(ctx)
     term.advance(ctx)
 
@@ -83,7 +83,7 @@ def test_tracking_configuration_allocates_selected_joint_width_per_runtime() -> 
     torch.testing.assert_close(second.feet.last_joint_vel, torch.zeros(4, 6))
 
 
-def test_initialization_reset_and_evaluate_phase() -> None:
+def test_initialization_reset_and_transition_phase() -> None:
     term, ctx = _build(_config())
     assert torch.count_nonzero(term.feet_phase) == 0
     assert term.control_steps == 0
@@ -93,8 +93,6 @@ def test_initialization_reset_and_evaluate_phase() -> None:
     torch.testing.assert_close(term.command, command)
     torch.testing.assert_close(term.phase, torch.full((4,), 0.2))
     expected = term.feet_phase.clone()
-    term.advance(ctx)
-    torch.testing.assert_close(term.feet_phase, expected)
     term.reset(ctx, torch.tensor([3, 1]), torch.tensor([True, False]))
     assert torch.count_nonzero(term.feet_phase[[3, 1]]) == 0
     torch.testing.assert_close(term.feet_phase[[0, 2]], expected[[0, 2]])
@@ -199,7 +197,7 @@ def test_reset_rows_bootstrap_before_physics_then_advance_after_evaluation() -> 
         term.sim[f"position_{index}"].fill_(2.0)
     term.sim["world_positions"].fill_(3.0)
     term.sim["joint_velocity"].fill_(4.0)
-    mark_control_step(ctx, ctx.env_id)
+    bootstrap_foot_history(ctx, ctx.env_id)
     torch.testing.assert_close(feet.last_feet_pos[selected], torch.full((2, 4, 3), 2.0))
     torch.testing.assert_close(feet.last_feet_world_pos[selected], torch.full((2, 4, 3), 3.0))
     torch.testing.assert_close(feet.last_joint_vel[selected], torch.full((2, 12), 4.0))
@@ -242,3 +240,26 @@ def test_anchors_latch_confirmed_stance_and_release_on_motion_or_liftoff() -> No
     assert not feet.anchor_valid[0].any()
     assert not feet.anchor_valid[1, 0]
     assert feet.anchor_valid[1, 1:].all()
+
+
+def test_update_preserves_action_reference_until_advance_resamples() -> None:
+    velocity = VelocityCommandCfg(
+        lower=(0.7, 0.0, 0.0),
+        upper=(0.7, 0.0, 0.0),
+        resampling_seconds_range=(0.1, 0.1),
+    )
+    term, ctx = _build(_config(velocity=velocity))
+    term.command[:, 0] = 0.2
+    before = term.feet_phase.clone()
+    bootstrap_foot_history(ctx, ctx.env_id)
+    term.update(ctx)
+    # Rewards run here: the reference still matches the action's starting observation.
+    torch.testing.assert_close(term.command[:, 0], torch.full((4,), 0.2))
+    torch.testing.assert_close(term.feet_phase, before)
+    assert term.control_steps == 0
+    term.advance(ctx)
+    torch.testing.assert_close(term.command[:, 0], torch.full((4,), 0.7))
+    torch.testing.assert_close(term.phase, torch.full((4,), 0.2))
+    assert term.control_steps == 1
+    term.update(ctx)
+    assert term.control_steps == 1

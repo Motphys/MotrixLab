@@ -360,7 +360,7 @@ def test_flat_preset_instances_are_independent_and_support_repeated_play() -> No
 def test_walk_play_preserves_custom_events_and_accepts_removed_push() -> None:
     cfg = registry.make_env_config("go2-walk-rough")
     retained = "randomize_user_hook"
-    cfg.events[retained] = replace(cfg.events["mark_control_step"])
+    cfg.events[retained] = replace(cfg.events["bootstrap_foot_history"])
     del cfg.events["push"]
 
     play = cfg.for_play()

@@ -3,11 +3,13 @@
 
 """Training-side policy deployment integration."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from motrix_deploy.profile import DeploymentProfile
-from motrix_env_core.registry import EnvBuildSpec
 from motrix_rl.config import OnnxParityConfig
 from motrix_rl.deploy.api import (
     DeploymentExportResult,
@@ -20,6 +22,9 @@ from motrix_rl.deploy.api import (
     PolicyTensorSpec,
     SourceRolloutResult,
 )
+
+if TYPE_CHECKING:
+    from motrix_env_core.registry import EnvBuildSpec
 
 
 def export_onnx_model(

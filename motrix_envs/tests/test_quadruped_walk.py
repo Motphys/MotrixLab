@@ -17,7 +17,7 @@ from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_env_core.sim.terrain import HeightFieldGrid
 from motrix_envs.locomotion.quadruped.walk.mdp import events, rewards
-from motrix_envs.locomotion.quadruped.walk.mdp.command import FootState, QuadrupedWalkCommand, mark_control_step
+from motrix_envs.locomotion.quadruped.walk.mdp.command import FootState, QuadrupedWalkCommand, bootstrap_foot_history
 
 
 @pytest.fixture
@@ -290,7 +290,7 @@ def test_foot_history_partial_reset_bootstraps_only_original_rows(walk_context) 
     for i in range(4):
         velocity.sim[f"position_{i}"].copy_(torch.arange(4.0)[:, None].expand(-1, 3))
     velocity.reset(ctx, selected, torch.tensor([True, False]))
-    mark_control_step(ctx, ctx.env_id)
+    bootstrap_foot_history(ctx, ctx.env_id)
     torch.testing.assert_close(feet.last_joint_vel[selected], velocity.sim["joint_velocity"][selected])
     torch.testing.assert_close(feet.last_feet_world_pos[selected], velocity.sim["world_positions"][selected])
     torch.testing.assert_close(feet.last_feet_pos[selected, 0], velocity.sim["position_0"][selected])

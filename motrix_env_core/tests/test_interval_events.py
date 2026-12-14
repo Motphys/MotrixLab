@@ -301,6 +301,37 @@ def test_state_only_step_event_does_not_submit_simulator_writes() -> None:
     assert backend.writes == []
 
 
+def test_state_only_interval_event_schedules_selected_rows_without_backend_writes() -> None:
+    manager, backend, ctx = _manager(
+        {"mark": FuncEventCfg(func=_mark_step, mode="interval", interval_range_s=(0.25, 0.25))}
+    )
+    manager.reset(ctx.env_id)
+    manager.apply_interval(ctx, 0.125)
+    torch.testing.assert_close(ctx.reward, torch.zeros(4))
+    manager.reset(torch.tensor([3, 1]))
+    manager.apply_interval(ctx, 0.125)
+    torch.testing.assert_close(ctx.reward, torch.tensor([1.0, 0.0, 1.0, 0.0]))
+    manager.apply_interval(ctx, 0.125)
+    torch.testing.assert_close(ctx.reward, torch.ones(4))
+    assert backend.writes == []
+
+
+@pytest.mark.parametrize("compile_reset", [False, True])
+def test_state_only_reset_event_runs_for_compact_selected_rows(compile_reset: bool) -> None:
+    from motrix_env_core.manager.resolver import ManagerProgramResolver
+    from motrix_env_core.manager.sim_reset import ResetManager
+
+    manager, backend, ctx = _manager({"mark": FuncEventCfg(func=_mark_step, mode="reset")})
+    # The reset lifecycle still resets backend rows; it needs no event write buffers.
+    backend.compile_writes = lambda writes, **kwargs: _WriteProgram(backend, writes)
+    terms = manager.reset_terms()
+    resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
+    program = resolver.resolve_reset_program(context=ctx, reset_terms=terms)
+    reset = ResetManager(terms, backend, program, compile=compile_reset)
+    reset.reset(torch.tensor([3, 1]), torch.tensor([True, False]))
+    torch.testing.assert_close(ctx.reward, torch.tensor([0.0, 1.0, 0.0, 1.0]))
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for cross-device event regression")
 def test_velocity_kick_uses_backend_device_not_default_device() -> None:

@@ -42,7 +42,7 @@ from motrix_envs.locomotion.quadruped.walk.mdp.command import (
     FootTrackingCfg,
     QuadrupedWalkCommandCfg,
     VelocityCommandCfg,
-    mark_control_step,
+    bootstrap_foot_history,
 )
 from motrix_envs.locomotion.quadruped.walk.mdp.events import push_world_velocity, reset_walk_state
 from motrix_envs.locomotion.quadruped.walk.mdp.observations import phase_obs, sensor_obs, velocity_obs
@@ -276,7 +276,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
         "feet_slip": FuncRewardCfg(func=mdp_rewards.feet_slip_reward, weight=-0.1),
     }
     events: dict[str, FuncEventCfg] = {
-        "mark_control_step": FuncEventCfg(mode="step", func=mark_control_step),
+        "bootstrap_foot_history": FuncEventCfg(mode="step", func=bootstrap_foot_history),
         "reset_state": FuncEventCfg(
             mode="reset",
             func=reset_walk_state,
