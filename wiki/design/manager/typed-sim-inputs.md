@@ -113,6 +113,19 @@ kernel-data 不识别 sim 专用 metadata。共享读取与指标物化、绑定
 三个 hooks 均不增加查询参数。command hook 每次从当前 ctx.commands 获取 receiver，不捕获旧实例。
 观测探测将独立 sim_states 纳入 CUDA RNG 设备收集，保持形状探测不消耗随机序列。
 
+### Geom 局部 pose 写入
+
+`GeomPoseWrite(selection=GeomSelector(...))` 声明相对父 link 的绝对局部位姿，布局为
+`[x, y, z, qx, qy, qz, qw]`。str 目标绑定 `(N, 7)`，tuple 目标绑定 `(N, G, 7)`；
+与实时世界坐标 `GeomPositionQuery` / `GeomQuaternionQuery` 区分，不把世界 pose 当作局部值写入。
+`selector.write.pose` 返回同一声明。名义局部 pose 来自 `GeomSpecsQuery` 的 `GeomSpec.local_pose`，
+消费者如需数值参数树，应显式声明返回 Tensor 的模型输入，不在 callback 解析模型或场景。
+
+局部 pose 与尺寸是独立覆盖通道，可在同一 WriteProgram 合并；二者均不自动改变质量、COM 或惯量。
+任务需要尺寸与惯性联动时，必须显式写入各通道并保持一致。MotrixSim 后端映射到
+`GeomPoseOverride`，沿用参数覆盖的 reset 持久化契约，执行后按程序的 FK 设置刷新派生几何状态。
+其他 backend 未实现该通道时明确拒绝，不以视觉变换替代物理几何变换。
+
 ## Model 与实例语义
 
 `SimModelDeclaration[T].resolve(model, *, context) -> T` 读取已经存在的 backend-neutral 模型元数据，

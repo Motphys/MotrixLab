@@ -303,6 +303,19 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             )
         )
 
+    def compile_geom_pose(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._targets(name, geoms, "geom", _named_geom)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.GeomPoseOverride([geoms] if isinstance(geoms, str) else list(geoms)),
+                    scalar_target=isinstance(geoms, str),
+                    refresh_kinematics=True,
+                ),
+            )
+        )
+
     def compile_joint_armature(self, name: str, joints: tuple[str, ...]) -> None:
         self._targets(name, joints, "joint", _named_joint)
         self._pending.append((name, _CompiledWrite(native=mtx_write.JointArmatureOverride(list(joints)))))

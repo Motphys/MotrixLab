@@ -294,6 +294,25 @@ class GeomSizeWrite(ParameterOverrideWrite):
 
 
 @dataclass(frozen=True)
+class GeomPoseWrite(ParameterOverrideWrite):
+    """Absolute geom-local poses: ``(N, 7)`` (str) or ``(N, G, 7)`` (tuple).
+
+    Components are ``[x, y, z, qx, qy, qz, qw]`` relative to the parent link,
+    or world for a world geom. Quaternions are normalized on write; non-finite
+    translations and non-finite or zero-norm quaternions retain the previous
+    effective pose. Overrides persist until overwritten or reset, without
+    changing nominal model poses or link mass, COM, and inertia.
+    """
+
+    selection: GeomSelector
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_geom_pose(
+            name, self.selection.resolve(compiler.entity_map, context=f"simulator write {name!r}")
+        )
+
+
+@dataclass(frozen=True)
 class JointParameterWrite(JointWrite, ParameterOverrideWrite):
     """Per-joint parameter targets, including multi-DOF joints."""
 
@@ -516,6 +535,10 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_geom_size(self, name: str, geoms: str | tuple[str, ...]) -> None:
         """Record primitive geom size overrides."""
+
+    def compile_geom_pose(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        """Record geom-local pose overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomPoseWrite")
 
     def compile_joint_armature(self, name: str, joints: tuple[str, ...]) -> None:
         """Record joint_armature overrides, or reject unsupported backends."""
