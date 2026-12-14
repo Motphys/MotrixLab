@@ -38,7 +38,7 @@ class _Model:
             joints=(SimpleNamespace(name="joint"),), links=(), base_link=SimpleNamespace(name="base")
         )
 
-    def step_n(self, data, substeps, result=None):
+    def step_n(self, data, substeps, result=None, *, post_kinematics=False):
         self.calls.append((substeps, data.actuator_ctrls.copy()))
         status = np.asarray(self.statuses.pop(0), dtype=np.int32) if self.statuses else np.zeros(data.shape, np.int32)
         if result is not None:
