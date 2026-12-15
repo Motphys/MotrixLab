@@ -32,7 +32,8 @@ def prepare_case(config: EnvStepConfig, num_envs: int) -> tuple[object, Prepared
     """Create one environment and its standard :class:`PreparedCase`."""
     torch, registry = load_runtime()
     name = config.env_name
-    kwargs = {"mode": config.mode, "num_envs": num_envs}
+    torch.manual_seed(config.seed)
+    kwargs = {"mode": config.mode, "num_envs": num_envs, "seed": config.seed}
     if config.sim_backend is not None:
         kwargs["sim"] = config.sim_backend
     env = registry.make(name, **kwargs)

@@ -55,8 +55,8 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
     )
     reference = SimpleNamespace(action_space=space, num_envs=3, step=Mock(), close=Mock())
 
-    def make(name, *, mode, num_envs, sim=None):
-        assert (name, mode, num_envs, sim) == ("reference", "train", 3, "test-backend")
+    def make(name, *, mode, num_envs, seed, sim=None):
+        assert (name, mode, num_envs, seed, sim) == ("reference", "train", 3, 123, "test-backend")
         return reference
 
     registry = SimpleNamespace(make=make)
@@ -73,6 +73,34 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
     assert ((actions >= -1.0) & (actions <= 1.0)).all()
     case.close_once()
     reference.close.assert_called_once()
+
+
+@pytest.mark.parametrize("zero_actions", [False, True])
+def test_prepare_case_seeds_environment_randomness(monkeypatch, zero_actions: bool) -> None:
+    from motrix_rl import cpu_scheduling
+
+    monkeypatch.setattr(cpu_scheduling, "get_configured_placement", lambda: None)
+    space = SimpleNamespace(shape=(2,), low=np.full(2, -1.0), high=np.full(2, 1.0))
+    samples = []
+
+    def make(name, *, mode, num_envs, seed):
+        samples.append((seed, torch.rand(4)))
+        return SimpleNamespace(
+            action_space=space, num_envs=num_envs, step=lambda actions: samples.append(torch.rand(4))
+        )
+
+    monkeypatch.setattr(workload, "load_runtime", lambda: (torch, SimpleNamespace(make=make)))
+    config = EnvStepConfig(steps=1, warmup=0, env_name="reference", num_envs=(3,), seed=123, zero_actions=zero_actions)
+    expected = []
+    for _ in range(2):
+        torch.rand(17)  # External consumers must not affect the next case's seed.
+        _, case = workload.prepare_case(config, 3)
+        case.step()
+        expected.append(samples[-2:])
+        case.close_once()
+    assert expected[0][0][0] == expected[1][0][0] == 123
+    torch.testing.assert_close(expected[0][0][1], expected[1][0][1], rtol=0, atol=0)
+    torch.testing.assert_close(expected[0][1], expected[1][1], rtol=0, atol=0)
 
 
 def test_prepare_case_rejects_env_that_changes_requested_batch(monkeypatch):

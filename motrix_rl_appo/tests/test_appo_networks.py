@@ -6,6 +6,7 @@ from collections.abc import Callable
 import pytest
 import torch
 from motrix_rl_appo.config import AlgorithmCfg, AppoCfg, NetworkCfg
+from motrix_rl_appo.execution import SamplingExecution
 from motrix_rl_appo.networks import EmpiricalNormalization, build_actor, build_critic
 from torch.distributions import Normal
 
@@ -69,6 +70,43 @@ def test_compiled_sample_restores_rng_and_reads_updated_weights(device: str) -> 
         random.set_rng_state(rng)
         updated_actions, _ = sample(obs)
         torch.testing.assert_close(updated_actions, actions + 1, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.integration
+def test_captured_sample_advances_rng_and_reads_updated_snapshot() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    device = torch.device("cuda:0")
+    actor = build_actor(NetworkCfg(hidden_dims=[8]), 3, 2).to(device).eval()
+    sample = SamplingExecution(actor, "cuda_graph", device)
+    obs = torch.randn(64, 3, device=device)
+    with torch.no_grad():
+        initial_mean = actor.mean(obs).clone()
+        rng = torch.cuda.get_rng_state(device)
+        actions, logp = sample(obs)
+        actions, logp = actions.clone(), logp.clone()
+        end_rng = torch.cuda.get_rng_state(device)
+        assert not torch.equal(rng, end_rng)
+        torch.cuda.set_rng_state(rng, device)
+        repeated, repeated_logp = sample(obs)
+        torch.testing.assert_close(repeated, actions, rtol=0, atol=0)
+        torch.testing.assert_close(repeated_logp, logp, rtol=0, atol=0)
+        assert torch.equal(end_rng, torch.cuda.get_rng_state(device))
+        next_actions, _ = sample(obs)
+        assert not torch.equal(next_actions, actions)
+        actor.mlp[-1].bias.add_(1)
+        actor.obs_normalizer.update(torch.randn(128, 3, device=device) + 2)
+        updated_mean = actor.mean(obs)
+        torch.cuda.set_rng_state(rng, device)
+        updated, updated_logp = sample(obs)
+        torch.testing.assert_close(
+            updated_logp,
+            Normal(updated_mean, actor.log_std.clamp(-20, 2).exp()).log_prob(updated).sum(-1),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+        torch.testing.assert_close(updated - updated_mean, actions - initial_mean, rtol=1e-4, atol=1e-5)
+        assert not torch.equal(updated, actions)
 
 
 def test_policy_logp_and_time_major_shapes() -> None:

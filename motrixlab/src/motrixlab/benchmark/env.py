@@ -103,6 +103,11 @@ def _run_batch(batch_config: EnvStepConfig, num_envs: int) -> BenchmarkResult:
     if batch_config.breakdown:
         profile_env, profile_case = workload.prepare_case(batch_config, num_envs)
         try:
+            for _ in range(batch_config.warmup):
+                if profile_case.before_step is not None:
+                    profile_case.before_step()
+                profile_case.step()
+                profile_case.synchronize_step()
             profile = runner._profile_calls(profile_env.perf, profile_case.step, batch_config.steps, "step")
         finally:
             profile_case.close_once()
