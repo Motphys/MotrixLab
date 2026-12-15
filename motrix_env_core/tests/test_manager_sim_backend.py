@@ -27,7 +27,7 @@ from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
-from motrix_env_core.manager.metrics import metric
+from motrix_env_core.manager.metrics import FuncMetricCfg, metric
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -1344,6 +1344,200 @@ def test_functional_step_event_duplicate_physical_routes_reach_backend_validatio
     with pytest.raises(ValueError, match="backend duplicate step route"):
         ManagerEnv(cfg, num_envs=3, backend="fake-manager")
     assert checked_routes == [("left",), ("left",)]
+
+
+@dataclass(frozen=True)
+class _MetricFrameCommand(CommandTerm):
+    def update(self, ctx: ManagerContext) -> None:
+        pass
+
+    def advance(self, ctx: ManagerContext) -> None:
+        self.command.add_(100.0)
+
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+        self.command[env_ids] = 0.0
+
+
+@configclass
+class _MetricFrameCfg(CommandCfg):
+    def __call__(self, ctx: BuildContext) -> CommandTerm:
+        return _MetricFrameCommand(torch.zeros(ctx.num_envs, 1))
+
+
+def _metric_frame(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.commands["frame"].command[:, 0].clone()
+
+
+def _lane_metric(ctx: ManagerContext) -> torch.Tensor:
+    return ctx.env_id.to(torch.float32) + 1.0
+
+
+def _selected_metric_termination(ctx: ManagerContext) -> torch.Tensor:
+    return (ctx.env_id == 0) | (ctx.env_id == 2)
+
+
+@pytest.mark.parametrize("metric_name", ["step/frame", "episode/frame"])
+def test_independent_metric_exports_reject_command_metric_name_collisions(metric_name: str) -> None:
+    @dataclass(frozen=True)
+    class MeasuredFrameCommand(_MetricFrameCommand):
+        measured: torch.Tensor = metric(name=metric_name)
+
+    class MeasuredFrameCfg(CommandCfg):
+        def __call__(self, ctx: BuildContext) -> CommandTerm:
+            return MeasuredFrameCommand(torch.zeros(ctx.num_envs, 1))
+
+    cfg = _FakeManagerCfg(
+        commands={"frame": MeasuredFrameCfg()},
+        metrics={"frame": FuncMetricCfg(func=_metric_frame)},
+    )
+    with pytest.raises(ValueError, match=f"Duplicate metric name: {metric_name!r}"):
+        ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+
+
+@pytest.mark.parametrize("termination_name", ["step/frame", "episode/frame"])
+def test_termination_names_cannot_shadow_metric_display_names(termination_name: str) -> None:
+    cfg = _FakeManagerCfg(
+        metrics={"frame": FuncMetricCfg(func=_lane_metric)},
+        terminations={termination_name: FuncTerminationCfg(func=_selected_metric_termination)},
+    )
+    with pytest.raises(ValueError, match=f"Duplicate metric name: {termination_name!r}"):
+        ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+
+
+def test_metric_names_with_sum_and_count_suffixes_are_independent() -> None:
+    names = ("contacts", "contacts/sum", "contacts/count")
+    cfg = _FakeManagerCfg(metrics={name: FuncMetricCfg(func=_lane_metric) for name in names})
+    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    env.step(torch.zeros(2, 1))
+    env.reset(torch.tensor([1, 0]))
+    state = env.state
+    assert set(state.episode_metrics) == set(names)
+    for name in names:
+        torch.testing.assert_close(state.episode_metrics[name].total, torch.tensor([1.0, 2.0], dtype=torch.float64))
+        torch.testing.assert_close(state.episode_metrics[name].count, torch.ones(2, dtype=torch.int64))
+        assert state.process_metrics()[f"step/{name}"] == 1.5
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_metric_pipeline_binds_shared_queries_and_reads_frame_before_advance(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: compile_torch(fn, **kwargs, backend="eager", fullgraph=True) if compiled else fn,
+    )
+    query = BodyJointPositionQuery(selection=BodySelector("robot"))
+    cfg = _FakeManagerCfg(
+        commands={"frame": _MetricFrameCfg()},
+        metrics={
+            "position": FuncMetricCfg(func=_position_score, params={"position": query, "scale": 2.0, "bias": 1.0}),
+            "frame": FuncMetricCfg(func=_metric_frame, reduce="last"),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.initialize()
+    step_view = env.state.metrics["step/frame"]
+    for frame in (0.0, 100.0):
+        env.step(torch.zeros(3, 1))
+        np.testing.assert_allclose(env.state.metrics["step/position"], env.sim.dof_pos[:, 0] * 2.0 + 1.0)
+        np.testing.assert_allclose(step_view, np.full(3, frame))
+        torch.testing.assert_close(env.command_terms["frame"].command, torch.full((3, 1), frame + 100.0))
+    assert env.state.metrics["step/frame"] is step_view
+    assert len(env._sim_reads.keys) == 1
+    assert env._sim_reads.query(env._term_query_keys[query]) == query
+    env.reset(torch.tensor([2, 0]))
+    assert set(env.state.metrics) == {"never", "step/position", "step/frame"}
+    state = env.state
+    torch.testing.assert_close(
+        state.episode_metrics["frame"].total, torch.tensor([100.0, 0.0, 100.0], dtype=torch.float64)
+    )
+    torch.testing.assert_close(state.episode_metrics["frame"].count, torch.tensor([1, 0, 1]))
+    assert state.process_metrics()["step/frame"] == pytest.approx(100.0)
+
+
+def test_metric_model_query_defaults_are_collected_before_compilation_and_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gain_query = ActuatorKpQuery()
+    gain = torch.tensor([2.0, 5.0])
+    compile_model = _FakeBackend._compile_model
+
+    def compile_metric_queries(self: _FakeBackend, queries: Iterable[ModelQuery]) -> SimModel:
+        assert gain_query in queries
+        model = compile_model(self, queries)
+        model.query_values[gain_query] = gain
+        return model
+
+    def score(ctx: ManagerContext, gains: torch.Tensor = gain_query) -> torch.Tensor:
+        return gains.sum().expand(ctx.env_id.shape[0])
+
+    monkeypatch.setattr(_FakeBackend, "_compile_model", compile_metric_queries)
+    env = ManagerEnv(_FakeManagerCfg(metrics={"gain": FuncMetricCfg(func=score)}), num_envs=3, backend="fake-manager")
+    env.step(torch.zeros(3, 1))
+    np.testing.assert_allclose(env.state.metrics["step/gain"], np.full(3, 7.0))
+    env.reset(torch.tensor([2, 0]))
+    ended = env.state.episode_metrics["gain"]
+    torch.testing.assert_close(ended.total, torch.tensor([7.0, 0.0, 7.0], dtype=torch.float64))
+    torch.testing.assert_close(ended.count, torch.tensor([1, 0, 1]))
+
+
+def test_metric_auto_episode_reset_and_sim_only_reset_have_distinct_lifetimes() -> None:
+    cfg = _FakeManagerCfg(
+        metrics={"lane": FuncMetricCfg(func=_lane_metric, reduce="sum")},
+        terminations={"selected": FuncTerminationCfg(func=_selected_metric_termination)},
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    env.initialize()
+    assert set(env.state.metrics) == {"selected", "step/lane"}
+    ended = env.state.episode_metrics["lane"]
+    assert ended.count.tolist() == [0, 0, 0, 0]
+    first = env.step(torch.zeros(4, 1))
+    assert first.terminated.tolist() == [True, False, True, False]
+    assert first.episode_metrics["lane"] is ended
+    assert ended.total.tolist() == [1.0, 0.0, 3.0, 0.0]
+    assert ended.count.tolist() == [1, 0, 1, 0]
+    # Gauges stay independent and reading them does not drain episode outputs.
+    processed = first.process_metrics()
+    assert processed["step/lane"] == pytest.approx(2.5)
+    assert "episode/lane" not in processed
+    assert first.process_metrics() == processed
+    env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=torch.tensor([3, 1]))
+    assert ended.count.tolist() == [1, 0, 1, 0]
+    env.step(torch.zeros(4, 1))
+    # The previous step is not retained inside the environment.
+    assert ended.total.tolist() == [1.0, 0.0, 3.0, 0.0]
+    env.reset(torch.tensor([3, 1]))
+    # Unfinished lanes kept both samples across their simulator-only reset.
+    assert ended.total.tolist() == [1.0, 4.0, 3.0, 8.0]
+    assert ended.count.tolist() == [1, 1, 1, 1]
+    env.reset(torch.tensor([3, 1]))
+    assert ended.count.tolist() == [1, 1, 1, 1]
+    np.testing.assert_allclose(env.state.metrics["step/lane"], [1.0, 2.0, 3.0, 4.0])
+    env.step(torch.zeros(4, 1))
+    assert ended.total.tolist() == [1.0, 0.0, 3.0, 0.0]
+    assert ended.count.tolist() == [1, 0, 1, 0]
+
+
+def test_metric_reinitialize_finishes_current_episodes_and_reuses_output_buffers() -> None:
+    env = ManagerEnv(
+        _FakeManagerCfg(metrics={"lane": FuncMetricCfg(func=_lane_metric, reduce="sum")}),
+        num_envs=2,
+        backend="fake-manager",
+    )
+    initial = env.initialize()
+    ended = initial.episode_metrics["lane"]
+    assert ended.count.tolist() == [0, 0]
+    env.step(torch.zeros(2, 1))
+    restarted = env.initialize()
+    assert restarted.episode_metrics["lane"] is ended
+    assert ended.total.tolist() == [1.0, 2.0]
+    assert ended.count.tolist() == [1, 1]
+    env.initialize()
+    assert ended.count.tolist() == [0, 0]
 
 
 def test_manager_frontend_does_not_import_motrixsim() -> None:

@@ -17,9 +17,9 @@ import torch
 
 from motrix_env_core import registry as env_registry
 from motrix_env_core.array.env import ArrayEnv
-from motrix_rl.log.collector_stats import EpisodeStatsTracker
+from motrix_env_core.metrics import CollectedMetrics
+from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.perf_timing import timing_scope_from_perf
-from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
@@ -77,7 +77,7 @@ def publish_chunk(
 
 
 @dataclass(frozen=True)
-class CollectorMetrics:
+class CollectorReport:
     """Per-chunk sideband reported through the metrics queue.
 
     ``returns``/``lengths`` are raw completed-episode statistics accumulated
@@ -89,7 +89,7 @@ class CollectorMetrics:
     lengths: list[int]
     weight_version: int
     published_version: int
-    env_metrics: dict[str, float]
+    env_metrics: CollectedMetrics
     reward_terms: dict[str, float]
     timings: TimingReport = TimingReport()
 
@@ -120,10 +120,7 @@ class ChunkCollector:
         self.state = env.state
         self.env_device = self.state.obs.policy.device
         self._warned_timeout_approximation = False
-        self.episode_stats = EpisodeStatsTracker(
-            num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True
-        )
-        self._reward_terms = TensorMetricWindow({}, default_reduction="mean")
+        self._metrics = CollectorMetrics(num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True)
         spec = env.observation_spec
         self.dims = collector_metadata(env)
         schema = chunk_schema(
@@ -152,7 +149,7 @@ class ChunkCollector:
             self._storage[name][:, step].copy_(window[:, -1])
 
     @torch.no_grad()
-    def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], dict[str, float], dict[str, float]]:
+    def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], CollectedMetrics, dict[str, float]]:
         """Return borrowed storage, valid until the next collect call.
 
         The caller must finish publication (including device-copy completion)
@@ -176,6 +173,12 @@ class ChunkCollector:
             chunk["actions"][:, step].copy_(stored_actions)
             chunk["behaviour_logp"][:, step].copy_(logp)
             state = self.env.step(env_actions)
+            self._metrics.record_step(
+                reward=state.reward,
+                done=state.done,
+                reward_terms=state.reward_terms,
+                episode_metrics=state.episode_metrics,
+            )
             # Rewards belong to the rollout carrier; host transport does not
             # need a round trip through the policy device on ordinary steps.
             reward = state.reward.to(chunk["rewards"].device, copy=True)
@@ -210,16 +213,13 @@ class ChunkCollector:
                 corrected = reward[reward_ids].to(self.device) + self.cfg.algorithm.gamma * values
                 reward[reward_ids] = corrected.to(reward.device)
             done = state.done
-            self.episode_stats.record_step(state.reward, done)
-            for name, value in state.reward_terms.items():
-                self._reward_terms.record(name, value.detach().float().mean())
             chunk["rewards"][:, step].copy_(reward)
             chunk["dones"][:, step].copy_(done)
             self.state = state
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
-        env_metrics = self.state.process_metrics()
-        episodes = self.episode_stats.take_episodes()
-        return chunk, list(episodes.returns), list(episodes.lengths), env_metrics, self._reward_terms.stats_and_reset()
+        env_metrics = self._metrics.collect_env(self.state.process_metrics())
+        episodes = self._metrics.take_episodes()
+        return chunk, list(episodes.returns), list(episodes.lengths), env_metrics, self._metrics.collect_reward_terms()
 
 
 @dataclass(frozen=True)
@@ -299,7 +299,7 @@ class CollectorWorker(Worker):
                 # the chunk (releasing ring capacity), then waits for this record.
                 # FIFO pairing keeps durations and data on the same cycle.
                 self.metrics.put(
-                    CollectorMetrics(
+                    CollectorReport(
                         returns,
                         lengths,
                         receiver.loaded_version,

@@ -1,8 +1,10 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.log.live import MotrixLiveLogger
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -34,6 +36,41 @@ def test_single_record_fans_generator_to_independent_output_windows(monkeypatch)
     assert frames[-1].iteration == output.iteration == 2
 
 
+def test_typed_episodes_keep_independent_sink_windows(monkeypatch) -> None:
+    emitted, frames = [], []
+    monkeypatch.setattr(TrainingLogger, "_emit", lambda self, values: emitted.append(values))
+    panel = TrainingPanelSession(interval_seconds=0)
+    monkeypatch.setattr(panel, "_draw", lambda stats: frames.append(stats))
+    log = TrainingLogger("unused", MotrixLiveLogger.disabled(), interval=2, reductions={"env/gauge": "mean"})
+    output = TrainingMetrics([log, panel.metrics_panel(total_iterations=3, reductions=log.reductions)])
+    output.record(
+        env_metric_values(CollectedMetrics(gauges={"env/gauge": 2.0}, episodes={"score": MetricSummary(4.0, 2)}))
+    )
+    output.advance(env_steps=4)
+    output.flush()
+    assert frames[-1].metrics["env/episode/score"] == 2.0
+    assert not emitted
+    output.record(
+        env_metric_values(CollectedMetrics(gauges={"env/gauge": 4.0}, episodes={"score": MetricSummary(10.0, 1)}))
+    )
+    output.advance(env_steps=4)
+    output.flush()
+    assert frames[-1].metrics["env/episode/score"] == 10.0
+    assert frames[-1].metrics["env/gauge"] == 4.0
+    assert emitted[-1]["env/episode/score"] == 14.0 / 3.0
+    assert emitted[-1]["env/gauge"] == 3.0
+    assert set(emitted[-1]) == {
+        "env/episode/score",
+        "env/gauge",
+        "throughput/env_steps_per_s",
+        "throughput/iterations_per_s",
+    }
+    output.record(env_metric_values(CollectedMetrics()))
+    output.flush(force=True)
+    assert len(emitted) == 1
+    panel.close()
+
+
 def test_forced_repeat_does_not_create_system_only_log(monkeypatch):
     emitted = []
     monkeypatch.setattr(TrainingLogger, "_emit", lambda self, values: emitted.append(values))
@@ -46,6 +83,21 @@ def test_forced_repeat_does_not_create_system_only_log(monkeypatch):
     output.flush(force=True)
     output.flush(force=True)
     assert len(emitted) == 1
+
+
+def test_zero_count_summary_does_not_trigger_system_sampling_or_output(monkeypatch):
+    class Sampler:
+        def sample(self):
+            raise AssertionError("an empty summary must not trigger system sampling")
+
+    emitted = []
+    monkeypatch.setattr("motrix_rl.log.training_metrics.SystemSampler", Sampler)
+    monkeypatch.setattr(TrainingLogger, "_emit", lambda self, values: emitted.append(values))
+    log = TrainingLogger("unused", MotrixLiveLogger.disabled())
+    output = TrainingMetrics([log], system_sink=log)
+    output.record({"score": MetricSummary(0.0, 0)})
+    output.flush(force=True)
+    assert not emitted
 
 
 def test_training_start_excludes_boot_time_from_both_output_rates(monkeypatch):
@@ -224,6 +276,33 @@ def test_panel_health_is_not_duplicated_but_user_sys_metrics_stay_visible(monkey
     assert reports[0]["sys/cpu_percent"] == 12.0
     assert "sys/cpu_percent" not in frames[0].metrics
     assert frames[0].metrics["sys/custom"] == 7.0
+
+
+def test_environment_fanout_preserves_typed_summaries() -> None:
+    slow, fast = ExternalSink(), ExternalSink()
+    output = TrainingMetrics([slow, fast])
+    report = CollectedMetrics(gauges={"speed": 2.0}, episodes={"score": MetricSummary(10.0, 3)})
+    output.record(env_metric_values(report))
+    assert slow.values == fast.values == {"speed": 2.0, "env/episode/score": MetricSummary(10.0, 3)}
+    assert slow.values["env/episode/score"] is report.episodes["score"]
+    assert fast.values["env/episode/score"] is report.episodes["score"]
+
+
+def test_record_materializes_generator_once_alongside_summary() -> None:
+    slow, fast = ExternalSink(), ExternalSink()
+    output = TrainingMetrics([slow, fast])
+    samples = []
+
+    def values():
+        for value in (1.0, 3.0):
+            samples.append(value)
+            yield value
+
+    summary = MetricSummary(10.0, 3)
+    output.record({"loss": values(), "score": summary})
+    assert samples == [1.0, 3.0]
+    assert slow.values == fast.values == {"loss": (1.0, 3.0), "score": summary}
+    assert slow.values["score"] is fast.values["score"] is summary
 
 
 def test_timing_fanout_keeps_independent_structured_windows() -> None:

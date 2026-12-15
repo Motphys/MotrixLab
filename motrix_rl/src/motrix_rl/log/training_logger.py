@@ -17,6 +17,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from motrix_env_core.metrics import MetricSummary
 from motrix_rl.log.accumulator import MetricAccumulator, Reduction
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.schedule import IterationLogSchedule
@@ -87,11 +88,12 @@ class TrainingLogger:
         self._iteration += iterations
         self._env_steps += env_steps
 
-    def record(self, metrics: Mapping[str, float | Iterable[float]]) -> None:
-        """Accumulate host samples with construction-time mean/last policy.
+    def record(self, metrics: Mapping[str, float | Iterable[float] | MetricSummary]) -> None:
+        """Accumulate host samples and additive summaries for this output window.
 
-        Mean weights individual samples, not per-call means. Empty iterables
-        add nothing; keys absent from reductions use default_reduction.
+        Ordinary samples follow the construction-time mean/last policy. Summaries
+        retain total/count until output, independently of that policy. Empty
+        iterables add nothing; keys absent from reductions use default_reduction.
         """
         self._metrics.record(metrics)
 

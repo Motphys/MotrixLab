@@ -6,6 +6,7 @@
 from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
+from motrix_env_core.metrics import MetricSummary
 from motrix_rl.log.timing import TimingReport
 
 
@@ -17,7 +18,7 @@ class MetricsSink(Protocol):
     the creator, not the dispatcher. record inputs may be retained read-only.
     """
 
-    def record(self, metrics: Mapping[str, float | Iterable[float]]) -> None: ...
+    def record(self, metrics: Mapping[str, float | Iterable[float] | MetricSummary]) -> None: ...
 
     def record_timings(self, report: TimingReport) -> None: ...
 

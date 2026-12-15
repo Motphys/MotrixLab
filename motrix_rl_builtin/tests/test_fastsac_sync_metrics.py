@@ -9,6 +9,7 @@ import pytest
 from motrix_rl_builtin.fastsac.sync.metrics import metric_values
 from test_fastsac_live_metrics import _train_sync
 
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.timing import TimingReport
 
@@ -19,7 +20,7 @@ def _collector(*, mean_return=None, mean_length=None):
         episodes=0 if mean_return is None else 5,
         mean_return=mean_return,
         mean_episode_length=mean_length,
-        env_metrics={"height": 0.75},
+        env_metrics=CollectedMetrics(gauges={"height": 0.75}),
         reward_terms={"alive": 0.5},
         diagnostics={},
         timings=TimingReport(),
@@ -45,7 +46,6 @@ def test_warmup_metrics_preserve_zero_timings_and_omit_missing_observations(coll
         "learner/buffer_size": 6,
         "learner/buffer_capacity": 24,
         "learner/learn_percent": 0.0,
-        "env/height": 0.75,
         "reward/alive": 0.5,
     }
 

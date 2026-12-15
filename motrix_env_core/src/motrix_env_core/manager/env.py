@@ -29,6 +29,7 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.control import ActuatorControlManager
 from motrix_env_core.manager.events import EventCfg, EventManager, ManagerEventsCfg
 from motrix_env_core.manager.kernel import EvaluationOutputs
+from motrix_env_core.manager.metrics import MetricsManager, MetricTermCfg
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -96,6 +97,7 @@ class ManagerBasedEnvCfg(EnvCfg):
         ManagerObservationsCfg | dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None] | None]
     ) = field(default_factory=dict)
     rewards: dict[str, RewardTermCfg | None] = field(default_factory=dict)
+    metrics: dict[str, MetricTermCfg | None] = field(default_factory=dict)
     terminations: dict[str, TerminationTermCfg | None] = field(default_factory=dict)
 
     def command_cfgs(self) -> dict[str, CommandCfg]:
@@ -135,6 +137,9 @@ class ManagerBasedEnvCfg(EnvCfg):
     def reward_cfgs(self) -> dict[str, RewardTermCfg]:
         return manager_group_to_dict(self.rewards, ManagerRewardsCfg, RewardTermCfg, label="reward")
 
+    def metric_cfgs(self) -> dict[str, MetricTermCfg]:
+        return manager_group_to_dict(self.metrics, None, MetricTermCfg, label="metric")
+
     def termination_cfgs(self) -> dict[str, TerminationTermCfg]:
         return manager_group_to_dict(
             self.terminations,
@@ -151,6 +156,7 @@ def _collect_model_queries(
     """Merge host declarations using the same action snapshot as final binding."""
     from motrix_env_core.manager.events import FuncEventCfg
     from motrix_env_core.manager.functional import bind_functional_params
+    from motrix_env_core.manager.metrics import FuncMetricCfg
     from motrix_env_core.manager.observations import FuncObservationCfg
     from motrix_env_core.manager.rewards import FuncRewardCfg
     from motrix_env_core.manager.terminations import FuncTerminationCfg
@@ -160,10 +166,18 @@ def _collect_model_queries(
         for value in declarations.values():
             if isinstance(value, ModelQuery) and value not in required:
                 required[value] = None
-    groups = (cfg.event_cfgs(), cfg.reward_cfgs(), cfg.termination_cfgs(), *cfg.observation_cfgs().values())
+    groups = (
+        cfg.event_cfgs(),
+        cfg.reward_cfgs(),
+        cfg.metric_cfgs(),
+        cfg.termination_cfgs(),
+        *cfg.observation_cfgs().values(),
+    )
     for group in groups:
         for term_cfg in group.values():
-            if not isinstance(term_cfg, (FuncEventCfg, FuncObservationCfg, FuncRewardCfg, FuncTerminationCfg)):
+            if not isinstance(
+                term_cfg, (FuncEventCfg, FuncObservationCfg, FuncRewardCfg, FuncMetricCfg, FuncTerminationCfg)
+            ):
                 continue
             params = bind_functional_params(
                 term_cfg.func, term_cfg.params, runtime_parameters=2 if isinstance(term_cfg, FuncEventCfg) else 1
@@ -223,7 +237,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # compiled ctrl write program; routing happens here, the backend only
         # receives the merged targets.
         # BuildContext availability follows this fixed order (see its docstring):
-        # commands -> actions -> events -> rewards -> terminations -> observations.
+        # commands -> actions -> events -> rewards -> metrics -> terminations -> observations.
         # Action declarations were captured before model compilation; runtimes are constructed below.
         # Event and numerical factories see the complete action and command collections.
         self._actuator_controls = ActuatorControlManager(self.sim, cfg.scene, self.num_envs)
@@ -238,7 +252,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             env_id=torch.arange(self.num_envs, dtype=torch.int64),
             actions={name: term.state for name, term in self._action_manager.terms.items()},
             commands=dict(self._command_manager.terms),
-            metrics=dict(self._term_metrics),
+            metrics=dict(self._metrics_manager.metrics),
             dt=float(self.cfg.ctrl_dt),
             rand=self._random,
             sim_reset_requested=self._sim_reset_requested,
@@ -261,7 +275,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
     def _allocate_manager_state(self) -> None:
         self._resolved_sim_model_params: dict[SimModelDeclaration, Any] = {}
-        self._term_metrics: dict[str, torch.Tensor] = {}
+        self._metrics_manager = MetricsManager(self.num_envs)
         self._event_manager: EventManager | None = None
         self._prephysics_writes: WriteProgram | None = None
         self._action_buffers: dict[str, torch.Tensor] = {}
@@ -270,24 +284,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._sim_reset_requested = torch.zeros((self.num_envs, 1), dtype=torch.bool)
         self._compiled_manager_program: ResolvedManagerProgram | None = None
 
-    def _register_metrics(self, declared: dict[str, torch.Tensor]) -> None:
-        """Merge one manager's metric declarations into the env namespace.
-
-        Cross-manager duplicate detection happens here, the single owner of
-        the namespace, instead of inside each manager's constructor.
-        """
-        for metric_name, value in declared.items():
-            if metric_name in self._term_metrics:
-                raise ValueError(f"Duplicate per-environment metric name: {metric_name!r}")
-            self._term_metrics[metric_name] = value
-
     def _build_managers(self, cfg: ManagerBasedEnvCfg) -> None:
         self._command_manager = CommandManager(
             cfg.command_cfgs(),
             build_context=self._build_context(actions={}, commands={}),
             num_envs=self.num_envs,
         )
-        self._register_metrics(self._command_manager.metrics)
+        self._metrics_manager.register(self._command_manager.metrics)
         sim_model_params: dict[str, dict[str, Any]] = {}
         for name, declarations in self._action_simbindings.items():
             sim_model_params[name] = {}
@@ -306,8 +309,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._event_manager = EventManager(event_cfgs, manager_context, self.sim) if event_cfgs else None
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
+        self._metrics_manager.build_terms(cfg.metric_cfgs(), manager_context)
         self._termination_manager = TerminationManager(cfg.termination_cfgs(), manager_context)
-        self._register_metrics(self._termination_manager.metrics)
+        self._metrics_manager.reserve(self._termination_manager.terms)
+        self._metrics_manager.register(self._termination_manager.metrics)
         self._observation_terms = assemble_observation_terms(cfg, manager_context)
 
     def _compile_prephysics_writes(self) -> None:
@@ -367,6 +372,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         declared: dict[str, SimDataQuery] = {}
         terms = (
             ((f"reward.{name}", term) for name, term in self._reward_manager.terms.items()),
+            ((f"metric.{name}", term) for name, term in self._metrics_manager.terms.items()),
             ((f"termination.{name}", term) for name, term in self._termination_manager.terms.items()),
             (
                 (f"observation.{group_name}.{name}", term)
@@ -458,8 +464,12 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             episode_steps=self._episode_steps,
             reward_terms=self._reward_manager.reward_terms,
             metrics=self._metrics,
+            episode_metrics=MappingProxyType(self._metrics_manager.episode_metrics),
             final_obs=self._final_obs,
         )
+
+    def _begin_step_metrics(self) -> None:
+        self._metrics_manager.begin_step()
 
     @property
     def action_space(self) -> gym.spaces.Box:
@@ -681,6 +691,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         ordinary compute calls retain the published window until the next step
         appends its endpoint. Episode-reset lanes instead publish a first frame
         on the next compute call.
+
+        Nonempty current episodes finish before their reductions are cleared;
+        zero-step resets produce no samples. Read ``state.episode_metrics``
+        after the final reset in this boundary and record it once before the
+        next step/initialization. Multiple resets append to the same outputs.
         """
         env_ids = _validate_reset_ids(env_ids, "env_ids")
         if sim_reset_ids is not None:
@@ -719,6 +734,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         """Torch-control-plane reset shared by the public wrapper and the
         internal auto-reset flow."""
         if env_ids.numel():
+            self._metrics_manager.reset(env_ids)
             if self._event_manager is not None:
                 self._event_manager.reset(env_ids)
             # The first formal reset precedes observation allocation. New
@@ -774,6 +790,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             action_layout=self._action_manager.layout,
             reward_cfgs=reward_cfgs,
             reward_terms=self._reward_manager.terms,
+            metric_terms=self._metrics_manager.terms,
             termination_terms=self._termination_manager.terms,
             observation_groups=self._observation_manager.groups,
             observation_spec=self._observation_manager.spec,
@@ -788,6 +805,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             action_manager=self._action_manager,
             event_manager=self._event_manager,
             observation_manager=self._observation_manager,
+            metrics_manager=self._metrics_manager,
         )
         return self._torch_executor.kernels()
 
@@ -823,7 +841,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         metrics.update(
             {
                 name: (value[:, 0] if value.ndim == 2 and value.shape[1] == 1 else value)
-                for name, value in self._term_metrics.items()
+                for name, value in self._metrics_manager.metrics.items()
             }
         )
         return metrics

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from motrix_rl.log.timing import TimingReport, TimingScope
-from motrix_rl_appo.collector import CollectorMetrics
+from motrix_rl_appo.collector import CollectorReport
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class StageTimings:
     total_s: float
 
 
-def timing_report(collector: CollectorMetrics, timings: StageTimings) -> TimingReport:
+def timing_report(collector: CollectorReport, timings: StageTimings) -> TimingReport:
     """Combine independently measured collector and learner roots, preserving counts."""
     learner = TimingScope(
         "learner",
@@ -51,14 +51,13 @@ def timing_report(collector: CollectorMetrics, timings: StageTimings) -> TimingR
 
 def metric_values(
     learner_metrics: Mapping[str, float],
-    collector: CollectorMetrics,
+    collector: CollectorReport,
     *,
     queue_depth: int,
 ) -> dict[str, float]:
     """Map scalar observations without owning progress, episodes, or timing trees."""
     return (
         {f"train/{key}": value for key, value in learner_metrics.items()}
-        | {f"env/{key}": value for key, value in collector.env_metrics.items()}
         | {f"reward/{key}": value for key, value in collector.reward_terms.items()}
         | {
             "collector/weight_lag": float(collector.published_version - collector.weight_version),

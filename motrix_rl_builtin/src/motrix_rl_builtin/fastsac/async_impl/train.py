@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from motrix_rl.console import TrainingPanelSession
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.runs import annotate_run
@@ -39,6 +41,7 @@ from motrix_rl.system_metrics import capture_system_info
 from motrix_rl.worker import WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.stats import (
+    AsyncTrainingStats,
     AsyncTrainingStatsAggregator,
     AsyncTrainingStatsSource,
 )
@@ -278,6 +281,20 @@ class Trainer(TrainerBase):
         # through learner_data_queue. The parent aggregates both streams and
         # fans each normalized sample out to independent panel and logging consumers.
         learner_data_queue = ctx.Queue(maxsize=8 * max(num_collectors + num_learners, 1))
+        # Retain the same data source through boot, training, and shutdown.
+        stats_source = AsyncTrainingStatsSource(
+            num_envs=num_envs,
+            num_collectors=num_collectors,
+            num_learners=num_learners,
+            num_iterations=num_iterations,
+            resume_step=resume_step,
+            collector_data_queues=collector_data_queues,
+            learner_data_queue=learner_data_queue,
+            control=control,
+            per_collector_stats=dict.fromkeys(range(num_collectors)),
+            learner_payloads=dict.fromkeys(range(num_learners)),
+        )
+        stats_aggregator = AsyncTrainingStatsAggregator(learning_starts=cfg.agent.learning_starts)
         # Startup handshake (parent-arbitrated, see transport/handshake.py):
         # learners ship slot tensors through the per-collector one-shot
         # queues; workers report readiness, the parent renders a boot panel
@@ -378,6 +395,26 @@ class Trainer(TrainerBase):
         worker_logs: dict[str, Path] = {}
         failures: dict[str, WorkerError] = {}
         session = TrainingPanelSession.open(title=f"{self._env_name}/motrix.fastsac", screen=True)
+        metrics = TrainingMetrics(
+            [training_log],
+            initial_iteration=resume_step,
+            initial_env_steps=resume_step * num_envs,
+            system_sink=training_log,
+        )
+        run_started = False
+
+        def record_report(sample: AsyncTrainingStats) -> None:
+            metrics.record(sample.scalars)
+            metrics.record(env_metric_values(sample.env_metrics))
+            metrics.record_timings(sample.timings)
+            metrics.advance(
+                iterations=sample.step - metrics.iteration,
+                env_steps=sample.env_steps - metrics.env_steps,
+            )
+            for notice in sample.checkpoint_notices:
+                metrics.checkpoint(notice["path"], iteration=notice["step"])
+            if sample.warmup_done:
+                metrics.event("warmup_done")
 
         def check_workers() -> bool:
             for worker in (*p_learners, *p_collectors):
@@ -402,7 +439,14 @@ class Trainer(TrainerBase):
         def shutdown(workers: list[WorkerHandle]) -> None:
             for worker in workers:
                 try:
-                    worker.join(timeout=8.0)
+                    # A process waits for its Queue feeder at exit. Keep
+                    # receiving final reports while joining, even when a
+                    # large snapshot exceeds the pipe's capacity.
+                    deadline = time.monotonic() + 8.0
+                    while worker.is_alive and time.monotonic() < deadline:
+                        stats_source.drain_collectors()
+                        worker.join(timeout=0.1)
+                    stats_source.drain_collectors()
                     if worker.is_alive:
                         worker.terminate()
                         worker.join(timeout=3.0)
@@ -464,48 +508,23 @@ class Trainer(TrainerBase):
                         ),
                     )
                 )
-        except BaseException:
-            control.set_stop()
-            handshake.release()
-            shutdown(p_collectors)
-            shutdown(p_learners)
-            close_resources()
-            raise
 
-        # -------------------------------------------------- startup panel + barrier
-        # Workers boot at different speeds (env/kernel compile vs CUDA init and
-        # the DDP rendezvous). The parent tracks readiness on a live table and
-        # releases everyone at once, so stepping starts in lockstep. A worker
-        # crash or the boot timeout aborts via the shared stop flag.
-        expected = {("collector", i) for i in range(num_collectors)} | {("learner", r) for r in range(num_learners)}
-        ready: set[tuple[str, int]] = set()
-        boot_deadline = time.monotonic() + max(float(os.environ.get("MOTRIX_BOOT_TIMEOUT_S", "600")), 30.0)
-        boot_logs = {
-            **{("collector", i): log_dir / f"collector{i}.log" for i in range(num_collectors)},
-            **{("learner", rank): log_dir / learner_log_name(rank) for rank in range(num_learners)},
-        }
-        # Worker identities are spawn-fixed; readiness is reported as events.
-        workers = tuple(BootWorker(f"{role}[{index}]", boot_logs[role, index]) for role, index in sorted(expected))
-        boot = session.boot_panel(workers)
+            # -------------------------------------------------- startup panel + barrier
+            # Workers boot at different speeds (env/kernel compile vs CUDA init and
+            # the DDP rendezvous). The parent tracks readiness on a live table and
+            # releases everyone at once, so stepping starts in lockstep. A worker
+            # crash or the boot timeout aborts via the shared stop flag.
+            expected = {("collector", i) for i in range(num_collectors)} | {("learner", r) for r in range(num_learners)}
+            ready: set[tuple[str, int]] = set()
+            boot_deadline = time.monotonic() + max(float(os.environ.get("MOTRIX_BOOT_TIMEOUT_S", "600")), 30.0)
+            boot_logs = {
+                **{("collector", i): log_dir / f"collector{i}.log" for i in range(num_collectors)},
+                **{("learner", rank): log_dir / learner_log_name(rank) for rank in range(num_learners)},
+            }
+            # Worker identities are spawn-fixed; readiness is reported as events.
+            workers = tuple(BootWorker(f"{role}[{index}]", boot_logs[role, index]) for role, index in sorted(expected))
+            boot = session.boot_panel(workers)
 
-        # Panel-data state must exist BEFORE the boot barrier: the handoff
-        # loop below drains the same queues the training panel will use, so
-        # the transition between panels is a data-source switch, not a wait.
-        stats_source = AsyncTrainingStatsSource(
-            num_envs=num_envs,
-            num_collectors=num_collectors,
-            num_learners=num_learners,
-            num_iterations=num_iterations,
-            resume_step=resume_step,
-            collector_data_queues=collector_data_queues,
-            learner_data_queue=learner_data_queue,
-            control=control,
-            per_collector_stats=dict.fromkeys(range(num_collectors)),
-            learner_payloads=dict.fromkeys(range(num_learners)),
-        )
-
-        try:
-            abort_reason: str | None = None
             boot.refresh()
             while len(ready) < len(expected):
                 fresh = handshake.drain_ready()
@@ -516,44 +535,33 @@ class Trainer(TrainerBase):
                 if check_workers():
                     raise next(iter(failures.values()))
                 if time.monotonic() > boot_deadline:
-                    control.set_stop()
                     missing = sorted(expected - ready)
-                    abort_reason = f"worker startup timed out after 600s; missing: {missing}"
-                    break
+                    raise RuntimeError(f"worker startup timed out after 600s; missing: {missing}")
                 time.sleep(0.25)
             # ------------------------------------------------ handoff phase
             # Release the barrier NOW: the handoff gate below waits for
             # collectors to step (shared counters), and workers held at
             # wait_for_start cannot step — waiting for the gate before
             # releasing is a parent/child deadlock.
-            if abort_reason is None:
-                handshake.release()
+            handshake.release()
             # The barrier released every worker, but the training panel's
             # queue-fed stats have not converged yet. Keep the SAME Live
             # (and alt screen) running with a shared-counter progress
             # view — every field is well-defined immediately — until the
             # quiescence gate opens, then fall through to the training
             # panel whose first frame is therefore fully aggregated.
-            if abort_reason is None:
-                boot.start()
-                while not stats_source.data_ready():
-                    for notice in stats_source.drain():
-                        training_log.event("checkpoint_saved", iteration=notice["step"], data={"path": notice["path"]})
-                    # A run shorter than replay warmup may end without an
-                    # update payload; let normal shutdown collect its result.
-                    if all(not p.is_alive for p in p_learners):
-                        break
-                    if check_workers():
-                        raise next(iter(failures.values()))
-                    boot.message(stats_source.handoff_gate_line())
-                    time.sleep(0.25)
-            if abort_reason is not None:
-                session.close()
-                print(f"[motrix.fastsac async] {abort_reason}; aborting.")
-                raise RuntimeError(abort_reason)
-            stats_aggregator = AsyncTrainingStatsAggregator(
-                learning_starts=cfg.agent.learning_starts,
-            )
+            boot.start()
+            while not stats_source.data_ready():
+                for notice in stats_source.drain():
+                    metrics.checkpoint(notice["path"], iteration=notice["step"])
+                # A run shorter than replay warmup may end without an
+                # update payload; let normal shutdown collect its result.
+                if all(not p.is_alive for p in p_learners):
+                    break
+                if check_workers():
+                    raise next(iter(failures.values()))
+                boot.message(stats_source.handoff_gate_line())
+                time.sleep(0.25)
             panel = session.metrics_panel(
                 total_iterations=num_iterations,
                 initial_iteration=training_log.iteration,
@@ -561,6 +569,8 @@ class Trainer(TrainerBase):
                 reductions=training_log.reductions,
                 default_reduction=training_log.default_reduction,
             )
+            # No reports were recorded during boot. Replace the fixed logger-only
+            # sink group with the training group; the logger keeps its own window.
             metrics = TrainingMetrics(
                 [training_log, panel],
                 initial_iteration=training_log.iteration,
@@ -573,22 +583,8 @@ class Trainer(TrainerBase):
             )
             metrics.start()
             training_log.event("run_started", iteration=resume_step, data={"workers": len(expected)})
-        except BaseException:
-            control.set_stop()
-            handshake.release()
-            shutdown(p_collectors)
-            shutdown(p_learners)
-            close_resources()
-            raise
-        finally:
-            handshake.release()  # idempotent; frees workers on an aborted boot
-        # -------------------------------------------------- parent-owned panel
-        # The parent is the only process that sees every worker (collectors'
-        # rollout snapshots + every learner rank's payload) AND the whole
-        # machine: it is unbound, so the system panel shows all cores, and
-        # workers stay peers with no "primary renderer" role.
+            run_started = True
 
-        try:
             # monitor: exit when every learner has finished; abort all if any worker crashes.
             while True:
                 if check_workers():
@@ -596,43 +592,25 @@ class Trainer(TrainerBase):
                 if all(not worker.is_alive for worker in p_learners):
                     break
                 if (sample := stats_aggregator.collect(stats_source)) is not None:
-                    metrics.record(sample.scalars)
-                    metrics.record_timings(sample.timings)
-                    metrics.advance(
-                        iterations=sample.step - metrics.iteration,
-                        env_steps=sample.env_steps - metrics.env_steps,
-                    )
-                    for notice in sample.checkpoint_notices:
-                        metrics.checkpoint(notice["path"], iteration=notice["step"])
-                    if sample.warmup_done:
-                        metrics.event("warmup_done")
+                    record_report(sample)
                     metrics.flush()
                 time.sleep(0.5)
         finally:
+            error_in_flight = sys.exc_info()[0] is not None
             # Ctrl+C reaches the parent as KeyboardInterrupt and every worker via
             # its SIGINT handler (stop-flag unwind). Shutdown is an escalation
             # ladder with per-step exception isolation: one stuck child must
             # never skip the cleanup of the others (that is how orphans holding
             # GPU memory were produced).
             control.set_stop()
-
+            handshake.release()
             shutdown(p_collectors)
             shutdown(p_learners)
             check_workers()
             try:
-                if (sample := stats_aggregator.collect(stats_source)) is not None:
-                    metrics.record(sample.scalars)
-                    metrics.record_timings(sample.timings)
-                    metrics.advance(
-                        iterations=sample.step - metrics.iteration,
-                        env_steps=sample.env_steps - metrics.env_steps,
-                    )
-                    for notice in sample.checkpoint_notices:
-                        metrics.checkpoint(notice["path"], iteration=notice["step"])
-                    if sample.warmup_done:
-                        metrics.event("warmup_done")
-            except Exception:
-                pass
+                record_report(stats_aggregator.finish(stats_source))
+            except Exception as exc:
+                print(f"[motrix.fastsac async] final statistics failed: {exc}")
             try:
                 wall_time_s = time.perf_counter() - train_started_at
                 collector_steps = control.collector_steps
@@ -642,16 +620,21 @@ class Trainer(TrainerBase):
                     env_steps=total_env_steps - metrics.env_steps,
                 )
                 metrics.flush(force=True)
-                annotate_run(
-                    self._context.run_dir,
-                    performance={
-                        "num_envs": num_envs,
-                        "iterations": num_iterations,
-                        "total_env_steps": total_env_steps,
-                        "wall_time_s": round(wall_time_s, 1),
-                        "mean_env_steps_per_s": int(total_env_steps / max(wall_time_s, 1e-9)),
-                    },
-                )
+                if run_started:
+                    annotate_run(
+                        self._context.run_dir,
+                        performance={
+                            "num_envs": num_envs,
+                            "iterations": num_iterations,
+                            "total_env_steps": total_env_steps,
+                            "wall_time_s": round(wall_time_s, 1),
+                            "mean_env_steps_per_s": int(total_env_steps / max(wall_time_s, 1e-9)),
+                        },
+                    )
+            except Exception as exc:
+                if not error_in_flight and not failures:
+                    raise
+                print(f"[motrix.fastsac async] final output failed: {exc}")
             finally:
                 close_resources()
 

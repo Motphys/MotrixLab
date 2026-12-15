@@ -12,7 +12,10 @@ import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl import worker
 
+from motrix_env_core.metrics import EpisodeMetricBatch, MetricSummary
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
+from motrix_rl.log.collector_metrics import CollectorMetrics
+from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.worker import WorkerContext
 
@@ -146,6 +149,9 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
     env = Mock()
     env.reset.return_value = (torch.zeros(1, 1), torch.zeros(1, 1))
     collector = Mock()
+    from test_fastsac_async_multi import _snapshot
+
+    collector.snapshot_stats.return_value = _snapshot(0, 1.0, 1, 0, 1.0)
     if failure_point == "startup":
         collector.warmup_inference.side_effect = RuntimeError("startup failed")
     elif failure_point == "collector_close":
@@ -208,4 +214,93 @@ def test_collector_failure_stops_peers_and_closes_environment(monkeypatch, failu
     )
     control.set_stop.assert_called_once_with()
     collector.close.assert_called_once_with()
+    env.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "num_iterations,interval,expected_reports", [(12, 100, [10, 12]), (12, 6, [6, 10, 12]), (3, 100, [3])]
+)
+def test_collector_publishes_final_partial_window_without_repeating_aligned_report(
+    monkeypatch, num_iterations, interval, expected_reports
+) -> None:
+    env = Mock()
+    env.reset.return_value = (torch.zeros(1, 1), torch.zeros(1, 1))
+    control = SimpleNamespace(stop=False, steps=0)
+    control.collector_steps_at = lambda collector_id: control.steps
+    control.set_stop = lambda: setattr(control, "stop", True)
+    reports = []
+    metrics = CollectorMetrics(num_envs=1, device=torch.device("cpu"))
+
+    class Collector:
+        def reset(self, obs, critic_obs):
+            pass
+
+        def sync_weights(self):
+            pass
+
+        def warmup_inference(self):
+            pass
+
+        def step_once(self):
+            control.steps += 1
+            done = control.steps == num_iterations
+            metrics.record_step(
+                reward=torch.ones(1),
+                done=torch.tensor([done]),
+                reward_terms={"alive": torch.ones(1)},
+                episode_metrics={
+                    "score": EpisodeMetricBatch(torch.tensor([7.0 if done else 0.0]), torch.tensor([int(done)]))
+                },
+            )
+            return True
+
+        def snapshot_stats(self):
+            reports.append(control.steps)
+            episodes = metrics.snapshot_episodes()
+            return CollectorStats(
+                collector_id=0,
+                episodes=episodes.episodes,
+                mean_return=episodes.mean_return,
+                mean_episode_length=episodes.mean_episode_length,
+                reward_terms=metrics.collect_reward_terms(),
+                env_metrics=metrics.collect_env({}),
+                diagnostics={},
+                timings=TimingReport(),
+            )
+
+        def close(self):
+            pass
+
+    payloads = queue.Queue()
+    monkeypatch.setattr(worker, "build_env", lambda *args, **kwargs: env)
+    monkeypatch.setattr(worker, "Collector", lambda *args, **kwargs: Collector())
+    monkeypatch.setattr(worker, "weight_receiver_for", lambda *args: Mock())
+    monkeypatch.setattr(worker, "_install_graceful_sigint", lambda control: None)
+    task = worker.CollectorWorker(
+        env_spec=Mock(),
+        cfg=SimpleNamespace(trainer=SimpleNamespace(async_options=SimpleNamespace(idle_sleep_s=0))),
+        num_envs=1,
+        dims=(1, 1, 1),
+        action_scale=torch.ones(1),
+        action_bias=torch.zeros(1),
+        ring=Mock(),
+        weights=Mock(),
+        control=control,
+        collector_data_queue=payloads,
+        num_iterations=num_iterations,
+        logging_interval=interval,
+        is_resume=False,
+        seed=7,
+        handshake=Mock(),
+        collector_device=torch.device("cpu"),
+    )
+    task.run(WorkerContext())
+    assert reports == expected_reports
+    # Replacing earlier unconsumed reports preserves increments exactly once.
+    final = payloads.get_nowait()
+    assert final.env_metrics.episodes == {"score": MetricSummary(7.0, 1)}
+    assert final.reward_terms == {"alive": 1.0}
+    assert final.episodes == 1
+    assert payloads.empty()
+    assert control.stop
     env.close.assert_called_once_with()

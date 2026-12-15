@@ -7,6 +7,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from motrix_env_core.metrics import MetricSummary
+
 Reduction = Literal["mean", "last"]
 
 
@@ -26,12 +28,29 @@ class MetricAccumulator:
             if reduction not in ("mean", "last"):
                 raise ValueError(f"Unsupported metric reduction: {reduction!r}")
         self._metrics: dict[str, _Metric] = {}
+        self._summaries: dict[str, MetricSummary] = {}
 
-    def record(self, metrics: Mapping[str, float | Iterable[float]]) -> None:
+    def record(self, metrics: Mapping[str, float | Iterable[float] | MetricSummary]) -> None:
+        """Record gauges or additive summaries; names never imply aggregation.
+
+        Mean weights individual samples, not per-call means. Empty iterables
+        remain missing observations; nonfinite samples are retained. Summaries
+        retain total/count independently of the ordinary gauge reduction policy.
+        A key must keep one input kind until the window is cleared or discarded.
+        """
         for key, value in metrics.items():
+            if isinstance(value, MetricSummary):
+                if key in self._metrics:
+                    raise ValueError(f"Metric {key!r} mixes gauge samples and summaries")
+                if value.count:
+                    previous = self._summaries.get(key, MetricSummary(0.0, 0))
+                    self._summaries[key] = MetricSummary(previous.total + value.total, previous.count + value.count)
+                continue
+            if key in self._summaries:
+                raise ValueError(f"Metric {key!r} mixes gauge samples and summaries")
+            samples = (value,) if isinstance(value, (int, float)) else value
             reduction = self._reductions.get(key, self._default_reduction)
             metric = self._metrics.get(key)
-            samples = (value,) if isinstance(value, (int, float)) else value
             for sample in samples:
                 if metric is None:
                     metric = _Metric()
@@ -44,15 +63,20 @@ class MetricAccumulator:
                     metric.count = 1
 
     def snapshot(self) -> dict[str, float]:
-        return {key: metric.value / metric.count for key, metric in self._metrics.items()}
+        """Project this output window to scalars without consuming it."""
+        values = {key: metric.value / metric.count for key, metric in self._metrics.items()}
+        values.update((name, metric.total / metric.count) for name, metric in self._summaries.items() if metric.count)
+        return values
 
     def discard(self, keys: Iterable[str]) -> None:
-        """Drop selected pending metrics without draining other observations."""
+        """Drop selected scalar output keys without draining other observations."""
         for key in keys:
             self._metrics.pop(key, None)
+            self._summaries.pop(key, None)
 
     def clear(self) -> None:
         self._metrics.clear()
+        self._summaries.clear()
 
     def __bool__(self) -> bool:
-        return bool(self._metrics)
+        return bool(self._metrics or self._summaries)

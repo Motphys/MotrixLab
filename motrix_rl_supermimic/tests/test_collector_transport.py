@@ -22,6 +22,7 @@ from motrix_rl_supermimic.randomness import derive_seed
 from motrix_rl_supermimic.replay import transition_schema
 
 from motrix_env_core.array.env import ArrayEnvState
+from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing
@@ -89,7 +90,10 @@ def _assert_collector_timings(timings: _TimingQueue, successful_pushes: int) -> 
     ],
 )
 @pytest.mark.parametrize("flatten_history", [True, False])
-def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weight_ipc, flatten_history):
+@pytest.mark.parametrize("complete_before_gauge_sample", [False, True])
+def test_policy_bundle_and_transition_snapshots(
+    monkeypatch, policy_device, weight_ipc, flatten_history, complete_before_gauge_sample
+):
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
     cfg.observations["policy"].flatten_history_dim = flatten_history
@@ -173,12 +177,12 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         # Extra environment/default-stream draws cannot perturb exploration.
         torch.rand(37)
         result = original_init()
-        manager._term_metrics["norm_return"] = torch.tensor(0.75)
-        manager._term_metrics["not_ready"] = torch.tensor(float("nan"))
-        manager._term_metrics["per_lane"] = torch.tensor([1.0, 3.0])
-        manager._term_metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
-        manager._term_metrics["triggered"] = torch.tensor([True, False])
-        manager._term_metrics["train/diagnostic"] = torch.tensor(2.5)
+        manager._metrics_manager.metrics["norm_return"] = torch.tensor(0.75)
+        manager._metrics_manager.metrics["not_ready"] = torch.tensor(float("nan"))
+        manager._metrics_manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
+        manager._metrics_manager.metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
+        manager._metrics_manager.metrics["triggered"] = torch.tensor([True, False])
+        manager._metrics_manager.metrics["train/diagnostic"] = torch.tensor(2.5)
         expected_states.append(
             _flat_state(
                 env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
@@ -231,7 +235,16 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         assert sampling_active == (bool(actions) and not stop.is_set())
         actions.append(action.clone())
         result = original_step(action, capture_final_obs=capture_final_obs)
-        result.metrics.update(manager._term_metrics)
+        result.metrics.update(manager._metrics_manager.metrics)
+        result = result.replace(
+            episode_metrics={
+                "pending": EpisodeMetricBatch(torch.tensor([float(len(actions)), 0.0]), torch.tensor([1, 0]))
+            }
+        )
+        if complete_before_gauge_sample and len(actions) == 2:
+            terminated = result.terminated.clone()
+            terminated[0] = True
+            result = result.replace(terminated=terminated)
         if len(actions) == 4:
             clock += 1.0
         result.reward_terms["diagnostic"] = torch.tensor([2 * len(actions) - 1, 2 * len(actions) + 1])
@@ -306,24 +319,42 @@ def test_policy_bundle_and_transition_snapshots(monkeypatch, policy_device, weig
         startup=Startup(),
         timings=timings,
     ).run(WorkerContext(CpuSchedulingSession(CpuPlacement(0, (), (0,)))))
+    assert timings.reports[0].env_metrics.episodes["pending"].total == 1.0
+    assert timings.reports[3].env_metrics.episodes["pending"].total == (7.0 if complete_before_gauge_sample else 9.0)
+    episode_samples = [
+        report.env_metrics.episodes["pending"] for report in timings.reports if report.env_metrics.episodes
+    ]
+    assert sum(sample.total for sample in episode_samples) == 10.0
+    assert sum(sample.count for sample in episode_samples) == 4
     assert sampling_entries == [1]
     assert not sampling_active
     assert handshake == ["metadata", "connection", "closed"]
     assert parent_ring.write_completed_count == 4
     _assert_collector_timings(timings, parent_ring.write_completed_count)
     for report in (timings.reports[0], timings.reports[3]):
-        assert report.env_metrics["norm_return"] == 0.75
-        assert report.env_metrics["per_lane"] == 2.0
-        assert report.env_metrics["per_component"] == 4.0
-        assert report.env_metrics["triggered"] == 0.5
-        assert report.env_metrics["train/diagnostic"] == 2.5
-        assert math.isnan(report.env_metrics["not_ready"])
+        assert report.env_metrics.gauges["norm_return"] == 0.75
+        assert report.env_metrics.gauges["per_lane"] == 2.0
+        assert report.env_metrics.gauges["per_component"] == 4.0
+        assert report.env_metrics.gauges["triggered"] == 0.5
+        assert report.env_metrics.gauges["train/diagnostic"] == 2.5
+        assert math.isnan(report.env_metrics.gauges["not_ready"])
     assert [report.reward_terms["diagnostic"] for report in timings.reports] == [2.0, 4.0, 6.0, 8.0]
-    for report in timings.reports[1:3]:
-        assert report.env_metrics == {}
+    assert timings.reports[2].env_metrics == CollectedMetrics()
     assert all(report.valid_env_ids is None for report in timings.reports)
-    assert all(report.completed_episodes.returns == () for report in timings.reports)
-    assert all(report.completed_episodes.lengths == () for report in timings.reports)
+    if complete_before_gauge_sample:
+        # The learner can stop after consuming this report, before the next
+        # one-second gauge boundary, without losing the completed episode metric.
+        report = timings.reports[1]
+        assert report.env_metrics.gauges == {}
+        assert report.env_metrics.episodes["pending"].total == 2.0
+        assert report.env_metrics.episodes["pending"].count == 1
+        assert len(report.completed_episodes.returns) == 1
+        assert report.completed_episodes.lengths == (2,)
+        assert timings.reports[3].env_metrics.episodes["pending"].count == 2
+    else:
+        assert timings.reports[1].env_metrics == CollectedMetrics()
+        assert all(report.completed_episodes.returns == () for report in timings.reports)
+        assert all(report.completed_episodes.lengths == () for report in timings.reports)
     assert initializations == [True]
     assert len(actions) == 4
     assert len(push_attempts) == 5

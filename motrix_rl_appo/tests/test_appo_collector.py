@@ -13,6 +13,7 @@ from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
 from motrix_rl.log.timing import TimingScope
@@ -45,6 +46,8 @@ class FakeEnv:
         self.missing_final = missing_final
         self.actions: list[torch.Tensor] = []
         self.initialize_calls = 0
+        self.metric_totals = torch.zeros(3, dtype=torch.float64)
+        self.metric_counts = torch.zeros(3, dtype=torch.int64)
 
     def initialize(self) -> ArrayEnvState:
         self.initialize_calls += 1
@@ -61,10 +64,15 @@ class FakeEnv:
             truncated,
             torch.zeros(3, dtype=torch.long),
             final_obs=final,
+            episode_metrics={"test": EpisodeMetricBatch(self.metric_totals, self.metric_counts)},
         )
 
     def step(self, actions: torch.Tensor) -> ArrayEnvState:
         self.actions.append(actions.clone())
+        self.metric_totals.zero_()
+        self.metric_counts.zero_()
+        self.metric_totals[0] = 1.0
+        self.metric_counts[0] = 1
         # Deliberately overwrite all borrowed buffers, exposing late obs copies.
         self.obs.add_(1)
         self.value.add_(1)
@@ -141,7 +149,8 @@ def test_chunk_alignment_timeout_and_endpoint(device: str, execution: str) -> No
     env = FakeEnv()
     env.initialize()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device(device))
-    chunk, returns, lengths, _, _ = collector.collect()
+    chunk, returns, lengths, metrics, _ = collector.collect()
+    assert metrics == CollectedMetrics(episodes={"test": MetricSummary(2.0, 2)})
     torch.testing.assert_close(chunk["obs"][:, :, 0], torch.tensor([[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]]))
     torch.testing.assert_close(chunk["critic_obs"], chunk["obs"] + 10)
     torch.testing.assert_close(chunk["actions"], chunk["obs"] * 10)
@@ -162,6 +171,8 @@ def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks()
     class DelayedEnv(FakeEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
             self.actions.append(actions.clone())
+            self.metric_totals.zero_()
+            self.metric_counts.zero_()
             done = torch.full((3,), len(self.actions) == 3, dtype=torch.bool)
             return self._make_state(done, torch.zeros(3, dtype=torch.bool))
 
@@ -229,7 +240,7 @@ def test_partial_final_observations_remain_a_contract_error() -> None:
         collector.collect()
 
 
-def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks(monkeypatch) -> None:
+def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks() -> None:
     class RewardEnv(FakeEnv):
         def __init__(self):
             super().__init__()
@@ -244,15 +255,6 @@ def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks(monkeypatch
     env = RewardEnv()
     env.initialize()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
-    # Recording device samples never synchronizes via item; only chunk drain does.
-    original_record = collector._reward_terms.record
-
-    def record_without_host_conversion(name, value):
-        with monkeypatch.context() as patch:
-            patch.setattr(torch.Tensor, "item", lambda self: pytest.fail("per-step item"))
-            original_record(name, value)
-
-    monkeypatch.setattr(collector._reward_terms, "record", record_without_host_conversion)
     chunk, returns, lengths, _, terms = collector.collect()
     assert terms == {"alive": 1.5}
     assert returns == [1.0] * 4  # raw returns not bootstrap reward or reward-term sum

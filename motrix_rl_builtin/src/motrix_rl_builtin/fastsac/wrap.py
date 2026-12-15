@@ -1,15 +1,16 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 import gymnasium as gym
 import torch
 
 from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
+from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
-from motrix_rl.utils import env_infos
 
 
 @dataclass
@@ -27,6 +28,8 @@ class FastSacStepResult:
     truncated: torch.Tensor
     final_obs: FinalObs | None
     info: dict
+    # Borrowed until the next environment step/reset/initialize.
+    episode_metrics: Mapping[str, EpisodeMetricBatch] = field(default_factory=dict)
 
 
 class FastSacEnvWrap:
@@ -109,7 +112,9 @@ class FastSacEnvWrap:
             # None when no row truncated or the implementation does not
             # capture finals.
             final_obs=state.final_obs,
-            info=env_infos(state),
+            # Environment metrics are collected as typed summaries at report boundaries.
+            info={"Reward": state.reward_terms},
+            episode_metrics=state.episode_metrics,
         )
 
     @property

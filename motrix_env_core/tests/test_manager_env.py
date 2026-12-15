@@ -819,7 +819,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
     np.testing.assert_allclose(state.obs.policy[:, 3], [0.0, 1.0])
     np.testing.assert_allclose(state.reward, [0.005, 0.015])
     np.testing.assert_array_equal(state.terminated, [False, True])
-    np.testing.assert_allclose(env._term_metrics["source_at_termination"][:, 0], [0.25, 0.75])
+    np.testing.assert_allclose(env._metrics_manager.metrics["source_at_termination"][:, 0], [0.25, 0.75])
     np.testing.assert_array_equal(state.metrics["limit"], [False, True])
     np.testing.assert_allclose(np.ravel(state.metrics["double"]), [0.5, 1.5])
     np.testing.assert_allclose(state.reward_terms["source"], [0.005, 0.015])
@@ -836,7 +836,7 @@ def test_reset_keeps_command_metric_alias_for_direct_context() -> None:
 
     env._reset_done_envs()
 
-    assert command.double.data_ptr() == env._term_metrics["double"].data_ptr()
+    assert command.double.data_ptr() == env._metrics_manager.metrics["double"].data_ptr()
     np.testing.assert_allclose(command.command[:, 0], [-1.0, 3.0])
     np.testing.assert_allclose(state.metrics["double"], [0.0, 0.0])
 
@@ -1236,8 +1236,8 @@ def test_nested_kernel_data_metrics_are_materialized_and_collected() -> None:
 
     # The nested gauge was materialized at construction and registered under
     # its declared name; the advance hook wrote through it.
-    assert "counter_step_sum" in env._term_metrics
-    assert env._term_metrics["counter_step_sum"].data_ptr() == command.gauges.step_sum.data_ptr()
+    assert "counter_step_sum" in env._metrics_manager.metrics
+    assert env._metrics_manager.metrics["counter_step_sum"].data_ptr() == command.gauges.step_sum.data_ptr()
     assert command.gauges.step_sum.item() == 1.0
     assert state.metrics["counter_step_sum"].item() == 1.0
     assert state.process_metrics()["counter_step_sum"] == 1.0

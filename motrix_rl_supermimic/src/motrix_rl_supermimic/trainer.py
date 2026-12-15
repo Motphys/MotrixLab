@@ -27,6 +27,7 @@ from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.python_logging import scoped_file_logging
 from motrix_rl.log.timing import TimingReport
@@ -315,9 +316,9 @@ class SuperMimicTrainer(TrainerBase):
                                         report.completed_episodes.returns, report.completed_episodes.lengths
                                     )
                                     metrics.record_timings(report.timings)
+                                    metrics.record(env_metric_values(report.env_metrics, gauge_prefix="env/"))
                                     metrics.record(
-                                        {f"env/{name}": value for name, value in report.env_metrics.items()}
-                                        | {f"reward/{name}": value for name, value in report.reward_terms.items()}
+                                        {f"reward/{name}": value for name, value in report.reward_terms.items()}
                                     )
                             while (
                                 credit.available

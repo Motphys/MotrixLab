@@ -22,9 +22,11 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry as env_registry
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
-from motrix_rl.log.collector_stats import CompletedEpisodes, EpisodeStatsTracker
+from motrix_rl.log.collector_metrics import CollectorMetrics
+from motrix_rl.log.collector_stats import CompletedEpisodes
 from motrix_rl.log.perf_timing import PerfTimingWindow, timing_scope_from_perf
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.common import bind_flat_params
@@ -68,7 +70,7 @@ class CollectorReport:
     """Published transition sideband; ``valid_env_ids=None`` means every lane is valid."""
 
     timings: TimingReport
-    env_metrics: dict[str, float]
+    env_metrics: CollectedMetrics
     reward_terms: dict[str, float]
     valid_env_ids: tuple[int, ...] | None
     completed_episodes: CompletedEpisodes
@@ -165,7 +167,7 @@ class CollectorWorker(Worker):
                     goal = packed.goal
                 else:
                     history.initialize(result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev))
-                episode_stats = EpisodeStatsTracker(
+                collector_metrics = CollectorMetrics(
                     num_envs=self.num_envs, device=env_device, collect_episode_deltas=True
                 )
                 perf_window = PerfTimingWindow(env.perf)
@@ -208,9 +210,14 @@ class CollectorWorker(Worker):
                                         result.done.to(inference_dev),
                                     )
                             with perf.scope("publish"):
-                                # Statistics belong to the environment device, independent
-                                # of how transitions are transported to the learner.
-                                episode_stats.record_step(result.reward, result.done)
+                                # Statistics stay on the environment device,
+                                # independent of transition transport.
+                                collector_metrics.record_step(
+                                    reward=result.reward,
+                                    done=result.done,
+                                    reward_terms=result.reward_terms,
+                                    episode_metrics=result.episode_metrics,
+                                )
                                 transition = env.snapshot_transition(result)
                                 valid_env_ids = None
                                 if bool(env.engine_error_mask.any()):
@@ -250,23 +257,27 @@ class CollectorWorker(Worker):
                         published = time.monotonic()
                         # FIFO sideband follows successful publication. The parent
                         # commits the transition before waiting for this record.
-                        env_metrics: dict[str, float] = {}
+                        completed_episodes = collector_metrics.take_episodes()
+                        env_metrics = CollectedMetrics()
                         if last_metric_sample is None or published - last_metric_sample >= 1.0:
                             # Reuse the environment's scalar/vector/bool reduction
                             # contract. Names and nonfinite values are not filters.
-                            env_metrics = result.process_metrics()
+                            env_metrics = collector_metrics.collect_env(result.process_metrics())
                             last_metric_sample = published
+                        elif completed_episodes.returns:
+                            # Return/length reporting already synchronized these completed
+                            # lanes. Send their metric increments with the same transition,
+                            # even when training ends before the next gauge sample.
+                            env_metrics = collector_metrics.collect_env({})
                         # Consume borrowed rewards at the per-step host report boundary.
-                        reward_terms = {
-                            name: value.detach().float().mean().item() for name, value in result.reward_terms.items()
-                        }
+                        reward_terms = collector_metrics.collect_reward_terms()
                         self.timings.put(
                             CollectorReport(
                                 timings=TimingReport((root,)),
                                 env_metrics=env_metrics,
                                 reward_terms=reward_terms,
                                 valid_env_ids=valid_env_ids,
-                                completed_episodes=episode_stats.take_episodes(),
+                                completed_episodes=completed_episodes,
                             )
                         )
                         if not affinity_active:

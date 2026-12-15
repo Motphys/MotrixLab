@@ -98,7 +98,8 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
                 ScalarTermLayout(name, index) for index, name in enumerate(("quaternion", "scalar", "terminated"))
             ),
             terminations=(ScalarTermLayout("quaternion", 0), ScalarTermLayout("scalar", 1)),
-            metrics=(),
+            metric_fields=(),
+            metric_terms=(),
         ),
         context=ctx,
         command_updates=(CommandUpdateHook("frame", _FrameCommand.update),),

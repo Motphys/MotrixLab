@@ -29,6 +29,7 @@ from motrix_rl_builtin.fastsac.buffer import SimpleReplayBuffer
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 
 
@@ -57,7 +58,7 @@ def test_numpy_adapter_reads_final_result_without_consuming_environment_state():
     torch.testing.assert_close(critic_obs, obs)
     result = wrapped.step(torch.zeros(1, 1))
     assert result.final_obs is final
-    assert result.info == {"Reward": {}, "metrics": {}}
+    assert result.info == {"Reward": {}, "metrics": CollectedMetrics()}
     assert state.final_obs is final
     assert result.final_obs.obs.value_or_policy is final.obs.policy
     wrapped.reset()

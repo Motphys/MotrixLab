@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from motrix_env_core.metrics import MetricSummary
 from motrix_rl.console.data import PanelClock
 from motrix_rl.console.panel import EpisodeSummary, ThroughputSummary, TimingNode, TimingView, TrainingPanelStats
 from motrix_rl.log.accumulator import MetricAccumulator
@@ -88,7 +89,7 @@ class MetricsPanel:
             return
         self._clock.restart(now=now)
 
-    def record(self, values: Mapping[str, float | Iterable[float]]) -> None:
+    def record(self, values: Mapping[str, float | Iterable[float] | MetricSummary]) -> None:
         if not self._session._is_active(self):
             return
         self._window.record(values)

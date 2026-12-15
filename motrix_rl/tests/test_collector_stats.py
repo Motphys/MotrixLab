@@ -6,6 +6,7 @@ import pickle
 import pytest
 import torch
 
+from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.collector_stats import CollectorStats, CompletedEpisodes, EpisodeStats, EpisodeStatsTracker
 from motrix_rl.log.timing import TimingReport, TimingScope
 
@@ -25,7 +26,7 @@ def test_collector_snapshot_round_trips_across_process_serialization() -> None:
         mean_return=None,
         mean_episode_length=None,
         reward_terms={"alive": 0.5},
-        env_metrics={"height": 0.9},
+        env_metrics=CollectedMetrics(gauges={"height": 0.9}, episodes={"score": MetricSummary(4.0, 2)}),
         diagnostics={"policy_lag": 3.0},
         timings=TimingReport((TimingScope("env_step", 0.002, 1, (TimingScope("physics", 0.001, 1),)),)),
     )

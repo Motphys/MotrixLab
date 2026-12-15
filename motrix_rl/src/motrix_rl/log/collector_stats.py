@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_rl.console.data import EpisodeWindow
 from motrix_rl.log.timing import TimingReport
 
@@ -22,10 +23,12 @@ class CollectorStats:
     None means no completed episode has supplied a mean yet; nonfinite values
     after episodes exist remain observations (e.g. divergence), not missing data.
 
-    Reward terms/timings describe the producer's reporting window; env metrics
-    and diagnostics are latest observations. The producer defines these windows
-    and metric names. Consumers must not feed repeated snapshots into an
-    incremental mean accumulator. These mappings are owned snapshot copies.
+    Reward terms/timings and typed environment episode statistics describe the
+    producer's reporting window; environment gauges and diagnostics are latest
+    observations. The producer defines these windows and metric names. Consumers
+    must not feed repeated snapshots into incremental accumulators. Mappings are
+    owned snapshot copies; environment episode totals/counts stay structured
+    until each output consumes its independently accumulated window.
     """
 
     collector_id: int
@@ -33,7 +36,7 @@ class CollectorStats:
     mean_return: float | None
     mean_episode_length: float | None
     reward_terms: Mapping[str, float]
-    env_metrics: Mapping[str, float]
+    env_metrics: CollectedMetrics
     diagnostics: Mapping[str, float]
     timings: TimingReport
 

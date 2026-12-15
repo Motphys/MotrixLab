@@ -13,7 +13,6 @@ from skrl.envs.wrappers.jax import Wrapper as SkrlWrapper
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
-from motrix_rl.utils import env_infos
 
 
 def _as_jnp(value, dtype) -> jax.Array:
@@ -39,7 +38,10 @@ class SkrlJaxEnvWrap(SkrlWrapper):
 
     def reset(self) -> tuple[jax.Array, Any]:
         state = self._env.initialize()
-        return _as_jnp(state.obs.policy, jnp.float32), env_infos(state)
+        return _as_jnp(state.obs.policy, jnp.float32), {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+        }
 
     def step(
         self, actions: jax.Array
@@ -53,12 +55,17 @@ class SkrlJaxEnvWrap(SkrlWrapper):
         # ``from_dlpack`` is the direct JAX-to-torch path; ``.cpu()`` lands
         # GPU-resident batches on the host where the CPU frontend steps.
         state = self._env.step(torch.from_dlpack(actions).cpu())
+        infos = {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+            "episode_metrics": state.episode_metrics,
+        }
         return (
             _as_jnp(state.obs.policy, jnp.float32),
             _as_jnp(state.reward.reshape(-1, 1), jnp.float32),
             _as_jnp(state.terminated.reshape(-1, 1), jnp.bool_),
             _as_jnp(state.truncated.reshape(-1, 1), jnp.bool_),
-            env_infos(state),
+            infos,
         )
 
     def state(self) -> jax.Array:

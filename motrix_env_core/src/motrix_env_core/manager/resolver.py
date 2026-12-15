@@ -30,6 +30,7 @@ from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.kernel_data import (
     is_kernel_data,
 )
+from motrix_env_core.manager.metrics import MetricTerm
 from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
 from motrix_env_core.manager.parameter_tree import parameter_path
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
@@ -96,7 +97,8 @@ class ManagerLayout:
     observations: dict[str, ObservationGroupLayout]
     rewards: tuple[ScalarTermLayout, ...]
     terminations: tuple[ScalarTermLayout, ...]
-    metrics: tuple[MetricFieldLayout, ...]
+    metric_fields: tuple[MetricFieldLayout, ...]
+    metric_terms: tuple[ScalarTermLayout, ...]
 
     def dump(self) -> str:
         lines = [
@@ -121,8 +123,10 @@ class ManagerLayout:
         lines.extend(f"  [{term.index}] {term.name}" for term in self.rewards)
         lines.append("terminations:")
         lines.extend(f"  [{term.index}] {term.name}" for term in self.terminations)
-        lines.append("metrics:")
-        lines.extend(f"  [{metric.index}] dtype={metric.dtype} {metric.name}" for metric in self.metrics)
+        lines.append("metric_terms:")
+        lines.extend(f"  [{term.index}] {term.name}" for term in self.metric_terms)
+        lines.append("metric_fields:")
+        lines.extend(f"  [{metric.index}] dtype={metric.dtype} {metric.name}" for metric in self.metric_fields)
         return "\n".join(lines)
 
 
@@ -272,6 +276,13 @@ class RewardTermCall(TermCall):
 
 
 @dataclass(frozen=True)
+class MetricTermCall(TermCall):
+    """One independently configured metric sampled before command advance."""
+
+    name: str
+
+
+@dataclass(frozen=True)
 class TerminationTermCall(TermCall):
     """One termination term call with its resolver-assigned buffer column."""
 
@@ -367,7 +378,7 @@ class ResolvedManagerProgram:
     """Resolved execution metadata for one manager environment.
 
     The phase sequences encode the execution contract structurally: evaluate
-    runs command updates, then terminations, then rewards, then command
+    runs command updates, then terminations, then rewards and independent metrics, then command
     advances (declaration order within each phase); observe iterates the
     per-group observation calls. Reset execution belongs to
     ``ResolvedResetProgram`` and ``ResetManager``. Reward and termination
@@ -386,6 +397,7 @@ class ResolvedManagerProgram:
     terminations: tuple[TerminationTermCall, ...]
     command_advances: tuple[CommandAdvanceHook, ...]
     observations: dict[str, tuple[ObservationTermCall, ...]]
+    metrics: tuple[MetricTermCall, ...] = ()
 
 
 __all__ = [
@@ -400,6 +412,7 @@ __all__ = [
     "ManagerLayout",
     "ManagerProgramResolver",
     "MetricFieldLayout",
+    "MetricTermCall",
     "ObservationGroupLayout",
     "ObservationTermCall",
     "ManagerTermResolver",
@@ -469,6 +482,20 @@ class ManagerTermResolver:
             },
         )
 
+    def resolve_metric(self, name: str, term: MetricTerm) -> MetricTermCall:
+        args = self._resolve_dispatch_args("metric", name, term)
+        if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"Manager metric {name} must annotate its return as torch.Tensor.")
+        return MetricTermCall(
+            function=term.dispatch,
+            args=args,
+            name=name,
+            kwargs={
+                key: self._resolve_term_arg(value, path=parameter_path("params", key))
+                for key, value in term.kwargs.items()
+            },
+        )
+
     def resolve_termination(self, name: str, index: int, term: TerminationTerm) -> TerminationTermCall:
         return TerminationTermCall(
             function=term.dispatch,
@@ -481,7 +508,7 @@ class ManagerTermResolver:
         )
 
     def _resolve_dispatch_args(
-        self, group: str, name: str, term: RewardTerm | TerminationTerm | ObsTerm
+        self, group: str, name: str, term: RewardTerm | TerminationTerm | ObsTerm | MetricTerm
     ) -> tuple[PreparedArg, ...]:
         function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
@@ -672,6 +699,7 @@ class ManagerProgramResolver:
         termination_terms: dict[str, TerminationTerm],
         observation_groups: dict[str, ObservationGroupEntry],
         observation_spec: ObservationSpec,
+        metric_terms: dict[str, MetricTerm] | None = None,
     ) -> ResolvedManagerProgram:
         build_started = perf_counter()
         command_updates = self._resolve_command_updates(context)
@@ -679,6 +707,9 @@ class ManagerProgramResolver:
         observation_terms, observation_layout = self._build_observation_layouts(observation_groups)
         reward_calls, reward_layout, _ = self._resolve_rewards(reward_cfgs, reward_terms)
         termination_calls, termination_layout = self._resolve_terminations(termination_terms)
+        metric_calls = tuple(
+            self._term_resolver.resolve_metric(name, term) for name, term in (metric_terms or {}).items()
+        )
         num_envs = context.env_id.numel()
         per_env_metric_layout = tuple(
             MetricFieldLayout(name, index, value.dtype)
@@ -700,7 +731,8 @@ class ManagerProgramResolver:
             observations=observation_layout,
             rewards=reward_layout,
             terminations=termination_layout,
-            metrics=per_env_metric_layout,
+            metric_fields=per_env_metric_layout,
+            metric_terms=tuple(ScalarTermLayout(call.name, index) for index, call in enumerate(metric_calls)),
         )
         call_count = (
             len(command_updates)
@@ -708,6 +740,7 @@ class ManagerProgramResolver:
             + sum(len(terms) for terms in observation_terms.values())
             + len(reward_calls)
             + len(termination_calls)
+            + len(metric_calls)
         )
         logger.info(
             "Manager program: resolve finished in %.3fs (%d term calls)",
@@ -723,6 +756,7 @@ class ManagerProgramResolver:
             terminations=termination_calls,
             command_advances=command_advances,
             observations=observation_terms,
+            metrics=metric_calls,
         )
 
     # -- resets -------------------------------------------------------------

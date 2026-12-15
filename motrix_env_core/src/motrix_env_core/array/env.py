@@ -3,6 +3,7 @@
 
 import abc
 import dataclasses
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -10,6 +11,7 @@ import gymnasium as gym
 import torch
 
 from motrix_env_core.base import ABEnv, EnvCfg
+from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.perf import Perf, perf_root
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
@@ -85,6 +87,10 @@ class ArrayEnvState:
     metrics: dict[str, float | torch.Tensor] = dataclasses.field(default_factory=dict)
     # None when no row truncated or the implementation does not capture finals.
     final_obs: FinalObs | None = None
+    # Raw completed-episode statistics for this boundary, keyed by configured
+    # metric name. Borrowed until the next step/reset/initialize; consumers own
+    # copying and accumulation across steps, independently of logging cadence.
+    episode_metrics: Mapping[str, EpisodeMetricBatch] = dataclasses.field(default_factory=dict)
 
     @property
     def done(self) -> torch.Tensor:
@@ -101,7 +107,9 @@ class ArrayEnvState:
         small dict that is safe to retain across steps.
         """
         return {
-            name: float(value.float().mean().item()) if isinstance(value, torch.Tensor) else float(value)
+            name: float(value.item() if value.ndim == 0 else value.float().mean().item())
+            if isinstance(value, torch.Tensor)
+            else float(value)
             for name, value in self.metrics.items()
         }
 
@@ -194,7 +202,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         Episode bookkeeping is cleared, the frontend seeds its owned state,
         and every lane is reset explicitly (no done-mask seeding trick).
         The returned state is the live state also exposed through ``self.state``.
+        Initial zero-step resets publish no completed episodes. Reinitializing
+        ends any nonempty current episodes and exposes their raw statistics in
+        the returned state, replacing the previous boundary's episode outputs.
         """
+        self._begin_step_metrics()
         self.engine_error_codes.zero_()
         self.engine_error_mask.zero_()
         self._final_obs = None
@@ -274,6 +286,15 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         and return owned row tensors, without advancing observation history.
         """
         return None
+
+    def _begin_step_metrics(self) -> None:
+        """Clear previous boundary's episode outputs before step/initialize.
+
+        The default has no episode outputs. Frontends that publish them clear
+        only their ended buffers here, never the ongoing episode reductions.
+        Explicit resets stage into the current boundary instead; callers read
+        ``state.episode_metrics`` after their last reset and record it once.
+        """
 
     def _max_episode_steps(self) -> int | None:
         return self._cfg.max_episode_steps
@@ -370,7 +391,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             publication may invalidate borrowed observations earlier.
 
             ``reward``, ``terminated``, ``truncated``, ``episode_steps``,
-            ``reward_terms``, and ``metrics`` are live views, not double-buffered
+            ``reward_terms``, ``metrics``, and ``episode_metrics`` are live views, not double-buffered
             snapshots. Consume or copy them before the next step or another
             mutating environment call; retaining the state object does not
             retain their values. Same-device ``Tensor.to()`` need not copy.
@@ -393,6 +414,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             with self.perf.scope("initialize"):
                 self.initialize()
 
+        self._begin_step_metrics()
         self._prev_physics_step()
         # Cache the projection for the transition phases: its tensor fields
         # are views over the owner tensors, so in-place writes pass through.

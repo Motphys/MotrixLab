@@ -95,6 +95,7 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
         metric_values,
     )
 
+    from motrix_env_core.metrics import CollectedMetrics
     from motrix_rl.log.collector_stats import CollectorStats
     from motrix_rl.log.timing import TimingReport, TimingScope
 
@@ -134,7 +135,7 @@ def test_learner_timing_payload_preserves_explicit_and_unknown_parent_durations(
                 mean_episode_length=None,
                 episodes=0,
                 reward_terms={},
-                env_metrics={},
+                env_metrics=CollectedMetrics(),
                 diagnostics={"policy_lag": 0.0},
                 timings=TimingReport(),
             )
