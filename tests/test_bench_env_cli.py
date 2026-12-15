@@ -84,6 +84,64 @@ def test_env_step_runs_each_requested_batch(monkeypatch):
     assert [result.label for result in results] == ["cartpole (num_envs=4)", "cartpole (num_envs=8)"]
 
 
+def test_breakdown_warms_separately_and_excludes_warmup_from_profile(monkeypatch) -> None:
+    from motrix_env_core.perf import Perf
+
+    perf = Perf()
+    observed = []
+    calls = []
+    closed = Mock()
+
+    def step():
+        calls.append(len(calls) + 1)
+        with perf.scope("step"):
+            if perf.enabled:
+                observed.append(calls[-1])
+
+    events = []
+    profile_case = PreparedCase(
+        step=step,
+        close=closed,
+        before_step=lambda: events.append(("before", len(calls))),
+        synchronize=lambda: events.append(("sync", len(calls))),
+    )
+    monkeypatch.setattr(env_benchmark, "prepare", lambda config: PreparedCase(step=lambda: None))
+    monkeypatch.setattr(
+        env_benchmark.workload, "prepare_case", lambda config, n: (SimpleNamespace(perf=perf), profile_case)
+    )
+    monkeypatch.setattr(env_benchmark.runner, "print_profile_tree", lambda root: None)
+    config = env_benchmark.EnvStepConfig(steps=3, warmup=2, env_name="reference", num_envs=(4,), breakdown=True)
+    env_benchmark.run(config)
+    assert calls == [1, 2, 3, 4, 5]
+    assert observed == [3, 4, 5]
+    assert events == [("before", 0), ("sync", 1), ("before", 1), ("sync", 2)]
+    assert perf.snapshot()[0].count == 3
+    closed.assert_called_once()
+
+
+@pytest.mark.parametrize("phase", ["before", "step", "sync"])
+def test_breakdown_closes_case_when_warmup_fails(monkeypatch, phase: str) -> None:
+    closed = Mock()
+
+    def fail():
+        raise RuntimeError("warmup failed")
+
+    profile_case = PreparedCase(
+        step=fail if phase == "step" else lambda: None,
+        before_step=fail if phase == "before" else None,
+        synchronize=fail if phase == "sync" else None,
+        close=closed,
+    )
+    monkeypatch.setattr(env_benchmark, "prepare", lambda config: PreparedCase(step=lambda: None))
+    monkeypatch.setattr(
+        env_benchmark.workload, "prepare_case", lambda config, n: (SimpleNamespace(perf=Mock()), profile_case)
+    )
+    config = env_benchmark.EnvStepConfig(steps=3, warmup=2, env_name="reference", num_envs=(4,), breakdown=True)
+    with pytest.raises(RuntimeError, match="warmup failed"):
+        env_benchmark.run(config)
+    closed.assert_called_once()
+
+
 @pytest.mark.parametrize("requested, forwarded", [("auto", "auto"), ("default", "default"), ("topology", "topology")])
 def test_public_prepare_applies_requested_cpu_placement_before_environment(monkeypatch, requested, forwarded):
     from motrix_rl import cpu_scheduling

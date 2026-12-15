@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tensor-only APPO objective and optional fixed-minibatch CUDA execution."""
+"""Tensor-only APPO sampling/objective and fixed-buffer CUDA execution."""
 
 import math
 from collections.abc import Callable
@@ -23,6 +23,44 @@ METRIC_NAMES = (
     "policy_std",
     "grad_norm",
 )
+
+
+class SamplingExecution:
+    """Own fixed CUDA sampling buffers; outputs are borrowed until the next call."""
+
+    def __init__(self, actor: Actor, execution: str, device: torch.device) -> None:
+        self.sample = torch.compile(actor.sample, fullgraph=True) if execution != "eager" else actor.sample
+        self.capture_cuda = execution == "cuda_graph" and device.type == "cuda"
+        self.graph: torch.cuda.CUDAGraph | None = None
+        self.obs: torch.Tensor
+        self.outputs: tuple[torch.Tensor, torch.Tensor]
+
+    @torch.no_grad()
+    def __call__(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if not self.capture_cuda:
+            return self.sample(obs)
+        if self.graph is None:
+            self._capture(obs)
+        self.obs.copy_(obs)
+        self.graph.replay()
+        return self.outputs
+
+    def _capture(self, obs: torch.Tensor) -> None:
+        self.obs = obs.clone()
+        device = obs.device
+        rng = torch.cuda.get_rng_state(device)
+        # Compile before capture and order warmup against the caller's copies.
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                self.sample(self.obs)
+        torch.cuda.current_stream(device).wait_stream(stream)
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph, stream=stream):
+            self.outputs = self.sample(self.obs)
+        # Warmup/capture are not environment actions and must not consume RNG.
+        torch.cuda.set_rng_state(rng, device)
 
 
 class MinibatchExecution:

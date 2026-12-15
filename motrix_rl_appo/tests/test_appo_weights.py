@@ -12,6 +12,7 @@ import pytest
 import torch
 from hydra.core.config_store import ConfigStore
 from motrix_rl_appo.config import AppoCfg, NetworkCfg
+from motrix_rl_appo.execution import SamplingExecution
 from motrix_rl_appo.networks import build_actor, build_critic
 from motrix_rl_appo.transport import CollectorMetadata, inference_spec, resolve_transport
 
@@ -94,6 +95,10 @@ def _weight_reader(pipe: Connection) -> None:
         if params[0].is_cuda:
             with pytest.raises(ValueError, match="bound flat_params"):
                 receiver.maybe_load(modules, norms)
+        sample = SamplingExecution(actor, "cuda_graph", device)
+        obs = torch.tensor([[0.25, -0.5], [1.0, 0.75]], device=device)
+        with torch.no_grad():
+            sample(obs)  # Capture after flat binding, before subsequent snapshots.
         pipe.send("ready")
         while True:
             command = pipe.recv()
@@ -106,6 +111,10 @@ def _weight_reader(pipe: Connection) -> None:
                 assert flat[name].data_ptr() == pointers[name]
                 for key, value in module.state_dict().items():
                     torch.testing.assert_close(value.cpu(), expected[name][key])
+            with torch.no_grad():
+                actions, logp = sample(obs)
+                reference = torch.distributions.Normal(actor.mean(obs), actor.log_std.clamp(-20, 2).exp())
+                torch.testing.assert_close(logp, reference.log_prob(actions).sum(-1), rtol=1e-4, atol=1e-4)
             # No new publication leaves the loaded snapshot/version unchanged.
             assert receiver.maybe_load(modules, norms, flat)[0] == version
             pipe.send(version)

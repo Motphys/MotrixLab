@@ -27,6 +27,7 @@ from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_appo.config import AppoCfg
+from motrix_rl_appo.execution import SamplingExecution
 from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
 from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
 
@@ -111,11 +112,7 @@ class ChunkCollector:
         storage_device: torch.device | None = None,
     ) -> None:
         self.env = env
-        self._sample = (
-            torch.compile(actor.sample, fullgraph=True)
-            if cfg.algorithm.execution in ("compile", "cuda_graph")
-            else actor.sample
-        )
+        self._sample = SamplingExecution(actor, cfg.algorithm.execution, device)
         self.critic = critic
         self.cfg = cfg
         self.device = device

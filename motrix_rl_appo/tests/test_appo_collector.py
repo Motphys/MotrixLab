@@ -127,6 +127,7 @@ def test_env_perf_timings_preserve_totals_and_calls_for_repeated_and_conditional
     [
         "eager",
         pytest.param("compile", marks=pytest.mark.integration),
+        pytest.param("cuda_graph", marks=pytest.mark.integration),
     ],
 )
 def test_chunk_alignment_timeout_and_endpoint(device: str, execution: str) -> None:
