@@ -114,6 +114,21 @@ class UniformTimestepsSampler(MotionStartSampler):
         return torch.where(zero_unit[:, 0] < start_at_timestep_zero_prob, torch.zeros_like(steps), steps)
 
 
+def _sampling_cdf(probability: torch.Tensor) -> torch.Tensor:
+    # Parallel float32 prefix sums can decrease across tiny bins on CUDA.
+    # Accumulate those in double precision for searchsorted, keeping the stored table float32.
+    dtype = torch.float64 if probability.is_cuda else torch.float32
+    cdf = torch.cumsum(probability, dim=0, dtype=dtype).float()
+    cdf.clamp_max_(1.0)
+    cdf[-1].fill_(1.0)
+    return cdf
+
+
+def _sample_bin(cdf: torch.Tensor, draw: torch.Tensor) -> torch.Tensor:
+    """Find the first CDF entry >= each draw without scanning every bin per lane."""
+    return torch.searchsorted(cdf, (draw + 1.0) * 0.5, right=False)
+
+
 def _clip_geometry(clip: WbtMotionClip) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-clip ``(start, end)`` global frame bounds, in clip order."""
     ends = torch.unique_consecutive(clip.frame_clip_end).to(dtype=torch.int64)
@@ -186,7 +201,7 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
             bin_clip_offset=offsets,
             failed_count=starts.new_zeros((num_bins,), dtype=torch.float32),
             current_failed=starts.new_zeros((num_bins,), dtype=torch.float32),
-            sampling_cdf=torch.cumsum(starts.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32), dim=0),
+            sampling_cdf=_sampling_cdf(starts.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32)),
             uniform_ratio=float(uniform_ratio),
             alpha=float(alpha),
             kernel_size=int(kernel_size),
@@ -200,8 +215,7 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
     # -- Sampling ------------------------------------------------------------
 
     def sample(self, draws: torch.Tensor, start_at_timestep_zero_prob: float) -> torch.Tensor:
-        unit = (draws[:, :1] + 1.0) * 0.5
-        bin_id = (self.sampling_cdf[None, :] < unit).sum(dim=1, dtype=torch.int64)
+        bin_id = _sample_bin(self.sampling_cdf, draws[:, 0])
         bin_unit = (draws[:, 1:2] + 1.0) * 0.5
         clip = torch.searchsorted(self.bin_clip_offset, bin_id, right=True) - 1
         local_bin = bin_id - self.bin_clip_offset[clip]
@@ -269,9 +283,7 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
         self.failure_mass.copy_(self.failed_count.sum())
         # Per-clip phase addressing keeps every bin reachable inside its clip
         # (starts clamp to a non-terminal frame), so no tail masking applies.
-        cdf = torch.cumsum(probabilities, dim=0).to(torch.float32)
-        cdf[-1] = 1.0
-        self.sampling_cdf.copy_(cdf)
+        self.sampling_cdf.copy_(_sampling_cdf(probabilities))
 
 
 def _per_clip_bins(clip: WbtMotionClip, bin_frames: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -377,7 +389,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
         return ReturnTimestepsSampler(
             bin_start=bin_start,
             bin_span=bin_span,
-            sampling_cdf=torch.cumsum(bin_start.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32), dim=0),
+            sampling_cdf=_sampling_cdf(bin_start.new_full((num_bins,), 1.0 / num_bins, dtype=torch.float32)),
             bin_return=bin_start.new_zeros((num_bins,), dtype=torch.float32),
             bin_history=bin_start.new_full((num_bins,), 1.0 / max(num_bins, 1), dtype=torch.float32),
             lane_return=bin_start.new_zeros((num_envs,), dtype=torch.float32),
@@ -401,8 +413,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
     # -- Sampling ------------------------------------------------------------
 
     def sample(self, draws: torch.Tensor, start_at_timestep_zero_prob: float) -> torch.Tensor:
-        unit = (draws[:, :1] + 1.0) * 0.5
-        bin_id = (self.sampling_cdf[None, :] < unit).sum(dim=1, dtype=torch.int64)
+        bin_id = _sample_bin(self.sampling_cdf, draws[:, 0])
         bin_unit = (draws[:, 1:2] + 1.0) * 0.5
         # Integer addressing: keep the offset arithmetic in int64 so corpora
         # beyond float32 frame precision stay exact.
@@ -477,9 +488,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
         top_bin = torch.argmax(probability)
         self.top1_prob.copy_(torch.gather(probability, 0, top_bin.reshape(1)).reshape(()))
         self.top1_bin.copy_(top_bin.to(torch.float32) / float(num_bins))
-        cdf = torch.cumsum(probability, dim=0).to(torch.float32)
-        cdf[-1] = 1.0
-        self.sampling_cdf.copy_(cdf)
+        self.sampling_cdf.copy_(_sampling_cdf(probability))
 
     def mark_episode_starts(
         self,

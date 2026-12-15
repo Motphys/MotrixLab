@@ -231,6 +231,32 @@ def test_adaptive_sampler_search_left_and_within_bin_phase():
     assert sampler.draw_count == 3
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.integration,
+                pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+            ],
+        ),
+    ],
+)
+def test_adaptive_sparse_failures_keep_cdf_sorted(device: str):
+    # Sparse peaks separated by tiny probabilities expose both parallel
+    # prefix-sum rounding and overshoot before the final entry is set to 1.
+    with torch.device(device):
+        sampler = _adaptive_sampler(8191)
+        peaks = sampler.failed_count[::257]
+        peaks.copy_(torch.arange(1, peaks.numel() + 1))
+        sampler.rebuild()
+        cdf = sampler.sampling_cdf
+        assert torch.all(cdf[1:] >= cdf[:-1])
+        assert cdf[-1].item() == 1.0
+
+
 def test_sample_start_at_zero():
     sampler = UniformTimestepsSampler(num_frames=10)
     draws = torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, 0.9]])
@@ -523,8 +549,8 @@ def test_return_history_uniform_returns_preserve_symmetry():
 
 def test_return_sample_uses_integer_bin_addressing():
     sampler = _return_sampler(_clip(100), num_envs=1)
-    # All mass on bin 2 (frames [50, 75)): search-left lands every unit in
-    # [0, 1) on bin 2, integer offsets stay inside.
+    # All mass on bin 2 (frames [50, 75)): positive unit draws land in bin 2,
+    # integer offsets stay inside.
     cdf = torch.tensor([0.0, 0.0, 1.0, 1.0])
     sampler.sampling_cdf.copy_(cdf)
     generator = torch.Generator().manual_seed(5)
@@ -532,6 +558,14 @@ def test_return_sample_uses_integer_bin_addressing():
     steps = sampler.sample(draws, 0.0)
     assert torch.all(steps >= 50) and torch.all(steps < 75)
     assert sampler.draw_count == 3
+
+
+def test_return_sample_uses_first_equal_cdf_entry():
+    sampler = _return_sampler(_clip(100), num_envs=3)
+    sampler.sampling_cdf.copy_(torch.tensor([0.25, 0.5, 0.5, 1.0]))
+    # The middle draw maps to exactly 0.5. A larger draw skips the zero-mass bin.
+    draws = torch.tensor([[-0.5, -1.0, 0.0], [0.0, -1.0, 0.0], [0.25, -1.0, 0.0]])
+    assert sampler.sample(draws, 0.0).tolist() == [0, 25, 75]
 
 
 def test_return_mark_episode_starts_resets_only_episode_rows():
