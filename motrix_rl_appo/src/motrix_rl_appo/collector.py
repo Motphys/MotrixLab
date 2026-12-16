@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
@@ -261,54 +262,61 @@ class CollectorWorker(Worker):
             )
             receiver = weight_receiver_for(connection.weights, connection.weight_params)
             collector = ChunkCollector(env, actor, critic, self.cfg, device, torch.device(connection.chunk_device))
-            while not self.stop.is_set():
-                cycle_started = time.monotonic()
-                receiver.maybe_load(modules, norms, flat)
-                weight_load_s = time.monotonic() - cycle_started
-                perf = env.perf
-                perf_owns_enable = not perf.enabled
-                perf.reset()
-                perf.enable()
-                rollout_started = time.monotonic()
-                try:
-                    chunk, returns, lengths, env_metrics, reward_terms = collector.collect()
-                finally:
-                    if perf_owns_enable:
-                        perf.disable()
-                rollout_s = time.monotonic() - rollout_started
-                env_timings = env_perf_timings(env)
-                publish_started = time.monotonic()
-                if not publish_chunk(ring, chunk, self.stop, self.cfg.worker_timeout):
-                    return
-                publish_s = time.monotonic() - publish_started
-                timings = TimingReport(
-                    roots=(
-                        TimingScope(
-                            "collector",
-                            time.monotonic() - cycle_started,
-                            1,
-                            (
-                                TimingScope("weight_load", weight_load_s, 1),
-                                TimingScope("rollout", rollout_s, 1, env_timings),
-                                TimingScope("publish", publish_s, 1),
+            affinity_active = False
+            with ExitStack() as affinity_scope:
+                while not self.stop.is_set():
+                    cycle_started = time.monotonic()
+                    receiver.maybe_load(modules, norms, flat)
+                    weight_load_s = time.monotonic() - cycle_started
+                    perf = env.perf
+                    perf_owns_enable = not perf.enabled
+                    perf.reset()
+                    perf.enable()
+                    rollout_started = time.monotonic()
+                    try:
+                        chunk, returns, lengths, env_metrics, reward_terms = collector.collect()
+                    finally:
+                        if perf_owns_enable:
+                            perf.disable()
+                    rollout_s = time.monotonic() - rollout_started
+                    if not affinity_active:
+                        # Let lazy runtime helpers initialize with wide affinity;
+                        # retain this first real chunk for normal publication.
+                        affinity_scope.enter_context(context.cpu_affinity())
+                        affinity_active = True
+                    env_timings = env_perf_timings(env)
+                    publish_started = time.monotonic()
+                    if not publish_chunk(ring, chunk, self.stop, self.cfg.worker_timeout):
+                        return
+                    publish_s = time.monotonic() - publish_started
+                    timings = TimingReport(
+                        roots=(
+                            TimingScope(
+                                "collector",
+                                time.monotonic() - cycle_started,
+                                1,
+                                (
+                                    TimingScope("weight_load", weight_load_s, 1),
+                                    TimingScope("rollout", rollout_s, 1, env_timings),
+                                    TimingScope("publish", publish_s, 1),
+                                ),
                             ),
-                        ),
+                        )
                     )
-                )
-                # Publication completes before its sideband: the learner takes
-                # the chunk (releasing ring capacity), then waits for this record.
-                # FIFO pairing keeps durations and data on the same cycle.
-                self.metrics.put(
-                    CollectorReport(
-                        returns,
-                        lengths,
-                        receiver.loaded_version,
-                        receiver.version,
-                        env_metrics,
-                        reward_terms,
-                        timings,
+                    # Publication completes before its sideband: the learner takes
+                    # the chunk (releasing ring capacity), then waits for this record.
+                    # FIFO pairing keeps durations and data on the same cycle.
+                    self.metrics.put(
+                        CollectorReport(
+                            returns,
+                            lengths,
+                            receiver.loaded_version,
+                            receiver.version,
+                            env_metrics,
+                            reward_terms,
+                            timings,
+                        )
                     )
-                )
         finally:
             self.startup.close()
             # Do not wait for a queue feeder after the consumer has stopped.

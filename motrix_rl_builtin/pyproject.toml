@@ -25,3 +25,4 @@ builtin = "motrix_rl_builtin.plugin:register"
 
 [project.entry-points."motrixlab.benchmarks"]
 "fastsac.collector.step" = "motrix_rl_builtin.fastsac.benchmark:register"
+"appo.collector.step" = "motrix_rl_appo.benchmark:register"

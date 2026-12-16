@@ -1706,6 +1706,7 @@ name = "motrix-rl-appo"
 version = "0.5.0"
 source = { editable = "motrix_rl_appo" }
 dependencies = [
+    { name = "motrix-bench" },
     { name = "motrix-env-core" },
     { name = "motrix-rl" },
     { name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (extra != 'extra-9-motrix-rl-cuda' and extra != 'extra-9-motrix-rl-rocm')" },
@@ -1715,6 +1716,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "motrix-bench", editable = "motrix_bench" },
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-rl", editable = "motrix_rl" },
     { name = "torch", specifier = ">=2.12,<3" },
