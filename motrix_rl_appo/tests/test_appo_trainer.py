@@ -23,6 +23,8 @@ from motrix_rl_appo.trainer import (
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerContext
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
+from motrix_rl.worker import WorkerRuntime
 
 
 @pytest.mark.parametrize("device", ["cpu", "mps"])
@@ -325,7 +327,10 @@ def test_real_go2_timeout_hook_and_collector_bootstrap() -> None:
     torch.testing.assert_close(final.obs.value, owned)
 
 
-def test_cleanup_failure_still_closes_logging_and_panel(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("cpu_scheduling", [None, CpuSchedulingCfg("topology")])
+def test_cleanup_failure_still_closes_logging_and_panel(
+    tmp_path, monkeypatch, cpu_scheduling: CpuSchedulingCfg | None
+) -> None:
     import logging
 
     from motrix_rl_appo import trainer as trainer_module
@@ -360,7 +365,13 @@ def test_cleanup_failure_still_closes_logging_and_panel(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(trainer_module.TrainingPanelSession, "open", lambda **kwargs: Panel())
     monkeypatch.setattr(trainer_module, "TrainingLogger", Log)
-    monkeypatch.setattr(trainer_module.CollectorWorker, "start", lambda *args, **kwargs: FakeWorker())
+    runtimes: list[WorkerRuntime] = []
+
+    def capture_start(self, ctx, *, name: str, runtime: WorkerRuntime) -> FakeWorker:
+        runtimes.append(runtime)
+        return FakeWorker()
+
+    monkeypatch.setattr(trainer_module.CollectorWorker, "start", capture_start)
     monkeypatch.setattr(trainer_module, "wait_ready", fail_startup)
     monkeypatch.setattr(trainer_module, "stop_worker", fail_cleanup)
     namespace = logging.getLogger("motrix_rl_appo")
@@ -380,8 +391,13 @@ def test_cleanup_failure_still_closes_logging_and_panel(tmp_path, monkeypatch) -
         LoggingConfig("tensorboard", 1),
         CheckpointConfig(1),
     )
+    context = replace(context, cpu_scheduling=cpu_scheduling)
     with pytest.raises(RuntimeError, match="worker cleanup failed"):
         AppoTrainer(context=context).train()
+    assert len(runtimes) == 1
+    assert runtimes[0].cpu_scheduling is cpu_scheduling
+    assert runtimes[0].seed == context.seed
+    assert runtimes[0].log_path == tmp_path / "logs" / "collector.log"
     assert closed == ["training_log", "panel"]
     assert (namespace.handlers, namespace.level, namespace.propagate) == original
     text = (tmp_path / "logs" / "learner.log").read_text()

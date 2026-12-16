@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import torch
-from motrix_rl_appo.collector import ChunkCollector, env_perf_timings, publish_chunk
+from motrix_rl_appo.collector import ChunkCollector, CollectorWorker, env_perf_timings, publish_chunk
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
-from motrix_rl_appo.transport import chunk_schema, take_chunk
+from motrix_rl_appo.transport import CollectorConnection, chunk_schema, take_chunk
 
 from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
 from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
@@ -84,6 +86,116 @@ class FakeEnv:
             EnvObs({"policy": torch.tensor([[99.0], [98.0]]), "value": torch.tensor([[7.0], [9.0]])}),
         )
         return self._make_state(terminated, truncated, None if self.missing_final else final)
+
+
+@pytest.mark.parametrize("ending", ["stop", "publish_stop", "collect_error", "publish_error", "first_error"])
+def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monkeypatch, ending: str) -> None:
+    from motrix_rl_appo.config import NetworkCfg
+
+    from motrix_rl_appo import collector as collector_module
+
+    stop = threading.Event()
+    active = False
+    affinity_entries = []
+    collect_affinities = []
+    published = []
+    reports = []
+    cleanup = []
+    env = FakeEnv()
+    env.perf = Perf()
+    ring = HostTransitionRing(chunk_schema(1, 1, 1, 1), 3, env.num_envs)
+    connection = CollectorConnection(ring, None, [])
+
+    class RuntimeContext:
+        @contextmanager
+        def cpu_affinity(self) -> Iterator[None]:
+            nonlocal active
+            affinity_entries.append(len(collect_affinities))
+            active = True
+            try:
+                yield
+            finally:
+                active = False
+
+    class Startup:
+        def send(self, dims) -> None:
+            assert not active
+
+        def poll(self, timeout: float) -> bool:
+            return True
+
+        def recv(self) -> CollectorConnection:
+            return connection
+
+        def close(self) -> None:
+            assert not active
+            cleanup.append("startup")
+
+    class Metrics:
+        def put(self, report) -> None:
+            assert active
+            reports.append(report)
+            if len(reports) == 2:
+                stop.set()
+
+        def cancel_join_thread(self) -> None:
+            assert not active
+            cleanup.append("metrics_cancel")
+
+        def close(self) -> None:
+            assert not active
+            cleanup.append("metrics_close")
+
+    class Receiver:
+        loaded_version = 4
+        version = 5
+
+        def maybe_load(self, modules, norms, flat) -> None:
+            pass
+
+    collect = ChunkCollector.collect
+
+    def tracked_collect(self):
+        collect_affinities.append(active)
+        if ending == "first_error" or (ending == "collect_error" and len(collect_affinities) == 2):
+            raise RuntimeError("collection failed")
+        return collect(self)
+
+    def tracked_publish(ring, chunk, stop, timeout: float) -> bool:
+        assert active
+        if ending == "publish_error" and published:
+            raise RuntimeError("publication failed")
+        if ending == "publish_stop" and published:
+            stop.set()
+        success = publish_chunk(ring, chunk, stop, timeout)
+        if success:
+            published.append({name: value.clone() for name, value in chunk.items()})
+        return success
+
+    monkeypatch.setattr(collector_module, "ArrayEnv", FakeEnv)
+    monkeypatch.setattr(collector_module.env_registry, "make", lambda *args, **kwargs: env)
+    monkeypatch.setattr(collector_module, "weight_receiver_for", lambda *args: Receiver())
+    monkeypatch.setattr(ChunkCollector, "collect", tracked_collect)
+    monkeypatch.setattr(collector_module, "publish_chunk", tracked_publish)
+    cfg = AppoCfg(actor=NetworkCfg(hidden_dims=[4]), critic=NetworkCfg(hidden_dims=[4]), rollout_steps=1)
+    worker = CollectorWorker("fake", None, env.num_envs, 1, cfg, "cpu", stop, Startup(), Metrics())
+    if "error" in ending:
+        with pytest.raises(RuntimeError, match="failed"):
+            worker.run(RuntimeContext())
+    else:
+        worker.run(RuntimeContext())
+    assert not active
+    assert cleanup[-3:] == ["startup", "metrics_cancel", "metrics_close"]
+    assert collect_affinities == ([False] if ending == "first_error" else [False, True])
+    assert affinity_entries == ([] if ending == "first_error" else [1])
+    expected_count = 0 if ending == "first_error" else 2 if ending == "stop" else 1
+    assert len(published) == len(reports) == expected_count
+    assert len(env.actions) == (1 if ending == "collect_error" else 0 if ending == "first_error" else 2)
+    for index, (chunk, report) in enumerate(zip(published, reports, strict=True)):
+        assert chunk["obs"][0, 0, 0] == index + 1
+        assert report.returns == [1.0, 1.0]
+        assert report.lengths == [1, 1]
+        assert (report.weight_version, report.published_version) == (4, 5)
 
 
 def test_collector_reuses_initialized_state_without_resampling_reset() -> None:

@@ -31,6 +31,10 @@ same-GPU learner/collector inference, otherwise host slots. Force `host` or
 critic parameters use the selected transport; normalizer statistics remain in
 host shared memory, with int64 counts and the same bundle version checks.
 
+The collector uses the framework's configured CPU scheduling policy, applying
+startup placement before runtime imports and activating sampling affinity after
+the first successful rollout. The learner retains its own process defaults.
+
 The collector handles timeout final-observation bootstraps locally; the learner
 uses explicit chunk endpoints. Checkpoints support warm resume, not exact
 restoration of the collector's environment trajectory. Timeout bootstrap prefers
@@ -80,6 +84,26 @@ consume a different random sequence than distribution-based sampling. Host rollo
 actions and rewards to avoid redundant device round trips; inference and timeout bootstrap still use the collector
 device. MPS training quality and throughput require task-specific validation; these settings do not establish full
 ARM transport support.
+
+## Collector benchmark
+
+```sh
+mxlab bench appo.collector.step --env cartpole --num-envs 2048 --device cpu --steps 100 --warmup 10 --json
+```
+
+Each timed call collects a complete rollout chunk (40 environment steps by default)
+through the production `ChunkCollector`, including stochastic policy inference,
+observation/action transfers, rollout storage, timeout bootstrapping and metrics.
+Throughput counts `num_envs * rollout_steps` transitions per call; `--steps` and
+`--warmup` count chunks, not individual environment steps. `--device cuda:0` runs
+inference on CUDA; storage defaults to the inference device and can be selected
+with `--storage-device`. CUDA work is synchronized at each chunk boundary.
+When topology placement is enabled, one additional untimed setup chunk initializes
+lazy environment kernels before narrowing caller affinity; it advances the environment
+and RNG before the requested warmup. The policy is untrained and uses the generic APPO network defaults, not a task
+recipe or checkpoint. No learner, weight refresh, IPC publication or queue
+backpressure is included, so this measures standalone collection rather than
+end-to-end training throughput.
 
 The generic provider and CartPole defaults remain `eager` for CPU support.
 CUDA Graph requires a CUDA learner, fused Adam, and

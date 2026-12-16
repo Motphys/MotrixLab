@@ -230,7 +230,11 @@ class AppoTrainer(TrainerBase):
                 ).start(
                     ctx,
                     name="appo-collector",
-                    runtime=WorkerRuntime(seed=seed, log_path=log_dir / "collector.log"),
+                    runtime=WorkerRuntime(
+                        seed=seed,
+                        log_path=log_dir / "collector.log",
+                        cpu_scheduling=self.context.cpu_scheduling,
+                    ),
                 )
                 resources.callback(stop_worker, worker)
                 resources.callback(stop.set)
