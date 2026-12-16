@@ -14,9 +14,10 @@ from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
-from motrix_rl.log.collector_stats import CollectorStats, EpisodeStatsTracker
+from motrix_rl.log.collector_metrics import CollectorMetrics
+from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.schedule import IterationLogSchedule
-from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -219,9 +220,7 @@ class Trainer(TrainerBase):
         device = agent.device
         agent.set_train_mode()
 
-        episode_stats = EpisodeStatsTracker(num_envs=agent.num_envs, device=device)
-        reward_terms = TensorMetricWindow({}, default_reduction="mean")
-        env_metrics: dict[str, float] = {}
+        collector_metrics = CollectorMetrics(num_envs=agent.num_envs, device=device)
         # Reuse the logging interval as the default observation publication cadence.
         # This schedule only drains device observations; sinks own output cadence.
         observation_schedule = IterationLogSchedule(self._context.logging.interval, initial_iteration=agent.global_step)
@@ -264,6 +263,12 @@ class Trainer(TrainerBase):
 
                 frame = env.stage_frames(obs, critic_obs)
                 result = env.step(actions)
+                collector_metrics.record_step(
+                    reward=result.reward,
+                    done=result.terminated | result.truncated,
+                    reward_terms=result.info.get("Reward", {}),
+                    episode_metrics=result.episode_metrics,
+                )
                 next_obs, next_critic_obs = result.obs, result.critic_obs
                 rewards, terminated, truncated = result.reward, result.terminated, result.truncated
 
@@ -277,10 +282,6 @@ class Trainer(TrainerBase):
                             final.env_ids, agent.rb.ptr - 1, final.obs.policy, final.obs.value_or_policy
                         )
 
-                episode_stats.record_step(rewards, terminated | truncated)
-                for name, value in result.info.get("Reward", {}).items():
-                    reward_terms.record(name, value.detach().float().mean())
-                env_metrics = dict(result.info.get("metrics", {}))
                 obs = next_obs
                 critic_obs = next_critic_obs
                 collect_s = time.perf_counter() - t0
@@ -306,15 +307,15 @@ class Trainer(TrainerBase):
                 final_step = agent.global_step >= num_iterations
                 scalars = {"learner/replay_warming": float(warming)}
                 if observation_schedule.due(agent.global_step) or final_step:
-                    episodes = episode_stats.snapshot()
+                    episodes = collector_metrics.snapshot_episodes()
                     timings = timing.snapshot()
                     collector = CollectorStats(
                         collector_id=0,
                         episodes=episodes.episodes,
                         mean_return=episodes.mean_return,
                         mean_episode_length=episodes.mean_episode_length,
-                        reward_terms=reward_terms.stats_and_reset(),
-                        env_metrics=dict(env_metrics),
+                        reward_terms=collector_metrics.collect_reward_terms(),
+                        env_metrics=collector_metrics.collect_env(env.env.state.process_metrics()),
                         diagnostics={},
                         timings=timings,
                     )
@@ -328,6 +329,7 @@ class Trainer(TrainerBase):
                         learn_s=timings.roots[1].total_s,
                         train=agent.window_metrics.stats_and_reset() if not warming else None,
                     )
+                    metrics.record(env_metric_values(collector.env_metrics, gauge_prefix="env/"))
                     timing.clear()
                     observation_schedule.mark_logged(agent.global_step)
                 metrics.record(scalars)

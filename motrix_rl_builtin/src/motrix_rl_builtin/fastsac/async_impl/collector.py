@@ -19,9 +19,9 @@ import time
 import torch
 from torch import nn
 
-from motrix_rl.log.collector_stats import CollectorStats, EpisodeStatsTracker
+from motrix_rl.log.collector_metrics import CollectorMetrics
+from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.perf_timing import PerfTimingWindow
-from motrix_rl.log.tensor_window import TensorMetricWindow
 from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
@@ -142,9 +142,7 @@ class Collector:
         # rollout state
         self.obs = None
         self.critic_obs = None
-        self.episode_stats = EpisodeStatsTracker(num_envs=self.num_envs, device=self.env_device)
-        self._reward_terms = TensorMetricWindow({}, default_reduction="mean")
-        self._env_metrics: dict[str, float] = {}
+        self._metrics = CollectorMetrics(num_envs=self.num_envs, device=self.env_device)
         self._timing = TimingWindow()
         self._sync_stage_seconds = {"wait_writer": 0.0, "host_snapshot": 0.0, "actor_load": 0.0}
         self._wait_started: float | None = None
@@ -152,7 +150,7 @@ class Collector:
     def reset(self, obs: torch.Tensor, critic_obs: torch.Tensor) -> None:
         """Start collecting from the owner's explicit environment reset."""
         self.obs, self.critic_obs = obs, critic_obs
-        self.episode_stats.reset()
+        self._metrics.reset_episodes()
         self._perf_window.start()
 
     def _autocast(self):
@@ -259,11 +257,12 @@ class Collector:
         )
         t_bookkeep = time.perf_counter()
 
-        self.episode_stats.record_step(rewards, terminated | truncated)
-        for name, value in result.info.get("Reward", {}).items():
-            self._reward_terms.record(name, value.detach().float().mean())
-        self._env_metrics = dict(result.info.get("metrics", {}))
-
+        self._metrics.record_step(
+            reward=result.reward,
+            done=result.terminated | result.truncated,
+            reward_terms=result.info.get("Reward", {}),
+            episode_metrics=result.episode_metrics,
+        )
         self.obs = result.obs
         self.critic_obs = result.critic_obs
         self.control.inc_collector_steps(self.collector_id)
@@ -312,7 +311,7 @@ class Collector:
     # ------------------------------------------------------------------ stats
     def snapshot_stats(self) -> CollectorStats:
         """Assemble owned episode, observation and profiler reporting windows."""
-        episodes = self.episode_stats.snapshot()
+        episodes = self._metrics.snapshot_episodes()
         timings = self._timing.snapshot()
         children = self._perf_window.snapshot()
 
@@ -326,8 +325,8 @@ class Collector:
             episodes=episodes.episodes,
             mean_return=episodes.mean_return,
             mean_episode_length=episodes.mean_episode_length,
-            reward_terms=self._reward_terms.stats_and_reset(),
-            env_metrics=dict(self._env_metrics),
+            reward_terms=self._metrics.collect_reward_terms(),
+            env_metrics=self._metrics.collect_env(self.env.env.state.process_metrics()),
             diagnostics={"policy_lag": float(self.policy_lag)},
             timings=TimingReport(tuple(attach(root) for root in timings.roots)),
         )

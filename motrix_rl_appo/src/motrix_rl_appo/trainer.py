@@ -27,6 +27,7 @@ from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl.device import resolve_default_device
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.python_logging import scoped_file_logging
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -339,6 +340,7 @@ class AppoTrainer(TrainerBase):
                         )
                     )
                     metrics_logger.record_episodes(record.returns, record.lengths)
+                    metrics_logger.record(env_metric_values(record.env_metrics, gauge_prefix="env/"))
                     metrics_logger.record(
                         metric_values(
                             metrics,

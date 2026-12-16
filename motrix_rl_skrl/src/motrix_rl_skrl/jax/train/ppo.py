@@ -6,7 +6,9 @@ from typing import Any
 import flax.linen as nn
 import jax.numpy as jnp
 import numpy as np
+import torch
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
+from motrix_rl_skrl.diagnostics import SkrlDiagnostics
 from motrix_rl_skrl.jax import wrap_env
 from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, instantiate_models, ppo_memory_size
 from skrl.agents.jax.ppo import PPO as BasePPO
@@ -52,7 +54,14 @@ def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: i
 
 
 class PPO(BasePPO):
-    _total_custom_rewards: dict[str, np.ndarray] = {}
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._diagnostics = SkrlDiagnostics()
+
+    def write_tracking_data(self, *, timestep: int, timesteps: int) -> None:
+        for key, value in self._diagnostics.collect_episodes().items():
+            self.track_data(key, value)
+        super().write_tracking_data(timestep=timestep, timesteps=timesteps)
 
     def record_transition(
         self,
@@ -68,6 +77,9 @@ class PPO(BasePPO):
         timestep,
         timesteps,
     ) -> None:
+        # The env owns these tensors and reuses them on the next step.
+        if "episode_metrics" in infos:
+            self._diagnostics.record_episodes(infos["episode_metrics"])
         super().record_transition(
             observations=observations,
             states=states,
@@ -82,38 +94,13 @@ class PPO(BasePPO):
             timesteps=timesteps,
         )
 
-        if "Reward" in infos:
-            for key, value in infos["Reward"].items():
-                # Manager environments hand out torch tensors; take the
-                # zero-copy numpy view for the JAX statistics path.
-                value = np.asarray(value)
-                self.tracking_data[f"Reward Instant / {key} (max)"].append(jnp.max(value))
-                self.tracking_data[f"Reward Instant / {key} (min)"].append(jnp.min(value))
-                self.tracking_data[f"Reward Instant / {key} (mean)"].append(jnp.mean(value))
-                if key not in self._total_custom_rewards:
-                    self._total_custom_rewards[key] = jnp.zeros_like(value)
-                self._total_custom_rewards[key] += value
-            done = terminated | truncated
-            done = done.reshape(-1)
-            if done.any():
-                for key in self._total_custom_rewards:
-                    self.tracking_data[f"Reward Total/ {key} (mean)"].append(
-                        jnp.mean(self._total_custom_rewards[key][done])
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (min)"].append(
-                        jnp.min(self._total_custom_rewards[key][done])
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (max)"].append(
-                        jnp.max(self._total_custom_rewards[key][done])
-                    )
-
-                    self._total_custom_rewards[key] = self._total_custom_rewards[key] * (1 - done)
-
-        if "metrics" in infos:
-            for key, value in infos["metrics"].items():
-                self.tracking_data[f"metrics / {key} (max)"].append(jnp.max(value))
-                self.tracking_data[f"metrics / {key} (min)"].append(jnp.min(value))
-                self.tracking_data[f"metrics / {key} (mean)"].append(jnp.mean(value))
+        values = self._diagnostics.record_step(
+            reward_terms=infos.get("Reward", {}),
+            gauges=infos.get("metrics", {}),
+            done=torch.from_numpy(np.asarray(terminated | truncated).copy()),
+        )
+        for key, value in values.items():
+            self.track_data(key, value)
 
 
 class Trainer(SkrlPpoTrainerBase):

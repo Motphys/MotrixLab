@@ -7,7 +7,9 @@ from unittest.mock import Mock
 import pytest
 import torch.utils.tensorboard
 
+from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.live import MotrixLiveLogger
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.training_logger import TrainingLogger
 
 
@@ -134,6 +136,24 @@ def test_means_weight_samples_not_calls_and_last_uses_newest(output) -> None:
     assert calls[-1][0] == {"loss": 2.0}  # old/empty keys are not repeated
 
 
+def test_episode_increments_merge_across_reports_until_successful_flush(output) -> None:
+    _, calls = output
+    window = TrainingLogger("unused", MotrixLiveLogger.disabled(), interval=3)
+    window.record(env_metric_values(CollectedMetrics(episodes={"score": MetricSummary(4.0, 2)})))
+    window.advance(iterations=1, env_steps=4)
+    window.flush()
+    assert not calls
+    window.record(env_metric_values(CollectedMetrics(episodes={"score": MetricSummary(10.0, 1)})))
+    window.record({"loss": 3.0})
+    window.advance(iterations=2, env_steps=8)
+    window.flush()
+    assert calls == [({"env/episode/score": 14.0 / 3.0, "loss": 3.0}, 3, {"env_steps": 12})]
+    window.record({"loss": 5.0})
+    window.advance(iterations=3, env_steps=12)
+    window.flush()
+    assert calls[-1] == ({"loss": 5.0}, 6, {"env_steps": 24})
+
+
 def test_force_flushes_unaligned_resume_step(output) -> None:
     _, calls = output
     window = TrainingLogger("unused", MotrixLiveLogger.disabled(), interval=4, initial_iteration=100)
@@ -173,6 +193,7 @@ def test_failed_output_retains_window(output, monkeypatch) -> None:
     _, calls = output
     window = TrainingLogger("unused", MotrixLiveLogger.disabled(), interval=1, default_reduction="mean")
     window.record({"x": 2.0})
+    window.record(env_metric_values(CollectedMetrics(episodes={"score": MetricSummary(4.0, 2)})))
     original = TrainingLogger._emit
 
     def fail(self, values, **kwargs):
@@ -185,7 +206,7 @@ def test_failed_output_retains_window(output, monkeypatch) -> None:
     monkeypatch.setattr(TrainingLogger, "_emit", original)
     window.advance(iterations=1 - window.iteration, env_steps=1 - window.env_steps)
     window.flush()
-    assert calls[0][0] == {"x": 2.0}
+    assert calls[0][0] == {"x": 2.0, "env/episode/score": 2.0}
 
 
 def test_events_do_not_consume_or_flush_buffered_window(tmp_path, tensorboard):

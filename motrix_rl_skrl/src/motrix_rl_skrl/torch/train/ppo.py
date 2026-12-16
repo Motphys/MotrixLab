@@ -6,6 +6,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
+from motrix_rl_skrl.diagnostics import SkrlDiagnostics
 from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, instantiate_models, ppo_memory_size
 from motrix_rl_skrl.torch import wrap_env
 from motrix_rl_skrl.torch.models import build_mlp, resolve_activations
@@ -52,7 +53,14 @@ def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: i
 
 
 class PPO(BasePPO):
-    _total_custom_rewards: dict[str, torch.Tensor] = {}
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._diagnostics = SkrlDiagnostics()
+
+    def write_tracking_data(self, *, timestep: int, timesteps: int) -> None:
+        for key, value in self._diagnostics.collect_episodes().items():
+            self.track_data(key, value)
+        super().write_tracking_data(timestep=timestep, timesteps=timesteps)
 
     def record_transition(
         self,
@@ -68,6 +76,9 @@ class PPO(BasePPO):
         timestep,
         timesteps,
     ) -> None:
+        # The env owns these tensors and reuses them on the next step.
+        if "episode_metrics" in infos:
+            self._diagnostics.record_episodes(infos["episode_metrics"])
         if self.training and self.cfg.time_limit_bootstrap and truncated.any() and "final_obs" in infos:
             env_ids, final_obs, final_states = infos["final_obs"]
             next_observations = next_observations.clone()
@@ -88,37 +99,13 @@ class PPO(BasePPO):
             timestep=timestep,
             timesteps=timesteps,
         )
-        if "Reward" in infos:
-            for key, value in infos["Reward"].items():
-                value = torch.as_tensor(value, device=self.device).detach()
-                self.tracking_data[f"Reward Instant / {key} (max)"].append(torch.max(value).item())
-                self.tracking_data[f"Reward Instant / {key} (min)"].append(torch.min(value).item())
-                self.tracking_data[f"Reward Instant / {key} (mean)"].append(torch.mean(value).item())
-                if key not in self._total_custom_rewards:
-                    self._total_custom_rewards[key] = torch.zeros_like(value)
-                self._total_custom_rewards[key] += value
-            done = terminated | truncated
-            done = done.reshape(-1)
-            if done.any():
-                for key in self._total_custom_rewards:
-                    self.tracking_data[f"Reward Total/ {key} (mean)"].append(
-                        torch.mean(self._total_custom_rewards[key][done]).item()
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (min)"].append(
-                        torch.min(self._total_custom_rewards[key][done]).item()
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (max)"].append(
-                        torch.max(self._total_custom_rewards[key][done]).item()
-                    )
-
-                    self._total_custom_rewards[key] = self._total_custom_rewards[key] * (~done)
-
-        if "metrics" in infos:
-            for key, value in infos["metrics"].items():
-                tracked_value = torch.as_tensor(value, device=self.device).detach()
-                self.tracking_data[f"metrics / {key} (max)"].append(torch.max(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (min)"].append(torch.min(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (mean)"].append(torch.mean(tracked_value).item())
+        values = self._diagnostics.record_step(
+            reward_terms=infos.get("Reward", {}),
+            gauges=infos.get("metrics", {}),
+            done=(terminated | truncated).detach().cpu(),
+        )
+        for key, value in values.items():
+            self.track_data(key, value)
 
 
 class Trainer(SkrlPpoTrainerBase):

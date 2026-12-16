@@ -12,6 +12,7 @@ from multiprocessing.queues import Queue as ProcessQueue
 from queue import Empty
 from typing import Protocol, TypedDict
 
+from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_rl.console.data import RateTracker
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.timing import TimingReport, TimingWindow
@@ -22,12 +23,12 @@ class AggregatedCollectorStats:
     mean_return: float | None
     mean_episode_length: float | None
     reward_terms: dict[str, float]
-    env_metrics: dict[str, float]
+    env_metrics: CollectedMetrics
     policy_lag: float
 
 
 def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]) -> AggregatedCollectorStats:
-    """Preserve FastSAC's equal-collector means; cumulative counts are not weights."""
+    """Keep gauge means equal-collector; combine episode sums/counts additively."""
     snapshots = [stats for stats in per_collector.values() if stats is not None]
 
     def mean(values: list[float | None]) -> float | None:
@@ -41,11 +42,18 @@ def aggregate_collector_stats(per_collector: Mapping[int, CollectorStats | None]
             for key in keys
         }
 
+    env_metrics = CollectedMetrics()
+    for stats in snapshots:
+        env_metrics = merge_collected_metrics(env_metrics, stats.env_metrics)
+
     return AggregatedCollectorStats(
         mean_return=mean([stats.mean_return for stats in snapshots]),
         mean_episode_length=mean([stats.mean_episode_length for stats in snapshots]),
         reward_terms=mean_dicts([stats.reward_terms for stats in snapshots]),
-        env_metrics=mean_dicts([stats.env_metrics for stats in snapshots]),
+        env_metrics=CollectedMetrics(
+            gauges=mean_dicts([stats.env_metrics.gauges for stats in snapshots]),
+            episodes=env_metrics.episodes,
+        ),
         policy_lag=max((stats.diagnostics["policy_lag"] for stats in snapshots), default=0.0),
     )
 
@@ -89,13 +97,15 @@ class AsyncTrainingStatsSource:
     learner_payloads: dict[int, LearnerPayload | None]
 
     pending_timings: TimingWindow = field(default_factory=TimingWindow)
+    pending_env_metrics: CollectedMetrics = field(default_factory=CollectedMetrics)
 
-    def drain(self) -> list[CheckpointNotice]:
-        checkpoint_notices: list[CheckpointNotice] = []
+    def drain_collectors(self) -> None:
+        """Retain collector increments, including while joining queue producers."""
         for queue in self.collector_data_queues:
             try:
                 while True:
                     snapshot = queue.get_nowait()
+                    self.pending_env_metrics = merge_collected_metrics(self.pending_env_metrics, snapshot.env_metrics)
                     self.per_collector_stats[snapshot.collector_id] = snapshot
                     name = "collector" if self.num_collectors == 1 else f"collector[{snapshot.collector_id}]"
                     self.pending_timings.record(
@@ -103,6 +113,10 @@ class AsyncTrainingStatsSource:
                     )
             except Empty:
                 pass
+
+    def drain(self) -> list[CheckpointNotice]:
+        checkpoint_notices: list[CheckpointNotice] = []
+        self.drain_collectors()
         try:
             while True:
                 payload = self.learner_data_queue.get_nowait()
@@ -152,6 +166,7 @@ class AsyncTrainingStats:
     env_steps: int
     warmup_done: bool
     scalars: Mapping[str, float]
+    env_metrics: CollectedMetrics = field(default_factory=CollectedMetrics)
     checkpoint_notices: tuple[CheckpointNotice, ...] = ()
     timings: TimingReport = TimingReport()
 
@@ -174,7 +189,6 @@ def metric_values(
         "train/UTD": updates / max(iteration, 1),
         "learner/replay_warming": float(warming),
         "learner/learn_percent": sum(payload["learn_pct"] for payload in payloads) / len(payloads) if payloads else 0.0,
-        **{f"env/{key}": value for key, value in collectors.env_metrics.items()},
         **{f"reward/{key}": value for key, value in collectors.reward_terms.items()},
     }
     if collectors.mean_return is not None:
@@ -215,9 +229,10 @@ class AsyncTrainingStatsAggregator:
         self._last_iteration: int | None = None
         self._last_weight_version = 0
         self._was_warming: bool | None = None
+        self._checkpoint_notices: list[CheckpointNotice] = []
 
     def collect(self, source: AsyncTrainingStatsSource) -> AsyncTrainingStats | None:
-        checkpoint_notices = source.drain()
+        self._checkpoint_notices.extend(source.drain())
         if not source.data_ready():
             return None
         iteration = source.control.collector_steps // source.num_collectors
@@ -245,13 +260,34 @@ class AsyncTrainingStatsAggregator:
         self._was_warming = warming
         if primary is not None and primary.get("weight_version") is not None:
             self._last_weight_version = primary["weight_version"]
+        return self._report(source, values, was_warming and not warming)
+
+    def finish(self, source: AsyncTrainingStatsSource) -> AsyncTrainingStats:
+        """Deliver received increments even if workers stopped before training was ready."""
+        sample = self.collect(source)
+        return sample if sample is not None else self._report(source, {}, False)
+
+    def _report(
+        self, source: AsyncTrainingStatsSource, scalars: Mapping[str, float], warmup_done: bool
+    ) -> AsyncTrainingStats:
         timings = source.pending_timings.snapshot()
         source.pending_timings.clear()
+        env_metrics = CollectedMetrics(
+            gauges={
+                f"env/{key}": value
+                for key, value in aggregate_collector_stats(source.per_collector_stats).env_metrics.gauges.items()
+            },
+            episodes=source.pending_env_metrics.episodes,
+        )
+        source.pending_env_metrics = CollectedMetrics()
+        checkpoint_notices = tuple(self._checkpoint_notices)
+        self._checkpoint_notices.clear()
         return AsyncTrainingStats(
-            step=iteration,
+            step=source.control.collector_steps // source.num_collectors,
             env_steps=source.control.collector_steps * (source.num_envs // source.num_collectors),
-            warmup_done=was_warming and not warming,
-            scalars=values,
+            warmup_done=warmup_done,
+            scalars=scalars,
+            env_metrics=env_metrics,
             timings=timings,
-            checkpoint_notices=tuple(checkpoint_notices),
+            checkpoint_notices=checkpoint_notices,
         )

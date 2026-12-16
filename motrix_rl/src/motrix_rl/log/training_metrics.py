@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from motrix_env_core.metrics import MetricSummary
 from motrix_rl.console.data import EpisodeWindow, RateTracker
 from motrix_rl.log.sink import MetricsSink
 from motrix_rl.log.system_metrics import system_scalars
@@ -73,9 +74,15 @@ class TrainingMetrics:
     def env_steps(self) -> int:
         return self._env_steps
 
-    def record(self, metrics: Mapping[str, float | Iterable[float]]) -> None:
-        values = {key: value if isinstance(value, (float, int)) else tuple(value) for key, value in metrics.items()}
-        if any(isinstance(value, (int, float)) or value for value in values.values()):
+    def record(self, metrics: Mapping[str, float | Iterable[float] | MetricSummary]) -> None:
+        values = {
+            key: value if isinstance(value, (float, int, MetricSummary)) else tuple(value)
+            for key, value in metrics.items()
+        }
+        if any(
+            value.count if isinstance(value, MetricSummary) else isinstance(value, (int, float)) or value
+            for value in values.values()
+        ):
             self._pending = True
         for sink in self._sinks:
             sink.record(values)

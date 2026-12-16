@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from multiprocessing.queues import Queue
 from pathlib import Path
 from queue import Empty, Full
@@ -32,10 +32,12 @@ from motrix_rl.worker import Worker, WorkerContext
 
 import torch
 
+from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
+from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Learner
@@ -158,6 +160,17 @@ def _install_graceful_sigint(control: Control) -> None:
         pass
 
 
+def publish_collector_stats(queue: Queue, snapshot: CollectorStats) -> None:
+    """Replace stale gauges without dropping unconsumed episode deltas."""
+    pending = CollectedMetrics()
+    try:
+        while True:
+            pending = merge_collected_metrics(pending, queue.get_nowait().env_metrics)
+    except Empty:
+        pass
+    queue.put(replace(snapshot, env_metrics=merge_collected_metrics(pending, snapshot.env_metrics)))
+
+
 @dataclass(kw_only=True)
 class CollectorWorker(Worker):
     """Collect transitions with child-owned environment and inference endpoints."""
@@ -259,6 +272,7 @@ class CollectorWorker(Worker):
             # per-interval send below then replaces it.
             first_stats_steps = 10
             first_stats_sent = False
+            last_stats_step = self.control.collector_steps_at(self.collector_id)
 
             affinity_active = False
             with ExitStack() as affinity_scope:
@@ -274,15 +288,16 @@ class CollectorWorker(Worker):
                     steps = self.control.collector_steps_at(self.collector_id)
                     if not first_stats_sent and steps >= first_stats_steps:
                         first_stats_sent = True
-                        self.collector_data_queue.put(collector.snapshot_stats())
+                        publish_collector_stats(self.collector_data_queue, collector.snapshot_stats())
+                        last_stats_step = steps
                     elif steps % max(self.logging_interval, 1) == 0:
-                        # replace any stale snapshot so the learner always sees the latest.
-                        try:
-                            while True:
-                                self.collector_data_queue.get_nowait()
-                        except Empty:
-                            pass
-                        self.collector_data_queue.put(collector.snapshot_stats())
+                        publish_collector_stats(self.collector_data_queue, collector.snapshot_stats())
+                        last_stats_step = steps
+            # Completed episodes are increments, not disposable gauge snapshots.
+            # Publish partial windows before shutdown so the parent's final drain
+            # includes every successfully collected transition exactly once.
+            if self.control.collector_steps_at(self.collector_id) > last_stats_step:
+                publish_collector_stats(self.collector_data_queue, collector.snapshot_stats())
         finally:
             self.control.set_stop()  # stop even if restoring affinity fails
             try:

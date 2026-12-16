@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -34,6 +35,7 @@ from motrix_rl_builtin.fastsac.async_impl.stats import (
 )
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
+from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
@@ -196,6 +198,17 @@ class _SyncEnv:
         self.num_envs = num_envs
         self._t = 0
         self._diverge_at = diverge_at
+
+    @property
+    def env(self):
+        return self
+
+    @property
+    def state(self):
+        return self
+
+    def process_metrics(self) -> dict[str, float]:
+        return {"height": 0.9}
 
     def stage_frames(self, obs, critic_obs):
         from motrix_env_core.array.env import EnvObs
@@ -446,7 +459,7 @@ def _snapshot(collector_id: int, stage: _Stage) -> CollectorStats:
         mean_episode_length=None if no_episode else 12.0,
         episodes=stage.episodes,
         reward_terms={"alive": 0.5},
-        env_metrics={"height": 0.9},
+        env_metrics=CollectedMetrics(gauges={"height": 0.9}),
         diagnostics={"policy_lag": collector_id + 1},
         timings=TimingReport(
             (
@@ -732,6 +745,104 @@ def test_async_run_can_finish_without_any_training_update(tmp_path, monkeypatch)
     trainer.train()
 
     assert checkpoints.final_checkpoint_path("pt", tmp_path).exists()
+
+
+def test_async_shutdown_consumes_collector_tail_before_joining_producer(tmp_path, monkeypatch):
+    class TailWorkers(_Workers):
+        def collector(self, process) -> int:
+            args = process.arguments
+            control, handshake = args["control"], args["handshake"]
+            handshake.report_ready("collector", args["collector_id"])
+            handshake.wait_for_start(control)
+            self._wait_until(lambda: control.stop)
+            snapshot = _snapshot(args["collector_id"], _Stage((12, 12)))
+            snapshot = replace(snapshot, env_metrics=CollectedMetrics(episodes={"tail": MetricSummary(7.0, 1)}))
+            args["collector_data_queue"].put(snapshot)
+            # Model a Queue feeder waiting for the pipe to be consumed. Joining
+            # the producer before draining would require forced termination.
+            self._wait_until(lambda: args["collector_data_queue"].empty(), timeout=2.0)
+            return 0
+
+    sink = _RecordingSink(tmp_path / "metrics.jsonl")
+    workers = TailWorkers(sink, [_Stage((12, 12))])
+    trainer, writer = _train_async(tmp_path, monkeypatch, workers, num_iterations=12)
+    trainer.train()
+    tails = [value for tag, value, _ in writer.scalars if tag == "env/episode/tail"]
+    assert tails == [7.0]
+    assert all(process.exitcode == 0 for process in workers.ctx.processes)
+
+
+@pytest.mark.parametrize("interrupt_handoff,fail_final_output", [(False, False), (True, False), (True, True)])
+def test_warmup_stop_delivers_tail_and_checkpoint_before_training_ready(
+    tmp_path, monkeypatch, interrupt_handoff, fail_final_output
+):
+    from motrix_rl_builtin.fastsac.async_impl import train as async_train
+
+    tail_queued = threading.Event()
+    handoff_interrupted = threading.Event()
+
+    class WarmupWorkers(_Workers):
+        def learner(self, process) -> int:
+            args = process.arguments
+            control, handshake = args["control"], args["handshake"]
+            handshake.report_ready("learner", args["rank"])
+            handshake.wait_for_start(control)
+            for collector_id in range(NUM_COLLECTORS):
+                for _ in range(12):
+                    control.inc_collector_steps(collector_id)
+            payload = _payload(12)
+            payload.update(training_started=False, updates=0, metrics=None)
+            args["learner_data_queue"].put(payload)
+            args["learner_data_queue"].put({"rank": 0, "checkpoint_saved": {"step": 12, "path": "warmup.pt"}})
+            control.set_stop()
+            if interrupt_handoff:
+                self._wait_until(handoff_interrupted.is_set)
+            return 0
+
+        def collector(self, process) -> int:
+            args = process.arguments
+            control, handshake = args["control"], args["handshake"]
+            handshake.report_ready("collector", args["collector_id"])
+            handshake.wait_for_start(control)
+            self._wait_until(lambda: control.stop)
+            snapshot = _snapshot(args["collector_id"], _Stage((12, 12)))
+            args["collector_data_queue"].put(
+                replace(snapshot, env_metrics=CollectedMetrics(episodes={"tail": MetricSummary(7.0, 1)}))
+            )
+            tail_queued.set()
+            return 0
+
+    sink = _RecordingSink(tmp_path / "metrics.jsonl")
+    workers = WarmupWorkers(sink, [])
+    trainer, writer = _train_async(tmp_path, monkeypatch, workers, num_iterations=100)
+    if interrupt_handoff:
+        original_sleep = async_train.time.sleep
+        raised = False
+
+        def sleep(seconds):
+            nonlocal raised
+            if threading.current_thread() is threading.main_thread() and tail_queued.is_set() and not raised:
+                raised = True
+                handoff_interrupted.set()
+                raise KeyboardInterrupt
+            original_sleep(seconds)
+
+        monkeypatch.setattr(async_train.time, "sleep", sleep)
+        if fail_final_output:
+            original_flush = TrainingLogger.flush
+
+            def flush(self, *, force=False):
+                original_flush(self, force=force)
+                raise RuntimeError("final output failed")
+
+            monkeypatch.setattr(TrainingLogger, "flush", flush)
+        with pytest.raises(KeyboardInterrupt):
+            trainer.train()
+    else:
+        trainer.train()
+    assert [value for tag, value, _ in writer.scalars if tag == "env/episode/tail"] == [7.0]
+    assert _events(sink).count(("checkpoint_saved", 12)) == 1
+    assert all(process.exitcode == 0 for process in workers.ctx.processes)
 
 
 def test_async_learner_updates_rate_reports_zero_after_training_stalls(monkeypatch):

@@ -4,6 +4,7 @@
 strict-UTD accounting across sharded slots, stats aggregation and NUMA
 helper selection. Process-level behavior is covered by end-to-end training."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,9 @@ from motrix_rl_builtin.fastsac.async_impl.learner import Learner
 from motrix_rl_builtin.fastsac.async_impl.stats import aggregate_collector_stats
 from motrix_rl_builtin.fastsac.async_impl.transport import Control, HostTransitionRing, fastsac_transition_schema
 
+from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.timing import TimingReport, TimingScope
 
 
@@ -137,7 +140,7 @@ def _snapshot(collector_id: int, ret: float, episodes: int, lag: int, collect_ms
         mean_episode_length=100.0,
         episodes=episodes,
         reward_terms={"alive": 0.5},
-        env_metrics={},
+        env_metrics=CollectedMetrics(),
         diagnostics={"policy_lag": lag},
         timings=TimingReport((TimingScope("collector", collect_ms / 1000.0, 1),)),
     )
@@ -149,6 +152,104 @@ def test_aggregate_collector_stats_merges_snapshots() -> None:
 
     assert stats.mean_return == pytest.approx(15.0)
     assert stats.policy_lag == 3
+
+
+def test_episode_metrics_merge_additive_summaries_across_collectors() -> None:
+    snapshots = {
+        index: replace(
+            _snapshot(index, 10.0, 4, 1, 8.0),
+            env_metrics=CollectedMetrics(
+                gauges={"step/height": float(index + 1), "episode/user/count": float(index + 5)},
+                episodes={"score": MetricSummary(total, count), "user/sum": MetricSummary(total, count)},
+            ),
+        )
+        for index, (total, count) in enumerate(((6.0, 2), (20.0, 1)))
+    }
+    metrics = aggregate_collector_stats(snapshots).env_metrics
+    assert metrics.gauges == {"step/height": 1.5, "episode/user/count": 5.5}
+    assert metrics.episodes == {"score": MetricSummary(26.0, 3), "user/sum": MetricSummary(26.0, 3)}
+
+
+def test_pending_episode_metrics_survive_queue_drain_and_wait_for_readiness() -> None:
+    from queue import Queue
+
+    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+
+    queues = [Queue(), Queue()]
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=queues,
+        learner_data_queue=Queue(),
+        control=SimpleNamespace(collector_steps=4),
+        num_envs=4,
+        num_collectors=2,
+        num_learners=0,
+        num_iterations=10,
+        resume_step=0,
+        per_collector_stats={0: None, 1: None},
+        learner_payloads={},
+    )
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+
+    def report(index, total, count, height):
+        return replace(
+            _snapshot(index, 10.0, 4, 1, 8.0),
+            env_metrics=CollectedMetrics(
+                gauges={"step/height": height},
+                episodes={"score": MetricSummary(total, count)},
+            ),
+        )
+
+    queues[0].put(report(0, 6.0, 2.0, 1.0))
+    assert aggregator.collect(source) is None
+    queues[0].put(report(0, 12.0, 1.0, 3.0))
+    queues[1].put(report(1, 20.0, 1.0, 5.0))
+    first = aggregator.collect(source)
+    assert first.env_metrics.gauges["env/step/height"] == 4.0  # Latest gauge per collector.
+    assert first.env_metrics.episodes == {"score": MetricSummary(38.0, 4)}
+
+    # Cached snapshots remain available for gauges, never replay episode deltas.
+    empty = aggregator.collect(source)
+    assert empty.env_metrics.gauges["env/step/height"] == 4.0
+    assert empty.env_metrics.episodes == {}
+    queues[1].put(report(1, 8.0, 2.0, 7.0))
+    next_window = aggregator.collect(source)
+    assert next_window.env_metrics.episodes == {"score": MetricSummary(8.0, 2)}
+
+
+@pytest.mark.parametrize("learner_payload", [None, {"rank": 0, "training_started": False}])
+def test_finish_delivers_warmup_increments_and_notices_once_without_ready_learner(learner_payload) -> None:
+    from queue import Queue
+
+    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+
+    collectors, learners = Queue(), Queue()
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=[collectors],
+        learner_data_queue=learners,
+        control=SimpleNamespace(collector_steps=12),
+        num_envs=2,
+        num_collectors=1,
+        num_learners=1,
+        num_iterations=100,
+        resume_step=0,
+        per_collector_stats={0: None},
+        learner_payloads={0: learner_payload},
+    )
+    collectors.put(
+        replace(_snapshot(0, 7.0, 1, 1, 8.0), env_metrics=CollectedMetrics(episodes={"tail": MetricSummary(7.0, 1)}))
+    )
+    notice = {"step": 12, "path": "checkpoint.pt"}
+    learners.put({"rank": 0, "checkpoint_saved": notice})
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=100)
+    assert aggregator.collect(source) is None
+    first = aggregator.finish(source)
+    assert first.scalars == {}
+    assert first.env_metrics.episodes == {"tail": MetricSummary(7.0, 1)}
+    assert first.checkpoint_notices == (notice,)
+    second = aggregator.finish(source)
+    assert second.env_metrics.episodes == {}
+    assert second.checkpoint_notices == ()
+    assert second.timings.roots == ()
 
 
 def test_worker_timing_reports_are_accumulated_once_without_reusing_cached_snapshots() -> None:
@@ -468,3 +569,69 @@ def test_publish_if_due_reports_only_actual_publication() -> None:
     learner.agent.update_idx = 4
     assert learner.publish_if_due() is True
     assert publications == [4]
+
+
+@pytest.mark.parametrize("name", ["score", "score/count", "score/sum"])
+def test_replaced_collector_reports_preserve_episode_deltas_through_multiple_flushes(tmp_path, monkeypatch, name):
+    from queue import Queue
+
+    from motrix_rl_builtin.fastsac.async_impl.stats import AsyncTrainingStatsAggregator, AsyncTrainingStatsSource
+    from motrix_rl_builtin.fastsac.async_impl.worker import publish_collector_stats
+
+    from motrix_rl.log.training_logger import TrainingLogger
+
+    reports = Queue()
+    source = AsyncTrainingStatsSource(
+        collector_data_queues=[reports],
+        learner_data_queue=Queue(),
+        control=SimpleNamespace(collector_steps=1),
+        num_envs=2,
+        num_collectors=1,
+        num_learners=0,
+        num_iterations=10,
+        resume_step=0,
+        per_collector_stats={0: None},
+        learner_payloads={},
+    )
+    aggregator = AsyncTrainingStatsAggregator(learning_starts=0)
+    from motrix_rl.log.live import MotrixLiveLogger
+
+    logger = TrainingLogger(tmp_path, MotrixLiveLogger.disabled(), interval=1)
+    emitted = []
+    monkeypatch.setattr(logger, "_emit", lambda values: emitted.append(dict(values)))
+
+    def publish(total, count, height):
+        publish_collector_stats(
+            reports,
+            replace(
+                _snapshot(0, 10.0, 1, 0, 1.0),
+                env_metrics=CollectedMetrics(gauges={"height": height}, episodes={name: MetricSummary(total, count)}),
+            ),
+        )
+
+    try:
+        # Two publications before a read replace gauges but must retain both deltas.
+        publish(6.0, 2, 1.0)
+        publish(20.0, 1, 3.0)
+        assert reports.qsize() == 1
+        sample = aggregator.collect(source)
+        assert sample.env_metrics.gauges == {"env/height": 3.0}
+        assert sample.env_metrics.episodes == {name: MetricSummary(26.0, 3)}
+        logger.record(env_metric_values(sample.env_metrics))
+        logger.advance(env_steps=2)
+        logger.flush()
+        first = emitted[-1]
+        assert first[f"env/episode/{name}"] == pytest.approx(26.0 / 3.0)
+
+        # Cached collector snapshots are not episode events.
+        logger.record(env_metric_values(aggregator.collect(source).env_metrics))
+        logger.advance(env_steps=2)
+        logger.flush()
+        assert f"env/episode/{name}" not in emitted[-1]
+        publish(12.0, 2, 5.0)
+        logger.record(env_metric_values(aggregator.collect(source).env_metrics))
+        logger.advance(env_steps=2)
+        logger.flush()
+        assert emitted[-1][f"env/episode/{name}"] == 6.0
+    finally:
+        logger.close()

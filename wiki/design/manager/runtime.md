@@ -101,10 +101,32 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 2. `physics_step()` 在启用延迟时推进一次 control history，将 step 状态写入与 applied controls 合并提交；
 3. backend 通过 `backend.step(sim_substeps)` 推进物理；process 每控制步一次，不是每 physics substep 回调；
 4. read program 刷新 simulator snapshot；
-5. Torch 执行器按 `command.update → termination → reward → command.advance` 求值；
+5. Torch 执行器按 `command.update → termination → reward → metrics.compute → command.advance` 求值；
    reward 可读 `ctx.terminated` 本转移终止，各数值项接收整批输入；
 6. `ArrayEnv` 更新回合记账与 truncation，按需捕获 final observation，再处理 done/sim-only reset；
 7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
+
+### Independent metrics
+
+`MetricsManager` owns the shared export mapping and name-conflict checks for term-owned metrics, independent metric outputs, and reserved termination display names. The environment creates the container before command construction, calls `register()` / `reserve()` during manager assembly, then `build_terms()` once actions and commands are available. Registration borrows existing tensor storage; it does not copy or take over the producing term's runtime state. The environment only coordinates construction and lifecycle calls, without maintaining a second metric namespace.
+
+`ManagerBasedEnvCfg.metrics` declares independent diagnostics with `FuncMetricCfg(func=..., params=..., reduce=...)`. Each function returns one `(N,)` Tensor and reads the same bound simulator snapshot and borrowed action/command state as the other numerical terms. Model and runtime query dependencies use the existing resolver; metrics do not receive an environment or advance another term. Sampling runs once per control transition after rewards and before command advancement, so target-related metrics still refer to the target evaluated by that transition. No extra simulator refresh or physics-substep callback is introduced.
+
+`reduce` selects an episode's `mean`, `sum`, `last`, or `max`; values are not multiplied by reward weights or `dt`. The framework owns the latest-step values and per-lane accumulators. `MetricsManager.reset(env_ids)` runs on real episode resets before command state is reset: it summarizes lanes with at least one sample and clears only those lanes. Initialization and zero-step resets do not count as episodes. Explicit early episode resets summarize the sampled partial episode; simulator-only resets leave episode statistics untouched. There is no separate publication flag or second sampling pass.
+
+The existing `state.metrics` live view exposes fixed `step/<name>` buffers. `state.episode_metrics` separately exposes this transition's ended-episode results as `EpisodeMetricBatch(total, count)` with full-batch tensors and original configuration names. Real episode reset stages the selected rows' reduced values before clearing their current-episode accumulators; no cross-environment reduction or scalar extraction occurs. These results are borrowed read-only views, valid only until the next step, initialize or reset. The environment clears transition results at the start of the next step; it never retains completed episodes across logging intervals. Explicit reset results are available through the state immediately after that reset, and must likewise be consumed before further mutation.
+
+Each collector owns a public `MetricBuffer` outside the environment. Immediately after every step, and before another step/reset can reuse the backing tensors, it calls `buffer.record(state.episode_metrics)` to copy or add into owned tensor storage. At the actual logging boundary it calls `buffer.collect(state.process_metrics())`. Only collection reduces across environments, creates `CollectedMetrics(gauges=..., episodes=...)` host snapshots and drains that buffer's completed episodes. `MetricSummary(total, count)` totals add one configured reduction result per completed episode; count counts episodes, not timesteps. Zero-count metrics produce no episode summary. Names ending in `/sum` or `/count` remain literal names, never metadata.
+
+There is no consuming collection method on the environment. `state.process_metrics()` remains a non-consuming gauge snapshot, unfinished episode accumulators remain environment-owned, and completed-but-unlogged episodes belong to the collector buffer. The shared `merge_collected_metrics()` keeps newer gauges and adds episode totals/counts without modifying either input. Collector queue replacement must merge summaries rather than discard unconsumed episode data. Algorithm-specific code owns scheduling and transport, not episode arithmetic.
+
+At the logging boundary, `env_metric_values()` maps environment episode names to `env/episode/<name>` and retains their `MetricSummary` values alongside ordinary gauges. The general `MetricsSink.record()` accepts scalar samples, iterables, and summaries without knowing their source. Each output window adds summary totals/counts and computes their mean only at scalar output, independently of the gauge mean/last policy. A key keeps one input kind within a window. Accumulators do not infer aggregation from key suffixes or average report means. SKRL's own write boundary follows the same episode-count weighting before passing scalar values to its third-party writer.
+
+Collector-owned `CollectorMetrics` composes episode return/length tracking, completed environment metric buffering, and reward-term windows. One `record_step()` consumes the original transition reward, done mask, reward breakdown, and borrowed episode metrics. Reports retain independent drains for environment metrics, reward terms, and completed return/length samples: publication schedules and transport remain algorithm-owned. Reset discards unfinished return/length trajectories without consuming completed observations. No collector metrics object owns an environment or advances simulation.
+
+Third-party backends that already track total returns and lengths use shared environment diagnostics without creating a second return tracker. Reward diagnostics preserve their existing instantaneous range and per-reset-batch episode range/mean semantics; these are distinct from equally weighted environment episode summaries. Device conversion and third-party tag formatting belong to the adapter, not the framework's accumulation arithmetic.
+
+Term-owned `metric()` fields remain supported for genuine state owned by commands/actions; they are not independent metric callbacks. Independent metric functions should project that state rather than duplicate its ownership. Nonfinite samples are not silently replaced with zero: task diagnostics must explicitly define their own validity handling.
 
 ### Interval events（pre-physics）
 

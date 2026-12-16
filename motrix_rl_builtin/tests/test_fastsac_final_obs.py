@@ -57,7 +57,8 @@ def test_numpy_adapter_reads_final_result_without_consuming_environment_state():
     torch.testing.assert_close(critic_obs, obs)
     result = wrapped.step(torch.zeros(1, 1))
     assert result.final_obs is final
-    assert result.info == {"Reward": {}, "metrics": {}}
+    assert result.info == {"Reward": {}}
+    assert result.episode_metrics is state.episode_metrics
     assert state.final_obs is final
     assert result.final_obs.obs.value_or_policy is final.obs.policy
     wrapped.reset()

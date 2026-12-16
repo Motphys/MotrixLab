@@ -6,7 +6,7 @@
 The runtime consumes the metadata produced by the manager resolver (read
 plan, layout, the live :class:`ManagerContext` host instance, and per-term
 typed call records) and executes the manager term schedule — command
-``update`` hooks, terminations, rewards, command ``advance`` hooks for
+``update`` hooks, terminations, rewards, metrics, command ``advance`` hooks for
 evaluate; per-group observation terms for observe — with one batched
 tensor call per term. ResetManager owns command reset hooks and simulator
 reset terms. The pre-physics stage fuses action-term processing and step-event
@@ -37,6 +37,7 @@ from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
     CommandUpdateHook,
+    MetricTermCall,
     ObservationTermCall,
     RewardTermCall,
     TerminationTermCall,
@@ -45,6 +46,7 @@ from motrix_env_core.manager.resolver import (
 if TYPE_CHECKING:
     from motrix_env_core.manager.actions import ActionManager
     from motrix_env_core.manager.events import EventManager
+    from motrix_env_core.manager.metrics import MetricsManager
     from motrix_env_core.manager.observations import ObservationManager
     from motrix_env_core.manager.resolver import ResolvedManagerProgram
 
@@ -102,6 +104,7 @@ class TorchManagerExecutor:
         action_manager: ActionManager,
         event_manager: EventManager | None,
         observation_manager: ObservationManager,
+        metrics_manager: MetricsManager | None = None,
         compile: bool = True,
     ) -> None:
         self.program = program
@@ -112,11 +115,12 @@ class TorchManagerExecutor:
         self._action_manager = action_manager
         self._event_manager = event_manager
         self._observation_manager = observation_manager
+        self._metrics_manager = metrics_manager
         apply_default_thread_cap(self.ctx.env_id.numel())
 
         # Typed call sequences encode the execution contract structurally:
         # evaluate follows the fixed phase order command update hooks ->
-        # terminations -> rewards -> command advance hooks. Terminations write
+        # terminations -> rewards -> metrics -> command advance hooks. Terminations write
         # the union back before rewards run, so reward terms read the current
         # transition's ctx.terminated; rewards and terminations both read
         # pre-advance command state; each phase keeps its declaration order
@@ -124,6 +128,7 @@ class TorchManagerExecutor:
         # ``layout.rewards``/``layout.terminations``.
         self.command_updates: tuple[CommandUpdateHook, ...] = program.command_updates
         self.rewards: tuple[RewardTermCall, ...] = program.rewards
+        self.metrics: tuple[MetricTermCall, ...] = program.metrics
         self.terminations: tuple[TerminationTermCall, ...] = program.terminations
         self.command_advances: tuple[CommandAdvanceHook, ...] = program.command_advances
         self.observations: dict[str, tuple[ObservationTermCall, ...]] = program.observations
@@ -206,6 +211,8 @@ class TorchManagerExecutor:
         advance_hooks = self.command_advances
         reward_plan = self.rewards
         termination_plan = self.terminations
+        metric_plan = self.metrics
+        metrics_manager = self._metrics_manager
 
         def kernel(reward_view: torch.Tensor, terminated_view: torch.Tensor) -> None:
             for hook in update_hooks:
@@ -226,6 +233,9 @@ class TorchManagerExecutor:
                 weighted_terms[:, term.index] = weighted
                 total = weighted if total is None else total + weighted
             reward_view.copy_(total if total is not None else torch.zeros_like(reward_view))
+            if metrics_manager is not None:
+                for term in metric_plan:
+                    metrics_manager.accumulate(term.name, term.invoke(ctx, sim_states=sim_states))
             for hook in advance_hooks:
                 receiver = ctx.commands[hook.receiver_key]
                 hook.function(receiver, ctx)

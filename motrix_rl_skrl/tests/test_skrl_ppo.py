@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, add_runtime_config, ppo_memory_size
 
+from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 
 
@@ -205,8 +206,9 @@ def test_skrl_torch_wrap_forwards_final_obs():
         terminated=torch.zeros(4, dtype=torch.bool),
         truncated=torch.tensor([False, True, False, True]),
         reward_terms={},
-        process_metrics=lambda: {},
         final_obs=final_obs,
+        process_metrics=lambda: {"step/value": 2.0},
+        episode_metrics={"score": EpisodeMetricBatch(torch.tensor([3.0], dtype=torch.float64), torch.tensor([1]))},
     )
 
     wrap = object.__new__(SkrlTorchEnvWrap)
@@ -214,11 +216,60 @@ def test_skrl_torch_wrap_forwards_final_obs():
     wrap._device = torch.device("cpu")
 
     _, _, _, _, infos = wrap.step(torch.zeros(4, 1))
+    assert infos["metrics"] == {"step/value": 2.0}
+    assert infos["episode_metrics"] is step_state.episode_metrics
+    assert infos["Reward"] is step_state.reward_terms
     assert "final_obs" in infos
     env_ids, obs_flat, states_flat = infos["final_obs"]
     torch.testing.assert_close(env_ids, torch.tensor([1, 3], dtype=torch.long))
     torch.testing.assert_close(obs_flat, final_policy.flatten(1))
     torch.testing.assert_close(states_flat, (final_policy + 1.0).flatten(1))
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+def test_skrl_wrap_forwards_borrowed_episode_metrics_only_on_step(backend):
+    import torch
+
+    from motrix_env_core.array.env import ArrayEnvState, EnvObs
+
+    if backend == "jax":
+        jnp = pytest.importorskip("jax.numpy")
+        from motrix_rl_skrl.jax.wrap import SkrlJaxEnvWrap
+
+        wrapper_type = SkrlJaxEnvWrap
+        actions = jnp.zeros((2, 1), dtype=jnp.float32)
+    else:
+        from motrix_rl_skrl.torch.wrap import SkrlTorchEnvWrap
+
+        wrapper_type = SkrlTorchEnvWrap
+        actions = torch.zeros(2, 1)
+
+    state = ArrayEnvState(
+        obs=EnvObs({"policy": torch.zeros(2, 1)}),
+        reward=torch.ones(2),
+        terminated=torch.zeros(2, dtype=torch.bool),
+        truncated=torch.zeros(2, dtype=torch.bool),
+        episode_steps=torch.ones(2, dtype=torch.long),
+        metrics={"step/value": 2.0},
+        episode_metrics={
+            "score": EpisodeMetricBatch(torch.tensor([7.0, 0.0], dtype=torch.float64), torch.tensor([1, 0]))
+        },
+        reward_terms={"alive": torch.ones(2)},
+    )
+    wrap = object.__new__(wrapper_type)
+    wrap._env = SimpleNamespace(initialize=lambda: state, step=lambda actions: state)
+    wrap._device = torch.device("cpu")
+
+    _, reset_infos = wrap.reset()
+    assert reset_infos["metrics"] == {"step/value": 2.0}
+    assert "episode_metrics" not in reset_infos
+    first = wrap.step(actions)[-1]
+    second = wrap.step(actions)[-1]
+    assert first["metrics"] == {"step/value": 2.0}
+    assert second["metrics"] == first["metrics"]
+    assert first["episode_metrics"] is state.episode_metrics
+    assert second["episode_metrics"] is state.episode_metrics
+    assert first["Reward"] is state.reward_terms
 
 
 def test_ppo_record_transition_bootstraps_from_final_obs():

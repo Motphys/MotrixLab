@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from motrix_rl_appo.collector import CollectorMetrics
+from motrix_rl_appo.collector import CollectorReport
 from motrix_rl_appo.metrics import StageTimings, metric_values, timing_report
 
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.log.live import MotrixLiveLogger
+from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
@@ -22,12 +24,12 @@ def test_canonical_latest_scalars_and_mean_timings_share_recent_episode_snapshot
     panel = session.metrics_panel(total_iterations=2)
     output = TrainingMetrics([log, panel], initial_iteration=log.iteration, initial_env_steps=log.env_steps)
     for iteration, returns in ((1, list(range(101))), (2, [])):
-        record = CollectorMetrics(
+        record = CollectorReport(
             returns,
             [10] * len(returns),
             2,
             5,
-            {"height": 0.4},
+            CollectedMetrics(gauges={"height": 0.4}),
             {"alive": 0.75},
             TimingReport(roots=(TimingScope("collector", iteration * 0.1, 1),)),
         )
@@ -35,6 +37,14 @@ def test_canonical_latest_scalars_and_mean_timings_share_recent_episode_snapshot
         output.record_timings(timing_report(record, StageTimings(iteration * 0.01, 0.02, 0.005, 0.03, 0.01, 0.06)))
         output.record_episodes(returns, [10] * len(returns))
         output.record(values)
+        output.record(
+            env_metric_values(
+                CollectedMetrics(
+                    gauges={f"env/{name}": value for name, value in record.env_metrics.gauges.items()},
+                    episodes=record.env_metrics.episodes,
+                )
+            )
+        )
         output.advance(env_steps=8)
         output.flush()
     assert len(emitted) == 1
@@ -60,7 +70,7 @@ def test_timing_report_preserves_collector_tree_and_includes_learner_wait() -> N
     collector_root = TimingScope(
         "collector", 0.3, 1, (TimingScope("rollout", 0.2, 1, (TimingScope("step", 0.12, 24),)),)
     )
-    record = CollectorMetrics([], [], 0, 0, {}, {}, TimingReport(roots=(collector_root,)))
+    record = CollectorReport([], [], 0, 0, CollectedMetrics(), {}, TimingReport(roots=(collector_root,)))
     report = timing_report(record, StageTimings(0.01, 0.02, 0.005, 0.03, 0.06, 0.1))
     assert report.roots[0] is collector_root
     learner = report.roots[1]
@@ -79,7 +89,7 @@ def test_timing_report_preserves_collector_tree_and_includes_learner_wait() -> N
 
 def test_observation_mapping_owns_values_without_extra_state() -> None:
     metrics = {"loss": 1.0}
-    values = metric_values(metrics, CollectorMetrics([], [], 0, 0, {}, {}), queue_depth=0)
+    values = metric_values(metrics, CollectorReport([], [], 0, 0, CollectedMetrics(), {}), queue_depth=0)
     metrics["loss"] = 9.0
     assert values["train/loss"] == 1.0
     assert "episode/recent_return_mean" not in values

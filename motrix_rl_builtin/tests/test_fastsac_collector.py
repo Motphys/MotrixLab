@@ -23,6 +23,7 @@ from motrix_rl_builtin.fastsac.networks import Actor
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
 from motrix_env_core.array.env import EnvObs, FinalObs
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.perf import Perf
 
 _NUM_ENVS = 8
@@ -38,10 +39,18 @@ class _CpuEnv:
         self.perf = Perf()
         self.num_envs = _NUM_ENVS
         self.last_actions = None
+        self.metrics = {}
 
     @property
     def env(self):
         return self
+
+    @property
+    def state(self):
+        return self
+
+    def process_metrics(self) -> dict[str, float]:
+        return dict(self.metrics)
 
     def stage_frames(self, obs, critic_obs):
         return EnvObs({"policy": obs.clone(), "value": critic_obs.clone()})
@@ -250,11 +259,26 @@ def test_collector_explicit_cpu_placement_and_timing() -> None:
 def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -> None:
     collector, _, _, weight_tx = _collector("cpu")
     # Earlier episodes leave the recent window but remain in the cumulative count.
-    collector.episode_stats.add_episodes([100.0, 100.0], [100.0, 100.0])
-    collector.episode_stats.add_episodes([2.0, 6.0] * 50, [3.0, 7.0] * 50)
-    collector._reward_terms.record("alive", torch.tensor(2.0))
-    collector._reward_terms.record("alive", torch.tensor(4.0))
-    collector._env_metrics = {"error": 0.25}
+    done = torch.zeros(_NUM_ENVS, dtype=torch.bool)
+    done[:2] = True
+    for length, episode_return in ((100, 100.0), (3, 2.0), (7, 6.0)):
+        repeats = 1 if length == 100 else 25
+        for _ in range(repeats):
+            for step in range(length):
+                collector._metrics.record_step(
+                    reward=torch.full((_NUM_ENVS,), episode_return if step == length - 1 else 0.0),
+                    done=done if step == length - 1 else torch.zeros_like(done),
+                    reward_terms={},
+                    episode_metrics={},
+                )
+    for value in (2.0, 4.0):
+        collector._metrics.record_step(
+            reward=torch.zeros(_NUM_ENVS),
+            done=torch.zeros_like(done),
+            reward_terms={"alive": torch.tensor([value])},
+            episode_metrics={},
+        )
+    collector.env.metrics = {"error": 0.25}
     weight_tx.publish({"actor": collector.actor}, {"obs": collector.obs_normalizer})
 
     stats = collector.snapshot_stats()
@@ -262,17 +286,17 @@ def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -
     assert stats.mean_return == 4.0
     assert stats.mean_episode_length == 5.0
     assert stats.reward_terms == {"alive": 3.0}
-    assert stats.env_metrics == {"error": 0.25}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 0.25})
     assert stats.diagnostics == {"policy_lag": 1.0}
 
-    collector._env_metrics["error"] = 0.5
+    collector.env.metrics["error"] = 0.5
     next_stats = collector.snapshot_stats()
     assert next_stats.episodes == stats.episodes
     assert next_stats.mean_return == stats.mean_return
     assert next_stats.mean_episode_length == stats.mean_episode_length
     assert next_stats.reward_terms == {}
-    assert stats.env_metrics == {"error": 0.25}
-    assert next_stats.env_metrics == {"error": 0.5}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 0.25})
+    assert next_stats.env_metrics == CollectedMetrics(gauges={"error": 0.5})
 
 
 def test_collector_reports_env_step_substage_timing() -> None:
@@ -436,6 +460,7 @@ class _BackpressureEnv(_CpuEnv):
         self.perf = Perf()
         self.steps = 0
         self.outputs = None
+        self.metrics = {"error": 1.0}
 
     @property
     def env(self):
@@ -580,7 +605,7 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     assert stats.mean_episode_length == 1.0
     assert stats.episodes == 1
     assert stats.reward_terms == {"alive": 1.0}
-    assert stats.env_metrics == {"error": 1.0}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 1.0})
     assert env.steps == len(calls) == control.collector_steps == 1
 
     # The environment, action staging, and previous observations may all be

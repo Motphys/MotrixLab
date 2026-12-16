@@ -100,6 +100,9 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     assert all(tensor.device.type == "cpu" for tensor in tensors)
     assert result.final_obs is None
     assert isinstance(result.info, dict)
+    assert result.info["Reward"] is env.state.reward_terms
+    result.info["consumer_note"] = True
+    assert result.episode_metrics is env.state.episode_metrics
     wrapped.reset()
     assert env.initialize.call_count == 3
 

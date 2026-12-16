@@ -11,7 +11,6 @@ from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
 from motrix_rl.device import resolve_default_device
-from motrix_rl.utils import env_infos
 
 
 class SkrlTorchEnvWrap(SkrlWrapper):
@@ -39,7 +38,10 @@ class SkrlTorchEnvWrap(SkrlWrapper):
 
     def reset(self) -> tuple[torch.Tensor, Any]:
         state = self._env.initialize()
-        return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), env_infos(state)
+        return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+        }
 
     def step(
         self, actions: torch.Tensor
@@ -51,7 +53,11 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         Any,
     ]:
         state = self._env.step(torch.as_tensor(actions, dtype=torch.float32).detach().cpu())
-        infos = env_infos(state)
+        infos = {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+            "episode_metrics": state.episode_metrics,
+        }
         if state.final_obs is not None:
             infos["final_obs"] = (
                 state.final_obs.env_ids.to(device=self.device, dtype=torch.long),

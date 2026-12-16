@@ -430,3 +430,18 @@ def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
     np.testing.assert_array_equal(env.reset_rows[-1], [2])
     np.testing.assert_array_equal(state.obs.policy, [[1], [1], [0], [1]])
     np.testing.assert_array_equal(state.episode_steps, [1, 1, 0, 1])
+
+
+def test_metric_snapshots_preserve_scalar_counter_and_sum_precision() -> None:
+    env = _CounterEnv()
+    state = env.initialize()
+    total = torch.tensor(100_000_000.0, dtype=torch.float64)
+    count = torch.tensor(2**24, dtype=torch.int64)
+    state.metrics.update({"sum": total, "count": count, "trigger_rate": torch.tensor([True, False])})
+    before = state.process_metrics()
+    total.add_(1)
+    count.add_(1)
+    after = state.process_metrics()
+    assert after["sum"] - before["sum"] == 1.0
+    assert after["count"] - before["count"] == 1.0
+    assert after["trigger_rate"] == 0.5
