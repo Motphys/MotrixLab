@@ -1,0 +1,18 @@
+[build-system]
+requires = ["uv_build>=0.11.23,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "motrix-env-motrixsim-common"
+version = "0.5.0"
+description = "Shared host-side scene, model, and rendering helpers for the MotrixSim environment backends."
+authors = [{ name = "Motphys", email = "developers@motphys.com" }]
+requires-python = ">=3.10,<3.14"
+readme = "README.md"
+license = "Apache-2.0"
+dependencies = [
+    "motrix-env-core==0.5.0",
+    "motrixsim-core===1.0.1.dev143439+nightly",
+    "numpy>=1.26",
+    "torch>=2.12,<3",
+]

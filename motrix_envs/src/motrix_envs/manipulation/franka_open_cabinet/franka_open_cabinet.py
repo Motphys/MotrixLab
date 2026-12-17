@@ -255,16 +255,16 @@ class FrankaOpenCabinetEnv(DirectEnv):
 
         dof_pos = self._init_dof_pos.unsqueeze(0).expand(num_reset, -1) + noise_pos  # noise in [-0.125, 0.125]
         self._reset_program.buffer("robot_position")[env_ids] = dof_pos
-        self._reset_program.buffer("robot_velocity")[env_ids] = 0.0
-        self._reset_program.buffer("cabinet_position")[env_ids] = 0.0
-        self._reset_program.buffer("cabinet_velocity")[env_ids] = 0.0
+        self._reset_program.buffer("robot_velocity").index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cabinet_position").index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cabinet_velocity").index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
 
         # Write episode-scoped state for the reset rows
-        self._current_actions[env_ids] = 0.0
-        self._last_actions[env_ids] = 0.0
-        self._current_gripper_action[env_ids] = 0.0
+        self._current_actions.index_fill_(0, env_ids, 0.0)
+        self._last_actions.index_fill_(0, env_ids, 0.0)
+        self._current_gripper_action.index_fill_(0, env_ids, 0.0)
 
     def _compute_reward(self, state: ArrayEnvState, truncated: torch.Tensor):
         robot_grasp_pose = self._grasp_pose(slice(None), "gripper")

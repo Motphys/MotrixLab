@@ -4,6 +4,7 @@
 import abc
 import dataclasses
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -15,6 +16,7 @@ from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.perf import Perf, perf_root
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
+from motrix_env_core.sim.device import execution_device_context
 
 EnvCfgType = TypeVar("EnvCfgType", bound=EnvCfg)
 
@@ -106,12 +108,21 @@ class ArrayEnvState:
         become trigger rates); scalars pass through. The result is a fresh,
         small dict that is safe to retain across steps.
         """
-        return {
-            name: float(value.item() if value.ndim == 0 else value.float().mean().item())
-            if isinstance(value, torch.Tensor)
-            else float(value)
-            for name, value in self.metrics.items()
-        }
+        result: dict[str, float] = {}
+        pending: dict[tuple[torch.device, torch.dtype], dict[str, torch.Tensor]] = {}
+        for name, value in self.metrics.items():
+            if isinstance(value, torch.Tensor):
+                if value.ndim:
+                    value = value.float().mean()
+                if value.is_cuda:
+                    pending.setdefault((value.device, value.dtype), {})[name] = value
+                    continue
+            result[name] = float(value)
+        if not pending:
+            return result
+        for batch in pending.values():
+            result.update(zip(batch, map(float, torch.stack(list(batch.values())).tolist()), strict=True))
+        return {name: result[name] for name in self.metrics}
 
     def validate(self) -> None:
         """Validate that the transition state's fields share one batch width.
@@ -192,12 +203,22 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self._render_spacing
 
     @property
+    def device(self) -> torch.device:
+        return self._episode_steps.device
+
+    def device_context(self) -> AbstractContextManager[object]:
+        """Run initialization, rollout, reset and renderer cleanup on the simulation device."""
+        return execution_device_context(self.device)
+
+    @property
     def num_envs(self) -> int:
         """Get the number of parallel environment rows."""
         return self._num_envs
 
     def initialize(self) -> "ArrayEnvState":
         """Create and return the initial environment transition state.
+
+        Run initialization and interaction inside ``with env.device_context():``.
 
         Episode bookkeeping is cleared, the frontend seeds its owned state,
         and every lane is reset explicitly (no done-mask seeding trick).
@@ -249,30 +270,35 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         for name, destination in dst.groups.items():
             destination[mask] = src[name]
 
-    def _reset_done_envs(self) -> None:
+    def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
         """Reset all environment rows marked terminated or truncated."""
         with self.perf.scope("done_mask"):
             done = self.state.terminated | self._truncated
-            has_done = bool(done.any())
-        if not has_done:
+            env_ids = torch.nonzero(done, as_tuple=True)[0]
+        if not env_ids.numel():
             return
 
-        self._clear_engine_error_rewards()
-        with self.perf.scope("select_done"):
-            self._episode_steps[done] = 0
-            env_ids = torch.nonzero(done, as_tuple=False).flatten()
+        self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
             self.reset(env_ids)
 
-    def _clear_engine_error_rewards(self) -> None:
-        """Publish a finite failure reward, only from the done/reset slow path."""
-        if bool(self.engine_error_mask.any()):
-            self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
+    def _prepare_episode_reset(self, env_ids: torch.Tensor, capture_final_obs: bool) -> None:
+        """Snapshot truncated rows before resetting any episode state."""
+        if capture_final_obs and type(self)._capture_final_obs is not ArrayEnv._capture_final_obs:
+            trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
+            if trunc_ids.numel():
+                with self.perf.scope("final_obs"):
+                    self._final_obs = self._capture_final_obs(trunc_ids)
+        self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
+        with self.perf.scope("select_done"):
+            self._episode_steps.index_fill_(0, env_ids, 0)
 
     @abc.abstractmethod
     def reset(self, env_ids: torch.Tensor) -> None:
         """Write reset rows for the selected environments.
 
+        Direct callers must supply one-dimensional int64 row IDs on the
+        simulation device and run reset inside the environment device scope.
         Subclasses address their simulator's rows themselves. Observation
         generation is deferred until :meth:`compute_observation`, after reset
         writes have completed.
@@ -431,13 +457,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         state.terminated.logical_or_(self.engine_error_mask)
         self._episode_steps += 1
         self._update_truncate()
-        if capture_final_obs:
-            trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
-            if trunc_ids.numel():
-                with self.perf.scope("final_obs"):
-                    self._final_obs = self._capture_final_obs(trunc_ids)
         with self.perf.scope("reset"):
-            self._reset_done_envs()
+            self._reset_done_envs(capture_final_obs=capture_final_obs)
         with self.perf.scope("observation"):
             self._pre_compute_observation()
             # The hook may have selected another observation buffer; do not

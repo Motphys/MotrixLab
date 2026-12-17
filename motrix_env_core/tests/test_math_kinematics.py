@@ -250,6 +250,15 @@ def _double(tree: KinematicTree) -> KinematicTree:
     return child
 
 
+def test_tree_follows_construction_device_and_explicit_move_overrides_it() -> None:
+    tree = planar_arm()
+    with torch.device("meta"):
+        scoped = KinematicTree(tree.parent, tree.joint_idx, tree.axes, tree.off_p, tree.off_R)
+        moved = tree.to("cpu")
+    assert scoped.axes.device.type == scoped.off_p.device.type == scoped.off_R.device.type == "meta"
+    assert moved.axes.device.type == moved.off_p.device.type == moved.off_R.device.type == "cpu"
+
+
 def test_tree_to_preserves_fk_and_does_not_move_source() -> None:
     tree = planar_arm()
     moved = tree.to(torch.device("cpu"))

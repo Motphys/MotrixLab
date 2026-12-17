@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -53,7 +54,14 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
         low=np.array([-1.0, -1.0], dtype=np.float32),
         high=np.array([1.0, 1.0], dtype=np.float32),
     )
-    reference = SimpleNamespace(action_space=space, num_envs=3, step=Mock(), close=Mock())
+    reference = SimpleNamespace(
+        action_space=space,
+        num_envs=3,
+        device=torch.device("cpu"),
+        device_context=lambda: torch.device("cpu"),
+        step=Mock(),
+        close=Mock(),
+    )
 
     def make(name, *, mode, num_envs, seed, sim=None):
         assert (name, mode, num_envs, seed, sim) == ("reference", "train", 3, 123, "test-backend")
@@ -62,16 +70,19 @@ def test_prepare_case_builds_standard_case_and_closes_environment(monkeypatch):
     registry = SimpleNamespace(make=make)
     monkeypatch.setattr(workload, "load_runtime", lambda: (torch, registry))
     config = EnvStepConfig(steps=2, warmup=0, env_name="reference", num_envs=(3,), seed=123, sim_backend="test-backend")
-    env, case = workload.prepare_case(config, 3)
-    assert env is reference
-    assert case.items_per_step == 3
-    case.step()
+    with torch.device("meta"):
+        env, case = workload.prepare_case(config, 3)
+        with case:
+            assert env is reference
+            assert case.items_per_step == 3
+            case.step()
+            assert torch.empty(0).device == reference.device
+        assert torch.empty(0).device.type == "meta"
     reference.step.assert_called_once()
     (actions,) = reference.step.call_args.args
     assert actions.shape == (3, 2)
     assert actions.dtype == torch.float32
     assert ((actions >= -1.0) & (actions <= 1.0)).all()
-    case.close_once()
     reference.close.assert_called_once()
 
 
@@ -83,10 +94,14 @@ def test_prepare_case_seeds_environment_randomness(monkeypatch, zero_actions: bo
     space = SimpleNamespace(shape=(2,), low=np.full(2, -1.0), high=np.full(2, 1.0))
     samples = []
 
-    def make(name, *, mode, num_envs, seed):
+    def make(name, *, mode, num_envs, seed, sim):
         samples.append((seed, torch.rand(4)))
         return SimpleNamespace(
-            action_space=space, num_envs=num_envs, step=lambda actions: samples.append(torch.rand(4))
+            action_space=space,
+            device=torch.device("cpu"),
+            device_context=lambda: torch.device("cpu"),
+            num_envs=num_envs,
+            step=lambda actions: samples.append(torch.rand(4)),
         )
 
     monkeypatch.setattr(workload, "load_runtime", lambda: (torch, SimpleNamespace(make=make)))
@@ -110,7 +125,7 @@ def test_prepare_case_rejects_env_that_changes_requested_batch(monkeypatch):
         low=np.array([-1.0, -1.0], dtype=np.float32),
         high=np.array([1.0, 1.0], dtype=np.float32),
     )
-    clamped = SimpleNamespace(action_space=space, num_envs=2, step=Mock(), close=Mock())
+    clamped = SimpleNamespace(device_context=nullcontext, action_space=space, num_envs=2, step=Mock(), close=Mock())
     registry = SimpleNamespace(make=lambda *args, **kwargs: clamped)
     monkeypatch.setattr(workload, "load_runtime", lambda: (torch, registry))
     config = EnvStepConfig(steps=2, warmup=0, env_name="reference", num_envs=(3,))

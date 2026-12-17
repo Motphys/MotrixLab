@@ -106,10 +106,17 @@ class EpisodeStatsTracker:
 
     @torch.no_grad()
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Discard unfinished statistics on explicit reopen, without recording an episode."""
+        """Clear running totals for all rows, selected indices or a boolean mask."""
         if env_ids is None:
             self._returns.zero_()
             self._lengths.zero_()
+            return
+
+        env_ids = env_ids.to(self._returns.device)
+        if env_ids.dtype == torch.long and env_ids.ndim == 1:
+            # Avoid uploading scalar zeros for the row indices returned by nonzero.
+            self._returns.index_fill_(0, env_ids, 0.0)
+            self._lengths.index_fill_(0, env_ids, 0)
         else:
             self._returns[env_ids] = 0.0
             self._lengths[env_ids] = 0

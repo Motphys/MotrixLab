@@ -98,20 +98,19 @@ def prepare(config: AppoCollectorConfig) -> PreparedCase:
     torch.manual_seed(config.seed)
     cfg = AppoCfg(rollout_steps=config.rollout_steps)
     with ExitStack() as stack:
-        env = stack.enter_context(
-            worker_execution(
-                lambda: registry.make(
-                    config.env_name,
-                    mode="train",
-                    num_envs=config.num_envs[0],
-                    sim=config.sim_backend,
-                    seed=config.seed,
-                    headless=True,
-                ),
-                # ArrayEnv has no close contract; custom envs may provide it.
-                cleanup=lambda env: getattr(env, "close", lambda: None)(),
-            )
+        env = registry.make(
+            config.env_name,
+            mode="train",
+            num_envs=config.num_envs[0],
+            sim=config.sim_backend,
+            seed=config.seed,
+            headless=True,
         )
+        stack.enter_context(env.device_context())
+        # ArrayEnv has no close contract, but custom environments may provide it.
+        close = getattr(env, "close", None)
+        if close is not None:
+            stack.callback(close)
         if not isinstance(env, ArrayEnv):
             raise TypeError("APPO requires a Torch ArrayEnv frontend")
         if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
@@ -120,8 +119,9 @@ def prepare(config: AppoCollectorConfig) -> PreparedCase:
             raise ValueError(f"Environment created {env.num_envs} rows, requested {config.num_envs[0]}")
         env.initialize()
         dims = collector_metadata(env)
-        actor = build_actor(cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
-        critic = build_critic(cfg.critic, dims.critic_dim).to(device).eval()
+        with torch.device("cpu"):
+            actor = build_actor(cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()
+            critic = build_critic(cfg.critic, dims.critic_dim).to(device).eval()
         collector = ChunkCollector(env, actor, critic, cfg, device, storage_device)
         env_device = env.state.obs.policy.device
         if env_device.type == "cuda":

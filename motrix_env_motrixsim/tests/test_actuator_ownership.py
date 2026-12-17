@@ -19,7 +19,8 @@ from motrix_env_core.sim.selection.actuator import ActuatorSelector
 
 mtx = pytest.importorskip("motrixsim")
 
-from motrix_env_motrixsim.runtime import MotrixSimBackend, _scene_entity_map  # noqa: E402
+from motrix_env_motrixsim.runtime import MotrixSimBackend  # noqa: E402
+from motrix_env_motrixsim_common.model import build_scene_entity_map  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -92,7 +93,7 @@ def test_final_actuator_collection_is_owned_in_native_order(source: Path, mode: 
 def test_native_scene_mapping_uses_explicit_attachment_provenance(source: Path) -> None:
     scene = SceneCfg(objs=SceneObjsCfg(robot=BodyCfg(model=MjcfFileCfg(file=source), base_link_name="base")))
     native = mtx.msd.from_file(str(source)).build()
-    entity_map = _scene_entity_map(
+    entity_map = build_scene_entity_map(
         native,
         scene,
         {"robot": {"tendon_drive": "tendon_drive", "joint_drive": "joint_drive"}},

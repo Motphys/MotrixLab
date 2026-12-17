@@ -162,6 +162,7 @@ class ShadowHandReposeEnv(DirectEnv):
         # Episode-scoped task state: full-batch buffers, reset writes the done
         # rows in place.
         num_envs = self._num_envs
+        self._viz_target_offset = torch.tensor(cfg.viz_target_offset, dtype=torch.float32)
         self._goal_pos = self._in_hand_pos.unsqueeze(0).repeat(num_envs, 1)
         self._goal_rot = torch.zeros(num_envs, 4, dtype=torch.float32)
         self._prev_actions = torch.zeros(num_envs, self._num_actuators, dtype=torch.float32)
@@ -299,8 +300,8 @@ class ShadowHandReposeEnv(DirectEnv):
 
         # Compute reward and termination from the refreshed simulator cache
         reward, terminated, goal_reached = self._compute_reward()
-        if bool(goal_reached.any()):
-            reset_goal_indices = torch.nonzero(goal_reached, as_tuple=False).flatten()
+        reset_goal_indices = torch.nonzero(goal_reached, as_tuple=False).flatten()
+        if reset_goal_indices.numel():
             self._reset_goal_pose(reset_goal_indices)
         # Update the goal mocap body so viewers track the current goal pose
         # (a write program, not an observation read).
@@ -377,16 +378,9 @@ class ShadowHandReposeEnv(DirectEnv):
 
     def _update_target_visualization(self):
         """Update the target mocap body to visualize the goal pose."""
-        cfg = self._cfg
-
-        # Compute visualization position (offset from goal position)
-        viz_pos = self._goal_pos + torch.tensor(cfg.viz_target_offset, dtype=torch.float32)
-
-        # Update mocap body pose
-        all_ids = torch.arange(self._num_envs, dtype=torch.int64)
-        self._target_writes.buffer("target_pos")[all_ids, 0] = viz_pos
-        self._target_writes.buffer("target_rot")[all_ids, 0] = self._goal_rot
-        self._target_writes.execute(all_ids)
+        self._target_writes.buffer("target_pos")[:, 0] = self._goal_pos + self._viz_target_offset
+        self._target_writes.buffer("target_rot")[:, 0] = self._goal_rot
+        self._target_writes.execute()
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Reset environments."""
@@ -423,8 +417,8 @@ class ShadowHandReposeEnv(DirectEnv):
         # BodyPositionWrite / BodyRotationWrite buffers are (N, B, 3) / (N, B, 4).
         self._reset_program.buffer("cube_position")[env_ids, 0] = cube_pos
         self._reset_program.buffer("cube_rotation")[env_ids, 0] = cube_quat
-        self._reset_program.buffer("cube_linear_velocity")[env_ids, 0] = 0.0
-        self._reset_program.buffer("cube_angular_velocity")[env_ids, 0] = 0.0
+        self._reset_program.buffer("cube_linear_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cube_angular_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
 
@@ -432,8 +426,8 @@ class ShadowHandReposeEnv(DirectEnv):
         # is fixed; the goal orientation is sampled uniformly on SO(3).
         self._goal_pos[env_ids] = self._in_hand_pos
         self._goal_rot[env_ids] = _generate_random_shoemake(num_resets)
-        self._prev_actions[env_ids] = 0.0
-        self._successes[env_ids] = 0
+        self._prev_actions.index_fill_(0, env_ids, 0.0)
+        self._successes.index_fill_(0, env_ids, 0)
 
     def _reset_goal_pose(self, env_ids):
         """Reset goal pose to random orientation with fixed position."""

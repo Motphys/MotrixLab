@@ -153,6 +153,7 @@ class StewartEnv(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
+        self._substep_error_codes = torch.zeros(num_envs, dtype=torch.int32)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
@@ -249,6 +250,15 @@ class StewartEnv(DirectEnv):
         self._policy_action = torch.zeros((num_envs, self._action_dim), dtype=torch.float32)
         self._prev_action_exec = torch.zeros((num_envs, self._action_dim), dtype=torch.float32)
         self._action_exec = torch.zeros((num_envs, self._action_dim), dtype=torch.float32)
+        self._base_pos_limit = self._cfg.disturbance_scale * torch.tensor(
+            [self._cfg.disturb_pos_xy_max, self._cfg.disturb_pos_xy_max, self._cfg.disturb_pos_z_max],
+            dtype=torch.float32,
+        )
+        self._base_rot_limit = self._cfg.disturbance_scale * torch.tensor(
+            [self._cfg.disturb_rot_max_deg, self._cfg.disturb_rot_max_deg],
+            dtype=torch.float32,
+        )
+        self._hidden_ball_pos = torch.tensor([0.0, 0.0, -10.0], dtype=torch.float32)
         self._disturb_time = torch.zeros(num_envs, dtype=torch.float32)
         self._disturb_pos = torch.zeros((num_envs, 3), dtype=torch.float32)
         self._disturb_lin_vel = torch.zeros((num_envs, 3), dtype=torch.float32)
@@ -345,19 +355,19 @@ class StewartEnv(DirectEnv):
         self._target_tilt_cmd[:] = target_tilt_cmd
 
     def _clear_disturbance_state(self, env_ids: torch.Tensor) -> None:
-        self._disturb_time[env_ids] = 0.0
-        self._disturb_pos[env_ids] = 0.0
-        self._disturb_lin_vel[env_ids] = 0.0
-        self._disturb_rot_deg[env_ids] = 0.0
-        self._disturb_ang_vel_deg[env_ids] = 0.0
-        self._disturb_pos_alpha[env_ids] = 1.0
-        self._disturb_pos_limit_scale[env_ids] = 1.0
-        self._disturb_pos_noise_scale[env_ids] = 0.0
-        self._disturb_pos_jitter_scale[env_ids] = 0.0
-        self._disturb_rot_alpha[env_ids] = 1.0
-        self._disturb_rot_limit_scale[env_ids] = 1.0
-        self._disturb_rot_noise_scale[env_ids] = 0.0
-        self._disturb_rot_jitter_scale[env_ids] = 0.0
+        self._disturb_time.index_fill_(0, env_ids, 0.0)
+        self._disturb_pos.index_fill_(0, env_ids, 0.0)
+        self._disturb_lin_vel.index_fill_(0, env_ids, 0.0)
+        self._disturb_rot_deg.index_fill_(0, env_ids, 0.0)
+        self._disturb_ang_vel_deg.index_fill_(0, env_ids, 0.0)
+        self._disturb_pos_alpha.index_fill_(0, env_ids, 1.0)
+        self._disturb_pos_limit_scale.index_fill_(0, env_ids, 1.0)
+        self._disturb_pos_noise_scale.index_fill_(0, env_ids, 0.0)
+        self._disturb_pos_jitter_scale.index_fill_(0, env_ids, 0.0)
+        self._disturb_rot_alpha.index_fill_(0, env_ids, 1.0)
+        self._disturb_rot_limit_scale.index_fill_(0, env_ids, 1.0)
+        self._disturb_rot_noise_scale.index_fill_(0, env_ids, 0.0)
+        self._disturb_rot_jitter_scale.index_fill_(0, env_ids, 0.0)
 
     def _reset_episode_disturbance(self, env_ids: torch.Tensor) -> None:
         self._clear_disturbance_state(env_ids)
@@ -400,20 +410,12 @@ class StewartEnv(DirectEnv):
         if self._cfg.disturb_ramp_seconds > 1e-8:
             ramp = (self._disturb_time / self._cfg.disturb_ramp_seconds).clamp(0.0, 1.0)
 
-        base_pos_limit = self._cfg.disturbance_scale * torch.tensor(
-            [self._cfg.disturb_pos_xy_max, self._cfg.disturb_pos_xy_max, self._cfg.disturb_pos_z_max],
-            dtype=torch.float32,
-        )
-        base_rot_limit = self._cfg.disturbance_scale * torch.tensor(
-            [self._cfg.disturb_rot_max_deg, self._cfg.disturb_rot_max_deg],
-            dtype=torch.float32,
-        )
-        pos_limit = ramp[:, None] * base_pos_limit[None, :] * self._disturb_pos_limit_scale
-        rot_limit = ramp[:, None] * base_rot_limit[None, :] * self._disturb_rot_limit_scale
-        pos_noise_std = ramp[:, None] * base_pos_limit[None, :] * self._disturb_pos_noise_scale
-        rot_noise_std = ramp[:, None] * base_rot_limit[None, :] * self._disturb_rot_noise_scale
-        pos_jitter_std = ramp[:, None] * base_pos_limit[None, :] * self._disturb_pos_jitter_scale
-        rot_jitter_std = ramp[:, None] * base_rot_limit[None, :] * self._disturb_rot_jitter_scale
+        pos_limit = ramp[:, None] * self._base_pos_limit * self._disturb_pos_limit_scale
+        rot_limit = ramp[:, None] * self._base_rot_limit * self._disturb_rot_limit_scale
+        pos_noise_std = ramp[:, None] * self._base_pos_limit * self._disturb_pos_noise_scale
+        rot_noise_std = ramp[:, None] * self._base_rot_limit * self._disturb_rot_noise_scale
+        pos_jitter_std = ramp[:, None] * self._base_pos_limit * self._disturb_pos_jitter_scale
+        rot_jitter_std = ramp[:, None] * self._base_rot_limit * self._disturb_rot_jitter_scale
 
         prev_pos = self._disturb_pos.clone()
         prev_rot = self._disturb_rot_deg.clone()
@@ -540,10 +542,13 @@ class StewartEnv(DirectEnv):
         self._ctrl_writes.execute()
 
     def _simulate_control_step(self) -> None:
+        codes = self.engine_error_codes
+        codes.zero_()
         all_ids = torch.arange(self._num_envs, dtype=torch.int64)
         for _ in range(self._cfg.sim_substeps):
             self._apply_disturbance_to_stage(all_ids)
-            self.sim.step(1)
+            self.sim.step(1, result=self._substep_error_codes)
+            torch.where(codes == 0, self._substep_error_codes, codes, out=codes)
 
         self._apply_disturbance_to_stage(all_ids)
 
@@ -564,16 +569,9 @@ class StewartEnv(DirectEnv):
         still_steps = self._still_steps
 
         keep_mask = still_window_active & (rel_xy <= still_xy_exit) & (vel_xy <= still_vel_exit)
-        break_mask = still_window_active & ~keep_mask
         enter_mask = (~still_window_active) & (rel_xy <= still_xy_enter) & (vel_xy <= still_vel_enter)
-        idle_mask = (~still_window_active) & ~enter_mask
-
-        still_steps[keep_mask] += 1
-        still_window_active[break_mask] = False
-        still_steps[break_mask] = 0
-        still_window_active[enter_mask] = True
-        still_steps[enter_mask] = 1
-        still_steps[idle_mask] = 0
+        still_window_active.copy_(keep_mask | enter_mask)
+        still_steps.copy_(torch.where(keep_mask, still_steps + 1, enter_mask.to(still_steps.dtype)))
 
         return still_steps
 
@@ -634,7 +632,7 @@ class StewartEnv(DirectEnv):
             zero_closer_mask, self._cfg.k_progress * zero_improve_norm, torch.zeros_like(zero_improve_norm)
         )
 
-        self._prev_zero_vel_rel_xy[zero_event] = rel_xy[zero_event]
+        prev_zero_vel_rel_xy.copy_(torch.where(zero_event, rel_xy, prev_zero_vel_rel_xy))
 
         still_steps = self._update_stillness(rel_xy, vel_xy)
         success = still_steps >= self._cfg.still_steps_needed
@@ -708,16 +706,16 @@ class StewartEnv(DirectEnv):
         self._target_pos[env_ids] = target_pos
         self._target_quat[env_ids] = target_quat
         self._target_tilt_cmd[env_ids] = torch.stack([roll_deg, pitch_deg], dim=-1)
-        self._prev_rel[env_ids] = 0.0
-        self._filtered_rel_vel[env_ids] = 0.0
-        self._last_rel_vel[env_ids] = 0.0
-        self._filtered_top_ang_vel[env_ids] = 0.0
-        self._last_top_ang_vel[env_ids] = 0.0
-        self._still_steps[env_ids] = 0
-        self._still_window_active[env_ids] = False
-        self._policy_action[env_ids] = 0.0
-        self._prev_action_exec[env_ids] = 0.0
-        self._action_exec[env_ids] = 0.0
+        self._prev_rel.index_fill_(0, env_ids, 0.0)
+        self._filtered_rel_vel.index_fill_(0, env_ids, 0.0)
+        self._last_rel_vel.index_fill_(0, env_ids, 0.0)
+        self._filtered_top_ang_vel.index_fill_(0, env_ids, 0.0)
+        self._last_top_ang_vel.index_fill_(0, env_ids, 0.0)
+        self._still_steps.index_fill_(0, env_ids, 0)
+        self._still_window_active.index_fill_(0, env_ids, False)
+        self._policy_action.index_fill_(0, env_ids, 0.0)
+        self._prev_action_exec.index_fill_(0, env_ids, 0.0)
+        self._action_exec.index_fill_(0, env_ids, 0.0)
 
         stage_pose = torch.cat(
             [
@@ -727,15 +725,15 @@ class StewartEnv(DirectEnv):
             dim=-1,
         )
         top_pose = torch.cat([target_pos, _normalize_quat(target_quat)], dim=-1)
-        hidden_ball_pos = torch.tensor([0.0, 0.0, -10.0], dtype=torch.float32).unsqueeze(0).expand(num, -1)
+        hidden_ball_pos = self._hidden_ball_pos.expand(num, -1)
         ball_pose = torch.cat([hidden_ball_pos, _identity_quat((num,))], dim=-1)
         for name, pose in (("stage", stage_pose), ("top", top_pose), ("ball", ball_pose)):
             self._reset_program.buffer(f"{name}_position")[env_ids, 0] = pose[:, :3]
             self._reset_program.buffer(f"{name}_rotation")[env_ids, 0] = pose[:, 3:7]
-            self._reset_program.buffer(f"{name}_linear_velocity")[env_ids, 0] = 0.0
-            self._reset_program.buffer(f"{name}_angular_velocity")[env_ids, 0] = 0.0
-        self._reset_program.buffer("legs_position")[env_ids] = 0.0
-        self._reset_program.buffer("legs_velocity")[env_ids] = 0.0
+            self._reset_program.buffer(f"{name}_linear_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
+            self._reset_program.buffer(f"{name}_angular_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("legs_position").index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("legs_velocity").index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
 
         # Kinematic leg bring-up: place the slide joints at the configuration

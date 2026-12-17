@@ -42,7 +42,9 @@ class CollectorInputs:
         if device.type != "cuda":
             raise ValueError("CollectorInputs requires CUDA inference and CPU endpoint inputs")
         self._device = device
-        self._staging = torch.empty((num_envs, frame_dim + goal_dim + 1), dtype=torch.float32, pin_memory=True)
+        self._staging = torch.empty(
+            (num_envs, frame_dim + goal_dim + 1), dtype=torch.float32, device="cpu", pin_memory=True
+        )
         self._gpu = torch.empty(self._staging.shape, dtype=torch.float32, device=device)
         self._reset_float = self._gpu[:, -1]
         self._inputs = InferenceInputs(

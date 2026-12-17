@@ -5,14 +5,15 @@ import inspect
 import logging
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
 from hydra.utils import get_object, instantiate
 
+from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
-from motrix_rl import checkpoints
+from motrix_rl import checkpoints, runs
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.contracts import TrainerBase, TrainerContext
 from motrix_rl_skrl.config import SkrlCfg, SkrlModelsCfg
@@ -209,29 +210,31 @@ class SkrlPpoTrainerBase(TrainerBase):
         rlcfg = self._rlcfg
         self._set_seed(self._context.seed)
         env = self._make_env(num_envs=self._context.num_envs, mode="train")
-        skrl_env = self._wrap_env(env, self._render)
-        # Resolve observation layouts before model creation. SKRL train() performs
-        # its own formal reset and has no initial-observation input.
-        skrl_env.reset()
-        models = self._make_model(skrl_env, rlcfg)
-        ppo_cfg = rlcfg.agent.to_dict()
-        add_runtime_config(
-            ppo_cfg,
-            skrl_env,
-            scheduler_cls=type(self).scheduler_cls,
-            scaler_cls=type(self).scaler_cls,
-            run_dir=self._context.run_dir,
-            logging=self._context.logging,
-            checkpoint=self._context.checkpoint,
-            remove_mixed_precision=self.remove_mixed_precision,
-        )
-        agent = self._make_agent(models, skrl_env, ppo_cfg, rlcfg.memory)
-        cfg_trainer = {
-            "timesteps": rlcfg.trainer.timesteps,
-            "headless": self._render is None or self._render.headless,
-        }
-        trainer = self.trainer_cls(cfg=cfg_trainer, env=skrl_env, agents=agent)
-        trainer.train()
+        if self._context.run is not None:
+            runs.annotate_run(self._context.run_dir, sim_device=str(env.device))
+        with closing(self._wrap_env(env, self._render)) as skrl_env:
+            # Resolve observation layouts before model creation. SKRL train() performs
+            # its own formal reset and has no initial-observation input.
+            skrl_env.reset()
+            models = self._make_model(skrl_env, rlcfg)
+            ppo_cfg = rlcfg.agent.to_dict()
+            add_runtime_config(
+                ppo_cfg,
+                skrl_env,
+                scheduler_cls=type(self).scheduler_cls,
+                scaler_cls=type(self).scaler_cls,
+                run_dir=self._context.run_dir,
+                logging=self._context.logging,
+                checkpoint=self._context.checkpoint,
+                remove_mixed_precision=self.remove_mixed_precision,
+            )
+            agent = self._make_agent(models, skrl_env, ppo_cfg, rlcfg.memory)
+            cfg_trainer = {
+                "timesteps": rlcfg.trainer.timesteps,
+                "headless": self._render is None or self._render.headless,
+            }
+            trainer = self.trainer_cls(cfg=cfg_trainer, env=skrl_env, agents=agent)
+            trainer.train()
         policy_path = checkpoints.final_checkpoint_path(self._context.checkpoint_format, self._context.run_dir)
         policy_path.parent.mkdir(parents=True, exist_ok=True)
         agent.save(str(policy_path))
@@ -253,29 +256,28 @@ class SkrlPpoTrainerBase(TrainerBase):
     def play(self, policy: str) -> None:
         rlcfg = self._rlcfg
         self._set_seed(self._context.seed)
-        env = self._make_env(num_envs=self._context.play_num_envs, mode="play")
-        env = self._wrap_env(env, self._render)
-        obs, _ = env.reset()
-        state = env.state()
-        models = self._make_model(env, rlcfg)
-        ppo_cfg = rlcfg.agent.to_dict()
-        add_runtime_config(
-            ppo_cfg,
-            env,
-            scheduler_cls=type(self).scheduler_cls,
-            scaler_cls=type(self).scaler_cls,
-            logging=self._context.logging,
-            checkpoint=self._context.checkpoint,
-            remove_mixed_precision=self.remove_mixed_precision,
-        )
-        agent = self._make_agent(models, env, ppo_cfg, rlcfg.memory)
-        agent.load(policy)
+        raw = self._make_env(num_envs=self._context.play_num_envs, mode="play")
+        with closing(self._wrap_env(raw, self._render)) as env, self._policy_context(env.device):
+            obs, _ = env.reset()
+            state = env.state()
+            models = self._make_model(env, rlcfg)
+            ppo_cfg = rlcfg.agent.to_dict()
+            add_runtime_config(
+                ppo_cfg,
+                env,
+                scheduler_cls=type(self).scheduler_cls,
+                scaler_cls=type(self).scaler_cls,
+                logging=self._context.logging,
+                checkpoint=self._context.checkpoint,
+                remove_mixed_precision=self.remove_mixed_precision,
+            )
+            agent = self._make_agent(models, env, ppo_cfg, rlcfg.memory)
+            agent.load(policy)
 
-        recording = (
-            self._render is not None and self._render.record is not None and self._render.record.path is not None
-        )
-        fps = self._render.record.fps if recording else 60
-        try:
+            recording = (
+                self._render is not None and self._render.record is not None and self._render.record.path is not None
+            )
+            fps = self._render.record.fps if recording else 60
             with self._play_context():
                 while True:
                     t = time.time()
@@ -288,11 +290,18 @@ class SkrlPpoTrainerBase(TrainerBase):
                     delta_time = time.time() - t
                     if not recording and delta_time < 1.0 / fps:
                         time.sleep(1.0 / fps - delta_time)
-        finally:
-            env.close()
 
-    def _make_env(self, num_envs: int, mode: str = "train") -> Any:
-        raise NotImplementedError
+    def _make_env(self, num_envs: int, mode: str = "train"):
+        return env_registry.make(
+            self._env_name,
+            num_envs=num_envs,
+            mode=mode,
+            sim=self._sim,
+            sim_device=self._context.sim_device,
+            seed=self._context.seed,
+            headless=self._render.headless if self._render else False,
+            record=self._render.record if self._render else None,
+        )
 
     def _wrap_env(self, env: Any, render: RenderConfig | None) -> SkrlEnvProtocol:
         raise NotImplementedError
@@ -310,6 +319,9 @@ class SkrlPpoTrainerBase(TrainerBase):
         ppo_cfg: dict[str, Any],
         memory_cfg: Any,
     ) -> SkrlAgentProtocol:
+        raise NotImplementedError
+
+    def _policy_context(self, device):
         raise NotImplementedError
 
     def _play_context(self):

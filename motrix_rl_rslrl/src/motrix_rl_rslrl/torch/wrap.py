@@ -29,7 +29,7 @@ class RslrlEnvWrap(VecEnv):
         """Initialize the VecEnv adapter.
 
         Args:
-            env: The DirectEnv instance to wrap
+            env: The environment to wrap
             device: PyTorch device for tensors
         """
         self._env = env
@@ -50,7 +50,8 @@ class RslrlEnvWrap(VecEnv):
 
         # Initialize the environment state
         self.reset()
-        self._renderer = create_renderer(env, render)
+        with self._env.device_context():
+            self._renderer = create_renderer(env, render)
 
     @property
     def num_envs(self) -> int:
@@ -84,18 +85,17 @@ class RslrlEnvWrap(VecEnv):
         return self
 
     def step(self, actions: torch.Tensor) -> tuple[TensorDict, torch.Tensor, torch.Tensor, dict]:
-        state = self._env.step(actions.detach().cpu().to(torch.float32))
+        with self._env.device_context():
+            state = self._env.step(actions.detach().to(device=self._env.device, dtype=torch.float32))
         self._state = state
 
         # Update episode length buffer
         self.episode_length_buf += 1
         # Reset episode length for done environments
-        self.episode_length_buf[state.done.to(self._device)] = 0
+        dones = state.done.to(self._device)
+        self.episode_length_buf.masked_fill_(dones, 0)
 
         rewards = state.reward.to(self._device)
-
-        # Merge terminated and truncated into dones
-        dones = state.done.to(device=self._device, dtype=torch.float32)
 
         obs = self._to_tensordict(state.obs)
 
@@ -103,7 +103,7 @@ class RslrlEnvWrap(VecEnv):
         # time_outs: rows truncated without failing, for value bootstrapping.
         extras = {"time_outs": (state.truncated & ~state.terminated).to(self._device)}
 
-        return obs, rewards, dones, extras
+        return obs, rewards, dones.float(), extras
 
     def reset(self) -> tuple[TensorDict, dict]:
         """Reset all environments.
@@ -113,7 +113,8 @@ class RslrlEnvWrap(VecEnv):
             - observations: TensorDict with observation groups
             - extras: dict with episode information
         """
-        state = self._env.initialize()
+        with self._env.device_context():
+            state = self._env.initialize()
         self._state = state
 
         # Reset episode length buffer
@@ -147,8 +148,10 @@ class RslrlEnvWrap(VecEnv):
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:
             return None
-        return self._renderer.render()
+        with self._env.device_context():
+            return self._renderer.render()
 
     def close(self) -> None:
         if self._renderer is not None:
-            self._renderer.close()
+            with self._env.device_context():
+                self._renderer.close()

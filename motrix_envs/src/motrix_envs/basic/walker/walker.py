@@ -133,7 +133,9 @@ class Walker2DEnv(DirectEnv):
         link_rotations = _quat_to_rotation_mats(inputs["link_quats"])
         dof_vel = inputs["dof_vel"]
         up_right = link_rotations[:, 0, 2, 2].reshape(num_env, 1)  # 1
-        orientations = link_rotations[:, 1:, [0, 0], [2, 0]].reshape(num_env, -1)  # (num_links - 1) * 2
+        orientations = torch.stack((link_rotations[:, 1:, 0, 2], link_rotations[:, 1:, 0, 0]), dim=-1).reshape(
+            num_env, -1
+        )  # (num_links - 1) * 2
         obs = torch.cat([orientations, up_right, dof_vel], dim=-1)
         state.obs.policy.copy_(obs)
 

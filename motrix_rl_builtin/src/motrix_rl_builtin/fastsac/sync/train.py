@@ -3,17 +3,17 @@
 
 import random
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from motrix_env_core import registry as env_registry
-from motrix_env_core.renderer import RenderConfig
-from motrix_rl import checkpoints
+from motrix_env_core.sim.device import execution_device_context
+from motrix_rl import checkpoints, runs
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.metric_buffer import env_metric_values
@@ -23,6 +23,7 @@ from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.config import FastSacCfg
+from motrix_rl_builtin.fastsac.play import play_policy
 from motrix_rl_builtin.fastsac.sync.metrics import metric_values
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
@@ -41,38 +42,17 @@ class Trainer(TrainerBase):
         env_name = context.env_name
         self._rlcfg = context.rl_cfg
         self._env_name = env_name
-        self._env_spec = env_registry.resolve(env_name, sim=context.sim)
+        self._env_spec = context.resolve_env()
         self._render = context.render
         self._resume_from = context.resume_from
         self._context = context
 
     # ------------------------------------------------------------------ setup
-    def _device(self) -> torch.device:
-        if self._rlcfg.device:
-            return torch.device(self._rlcfg.device)
-        return resolve_default_device()
-
-    def _make_env(
-        self,
-        num_envs: int,
-        render: RenderConfig | None,
-        mode: str = "train",
-    ) -> FastSacEnvWrap:
-        env = self._env_spec.make(
-            num_envs=num_envs,
-            mode=mode,
-            seed=self._context.seed,
-            headless=render.headless if render else False,
-            record=render.record if render else None,
-        )
-        return FastSacEnvWrap(env, self._device(), render=render)
-
     def _make_agent(self, env: FastSacEnvWrap) -> FastSacAgent:
         inner = env.env
         obs_dim = inner.observation_spec.policy.space.shape[-1]
         critic_obs_dim = inner.observation_spec.value_or_policy.space.shape[-1]
         act_dim = inner.action_space.shape[-1]
-        device = self._device()
         low = env.action_low
         high = env.action_high
         action_scale = (high - low) / 2.0
@@ -83,7 +63,7 @@ class Trainer(TrainerBase):
             act_dim=act_dim,
             num_envs=env.num_envs,
             cfg=self._rlcfg.agent,
-            device=device,
+            device=env.device,
             action_scale=action_scale,
             action_bias=action_bias,
             observation_spec=env.observation_spec,
@@ -106,9 +86,23 @@ class Trainer(TrainerBase):
         if self._context.logging.backend != "tensorboard":
             raise ValueError("FastSAC supports only the 'tensorboard' logging backend.")
 
+        device = index_cuda_device(resolve_training_device(torch.device(self._env_spec.sim_device), self._rlcfg.device))
+        with ExitStack() as resources:
+            raw = self._env_spec.make(
+                num_envs=self._context.num_envs,
+                seed=self._context.seed,
+                headless=self._render.headless if self._render else False,
+                record=self._render.record if self._render else None,
+            )
+            with raw.device_context():
+                env = resources.enter_context(closing(FastSacEnvWrap(raw, device, render=self._render)))
+                obs, critic_obs = env.reset()
+            self._train(env, obs, critic_obs)
+
+    def _train(self, env: FastSacEnvWrap, obs: torch.Tensor, critic_obs: torch.Tensor) -> None:
         run_dir = self._context.run_dir
-        env = self._make_env(self._context.num_envs, render=self._render)
-        obs, critic_obs = env.reset()
+        if self._context.run is not None:
+            runs.annotate_run(run_dir, sim_device=str(env.env.device))
         agent = self._make_agent(env)
         num_iterations = self._rlcfg.trainer.num_learning_iterations
         if self._resume_from:
@@ -259,10 +253,12 @@ class Trainer(TrainerBase):
                     actions = torch.empty(agent.num_envs, agent.act_dim, device=device).uniform_(-1.0, 1.0)
                     actions = actions * agent.actor.action_scale + agent.actor.action_bias
                 else:
-                    actions = agent.act(obs, deterministic=False)
+                    with execution_device_context(device):
+                        actions = agent.act(obs, deterministic=False)
 
                 frame = env.stage_frames(obs, critic_obs)
-                result = env.step(actions)
+                with env.env.device_context():
+                    result = env.step(actions)
                 collector_metrics.record_step(
                     reward=result.reward,
                     done=result.terminated | result.truncated,
@@ -290,7 +286,8 @@ class Trainer(TrainerBase):
                 learn_s = 0.0
                 if not warming:
                     t1 = time.perf_counter()
-                    agent.update(cfg.num_updates)
+                    with execution_device_context(device):
+                        agent.update(cfg.num_updates)
                     learn_s = time.perf_counter() - t1
 
                 # Both phases use completed batches as their denominator, including
@@ -350,24 +347,4 @@ class Trainer(TrainerBase):
     # ------------------------------------------------------------------ play
     def play(self, policy: str) -> None:
         self._set_seed(self._context.seed)
-        env = self._make_env(
-            self._context.play_num_envs,
-            render=self._render,
-            mode="play",
-        )
-        obs, _ = env.reset()
-        agent = self._make_agent(env)
-        ckpt = torch.load(policy, map_location=agent.device, weights_only=False)
-        agent.load_state_dict(ckpt)
-        agent.actor.eval()
-        if hasattr(agent.obs_normalizer, "eval"):
-            agent.obs_normalizer.eval()
-
-        try:
-            while True:
-                actions = agent.act(obs, deterministic=True)
-                obs = env.step(actions).obs
-                if env.render() is False:
-                    break
-        finally:
-            env.close()
+        play_policy(self._env_spec, self._context, self._make_agent, policy)

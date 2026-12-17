@@ -112,6 +112,9 @@ class FingerEnv(DirectEnv):
             if cfg.task != "spin" and "target_geom" in geom_specs
             else None
         )
+        if self._target_reset is not None:
+            self._target_init_position = torch.tensor([0.0, 0.0, 0.4], dtype=torch.float32)
+            self._target_init_rotation = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
 
         self._target_xyz = torch.zeros((num_envs, 3), dtype=torch.float32)
         self._target_radius = float(cfg.target_radius)
@@ -158,8 +161,8 @@ class FingerEnv(DirectEnv):
 
     def _dist_to_target(self, rows) -> torch.Tensor:
         # Signed distance to the target surface. Negative means inside.
-        tip_xyz = self.sim_data["tip_pos"][:, 0][rows]
-        dist = torch.linalg.norm((self._target_xyz[rows] - tip_xyz)[:, [0, 2]], dim=-1)
+        tip_xz = self.sim_data["tip_pos"][rows, 0, ::2]
+        dist = torch.linalg.norm(self._target_xyz[rows, ::2] - tip_xz, dim=-1)
         return dist - self._target_radius
 
     def compute_transition(self, state: ArrayEnvState) -> None:
@@ -169,7 +172,7 @@ class FingerEnv(DirectEnv):
         if self._target_reset is None:
             return
         self._target_reset.buffer("target_position")[env_ids, 0] = positions
-        self._target_reset.buffer("target_rotation")[env_ids, 0] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+        self._target_reset.buffer("target_rotation")[env_ids, 0] = self._target_init_rotation
         self._target_reset.buffer("target_linear_velocity")[env_ids, 0] = 0.0
         self._target_reset.buffer("target_angular_velocity")[env_ids, 0] = 0.0
         self._target_reset.execute(env_ids)
@@ -199,7 +202,7 @@ class FingerEnv(DirectEnv):
 
             self._joint_resets.execute(env_ids)
             if self._target_reset is not None:
-                self._reset_target(env_ids, torch.tile(torch.tensor([0.0, 0.0, 0.4]), (num, 1)))
+                self._reset_target(env_ids, self._target_init_position)
             self.sim_data.execute(env_ids)
             # Contact iff any declared collidable geom pair is colliding; this
             # reproduces the legacy global ``num_contacts > 0`` check exactly.
@@ -221,7 +224,7 @@ class FingerSpinEnv(FingerEnv):
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
         joint_pos = self._joint_position()
-        tip_xz = (inputs["tip_pos"][:, 0] - inputs["spinner_pos"])[:, [0, 2]]
+        tip_xz = inputs["tip_pos"][:, 0, ::2] - inputs["spinner_pos"][:, ::2]
         position = torch.cat([joint_pos[:, :2], tip_xz], dim=-1)
         velocity = self._joint_velocity()
         touch = torch.log1p(inputs["touch"])
@@ -264,11 +267,11 @@ class FingerSpinEnv(FingerEnv):
                 )
 
             if float(getattr(self._cfg, "spin_approach_reward_scale", 0.0)) > 0.0:
-                spinner_xyz = inputs["spinner_pos"]
-                top_xyz = inputs["touchtop_pos"][:, 0]
-                bottom_xyz = inputs["touchbottom_pos"][:, 0]
-                top_dist = torch.linalg.norm((top_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
-                bottom_dist = torch.linalg.norm((bottom_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
+                spinner_xz = inputs["spinner_pos"][:, ::2]
+                top_xz = inputs["touchtop_pos"][:, 0, ::2]
+                bottom_xz = inputs["touchbottom_pos"][:, 0, ::2]
+                top_dist = torch.linalg.norm(top_xz - spinner_xz, dim=-1)
+                bottom_dist = torch.linalg.norm(bottom_xz - spinner_xz, dim=-1)
                 approach_dist = torch.minimum(top_dist, bottom_dist)
                 sigma = float(max(self._cfg.spin_approach_sigma, 1e-6))
                 approach_reward = float(self._cfg.spin_approach_reward_scale) * torch.exp(-approach_dist / sigma)
@@ -314,11 +317,11 @@ class FingerTurnEnv(FingerEnv):
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
         joint_pos = self._joint_position()
-        tip_xz = (inputs["tip_pos"][:, 0] - inputs["spinner_pos"])[:, [0, 2]]
+        tip_xz = inputs["tip_pos"][:, 0, ::2] - inputs["spinner_pos"][:, ::2]
         position = torch.cat([joint_pos[:, :2], tip_xz], dim=-1)
         velocity = self._joint_velocity()
         touch = torch.log1p(inputs["touch"])
-        target_position = (self._target_xyz - inputs["spinner_pos"])[:, [0, 2]]
+        target_position = self._target_xyz[:, ::2] - inputs["spinner_pos"][:, ::2]
         dist_to_target = self._dist_to_target(slice(None)).reshape(-1, 1)
         obs = torch.cat([position, velocity, touch, target_position, dist_to_target], dim=-1)
         state.obs.policy.copy_(obs)
@@ -345,11 +348,11 @@ class FingerTurnEnv(FingerEnv):
 
         if self._cfg.reward_mode == "shaped":
             # Encourage approaching the spinner so the agent actually makes contact and can rotate it.
-            spinner_xyz = inputs["spinner_pos"]
-            top_xyz = inputs["touchtop_pos"][:, 0]
-            bottom_xyz = inputs["touchbottom_pos"][:, 0]
-            top_dist = torch.linalg.norm((top_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
-            bottom_dist = torch.linalg.norm((bottom_xyz - spinner_xyz)[:, [0, 2]], dim=-1)
+            spinner_xz = inputs["spinner_pos"][:, ::2]
+            top_xz = inputs["touchtop_pos"][:, 0, ::2]
+            bottom_xz = inputs["touchbottom_pos"][:, 0, ::2]
+            top_dist = torch.linalg.norm(top_xz - spinner_xz, dim=-1)
+            bottom_dist = torch.linalg.norm(bottom_xz - spinner_xz, dim=-1)
             approach_dist = torch.minimum(top_dist, bottom_dist)
             sigma = max(float(self._cfg.turn_approach_sigma), 1e-6)
             approach_reward = self._cfg.turn_approach_reward_scale * torch.exp(-approach_dist / sigma)

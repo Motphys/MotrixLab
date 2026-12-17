@@ -19,7 +19,7 @@ from motrix_env_core.math.quaternion import mul as quat_mul
 from motrix_env_core.math.quaternion import rotate_vector
 
 
-def kinematic_tree(model: mtx.SceneModel, base_link: str, *, device: str = "cpu") -> KinematicTree:
+def kinematic_tree(model: mtx.SceneModel, base_link: str) -> KinematicTree:
     """Extract the moving-link tree rooted at ``base_link`` from a compiled model.
 
     Fixed links are folded into the offsets of their nearest moving
@@ -30,7 +30,6 @@ def kinematic_tree(model: mtx.SceneModel, base_link: str, *, device: str = "cpu"
     Args:
         model: A compiled scene model.
         base_link: Name of the robot's base link (usually the body name).
-        device: Device for the tree's constant buffers.
 
     Returns:
         A :class:`KinematicTree` whose ``joint_names`` give the q-vector order.
@@ -91,7 +90,7 @@ def kinematic_tree(model: mtx.SceneModel, base_link: str, *, device: str = "cpu"
     link_names.append(root.name)
     recurse(root, 0, np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]))
 
-    tree = KinematicTree(
+    return KinematicTree(
         parent,
         joint_idx,
         np.stack(axes),
@@ -99,6 +98,4 @@ def kinematic_tree(model: mtx.SceneModel, base_link: str, *, device: str = "cpu"
         np.stack(off_q),
         link_names,
         joint_names,
-        device=device,
     )
-    return tree

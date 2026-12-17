@@ -127,12 +127,11 @@ class NavigationCommand(CommandTerm):
         """
         count = env_ids.numel()
         dtype = self.target.dtype
-        device = self.target.device
-        spawn = (2.0 * ctx.rand.uniform((count, 2), dtype=dtype, device=device) - 1.0) * self.spawn_half_width
-        offset_low = self.offset_low.to(device) * self.range_scale
-        offset_high = self.offset_high.to(device) * self.range_scale
-        offset = offset_low + (offset_high - offset_low) * ctx.rand.uniform((count, 2), dtype=dtype, device=device)
-        yaw = self.yaw_low + (self.yaw_high - self.yaw_low) * ctx.rand.uniform((count,), dtype=dtype, device=device)
+        spawn = (2.0 * ctx.rand.uniform((count, 2), dtype=dtype) - 1.0) * self.spawn_half_width
+        offset_low = self.offset_low * self.range_scale
+        offset_high = self.offset_high * self.range_scale
+        offset = offset_low + (offset_high - offset_low) * ctx.rand.uniform((count, 2), dtype=dtype)
+        yaw = self.yaw_low + (self.yaw_high - self.yaw_low) * ctx.rand.uniform((count,), dtype=dtype)
         target = torch.cat((spawn + offset, yaw[:, None]), dim=-1)
         self.target[env_ids] = torch.where(episode_reset[:, None], target, self.target[env_ids])
         self.spawn_xy[env_ids] = spawn

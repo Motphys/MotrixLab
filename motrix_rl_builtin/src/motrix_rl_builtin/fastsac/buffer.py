@@ -218,7 +218,8 @@ class SimpleReplayBuffer(nn.Module):
         Host allocation tracks live references, not episode frequency. Device
         tables are read by eager sampling, outside compiled gradient updates.
         """
-        ids = torch.as_tensor(env_ids, dtype=torch.long).cpu().tolist()
+        device_ids = env_ids.to(device=self.device, dtype=torch.long)
+        ids = (device_ids if device_ids.is_cpu else env_ids).tolist()
         if not ids:
             return
         slot = t_abs % self._cap
@@ -231,10 +232,10 @@ class SimpleReplayBuffer(nn.Module):
             self._grow_final_storage(len(ids) - len(self._final_free))
         rows = [self._final_free.pop() for _ in ids]
         owners.update(zip(ids, rows))
-        device_ids = torch.tensor(ids, device=self.device, dtype=torch.long)
         row_ids = torch.tensor(rows, device=self.device, dtype=torch.long)
         self._final_obs_table[row_ids] = obs_rows.to(self.device, torch.float)
-        self._final_critic_table[row_ids] = critic_rows.to(self.device, torch.float)
+        if not self._shared_observations:
+            self._final_critic_table[row_ids] = critic_rows.to(self.device, torch.float)
         self._final_slot[device_ids, slot] = row_ids.to(torch.int32)
 
     def _write_span(self, slot: int, fields) -> None:
@@ -295,23 +296,24 @@ class SimpleReplayBuffer(nn.Module):
             }
 
         oldest = max(0, self.ptr - self._cap)
-        first = torch.full((self.n_env,), oldest, device=self.device, dtype=torch.long)
-        # Only the overwritten prefix can be invalid. Inspect at most H-1
-        # positions, not the potentially million-step replay capacity.
-        for offset in range(min(self._history - 1, self.num_stored)):
-            current = oldest + offset
-            starts = self.episode_starts[:, current % self._cap]
-            missing = torch.maximum(torch.full_like(starts, current - self._history + 1), starts) < oldest
-            first = torch.where(missing, current + 1, first)
-        available = self.ptr - 1 - first
-        if (available <= 0).any():
-            raise RuntimeError("cannot sample replay: no complete observation history on an environment lane")
         if self._history == 1:
             count = self.num_stored
             if self.n_steps > 1 and self.ptr - 1 < self.buffer_size:
                 count = max(1, self.ptr - self.n_steps)
             t = oldest + torch.randint(0, count, (self.n_env, batch_size), device=self.device)
         else:
+            first = torch.full((self.n_env,), oldest, device=self.device, dtype=torch.long)
+            # Only the overwritten prefix can be invalid. Inspect at most H-1
+            # positions, not the potentially million-step replay capacity.
+            for offset in range(min(self._history - 1, self.num_stored)):
+                current = oldest + offset
+                starts = self.episode_starts[:, current % self._cap]
+                missing = torch.maximum(torch.full_like(starts, current - self._history + 1), starts) < oldest
+                first = torch.where(missing, current + 1, first)
+            available = self.ptr - 1 - first
+            # At most history - 1 frames can lack a complete prefix.
+            if oldest and self.num_stored < self._history and (available <= 0).any():
+                raise RuntimeError("cannot sample replay: no complete observation history on an environment lane")
             t = first[:, None] + (torch.rand((self.n_env, batch_size), device=self.device) * available[:, None]).long()
         ring = t % self._cap
         lanes = torch.arange(self.n_env, device=self.device)[:, None]

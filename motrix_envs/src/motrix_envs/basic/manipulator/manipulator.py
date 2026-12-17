@@ -12,7 +12,6 @@ from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
     DofPositionLimitsQuery,
 )
-from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.geom import GeomPairSelector
@@ -52,14 +51,8 @@ _HAND_GEOMS = (
 _HAND_OBJECT_PAIRS = tuple((name, "ball") for name in _HAND_GEOMS)
 
 _SIM_DATA_QUERIES = {
-    "arm_pos": JointSelector(
-        entity=None,
-        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
-    ).position,
-    "arm_vel": JointSelector(
-        entity=None,
-        names=("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "thumb", "thumbtip", "finger", "fingertip"),
-    ).velocity,
+    "arm_pos": JointSelector(entity=None, names=_ARM_JOINTS).position,
+    "arm_vel": JointSelector(entity=None, names=_ARM_JOINTS).velocity,
     "grasp_pos": SiteSelector(entity=None, names=("grasp",)).position,
     "grasp_quat": SiteSelector(entity=None, names=("grasp",)).quaternion,
     "ball_pos": SiteSelector(entity=None, names=("ball",)).position,
@@ -72,12 +65,7 @@ _SIM_DATA_QUERIES = {
 }
 _ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
-_ARM_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="upper_arm"))
-_SIM_MODEL_QUERIES = (
-    _ACTUATOR_CONTROL_RANGE_QUERY,
-    _DOF_POSITION_LIMITS_QUERY,
-    _ARM_JOINT_NAMES_QUERY,
-)
+_SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY, _DOF_POSITION_LIMITS_QUERY)
 
 
 def _sanitize_joint_limits(position_limits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -93,8 +81,7 @@ def _quat_from_y_angle(angle: torch.Tensor) -> torch.Tensor:
     return torch.stack([zeros, torch.sin(half), zeros, torch.cos(half)], dim=-1)
 
 
-def _quat_to_z_axis(quat: torch.Tensor) -> torch.Tensor:
-    axis = torch.tensor([0.0, 0.0, 1.0], dtype=quat.dtype)
+def _quat_to_z_axis(quat: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
     w = quat[..., 3:4]
     im = quat[..., :3]
     t = 2.0 * torch.cross(im, axis.expand_as(im), dim=-1)
@@ -126,6 +113,7 @@ class ManipulatorBase(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
+        self._z_axis = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
         self.model = self.sim.compile_model(_SIM_MODEL_QUERIES)
         self._actuator_ctrl_range = _ACTUATOR_CONTROL_RANGE_QUERY.resolve(self.model, context=type(self).__name__)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
@@ -150,8 +138,6 @@ class ManipulatorBase(DirectEnv):
         self._arm_reset_velocity = self._reset_program.buffer("arm_velocity")
         self._object_reset_position = self._reset_program.buffer("object_position")
         self._object_reset_velocity = self._reset_program.buffer("object_velocity")
-        arm_joint_names = _ARM_JOINT_NAMES_QUERY.resolve(self.model, context=type(self).__name__)
-        self._arm_joint_order = tuple(arm_joint_names.index(name) for name in _ARM_JOINTS)
         self._cfg = cfg
 
         position_limits = _DOF_POSITION_LIMITS_QUERY.resolve(self.model, context=type(self).__name__)
@@ -224,9 +210,9 @@ class ManipulatorBase(DirectEnv):
 
     def compute_observation(self, state: ArrayEnvState) -> None:
         inputs = self.sim_data
-        qpos = inputs["arm_pos"][:, self._arm_joint_order]
+        qpos = inputs["arm_pos"]
         arm_pos = torch.stack([torch.sin(qpos), torch.cos(qpos)], dim=-1).reshape(-1, 16)
-        arm_vel = inputs["arm_vel"][:, self._arm_joint_order]
+        arm_vel = inputs["arm_vel"]
         touch = self._touch_log(slice(None))
 
         hand_pos = self._hand_pos(slice(None))
@@ -387,7 +373,7 @@ class BringBall(ManipulatorBase):
     def _compute_hand_direction(self, rows) -> torch.Tensor:
         """Calculates the Z-axis vector of the hand (grasp site)."""
         grasp_quat = self.sim_data["grasp_quat"][:, 0][rows]
-        return _quat_to_z_axis(grasp_quat)
+        return _quat_to_z_axis(grasp_quat, self._z_axis)
 
     def _get_tip_positions(self, rows) -> tuple[torch.Tensor, torch.Tensor]:
         fingertip_pos = self.sim_data["fingertip_pos"][:, 0][rows]

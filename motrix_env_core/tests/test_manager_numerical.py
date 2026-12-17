@@ -4,7 +4,7 @@
 """Standalone numerical terms bind caller-owned batches without a ManagerEnv."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 import torch
@@ -161,3 +161,22 @@ def test_command_update_reads_each_receivers_bound_sim(compiled: bool) -> None:
     invoke(second)
     torch.testing.assert_close(first_receiver.command, torch.ones(2, 1))
     torch.testing.assert_close(second_receiver.command, torch.full((2, 1), 5.0))
+
+
+def test_prebuilt_kernel_data_follows_term_device_without_mutating_input() -> None:
+    @dataclass(frozen=True)
+    class Weights:
+        values: Mapping[str, torch.Tensor]
+        bias: torch.Tensor = field(init=False, default_factory=lambda: torch.zeros(3))
+
+    def weighted(x: torch.Tensor, weights: Weights) -> torch.Tensor:
+        return x * weights.values["scale"] + weights.bias
+
+    source = torch.ones(3)
+    weights = Weights({"scale": source})
+    with torch.device("meta"):
+        call = ManagerTermResolver().resolve_function(weighted, (source, weights))
+        assert call.invoke().device.type == "meta"
+    assert weights.values["scale"] is source
+    assert weights.bias.device.type == "cpu"
+    assert source.device.type == "cpu"

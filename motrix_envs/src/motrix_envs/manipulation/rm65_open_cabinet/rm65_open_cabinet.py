@@ -145,11 +145,13 @@ class RM65OpenCabinetEnv(DirectEnv):
         per-step state; reset only overwrites the rows being reset.
         """
         num_envs = self.num_envs
+        self._identity_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
+        self._safe_axis = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float32)
         # None until the first observation: the first finite-difference
         # velocity is zero, matching a missing previous sample.
         self._obs_prev_dof_pos_abs_raw: torch.Tensor | None = None
         self._obs_handle_bias_pos = torch.zeros(num_envs, 3, dtype=torch.float32)
-        self._obs_handle_bias_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32).repeat(num_envs, 1)
+        self._obs_handle_bias_quat = self._identity_quat.repeat(num_envs, 1)
         handle_dim = 7  # pos(3) + quat(4)
         self._obs_handle_pose_last = torch.zeros(num_envs, handle_dim, dtype=torch.float32)
         latency_steps = max(int(self._obs_noise_cfg.latency_steps), 0)
@@ -433,12 +435,10 @@ class RM65OpenCabinetEnv(DirectEnv):
         if smoothing_active:
             self._arm_target_smooth.copy_(target_joint_pos)
 
-        lag_alpha_vec = self._arm_actuator_lag_alpha_per_env.clamp(0.0, 1.0)
-        if bool((lag_alpha_vec > 0.0).any()):
-            prev_cmd = self._arm_actuator_target
-            target_joint_pos = (1.0 - lag_alpha_vec.unsqueeze(-1)) * prev_cmd + (
-                lag_alpha_vec.unsqueeze(-1) * target_joint_pos
-            )
+        lag = self._arm_actuator_lag_alpha_per_env.clamp(0.0, 1.0).unsqueeze(-1)
+        lagged = (1.0 - lag) * self._arm_actuator_target + lag * target_joint_pos
+        # Zero lag bypasses filtering only when disabled for the entire batch.
+        target_joint_pos = torch.where((lag > 0.0).any(), lagged, target_joint_pos)
 
         self._arm_actuator_target.copy_(target_joint_pos)
         return target_joint_pos
@@ -539,8 +539,7 @@ class RM65OpenCabinetEnv(DirectEnv):
             dof_vel_rel = torch.zeros_like(dof_pos_abs_raw)
 
         reset_mask = episode_steps == 0
-        if bool(reset_mask.any()):
-            dof_vel_rel[reset_mask] = 0.0
+        dof_vel_rel.masked_fill_(reset_mask[:, None], 0.0)
         self._obs_prev_dof_pos_abs_raw = dof_pos_abs_raw.clone()
 
         if obs_noise_cfg.enabled and obs_noise_cfg.joint_noise_enabled and obs_noise_cfg.joint_vel_std > 0.0:
@@ -628,9 +627,9 @@ class RM65OpenCabinetEnv(DirectEnv):
         mimic_pos = gripper_left.unsqueeze(-1) * self._gripper_mimic_multipliers.unsqueeze(0)
         dof_pos[:, self._action_dim :] = mimic_pos
         self._reset_program.buffer("robot_position")[env_ids] = dof_pos
-        self._reset_program.buffer("robot_velocity")[env_ids] = 0.0
-        self._reset_program.buffer("cabinet_position")[env_ids] = 0.0
-        self._reset_program.buffer("cabinet_velocity")[env_ids] = 0.0
+        self._reset_program.buffer("robot_velocity").index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cabinet_position").index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cabinet_velocity").index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
 
@@ -664,7 +663,7 @@ class RM65OpenCabinetEnv(DirectEnv):
         self._arm_max_step_per_env[env_ids] = arm_max_step
         self._arm_max_acc_step_per_env[env_ids] = arm_max_acc_step
         self._arm_target_smooth[env_ids] = dof_pos[:, : self._arm_action_dim]
-        self._arm_prev_delta[env_ids] = 0.0
+        self._arm_prev_delta.index_fill_(0, env_ids, 0.0)
         self._arm_actuator_target[env_ids] = dof_pos[:, : self._arm_action_dim]
         self._gripper_target_smooth[env_ids] = gripper_left
         self._gripper_binary_closed[env_ids] = init_binary_closed
@@ -673,15 +672,14 @@ class RM65OpenCabinetEnv(DirectEnv):
         self._gripper_steps_since_switch[env_ids] = self._gripper_min_switch_interval_steps
         self._gripper_close_ratio[env_ids] = init_close_ratio
         self._current_gripper_action[env_ids] = self.gripper_open_pos
-        self._grasp_hold_steps[env_ids] = 0
-        self._grasped[env_ids] = False
-        self._phase2_mask[env_ids] = False
-        self._prev_open_dist[env_ids] = 0.0
-        self._open_bonus_progress[env_ids] = 0
+        self._grasp_hold_steps.index_fill_(0, env_ids, 0)
+        self._grasped.index_fill_(0, env_ids, False)
+        self._phase2_mask.index_fill_(0, env_ids, False)
+        self._prev_open_dist.index_fill_(0, env_ids, 0.0)
+        self._open_bonus_progress.index_fill_(0, env_ids, 0)
 
     def _sample_quat_bias(self, num_envs: int, rot_std: float):
-        identity = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
-        base = identity.unsqueeze(0).repeat(num_envs, 1)
+        base = self._identity_quat.repeat(num_envs, 1)
         if rot_std <= 0.0:
             return base
         return self._apply_quat_noise(base, rot_std)
@@ -690,8 +688,7 @@ class RM65OpenCabinetEnv(DirectEnv):
         num_envs = quat.shape[0]
         axes = torch.randn(num_envs, 3, dtype=torch.float32)
         axis_norm = torch.linalg.norm(axes, dim=-1, keepdim=True)
-        safe_axis = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float32)
-        axes = torch.where(axis_norm < 1e-6, safe_axis, axes)
+        axes = torch.where(axis_norm < 1e-6, self._safe_axis, axes)
         axes = axes / torch.clamp(axis_norm, min=1e-6)
         angles = torch.randn(num_envs, dtype=torch.float32) * rot_std
         half_angles = angles * 0.5
@@ -716,10 +713,10 @@ class RM65OpenCabinetEnv(DirectEnv):
             if not isinstance(bias_pos, torch.Tensor) or bias_pos.shape != (num_envs, 3):
                 bias_pos = torch.randn(num_envs, 3, dtype=torch.float32) * cfg.target_pos_bias_std
             if bias_resample_prob > 0.0:
-                resample_mask = torch.rand(num_envs) < bias_resample_prob
-                if bool(resample_mask.any()):
-                    bias_pos[resample_mask] = (
-                        torch.randn(int(resample_mask.sum()), 3, dtype=torch.float32) * cfg.target_pos_bias_std
+                resample_ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
+                if resample_ids.numel():
+                    bias_pos[resample_ids] = (
+                        torch.randn(resample_ids.numel(), 3, dtype=torch.float32) * cfg.target_pos_bias_std
                     )
             self._obs_handle_bias_pos = bias_pos
             noisy_pose[:, :3] = noisy_pose[:, :3] + bias_pos
@@ -729,9 +726,9 @@ class RM65OpenCabinetEnv(DirectEnv):
             if not isinstance(bias_quat, torch.Tensor) or bias_quat.shape != (num_envs, 4):
                 bias_quat = self._sample_quat_bias(num_envs, cfg.target_rot_bias_std)
             if bias_resample_prob > 0.0:
-                resample_mask = torch.rand(num_envs) < bias_resample_prob
-                if bool(resample_mask.any()):
-                    bias_quat[resample_mask] = self._sample_quat_bias(int(resample_mask.sum()), cfg.target_rot_bias_std)
+                resample_ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
+                if resample_ids.numel():
+                    bias_quat[resample_ids] = self._sample_quat_bias(resample_ids.numel(), cfg.target_rot_bias_std)
             self._obs_handle_bias_quat = bias_quat
             noisy_pose[:, 3:] = quaternion.mul(bias_quat, noisy_pose[:, 3:])
 
@@ -743,12 +740,9 @@ class RM65OpenCabinetEnv(DirectEnv):
         dropout_prob = float(min(max(cfg.dropout_prob, 0.0), 1.0))
         if dropout_prob > 0.0:
             dropout_mask = torch.rand(num_envs) < dropout_prob
-            if bool(dropout_mask.any()):
-                last_pose = self._obs_handle_pose_last
-                if cfg.hold_last_on_dropout and isinstance(last_pose, torch.Tensor):
-                    noisy_pose[dropout_mask] = last_pose[dropout_mask]
-                else:
-                    noisy_pose[dropout_mask] = handle_pose[dropout_mask]
+            last_pose = self._obs_handle_pose_last
+            fallback = last_pose if cfg.hold_last_on_dropout and isinstance(last_pose, torch.Tensor) else handle_pose
+            noisy_pose = torch.where(dropout_mask[:, None], fallback, noisy_pose)
 
         self._obs_handle_pose_last = noisy_pose.clone()
 

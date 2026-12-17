@@ -17,8 +17,9 @@ def test_sync_train_closes_tensorboard_writer_when_training_fails(tmp_path, monk
     writer = Mock()
     monkeypatch.setattr(torch.utils.tensorboard, "SummaryWriter", Mock(return_value=writer))
     env = Mock()
+    env.env.device_context.side_effect = lambda: torch.device("cpu")
     env.reset.return_value = (Mock(), Mock())
-    monkeypatch.setattr(Trainer, "_make_env", Mock(return_value=env))
+    monkeypatch.setattr("motrix_rl_builtin.fastsac.sync.train.FastSacEnvWrap", Mock(return_value=env))
 
     def make_agent(self, wrapped_env):
         wrapped_env.reset.assert_called_once_with()
@@ -45,7 +46,7 @@ def test_sync_train_closes_tensorboard_writer_when_training_fails(tmp_path, monk
         num_envs=1,
         play_num_envs=1,
         seed=None,
-        rl_cfg=SimpleNamespace(trainer=SimpleNamespace(num_learning_iterations=1)),
+        rl_cfg=SimpleNamespace(device="cpu", trainer=SimpleNamespace(num_learning_iterations=1)),
         logging=LoggingConfig(backend="tensorboard", interval=1),
         checkpoint=CheckpointConfig(interval=0),
     )
@@ -54,3 +55,4 @@ def test_sync_train_closes_tensorboard_writer_when_training_fails(tmp_path, monk
         Trainer(context=context).train()
 
     writer.close.assert_called_once_with()
+    env.close.assert_called_once_with()

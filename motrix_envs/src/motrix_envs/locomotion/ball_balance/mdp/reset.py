@@ -22,7 +22,7 @@ def reset_body_pos(
     noise_scale: float,
 ) -> None:
     noise_amplitude = noise_amplitude * noise_scale
-    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1
+    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1
     position.copy_(spawn + noise * noise_amplitude)
 
 
@@ -34,7 +34,7 @@ def reset_body_rot(
     noise_scale: float,
 ) -> None:
     noise_amplitude = noise_amplitude * noise_scale
-    angles = (2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1) * noise_amplitude
+    angles = (2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1) * noise_amplitude
     quat = from_euler(angles)
     quat = quat / quat.norm(dim=-1, keepdim=True)
     rotation.copy_(quat)
@@ -48,7 +48,7 @@ def reset_body_lin_vel(
     noise_scale: float,
 ) -> None:
     noise_amplitude = noise_amplitude * noise_scale
-    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1
+    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1
     linear_velocity.copy_(noise * noise_amplitude)
 
 
@@ -60,7 +60,7 @@ def reset_body_rot_vel(
     noise_scale: float,
 ) -> None:
     noise_amplitude = noise_amplitude * noise_scale
-    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3), device=env_ids.device) - 1
+    noise = 2 * ctx.rand.uniform((env_ids.numel(), 3)) - 1
     angular_velocity.copy_(noise * noise_amplitude)
 
 
@@ -74,7 +74,7 @@ def reset_body_dof_pos(
     noise: float,
     noise_scale: float,
 ) -> None:
-    samples = 2 * ctx.rand.uniform((env_ids.numel(), default_pos.shape[0]), device=env_ids.device) - 1
+    samples = 2 * ctx.rand.uniform((env_ids.numel(), default_pos.shape[0])) - 1
     value = default_pos + samples * (noise * noise_scale)
     writes["position"].copy_(value.clamp(min=position_limits[:, 0], max=position_limits[:, 1]))
     writes["velocity"].zero_()
@@ -95,7 +95,7 @@ def _reset_ball(
     velocity_noise_amplitude = velocity_noise_amplitude * noise_scale
     # Position and velocity draws interleave per axis, so one 6-wide draw is
     # split into even (position) and odd (velocity) slots.
-    samples = 2 * ctx.rand.uniform((env_ids.numel(), 6), device=env_ids.device) - 1
+    samples = 2 * ctx.rand.uniform((env_ids.numel(), 6)) - 1
     position.copy_(spawn + samples[:, 0::2] * noise_amplitude)
     linear_velocity.copy_(samples[:, 1::2] * velocity_noise_amplitude)
     angular_velocity.zero_()

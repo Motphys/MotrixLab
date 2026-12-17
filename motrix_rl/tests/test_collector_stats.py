@@ -64,16 +64,22 @@ def test_episode_boundaries_preserve_borrowed_rewards_and_unfinished_returns() -
     assert second.mean_episode_length == 4.0 / 3.0
 
 
-def test_explicit_partial_and_full_reset_discard_unfinished_returns() -> None:
-    stats = EpisodeStatsTracker(num_envs=2, device=torch.device("cpu"))
-    stats.record_step(torch.tensor([100.0, 200.0]), torch.tensor([False, False]))
-    stats.reset(torch.tensor([0]))
-    stats.record_step(torch.tensor([1.0, 2.0]), torch.tensor([True, True]))
+@pytest.mark.parametrize("device", _TRACKER_DEVICES)
+@pytest.mark.parametrize("selection", [[0], [True, False]])
+def test_explicit_partial_and_full_reset_discard_unfinished_returns(
+    device: str, selection: list[int] | list[bool]
+) -> None:
+    stats = EpisodeStatsTracker(num_envs=2, device=torch.device(device))
+    unfinished = torch.zeros(2, dtype=torch.bool, device=device)
+    finished = torch.ones_like(unfinished)
+    stats.record_step(torch.tensor([100.0, 200.0], device=device), unfinished)
+    stats.reset(torch.tensor(selection, device="cpu"))
+    stats.record_step(torch.tensor([1.0, 2.0], device=device), finished)
     snapshot = stats.snapshot()
     assert snapshot.mean_return == 101.5 and snapshot.mean_episode_length == 1.5
-    stats.record_step(torch.tensor([9.0, 9.0]), torch.tensor([False, False]))
+    stats.record_step(torch.tensor([9.0, 9.0], device=device), unfinished)
     stats.reset()
-    stats.record_step(torch.tensor([1.0, 1.0]), torch.tensor([True, True]))
+    stats.record_step(torch.tensor([1.0, 1.0], device=device), finished)
     snapshot = stats.snapshot()
     assert snapshot.episodes == 4 and snapshot.mean_return == 51.25
 

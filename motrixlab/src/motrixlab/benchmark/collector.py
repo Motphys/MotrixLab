@@ -10,6 +10,7 @@ step, host transition ring push, and bookkeeping.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 
@@ -88,6 +89,13 @@ def _inference_config():
 
 
 def prepare(config: CollectorConfig) -> PreparedCase:
+    with ExitStack() as stack:
+        case = _prepare(config, stack)
+        case.close = stack.pop_all().close
+        return case
+
+
+def _prepare(config: CollectorConfig, stack: ExitStack) -> PreparedCase:
     import torch
     from motrix_rl_builtin.fastsac.async_impl.collector import Collector
     from motrix_rl_builtin.fastsac.async_impl.transport import (
@@ -107,13 +115,15 @@ def prepare(config: CollectorConfig) -> PreparedCase:
 
     env = registry.make(
         config.env_name,
+        sim=config.sim_backend,
         mode=config.mode,
         num_envs=config.num_envs[0],
-        sim=config.sim_backend,
         seed=config.seed,
         headless=True,
     )
-    wrapped = FastSacEnvWrap(env, torch.device("cpu"))
+    stack.enter_context(env.device_context())
+    wrapped = FastSacEnvWrap(env, env.device)
+    stack.callback(wrapped.close)
     obs, critic_obs = wrapped.reset()
     spec = wrapped.observation_spec
     obs_dim = spec.policy.space.shape[-1]
@@ -125,29 +135,30 @@ def prepare(config: CollectorConfig) -> PreparedCase:
     action_bias = (high + low) / 2.0
     cfg = _inference_config()
 
-    source_actor = Actor(
-        n_obs=obs_dim,
-        n_act=act_dim,
-        hidden_dim=cfg.agent.actor_hidden_dim,
-        log_std_max=cfg.agent.log_std_max,
-        log_std_min=cfg.agent.log_std_min,
-        use_tanh=cfg.agent.use_tanh,
-        use_layer_norm=cfg.agent.use_layer_norm,
-        action_scale=action_scale,
-        action_bias=action_bias,
-        device="cpu",
-    )
-    normalizer = EmpiricalNormalization(obs_dim, device="cpu")
-    parameter_count = sum(p.numel() for p in source_actor.parameters())
-    shared = WeightChannelShared(fastsac_inference_bundle_spec(obs_dim, parameter_count))
-    sender = HostWeightSender(shared)
-    receiver = HostWeightReceiver(shared, sender.params)
-    sender.publish({"actor": source_actor}, {"obs": normalizer})
-    ring = HostTransitionRing(
-        fastsac_transition_schema(frame_dim, spec.value_or_policy.frame_space.shape[-1], act_dim),
-        config.ring_capacity,
-        config.num_envs[0],
-    )
+    with torch.device("cpu"):
+        source_actor = Actor(
+            n_obs=obs_dim,
+            n_act=act_dim,
+            hidden_dim=cfg.agent.actor_hidden_dim,
+            log_std_max=cfg.agent.log_std_max,
+            log_std_min=cfg.agent.log_std_min,
+            use_tanh=cfg.agent.use_tanh,
+            use_layer_norm=cfg.agent.use_layer_norm,
+            action_scale=action_scale,
+            action_bias=action_bias,
+            device="cpu",
+        )
+        normalizer = EmpiricalNormalization(obs_dim, device="cpu")
+        parameter_count = sum(p.numel() for p in source_actor.parameters())
+        shared = WeightChannelShared(fastsac_inference_bundle_spec(obs_dim, parameter_count))
+        sender = HostWeightSender(shared)
+        receiver = HostWeightReceiver(shared, sender.params)
+        sender.publish({"actor": source_actor}, {"obs": normalizer})
+        ring = HostTransitionRing(
+            fastsac_transition_schema(frame_dim, spec.value_or_policy.frame_space.shape[-1], act_dim),
+            config.ring_capacity,
+            config.num_envs[0],
+        )
     collector = Collector(
         wrapped,
         cfg,
@@ -174,8 +185,8 @@ def prepare(config: CollectorConfig) -> PreparedCase:
     collector.reset(obs, critic_obs)
     return PreparedCase(
         step=_step_once,
-        close=wrapped.close,
         before_step=_drain_ring,
+        synchronize=torch.cuda.current_stream(env.device).synchronize if env.device.type == "cuda" else None,
         throughput=float(config.num_envs[0]),
         unit="env steps",
     )

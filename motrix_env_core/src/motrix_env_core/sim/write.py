@@ -447,8 +447,14 @@ class SimWriteCompiler(abc.ABC):
         """Compile a named write set with fixed execution semantics.
 
         Dispatches every declaration to its ``compile_*`` hook in order, then
-        assembles the program from the recorded ops. ``reset=True`` restores
-        selected rows to backend defaults before applying the writes.
+        assembles the program from the recorded ops.
+
+        With ``reset=True``, each execution restores the selected rows' DOF
+        state, actuator controls and physical parameter overrides to backend
+        defaults before applying the writes. Kinematic (mocap) bodies retain
+        their current position and rotation unless explicitly written. To
+        restore the initial pose, write both position and rotation.
+
         ``forward_kinematics`` controls whether execution refreshes derived
         kinematic state when the compiled program can make it stale.
         """

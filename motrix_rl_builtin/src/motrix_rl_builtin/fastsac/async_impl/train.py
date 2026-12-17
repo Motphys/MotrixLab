@@ -3,11 +3,10 @@
 
 """Async (heterogeneous collector/learner) FastSAC trainer.
 
-``train()`` spawns a collector process (CPU env + inference) and a learner
-process (GPU training) that exchange data through the shared-memory ring /
-weight snapshot, so CPU simulation and GPU training overlap. The parent process
-reads env dims, allocates the shared-memory primitives, spawns both workers and
-manages their lifecycle (stop flag, join, crash propagation, cleanup).
+``train()`` spawns collector and learner processes that exchange transitions
+and weights through host shared memory or CUDA IPC. The parent resolves their
+placement, probes the environment metadata, and manages the worker lifecycle.
+CUDA simulation metadata is collected in a separate spawn worker.
 
 Env dims and the play path reuse the sync FastSAC building blocks; the
 per-process training bodies live in ``worker.py``. Select this topology with
@@ -20,32 +19,37 @@ import os
 import random
 import sys
 import time
+from contextlib import closing
+from dataclasses import dataclass, replace
+from multiprocessing.connection import Connection
 from pathlib import Path
 
+import gymnasium as gym
 import numpy as np
 import torch
 import torch.multiprocessing as mp
 
-from motrix_env_core import registry as env_registry
-from motrix_env_core.renderer import RenderConfig
+from motrix_env_core.observations import ObservationSpec
+from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.sim.device import execution_device_context
 from motrix_rl import checkpoints
 from motrix_rl.console import TrainingPanelSession
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.device import resolve_default_device
+from motrix_rl.device import resolve_training_device
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.runs import annotate_run
-from motrix_rl.system_metrics import capture_system_info
-from motrix_rl.worker import WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
+from motrix_rl.topology import CollectorInfo, resolve_async_trainer_topology
+from motrix_rl.worker import Worker, WorkerContext, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.stats import (
     AsyncTrainingStats,
     AsyncTrainingStatsAggregator,
     AsyncTrainingStatsSource,
 )
-from motrix_rl_builtin.fastsac.async_impl.topology import resolve_fastsac_topology
+from motrix_rl_builtin.fastsac.async_impl.topology import with_fastsac_transports
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
     FinalObsStorage,
@@ -63,9 +67,35 @@ from motrix_rl_builtin.fastsac.async_impl.worker import (
     build_env,
 )
 from motrix_rl_builtin.fastsac.config import FastSacCfg
+from motrix_rl_builtin.fastsac.play import play_policy
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
 torch.set_float32_matmul_precision("high")
+
+
+@dataclass(frozen=True)
+class _EnvMetadata:
+    observation_spec: ObservationSpec
+    max_episode_steps: int | None
+    action_space: gym.spaces.Box
+
+
+def _probe_metadata(spec: EnvBuildSpec, seed: int | None) -> _EnvMetadata:
+    with execution_device_context(torch.device(spec.sim_device)), closing(build_env(spec, 1, seed=seed)) as env:
+        env.reset()
+        # The original Gym bounds are already on the host and safe to send through the pipe.
+        return _EnvMetadata(env.observation_spec, env.max_episode_steps, env.env.action_space)
+
+
+@dataclass(frozen=True)
+class _EnvProbe(Worker):
+    env_spec: EnvBuildSpec
+    seed: int | None
+    result: Connection
+
+    def run(self, context: WorkerContext) -> None:
+        with self.result:
+            self.result.send(_probe_metadata(self.env_spec, self.seed))
 
 
 class Trainer(TrainerBase):
@@ -73,32 +103,49 @@ class Trainer(TrainerBase):
         env_name = context.env_name
         self._rlcfg = context.rl_cfg
         self._env_name = env_name
-        self._env_spec = env_registry.resolve(env_name, sim=context.sim)
-        self._render = context.render
+        self._env_spec = context.resolve_env()
         self._resume_from = context.resume_from
         self._context = context
 
     # ------------------------------------------------------------------ setup
-    def _device(self) -> torch.device:
-        if self._rlcfg.device:
-            return torch.device(self._rlcfg.device)
-        return resolve_default_device()
+    def _probe(self, collector: CollectorInfo) -> _EnvMetadata:
+        spec = replace(self._env_spec, requested_sim_device=str(collector.sim_device))
+        if collector.sim_device.type == "cpu":
+            return _probe_metadata(spec, self._context.seed)
 
-    def _make_env(
-        self,
-        num_envs: int,
-        render: RenderConfig | None,
-        device: torch.device | None = None,
-        mode: str = "train",
-    ) -> FastSacEnvWrap:
-        return build_env(
-            self._env_spec,
-            num_envs,
-            device or self._device(),
-            render=render,
-            mode=mode,
-            seed=self._context.seed,
-        )
+        ctx = mp.get_context("spawn")
+        log_path = self._context.run_dir / "logs" / "env-probe.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        rx, tx = ctx.Pipe(duplex=False)
+        with rx, tx:
+            probe = _EnvProbe(spec, self._context.seed, tx)
+            worker = probe.start(
+                ctx,
+                placement=WorkerPlacement(collector.numa_node, collector.cpus),
+                runtime=WorkerRuntime(log_path=log_path),
+            )
+            tx.close()
+            try:
+                if not rx.poll(120):
+                    worker.check()
+                    raise TimeoutError(f"FastSAC environment probe timed out; see {log_path}")
+                try:
+                    metadata = rx.recv()
+                except EOFError:
+                    worker.join(2)
+                    worker.check()
+                    raise WorkerError(f"FastSAC environment probe returned no metadata; see {log_path}") from None
+                worker.join(5)
+                worker.check()
+                return metadata
+            finally:
+                if worker.is_alive:
+                    worker.terminate()
+                    worker.join(5)
+                    if worker.is_alive:
+                        worker.kill()
+                        worker.join()
+                worker.close()
 
     def _dims(self, env: FastSacEnvWrap):
         inner = env.env
@@ -119,7 +166,7 @@ class Trainer(TrainerBase):
             act_dim=act_dim,
             num_envs=env.num_envs,
             cfg=self._rlcfg.agent,
-            device=self._device(),
+            device=env.device,
             action_scale=action_scale,
             action_bias=action_bias,
             observation_spec=env.observation_spec,
@@ -145,31 +192,12 @@ class Trainer(TrainerBase):
 
         if self._context.logging.backend != "tensorboard":
             raise ValueError("FastSAC supports only the 'tensorboard' logging backend.")
-
-        # Read dims once in the parent (cheap 1-env build), then discard. Each
-        # child rebuilds its own env because env objects are not picklable across spawn.
-        probe = self._make_env(1, render=None, device=torch.device("cpu"))
-        probe.reset()
-        obs_dim, critic_obs_dim, act_dim, action_scale, action_bias = self._dims(probe)
-        max_episode_steps = probe.max_episode_steps
-        observation_spec = probe.observation_spec
-        frame_dim = observation_spec.policy.frame_space.shape[-1]
-        value_frame_dim = observation_spec.value_or_policy.frame_space.shape[-1]
-        probe.close()
-        dims = (obs_dim, critic_obs_dim, act_dim)
-
-        learner_device = self._device()
-
         num_collectors = async_options.num_collectors
         num_learners = async_options.num_learners
-        if num_learners < 1:
-            raise ValueError(f"num_learners must be >= 1, got {num_learners}")
-        if num_learners > 1 and num_collectors % num_learners != 0:
-            raise ValueError(f"num_collectors={num_collectors} must divide evenly across num_learners={num_learners}")
-        if cfg.agent.batch_size % num_learners != 0:
-            raise ValueError(
-                f"agent.batch_size={cfg.agent.batch_size} must divide evenly across num_learners={num_learners}"
-            )
+        sim_device = torch.device(self._env_spec.sim_device)
+        # Multiple learners place independently of a fixed simulation GPU.
+        learner_sim = sim_device if num_learners == 1 else torch.device("cpu")
+        default_device = resolve_training_device(learner_sim, cfg.device)
         # NUMA placement (see async_impl/topology.py): each learner binds to
         # its GPU's PCIe-local node and every collector follows its owning
         # learner, so a collector/learner pair never straddles a NUMA node.
@@ -181,38 +209,38 @@ class Trainer(TrainerBase):
         # counter times the shard size is the true transition count (the
         # learner's global_step is an iteration counter that can drift
         # from collection under non-strict UTD).
-        per_collector_envs = num_envs // num_collectors
-        # Shared-memory primitives allocated in the parent, inherited by children.
-        # One SPSC ring + one weight channel per collector: every shared quantity
-        # keeps exactly one producer and one consumer, so the lock-free
-        # single-writer invariants are unchanged by the collector count.
-        #
-        # The ring transport is decided per LEARNER RANK (all-or-nothing over
-        # its collectors, so the rank's drain stays transport-homogeneous):
-        # when every collector of the rank infers on the rank's GPU, its rings
-        # are bare cursors and each learner allocates the CUDA-IPC device
-        # slots, shipping them to its collectors through the one-shot
-        # ring-slot queue; otherwise the rank's rings are host shared memory.
-        # Collectors are co-located with their owning learner's GPU by
-        # default (collector_inference_device="cuda" resolves per owner), so
-        # the IPC path is the default whenever both sides share that GPU.
-        # One resolution pass derives the whole compute layout — which GPU
-        # each worker runs on, env shards, NUMA placement, per-collector
-        # transports (rings + weights) — from the raw device specs; the
-        # workers read their explicit devices from the topology and never
-        # re-resolve a generic spec in-process.
-        param_numel = actor_param_numel(cfg, dims, action_scale, action_bias)
-        topology = resolve_fastsac_topology(
+        topology = resolve_async_trainer_topology(
             num_envs,
             num_collectors,
             num_learners,
             async_options.learner_devices,
             async_options.collector_inference_device,
-            self._device(),
-            async_options,
-            param_numel,
+            default_device,
             cpus_per_collector=cpus_per_collector,
+            sim_device=str(sim_device),
         )
+        if cfg.agent.batch_size % num_learners != 0:
+            raise ValueError(
+                f"agent.batch_size={cfg.agent.batch_size} must divide evenly across num_learners={num_learners}"
+            )
+        per_collector_envs = num_envs // num_collectors
+        probe = self._probe(topology.collectors[0])
+        observation_spec = probe.observation_spec
+        max_episode_steps = probe.max_episode_steps
+        frame_dim = observation_spec.policy.frame_space.shape[-1]
+        value_frame_dim = observation_spec.value_or_policy.frame_space.shape[-1]
+        dims = (
+            observation_spec.policy.space.shape[-1],
+            observation_spec.value_or_policy.space.shape[-1],
+            probe.action_space.shape[-1],
+        )
+        obs_dim, critic_obs_dim, act_dim = dims
+        low = torch.from_numpy(probe.action_space.low).float()
+        high = torch.from_numpy(probe.action_space.high).float()
+        action_scale = (high - low) / 2.0
+        action_bias = (high + low) / 2.0
+        param_numel = actor_param_numel(cfg, dims, action_scale, action_bias)
+        topology = with_fastsac_transports(topology, async_options, param_numel)
         learner_devices = [learner.device for learner in topology.learners]
         collector_devices = [collector.infer_device for collector in topology.collectors]
         numa_nodes = [collector.numa_node for collector in topology.collectors]
@@ -225,14 +253,14 @@ class Trainer(TrainerBase):
         # Provenance for performance snapshots: record the devices this run
         # actually uses (topology is the single source of truth), not the
         # host inventory.
-        annotate_run(self._context.run_dir, system=capture_system_info(topology=topology))
+        sim_devices = [str(collector.sim_device) for collector in topology.collectors]
+        annotate_run(
+            self._context.run_dir,
+            sim_device=sim_devices[0],
+            collector_sim_devices=sim_devices,
+        )
         final_obs_enabled = max_episode_steps is not None
         transition_schema = fastsac_transition_schema(frame_dim, value_frame_dim, act_dim)
-        final_stores: list[FinalObsStorage] | None = (
-            [FinalObsStorage(async_options.ring_capacity, shard, frame_dim, value_frame_dim) for shard in env_shards]
-            if final_obs_enabled
-            else None
-        )
         rings: list[HostTransitionRing | RingCursors] = [
             RingCursors()
             if ipc
@@ -240,9 +268,13 @@ class Trainer(TrainerBase):
                 transition_schema,
                 async_options.ring_capacity,
                 shard,
-                payload_store=final_stores[i] if final_stores is not None else None,
+                payload_store=(
+                    FinalObsStorage(async_options.ring_capacity, shard, frame_dim, value_frame_dim)
+                    if final_obs_enabled
+                    else None
+                ),
             )
-            for i, (ipc, shard) in enumerate(zip(ring_ipc, env_shards))
+            for ipc, shard in zip(ring_ipc, env_shards)
         ]
         weights = [
             WeightChannelShared(fastsac_inference_bundle_spec(obs_dim, param_numel)) for _ in range(num_collectors)
@@ -306,10 +338,11 @@ class Trainer(TrainerBase):
             unique_collector_devices[0] if len(unique_collector_devices) == 1 else unique_collector_devices
         )
         print(
-            f"[motrix.fastsac async] collector/learner training '{self._env_name}' learner={learner_device} "
+            f"[motrix.fastsac async] collector/learner training '{self._env_name}' learner={learner_devices[0]} "
             f"learner_replicas={num_learners} "
             + (f"learner_devices={[str(d) for d in learner_devices]} " if num_learners > 1 else "")
-            + f"collector_env=cpu collector_inference={collector_banner} num_collectors={num_collectors} "
+            + f"collector_env={list(dict.fromkeys(sim_devices))} collector_inference={collector_banner} "
+            f"num_collectors={num_collectors} "
             f"numa_nodes={numa_nodes} learner_numa_nodes={learner_numa_nodes} "
             f"num_envs={num_envs} iters={num_iterations} "
             f"from={resume_step} utd_mode={async_options.utd_mode}"
@@ -348,6 +381,7 @@ class Trainer(TrainerBase):
                 num_learners=num_learners,
                 rendezvous_file=rendezvous_file,
                 learner_device=topology.learners[rank].device,
+                report_topology=topology if rank == 0 else None,
                 notify_checkpoints=training_log.live.enabled,
                 all_rings=rings,
                 weight_ipc=[weight_ipc[i] for i in range(num_collectors) if weight_channels[i].producer_id == rank],
@@ -356,17 +390,13 @@ class Trainer(TrainerBase):
                     for i in range(num_collectors)
                     if transition_channels[i].consumer_id == rank
                 ],
-                final_stores=(
-                    [final_stores[i] for i in range(num_collectors) if transition_channels[i].consumer_id == rank]
-                    if final_stores is not None
-                    else None
-                ),
+                final_obs_enabled=final_obs_enabled,
             )
             for rank in range(num_learners)
         ]
         collector_tasks = [
             CollectorWorker(
-                env_spec=self._env_spec,
+                env_spec=replace(self._env_spec, requested_sim_device=sim_devices[i]),
                 cfg=cfg,
                 num_envs=env_shards[i],
                 dims=dims,
@@ -383,7 +413,6 @@ class Trainer(TrainerBase):
                 collector_id=i,
                 collector_device=topology.collectors[i].infer_device,
                 handshake=handshake,
-                final_store=final_stores[i] if final_stores is not None else None,
             )
             for i in range(num_collectors)
         ]
@@ -648,24 +677,4 @@ class Trainer(TrainerBase):
     # ------------------------------------------------------------------ play
     def play(self, policy: str) -> None:
         self._set_seed(self._context.seed)
-        env = self._make_env(
-            self._context.play_num_envs,
-            render=self._render,
-            mode="play",
-        )
-        obs, _ = env.reset()
-        agent = self._make_agent(env)
-        ckpt = torch.load(policy, map_location=agent.device, weights_only=False)
-        agent.load_state_dict(ckpt)
-        agent.actor.eval()
-        if hasattr(agent.obs_normalizer, "eval"):
-            agent.obs_normalizer.eval()
-
-        try:
-            while True:
-                actions = agent.act(obs, deterministic=True)
-                obs = env.step(actions).obs
-                if env.render() is False:
-                    break
-        finally:
-            env.close()
+        play_policy(self._env_spec, self._context, self._make_agent, policy)

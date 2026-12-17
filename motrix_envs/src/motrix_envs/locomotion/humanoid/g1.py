@@ -6,6 +6,7 @@
 
 from dataclasses import replace
 
+import torch
 from motrix_robots.unitree import UnitreeG129Dof
 
 from motrix_env_core import registry
@@ -128,7 +129,7 @@ def make_g129dof_walk_flat_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     cfg.events["push"] = FuncEventCfg(
         func=root_velocity_kick,
         params={
-            "max_velocity": (1.0, 1.0, 0.0),
+            "max_velocity": torch.tensor((1.0, 1.0, 0.0), dtype=torch.float32),
             "sim_writes": {"velocity": AddBodyLinearVelocityWrite(selection=BodySelector("robot"))},
         },
         mode="interval",

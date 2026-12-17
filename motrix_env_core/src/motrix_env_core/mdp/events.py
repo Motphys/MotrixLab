@@ -14,13 +14,20 @@ def root_velocity_kick(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
     sim_writes: Mapping[str, torch.Tensor],
-    max_velocity: tuple[float, float, float],
+    max_velocity: tuple[float, float, float] | torch.Tensor,
 ) -> None:
-    """Add a world-frame velocity delta; preserve axes with zero amplitude."""
+    """Add a world-frame velocity delta scaled by an XYZ tuple or a bound tensor."""
     out = sim_writes["velocity"]
     # The backend adds this delta directly to current velocity; no state read.
-    # Static amplitudes follow the backend output, not Torch's default device.
-    out.copy_((ctx.rand.uniform_like(out) * 2.0 - 1.0) * out.new_tensor(max_velocity))
+    delta = ctx.rand.uniform_like(out) * 2.0 - 1.0
+    if isinstance(max_velocity, torch.Tensor):
+        out.copy_(delta * max_velocity)
+        return
+
+    # Fill in the output dtype without uploading a host tensor on every kick.
+    for component, amplitude in zip(out.unbind(-1), max_velocity, strict=True):
+        component.fill_(amplitude)
+    out.mul_(delta)
 
 
 __all__ = ["root_velocity_kick"]

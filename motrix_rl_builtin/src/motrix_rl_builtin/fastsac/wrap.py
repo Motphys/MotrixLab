@@ -11,6 +11,7 @@ from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
 from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
+from motrix_rl.device import index_cuda_device
 
 
 @dataclass
@@ -19,6 +20,8 @@ class FastSacStepResult:
 
     Observations follow the frontend's auto-reset semantics. ``final_obs``
     carries truncated rows before reset, or is absent when no snapshot exists.
+    It stays on the simulation device until replay or ring storage copies the
+    selected frames to its own device.
     """
 
     obs: torch.Tensor
@@ -35,15 +38,15 @@ class FastSacStepResult:
 class FastSacEnvWrap:
     """Environment adapter consumed by FastSAC.
 
-    Construction does not initialize the environment. Owners must call reset
-    before reading observation specs or constructing networks.
+    Construct and step the wrapper in the simulation device scope. Owners must
+    call reset before reading observation specs or constructing networks.
 
     Wraps a Motrix environment (``ArrayEnv`` frontends) as the torch-tensor
     vectorized environment consumed by FastSAC. The frontend already exposes
-    torch state and consumes torch actions; state passes through with only a
-    device move to the trainer device. Environments simulate on CPU, so the
-    actor maps its tanh output to the action range declared by the
-    environment and the wrapper clips on CPU before stepping. Done
+    torch state and consumes torch actions. The wrapper moves observations,
+    rewards and done flags to the trainer device. The actor maps its tanh output to the
+    action range declared by the environment. The wrapper clips actions on
+    the simulation device before stepping. Done
     environments are auto-reset by the environment; the returned observation
     is therefore the post-reset observation for those environments.
     """
@@ -54,11 +57,12 @@ class FastSacEnvWrap:
             raise TypeError("FastSAC supports only Box action spaces.")
 
         self._env = env
-        self.device = device
+        self.device = index_cuda_device(device)
         self.num_envs = env.num_envs
-        # Bounds live on CPU alongside the env-bound actions clamped in step.
+        # Clamp actions alongside the simulator.
         self._low_t = torch.as_tensor(action_space.low, dtype=torch.float32)
         self._high_t = torch.as_tensor(action_space.high, dtype=torch.float32)
+
         self._renderer = create_renderer(env, render)
 
     @property
@@ -94,14 +98,14 @@ class FastSacEnvWrap:
 
     def final_frames(self, result: FastSacStepResult) -> FinalObs | None:
         final = result.final_obs
-        if result.truncated.any() and final is None:
-            raise RuntimeError("FastSAC truncation bootstrap requires pre-reset final observations")
         if final is None:
+            if result.truncated.any():
+                raise RuntimeError("FastSAC truncation bootstrap requires pre-reset final observations")
             return None
         return FinalObs(final.env_ids, self.stage_frames(final.obs.policy, final.obs.value_or_policy))
 
     def step(self, actions: torch.Tensor) -> FastSacStepResult:
-        env_actions = torch.clamp(actions.detach().cpu(), self._low_t, self._high_t)
+        env_actions = torch.clamp(actions.detach().to(self._low_t.device), self._low_t, self._high_t)
         state = self._env.step(env_actions)
         return FastSacStepResult(
             obs=state.obs.policy.to(self.device),
@@ -120,8 +124,7 @@ class FastSacEnvWrap:
     @property
     def max_episode_steps(self) -> int | None:
         """The environment's time-limit in control steps, or ``None``."""
-        resolver = getattr(self._env, "_max_episode_steps", None)
-        return resolver() if resolver is not None else None
+        return self._env._max_episode_steps()
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:
@@ -130,4 +133,5 @@ class FastSacEnvWrap:
 
     def close(self) -> None:
         if self._renderer is not None:
-            self._renderer.close()
+            with self._env.device_context():
+                self._renderer.close()

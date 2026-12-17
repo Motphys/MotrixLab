@@ -29,7 +29,7 @@ from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler, build_scene_model
-from motrix_env_motrixsim.runtime import MotrixSimModelCompiler, _scene_entity_map
+from motrix_env_motrixsim_common.model import MotrixSimModelCompiler, build_scene_entity_map
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def articulated_scene(tmp_path: Path) -> tuple[SceneCfg, mtx.SceneModel]:
 
 def test_empty_compile_does_not_create_native_state_or_initial_coordinates(articulated_scene) -> None:
     scene, native = articulated_scene
-    compiler = MotrixSimModelCompiler(native, _scene_entity_map(native, scene, {"robot": {}}))
+    compiler = MotrixSimModelCompiler(native, build_scene_entity_map(native, scene, {"robot": {}}))
     # Both are public native resource boundaries: even an empty declaration list
     # must not allocate batch state or compute coordinates/FK on the caller's behalf.
     with (
@@ -66,7 +66,7 @@ def test_empty_compile_does_not_create_native_state_or_initial_coordinates(artic
 
 def test_initial_base_and_link_queries_share_one_native_fk_snapshot(articulated_scene) -> None:
     scene, native = articulated_scene
-    compiler = MotrixSimModelCompiler(native, _scene_entity_map(native, scene, {"robot": {}}))
+    compiler = MotrixSimModelCompiler(native, build_scene_entity_map(native, scene, {"robot": {}}))
     position = InitialBasePositionQuery(BodySelector("robot"))
     rotation = InitialBaseQuaternionQuery(BodySelector("robot"))
     links = InitialLinkQuaternionQuery(LinkSelector("robot", names=("tip", "base")))
@@ -94,7 +94,7 @@ def test_initial_base_and_link_queries_share_one_native_fk_snapshot(articulated_
 
 def test_native_body_coordinates_retain_ball_quaternion_and_scalar_queries_ignore_it(articulated_scene) -> None:
     scene, native = articulated_scene
-    compiler = MotrixSimModelCompiler(native, _scene_entity_map(native, scene, {"robot": {}}))
+    compiler = MotrixSimModelCompiler(native, build_scene_entity_map(native, scene, {"robot": {}}))
     full = InitialDofPositionQuery()
     body = InitialBodyJointPositionQuery(BodySelector("robot"))
     scalar = InitialJointPositionQuery(JointSelector("robot", names=("slide",)))
@@ -129,7 +129,9 @@ def test_configured_initial_pose_is_distinct_from_named_default(tmp_path: Path) 
     scene = SceneCfg(objs=SceneObjsCfg(robot=robot))
     scene_compiler = MotrixSimSceneCompiler()
     native = scene_compiler.compile(scene, SimCfg())
-    compiler = MotrixSimModelCompiler(native, _scene_entity_map(native, scene, scene_compiler.entity_actuator_names))
+    compiler = MotrixSimModelCompiler(
+        native, build_scene_entity_map(native, scene, scene_compiler.entity_actuator_names)
+    )
     initial = InitialJointPositionQuery(JointSelector("robot"))
     body = InitialBodyJointPositionQuery(BodySelector("robot"))
     default = ActuatorJointPositionQuery(ActuatorSelector("robot"))

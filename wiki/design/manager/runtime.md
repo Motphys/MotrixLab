@@ -270,10 +270,11 @@ interval 事件仍使用各自独立的 program。
 及动态 K specialization 成本，是否编译应由具体负载测量决定，不与每步 evaluate/observe 图
 融合；step 事件形状静态（全批、每步一次），已并入 fused kernel。
 
-`motrix_env_core.mdp.events.root_velocity_kick` 是普通数值函数，通过 `FuncEventCfg` 的 `params` 显式声明
-`max_velocity` 和 `AddBodyLinearVelocityWrite`，由 `mode` 与 `interval_range_s` 配置触发方式，提供世界坐标 XYZ 速度增量，
-不是力或冲量；幅度为零的轴保持不变。G1 walk preset 启用 5–10 秒间隔、XY 各 1 m/s
-幅度的 push；设置 `cfg.events.push = None` 可单独关闭 push，保留 reset 事件。其他 humanoid preset 不隐式启用 push。
+`motrix_env_core.mdp.events.root_velocity_kick` 通过 `FuncEventCfg.params` 显式声明
+`max_velocity` 和 `AddBodyLinearVelocityWrite`，由 `mode` 与 `interval_range_s` 配置触发方式。
+`max_velocity` 接受浮点数三元组或绑定到仿真设备的张量，按世界坐标 XYZ 顺序给出各轴的速度增量幅度。
+幅度为零的轴保持不变。G1 行走任务使用张量，每隔 5–10 秒触发一次 push，XY 两轴幅度各为 1 m/s，Z 轴幅度为零。
+设置 `cfg.events["push"] = None` 可单独关闭 push，保留 reset 事件。其他 humanoid preset 不隐式启用 push。
 该 term 仅采样 delta，使用 backend-neutral `AddBodyLinearVelocityWrite` 映射到 MotrixSim
 原生 `AddBodyLinearVelocity`，直接在当前线速度 DOF 上累加，不读取 root velocity 或
 link kinematics；Z 增量为零即保留当前 Z 速度。buffer 不自动清零，重复执行继续累加；

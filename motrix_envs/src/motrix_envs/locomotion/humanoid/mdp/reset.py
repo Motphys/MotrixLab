@@ -33,16 +33,16 @@ def reset_walk_state(
     if spawn_xy_range > 0.0:
         count = env_ids.numel()
         x = _uniform_range(
-            ctx.rand.uniform((count,), dtype=initial_position.dtype, device=initial_position.device),
+            ctx.rand.uniform((count,), dtype=initial_position.dtype),
             -spawn_xy_range,
             spawn_xy_range,
         )
         y = _uniform_range(
-            ctx.rand.uniform((count,), dtype=initial_position.dtype, device=initial_position.device),
+            ctx.rand.uniform((count,), dtype=initial_position.dtype),
             -spawn_xy_range,
             spawn_xy_range,
         )
-        offsets = torch.tensor([-0.15, 0.0, 0.15], dtype=torch.float64, device=initial_position.device)
+        offsets = torch.linspace(-0.15, 0.15, steps=3, dtype=torch.float64)
         xs = x.double()[:, None] + offsets[None, :]
         ys = y.double()[:, None] + offsets[None, :]
         xs9 = xs[:, :, None].expand(-1, -1, 3).reshape(-1)
@@ -67,7 +67,7 @@ def randomize_walk_friction(
     output: torch.Tensor,
 ) -> None:
     """Apply one ratio per reset row to all three ground friction components."""
-    u = ctx.rand.uniform((env_ids.numel(), 1), dtype=nominal.dtype, device=nominal.device)
+    u = ctx.rand.uniform((env_ids.numel(), 1), dtype=nominal.dtype)
     output[:, 0] = nominal * _uniform_range(u, *scale_range)
 
 
@@ -80,5 +80,5 @@ def randomize_walk_base_mass(
     output: torch.Tensor,
 ) -> None:
     """Add a sampled offset to the nominal single base-link mass."""
-    u = ctx.rand.uniform((env_ids.numel(), 1), dtype=nominal.dtype, device=nominal.device)
+    u = ctx.rand.uniform((env_ids.numel(), 1), dtype=nominal.dtype)
     output[:] = nominal + _uniform_range(u, *offset_range)

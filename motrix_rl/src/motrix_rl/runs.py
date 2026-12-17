@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,8 @@ class RunMetadata:
     motrixlab_version: str | None = None
     system: dict | None = None
     performance: dict | None = None
+    sim_device: str | None = None
+    collector_sim_devices: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -41,13 +43,22 @@ class RunContext:
 
     @property
     def sim(self) -> str | None:
-        """Return the registered simulator name backing manager environments."""
+        """Return the registered simulator name for this run."""
         return self.metadata.sim
 
     @property
     def checkpoint_dir(self) -> Path:
         """Return the standard checkpoint artifact directory for this run."""
         return self.run_dir / CHECKPOINTS_DIRNAME
+
+
+def resolve_play_metadata(
+    metadata: RunMetadata, *, sim: str | None = None, sim_device: str | None = None
+) -> RunMetadata:
+    """Keep the recorded device unless playback switches backend or specifies a device."""
+    if sim is not None and sim != metadata.sim:
+        return replace(metadata, sim=sim, sim_device=sim_device)
+    return metadata if sim_device is None else replace(metadata, sim_device=sim_device)
 
 
 def make_metadata(
@@ -58,6 +69,7 @@ def make_metadata(
     seed: int | None,
     checkpoint_format: str,
     sim: str | None = None,
+    sim_device: str | None = None,
 ) -> RunMetadata:
     return RunMetadata(
         env_name=env_name,
@@ -68,6 +80,7 @@ def make_metadata(
         created_at=datetime.now(timezone.utc).isoformat(),
         checkpoint_format=checkpoint_format,
         sim=sim,
+        sim_device=sim_device,
     )
 
 
@@ -80,6 +93,7 @@ def create_run_context(
     checkpoint_format: str | None,
     runs_root: Path | str = LOG_DIR_PREFIX,
     sim: str | None = None,
+    sim_device: str | None = None,
 ) -> RunContext:
     """Create a framework-owned run directory and write its metadata.
 
@@ -91,7 +105,8 @@ def create_run_context(
         seed: Run seed after applying CLI/config overrides.
         checkpoint_format: Preferred checkpoint storage format for this trainer.
         runs_root: Root directory under which run directories are created.
-        sim: Registered simulator name backing manager environments, if specified.
+        sim: Registered simulator name, if specified.
+        sim_device: Simulation placement used to build the environment.
     """
     run_dir = _new_run_dir(runs_root, env_name, rllib, train_backend, algo)
     metadata = make_metadata(
@@ -102,6 +117,7 @@ def create_run_context(
         seed=seed,
         checkpoint_format=_normalize_checkpoint_format(checkpoint_format) or "",
         sim=sim,
+        sim_device=sim_device,
     )
     write_metadata(run_dir, metadata)
     context = RunContext(run_dir=run_dir, metadata=metadata)

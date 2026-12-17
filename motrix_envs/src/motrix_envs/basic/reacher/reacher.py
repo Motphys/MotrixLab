@@ -143,4 +143,4 @@ class Reacher2DEnv(DirectEnv):
 
         target_pose = self.sim_data["target_pos"][env_ids]
         self._target_xyz[env_ids] = target_pose
-        self._target_xyz[env_ids, 2] = 0.0
+        self._target_xyz[:, 2].index_fill_(0, env_ids, 0.0)

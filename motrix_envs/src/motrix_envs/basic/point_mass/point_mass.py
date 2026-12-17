@@ -132,15 +132,11 @@ class PointMassEnv(DirectEnv):
 
         # Path optimization reward - encourages straight-line movement
         # Calculate alignment between velocity direction and target direction
-        if bool(dist_to_target.max() > 0):
-            delta = target_pos - point_pos
-            delta_norm = torch.linalg.norm(delta, dim=-1, keepdim=True)
-            delta_normalized = delta / delta_norm
-            vel_normalized = dof_vel / (torch.linalg.norm(dof_vel, dim=-1, keepdim=True) + 1e-6)
-            direction_alignment = torch.sum(delta_normalized * vel_normalized, dim=-1)
-            path_reward = 0.5 * direction_alignment
-        else:
-            path_reward = 0.0
+        delta = target_pos - point_pos
+        delta_normalized = delta / dist_to_target[:, None]
+        vel_normalized = dof_vel / (vel_magnitude[:, None] + 1e-6)
+        direction_alignment = torch.sum(delta_normalized * vel_normalized, dim=-1)
+        path_reward = torch.where(dist_to_target.max() > 0, 0.5 * direction_alignment, 0.0)
 
         # Total reward
         rwd = distance_reward + target_bonus + continuous_reward + path_reward - center_penalty - control_penalty
@@ -186,6 +182,6 @@ class PointMassEnv(DirectEnv):
         self._reset_program.execute(env_ids)
 
         # Reset target stay counter for the environments being reset
-        self._in_target_steps[env_ids] = 0
+        self._in_target_steps.index_fill_(0, env_ids, 0)
 
         self.sim_data.execute(env_ids)

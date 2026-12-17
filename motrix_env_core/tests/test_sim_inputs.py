@@ -400,6 +400,13 @@ def test_joint_values_follow_selection_not_mapping_order(
     torch.testing.assert_close(values, torch.tensor(expected))
 
 
+def test_joint_values_follow_binding_device(model: SimModel) -> None:
+    declaration = JointValuesBinding(selection=JointSelector(names=("left_knee",)), values={"left_knee": 2.5})
+    with torch.device("meta"):
+        values = declaration.resolve(model, context="weights")
+    assert values.device.type == "meta"
+
+
 def test_joint_values_snapshot_mapping_and_hash_independent_of_insertion_order(model: SimModel) -> None:
     source = {"left_hip": 1.0, "left_knee": 2.0}
     selection = JointSelector(names=("left_knee", "left_hip"))

@@ -15,6 +15,7 @@ from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
+    from motrix_env_core.registry import EnvBuildSpec
     from motrix_env_core.renderer import RenderConfig
 
 CfgT = TypeVar("CfgT")
@@ -55,6 +56,13 @@ class TrainerContext(Generic[CfgT]):
     # Live metrics for this run; disabled unless the control plane enabled it for training.
     metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
     cpu_scheduling: CpuSchedulingCfg = field(default_factory=CpuSchedulingCfg)
+    sim_device: str | None = None
+
+    def resolve_env(self) -> EnvBuildSpec:
+        """Resolve a spawn-safe environment spec carrying this run's simulator selection."""
+        from motrix_env_core.registry import resolve
+
+        return resolve(self.env_name, sim=self.sim, sim_device=self.sim_device)
 
 
 @dataclass(frozen=True)

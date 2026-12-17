@@ -76,6 +76,7 @@ class FrankaLiftCubeEnv(DirectEnv):
 
         self._num_dof_pos = 9  # self._model.num_dof_pos # 9
         self._num_dof_vel = 9  # self._model.num_dof_vel # 9
+        self._init_cube_rotation = torch.tensor([1.0, 0.0, 0.0, 0.0], dtype=torch.float32)
         self._init_dof_pos = self.default_joint_pos
         self._init_dof_vel = torch.zeros(self._num_dof_vel, dtype=torch.float32)
 
@@ -197,14 +198,12 @@ class FrankaLiftCubeEnv(DirectEnv):
 
         self._reset_program.buffer("robot_position")[env_ids] = robot_dof_pos
         self._reset_program.buffer("robot_velocity")[env_ids] = self._init_dof_vel
-        self._reset_program.buffer("cube_position")[env_ids, 0] = torch.tensor(
-            [pos_x, pos_y, 0.05], dtype=torch.float32
+        self._reset_program.buffer("cube_position")[env_ids, 0] = torch.stack(
+            (pos_x, pos_y, torch.full_like(pos_x, 0.05))
         )
-        self._reset_program.buffer("cube_rotation")[env_ids, 0] = torch.tensor(
-            [1.0, 0.0, 0.0, 0.0], dtype=torch.float32
-        )
-        self._reset_program.buffer("cube_linear_velocity")[:, 0][env_ids] = 0.0
-        self._reset_program.buffer("cube_angular_velocity")[:, 0][env_ids] = 0.0
+        self._reset_program.buffer("cube_rotation")[env_ids, 0] = self._init_cube_rotation
+        self._reset_program.buffer("cube_linear_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
+        self._reset_program.buffer("cube_angular_velocity")[:, 0].index_fill_(0, env_ids, 0.0)
         self._reset_program.execute(env_ids)
         self.sim_data.execute(env_ids)
 
@@ -213,8 +212,8 @@ class FrankaLiftCubeEnv(DirectEnv):
 
         # Write episode-scoped state for the reset rows
         self._commands[env_ids] = commands
-        self._current_actions[env_ids] = 0.0
-        self._last_actions[env_ids] = 0.0
+        self._current_actions.index_fill_(0, env_ids, 0.0)
+        self._last_actions.index_fill_(0, env_ids, 0.0)
 
     def _check_termination(self, state: ArrayEnvState):
         cube_height = self.get_cube_pose(slice(None))[:, 2]

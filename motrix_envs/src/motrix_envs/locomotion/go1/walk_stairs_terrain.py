@@ -27,8 +27,6 @@ _CONTROL_RANGE = ActuatorSelector(entity=None).range
 _INITIAL_BASE_POSITION = BodySelector("robot").default_position
 _INITIAL_BASE_QUATERNION = BodySelector("robot").default_quaternion
 
-_GRAVITY = torch.tensor([0, 0, -1], dtype=torch.float32)
-
 
 def _sim_data_queries(cfg: Go1WalkDirectStairsEnvCfg):
     return {
@@ -59,6 +57,7 @@ class Go1WalkStairsTask(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
+        self._gravity = torch.tensor([0, 0, -1], dtype=torch.float32)
         self.model = self.sim.compile_model((_CONTROL_RANGE, _INITIAL_BASE_POSITION, _INITIAL_BASE_QUATERNION))
         self._actuator_ctrl_range = _CONTROL_RANGE.resolve(self.model, context=type(self).__name__)
         self._init_base_pose = torch.cat(
@@ -183,6 +182,8 @@ class Go1WalkStairsTask(DirectEnv):
         # Episode-scoped task state: full-batch buffers, reset writes the done
         # rows in place.
         num_envs = self._num_envs
+        self._command_low, high = torch.tensor(cfg.commands.vel_limit, dtype=torch.float32).unbind()
+        self._command_span = high - self._command_low
         self._commands = torch.zeros((num_envs, 3), dtype=torch.float32)
         self._contacts = torch.zeros((num_envs, self.foot_check_num), dtype=torch.bool)
         self._contact_force = torch.zeros((num_envs, 12), dtype=torch.float32)
@@ -234,7 +235,7 @@ class Go1WalkStairsTask(DirectEnv):
         linear_vel = inputs["local_linvel"]
         gyro = inputs["gyro"]
         base_quat = inputs["root_quat"]
-        local_gravity = rotate_inverse(base_quat, _GRAVITY)
+        local_gravity = rotate_inverse(base_quat, self._gravity)
         diff = inputs["robot_joint_pos"] - self.default_angles
         noisy_linvel = linear_vel * self.cfg.normalization.lin_vel
         noisy_gyro = gyro * self.cfg.normalization.ang_vel
@@ -291,10 +292,8 @@ class Go1WalkStairsTask(DirectEnv):
             force.append(contact_force)
         self._contact_force.copy_(torch.cat(force, dim=1))
 
-    def resample_commands(self, num_envs: int):
-        low = torch.tensor(self.cfg.commands.vel_limit[0], dtype=torch.float32)
-        high = torch.tensor(self.cfg.commands.vel_limit[1], dtype=torch.float32)
-        return low + (high - low) * torch.rand((num_envs, 3), dtype=torch.float32)
+    def resample_commands(self, num_envs: int) -> torch.Tensor:
+        return self._command_low + self._command_span * torch.rand((num_envs, 3), dtype=torch.float32)
 
     def update_reward(self, state: ArrayEnvState) -> ArrayEnvState:
         terminated = state.terminated
@@ -318,7 +317,7 @@ class Go1WalkStairsTask(DirectEnv):
         base_pose = self._init_base_pose.repeat(num_reset, 1)
 
         num_period = 25
-        idx = (torch.arange(num_reset, device=env_ids.device) + self.period_counter) % num_period
+        idx = (torch.arange(num_reset) + self.period_counter) % num_period
         self.period_counter = (self.period_counter + num_reset) % num_period
         base_pose[:, :3] = self.offset_list[idx]
 
@@ -371,7 +370,7 @@ class Go1WalkStairsTask(DirectEnv):
     def _reward_orientation(self):
         # Penalize non flat base orientation
         base_quat = self.sim_data["root_quat"]
-        gravity = rotate_inverse(base_quat, _GRAVITY)
+        gravity = rotate_inverse(base_quat, self._gravity)
         return torch.sum(torch.square(gravity[:, :2]), dim=1)
 
     def _reward_torques(self):

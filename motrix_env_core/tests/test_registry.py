@@ -328,6 +328,15 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
 
     @registry.env(env_name)
     class CustomEnv(DirectEnv[CustomEnvCfg]):
+        def __init__(self, cfg, num_envs=1, backend=None):
+            self.constructor_tensor = torch.empty(1)
+            super().__init__(cfg, num_envs, backend)
+            self.task_tensor = torch.empty(self.num_envs)
+
+        def _init_owned_state(self):
+            super()._init_owned_state()
+            self.initialization_tensor = torch.empty(1)
+
         @property
         def observation_spec(self) -> ObservationSpec:
             return ObservationSpec(
@@ -347,7 +356,21 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
         def reset(self, env_ids: torch.Tensor) -> None:
             pass
 
-    env = registry.make(env_name, num_envs=2, sim="fake-registry")
+    with torch.device("meta"):
+        with pytest.raises(RuntimeError, match="rollout interrupted"):
+            env = registry.make(env_name, num_envs=2, sim="fake-registry")
+            assert torch.empty(0).device.type == "meta"
+            with env.device_context():
+                env.initialize()
+                assert torch.empty(0).device == env.device
+                raise RuntimeError("rollout interrupted")
+        assert torch.empty(0).device.type == "meta"
+        assert env.constructor_tensor.device.type == "cpu"
+        assert env.initialization_tensor.device.type == "cpu"
+        assert env.task_tensor.device.type == "cpu"
+        bare_env = registry.EnvBuildSpec(CustomEnv, env.cfg, sim="fake-registry").make(num_envs=2)
+        assert bare_env.task_tensor.device.type == "cpu"
+        assert torch.empty(1).device.type == "meta"
 
     assert isinstance(env, CustomEnv)
     assert env.num_envs == 2
@@ -443,6 +466,26 @@ def _register_plugin_env(name):
     registry.env(name)(_PluginEnv)
 
 
+def test_resolve_validates_device_override_and_preserves_input(monkeypatch):
+    from motrix_env_core.sim import registry as sim_registry
+
+    class AcceleratedBackend(_FakeRegistryBackend):
+        device_type = "cuda"
+
+    monkeypatch.setattr(sim_registry, "_discovered", True)
+    monkeypatch.setattr(sim_registry, "_default_sim_backend", "fake-registry")
+    monkeypatch.setitem(sim_registry._sim_backends, "fake-gpu", lambda: AcceleratedBackend)
+
+    _register_plugin_env("device-override")
+    cfg = registry.make_env_config("device-override")
+    with pytest.raises(ValueError, match="sim_device"):
+        registry.resolve("device-override", cfg, sim_device="cuda:0")
+    assert registry.resolve("device-override", cfg, sim_device="cpu").sim_device == "cpu"
+    spec = registry.resolve("device-override", cfg, sim="fake-gpu", sim_device="cuda:2")
+    assert spec.sim_device == "cuda:2"
+    assert cfg.backend is None
+
+
 @pytest.mark.parametrize("query", ["contains", "config", "resolve", "make", "list"])
 def test_env_plugins_are_lazy_sorted_once_at_every_query_boundary(monkeypatch, query):
     calls = []
@@ -470,7 +513,7 @@ def test_env_plugins_are_lazy_sorted_once_at_every_query_boundary(monkeypatch, q
     elif query == "resolve":
         assert registry.resolve("plugin-a", env_cfg=_PluginEnvCfg()).env_cls is _PluginEnv
     elif query == "make":
-        cls, cfg = registry.make("plugin-a")
+        cls, cfg = registry.make("plugin-a", sim="fake-registry")
         assert cls is _PluginEnv
         assert isinstance(cfg, _PluginEnvCfg)
     else:

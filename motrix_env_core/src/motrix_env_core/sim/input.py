@@ -39,8 +39,4 @@ class JointValuesBinding(SimModelDeclaration[torch.Tensor]):
         missing = tuple(name for name in names if name not in values)
         if missing:
             raise KeyError(f"{context}: joint values must cover all selected joints; missing={missing}")
-        return torch.tensor(
-            [values[name] for name in names],
-            dtype=torch.float32,
-            device="cpu",
-        )
+        return torch.tensor([values[name] for name in names], dtype=torch.float32)

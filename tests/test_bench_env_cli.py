@@ -1,10 +1,13 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+import json
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import torch
 from motrixlab.benchmark import env as env_benchmark
 from motrixlab.commands import bench
 
@@ -54,13 +57,21 @@ def test_named_dispatch_renders_env_step_results(benchmark, monkeypatch, capsys)
     assert run_calls[0].warmup == 10
 
 
-def test_named_dispatch_env_step_json(benchmark, monkeypatch, capsys):
-    monkeypatch.setattr(env_benchmark, "run", lambda config: [_result()])
+def test_named_dispatch_env_step_json(benchmark, monkeypatch, capfd):
+    def run(config):
+        print("Python diagnostic")
+        os.write(1, b"native diagnostic\n")
+        return [_result()]
+
+    monkeypatch.setattr(env_benchmark, "run", run)
     monkeypatch.setattr(sys, "argv", ["mxlab bench", "env.step", "--env", "cartpole", "--json"])
     assert benchmark.main() == 0
-    out = capsys.readouterr().out.strip()
-    assert '"benchmark": "env.step"' in out
-    assert '"label": "cartpole (num_envs=2048)"' in out
+    out, err = capfd.readouterr()
+    (result,) = map(json.loads, out.splitlines())
+    assert result["benchmark"] == "env.step"
+    assert result["label"] == "cartpole (num_envs=2048)"
+    assert "Python diagnostic" in err
+    assert "native diagnostic" in err
 
 
 def test_env_step_runs_each_requested_batch(monkeypatch):
@@ -84,7 +95,7 @@ def test_env_step_runs_each_requested_batch(monkeypatch):
     assert [result.label for result in results] == ["cartpole (num_envs=4)", "cartpole (num_envs=8)"]
 
 
-def test_breakdown_warms_separately_and_excludes_warmup_from_profile(monkeypatch) -> None:
+def test_breakdown_warms_separately_and_excludes_warmup_from_profile(monkeypatch, capsys) -> None:
     from motrix_env_core.perf import Perf
 
     perf = Perf()
@@ -107,14 +118,17 @@ def test_breakdown_warms_separately_and_excludes_warmup_from_profile(monkeypatch
     )
     monkeypatch.setattr(env_benchmark, "prepare", lambda config: PreparedCase(step=lambda: None))
     monkeypatch.setattr(
-        env_benchmark.workload, "prepare_case", lambda config, n: (SimpleNamespace(perf=perf), profile_case)
+        env_benchmark.workload,
+        "prepare_case",
+        lambda config, n: (SimpleNamespace(perf=perf, device=torch.device("cuda:1")), profile_case),
     )
     monkeypatch.setattr(env_benchmark.runner, "print_profile_tree", lambda root: None)
     config = env_benchmark.EnvStepConfig(steps=3, warmup=2, env_name="reference", num_envs=(4,), breakdown=True)
     env_benchmark.run(config)
     assert calls == [1, 2, 3, 4, 5]
     assert observed == [3, 4, 5]
-    assert events == [("before", 0), ("sync", 1), ("before", 1), ("sync", 2)]
+    assert events == [("before", 0), ("sync", 1), ("before", 1), ("sync", 2), ("sync", 3), ("sync", 4), ("sync", 5)]
+    assert "Post-step CUDA waits" in capsys.readouterr().err
     assert perf.snapshot()[0].count == 3
     closed.assert_called_once()
 
