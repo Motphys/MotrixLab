@@ -6,16 +6,30 @@ import pytest
 import torch
 
 from motrix_rl import numa as system_numa
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.topology import (
     AsyncTrainerTopology,
     CollectorInfo,
     LearnerInfo,
     _allocate_worker_cpus,
+    isolate_async_learners,
     resolve_async_trainer_topology,
     resolve_collector_inference_devices,
     resolve_learner_devices,
     split_num_envs,
 )
+
+
+def test_async_rank_isolation_preserves_numa_domains_and_excludes_siblings(monkeypatch):
+    domains = ((0, 1, 4, 5), (2, 3, 6, 7))
+    topology = AsyncTrainerTopology(
+        learners=tuple(LearnerInfo(i, torch.device(f"cuda:{i}"), i, domain) for i, domain in enumerate(domains)),
+        collectors=tuple(CollectorInfo(i, 8, torch.device("cpu"), i, domain) for i, domain in enumerate(domains)),
+    )
+    monkeypatch.setattr("motrix_rl.topology.select_learner_cores", lambda cfg, cpus: ((1, 5), (3, 7)))
+    isolated = isolate_async_learners(topology, CpuSchedulingCfg())
+    assert [rank.cpus for rank in isolated.learners] == [(1,), (3,)]
+    assert [worker.cpus for worker in isolated.collectors] == [(0, 4), (2, 6)]
 
 
 def test_split_num_envs_requires_even_division() -> None:

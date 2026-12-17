@@ -41,7 +41,7 @@ from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.training_logger import TrainingLogger
 from motrix_rl.log.training_metrics import TrainingMetrics
 from motrix_rl.runs import annotate_run
-from motrix_rl.topology import CollectorInfo, resolve_async_trainer_topology
+from motrix_rl.topology import CollectorInfo, isolate_async_learners, resolve_async_trainer_topology
 from motrix_rl.worker import Worker, WorkerContext, WorkerError, WorkerHandle, WorkerPlacement, WorkerRuntime
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.stats import (
@@ -241,6 +241,12 @@ class Trainer(TrainerBase):
         action_bias = (high + low) / 2.0
         param_numel = actor_param_numel(cfg, dims, action_scale, action_bias)
         topology = with_fastsac_transports(topology, async_options, param_numel)
+        if (
+            cpus_per_collector is None
+            and async_options.learner_cpu_cores is None
+            and async_options.collector_cpu_cores is None
+        ):
+            topology = isolate_async_learners(topology, self._context.cpu_scheduling)
         learner_devices = [learner.device for learner in topology.learners]
         collector_devices = [collector.infer_device for collector in topology.collectors]
         numa_nodes = [collector.numa_node for collector in topology.collectors]

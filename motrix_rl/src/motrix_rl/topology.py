@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
 from motrix_rl import numa as system_numa
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg, select_learner_cores
 from motrix_rl.device import index_cuda_device
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,23 @@ class AsyncTrainerTopology:
     def env_shards(self) -> tuple[int, ...]:
         """Return environment counts in collector order."""
         return tuple(collector.num_envs for collector in self.collectors)
+
+
+def isolate_async_learners(topology: AsyncTrainerTopology, scheduling: CpuSchedulingCfg | None) -> AsyncTrainerTopology:
+    """Keep spawned learner ranks on distinct cores in their assigned NUMA domains."""
+    if any(rank.device.type != "cuda" for rank in topology.learners):
+        return topology
+    cores = select_learner_cores(scheduling, tuple(rank.cpus for rank in topology.learners))
+    if not cores:
+        return topology
+    reserved = {cpu for core in cores for cpu in core}
+    collectors = tuple(
+        replace(worker, cpus=tuple(cpu for cpu in worker.cpus if cpu not in reserved)) for worker in topology.collectors
+    )
+    if any(not worker.cpus for worker in collectors):
+        return topology
+    learners = tuple(replace(rank, cpus=(core[0],)) for rank, core in zip(topology.learners, cores, strict=True))
+    return replace(topology, learners=learners, collectors=collectors)
 
 
 def _resolve_device_numa_node(device: torch.device, multi_node: bool) -> int | None:

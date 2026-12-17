@@ -28,6 +28,7 @@ from motrix_rl import runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
+from motrix_rl.cpu_scheduling import async_learner_affinity
 from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.perf_timing import timing_scope_from_perf
@@ -190,6 +191,9 @@ class SuperMimicTrainer(TrainerBase):
                 metrics: TrainingMetrics | None = None
                 try:
                     boot.message("initializing collector")
+                    pin_learner = resources.enter_context(
+                        async_learner_affinity(context.cpu_scheduling, cuda=device_t.type == "cuda")
+                    )
                     worker = collector.start(
                         ctx,
                         name="supermimic-collector",
@@ -255,6 +259,7 @@ class SuperMimicTrainer(TrainerBase):
                         initial_env_steps=learner.sim_steps,
                         system_sink=training_log,
                     )
+                    pin_learner()
                     metrics.start()
                     last_observation: float | None = None
                     last_received = time.monotonic()

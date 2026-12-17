@@ -12,6 +12,56 @@ import motrix_rl.cpu_scheduling as cpu_placement
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingCfg
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux affinity")
+def test_learner_reservation_counts_physical_cores(tmp_path, monkeypatch):
+    for key in cpu_placement._OVERRIDE_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    allowed = set(range(34)) | {64, 96, 97}
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: allowed.copy())
+    for cpu in allowed:
+        topology = tmp_path / f"cpu{cpu}/topology"
+        topology.mkdir(parents=True)
+        (topology / "thread_siblings_list").write_text(f"{cpu % 64},{cpu % 64 + 64}")
+
+    def select(*domains: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+        return cpu_placement.select_learner_cores(CpuSchedulingCfg(), domains, sysfs_root=tmp_path)
+
+    domain = tuple(allowed)
+    assert select(domain, domain) == ((33, 97), (32, 96))
+    allowed.difference_update({33, 97})
+    assert select(domain) == ((32, 96),)
+    assert select(domain, domain) == ()
+    allowed.remove(32)
+    assert select(domain) == ((96,),)
+    allowed.remove(96)
+    assert select(domain) == ()  # 32 cores despite 33 logical CPUs
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux affinity")
+def test_parent_reservation_excludes_smt_and_restores_on_failure(monkeypatch):
+    inherited = {1, 3, 11, 12}
+    current = inherited.copy()
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: current.copy())
+    monkeypatch.setattr(cpu_placement, "select_learner_cores", lambda scheduling, domains: ((3, 11),))
+
+    def bind(pid: int, cpus: set[int]) -> None:
+        nonlocal current
+        assert pid == 0
+        current = set(cpus)
+
+    monkeypatch.setattr(os, "sched_setaffinity", bind)
+    with pytest.raises(RuntimeError, match="training failed"):
+        with cpu_placement.async_learner_affinity(CpuSchedulingCfg(), cuda=True) as pin:
+            assert current == {1, 12}
+            pin()
+            assert current == {3}
+            raise RuntimeError("training failed")
+    assert current == inherited
+    with cpu_placement.async_learner_affinity(CpuSchedulingCfg(), cuda=False) as pin:
+        pin()
+        assert current == inherited
+
+
 def test_unified_startup_configures_policy_and_is_reusable(startup, monkeypatch):
     monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
     config = CpuSchedulingCfg(placement="topology")

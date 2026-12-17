@@ -12,7 +12,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
@@ -121,6 +121,67 @@ def _parse_cpulist(value: str) -> tuple[int, ...]:
             raise ValueError(f"Invalid CPU list: {value!r}")
         cpus.update(range(start, end + 1))
     return tuple(sorted(cpus))
+
+
+def select_learner_cores(
+    scheduling: CpuSchedulingCfg | None,
+    domains: tuple[tuple[int, ...], ...],
+    *,
+    sysfs_root: Path = Path("/sys/devices/system/cpu"),
+) -> tuple[tuple[int, ...], ...]:
+    """Reserve one physical core per accelerator learner, leaving at least 32 for collection.
+
+    Each domain lists the logical CPUs available to a rank. Return all allowed
+    SMT siblings per reserved core, or no reservations if any rank cannot fit.
+    """
+    if sys.platform != "linux" or scheduling is None or scheduling.placement == "default":
+        return ()
+    if any(key in os.environ for key in _OVERRIDE_KEYS):
+        return ()
+    try:
+        allowed = os.sched_getaffinity(0)
+        if len(allowed) < 32 + len(domains):
+            return ()
+        cores: dict[int, tuple[int, ...]] = {}
+        for cpu in sorted(allowed):
+            if cpu in cores:
+                continue
+            path = sysfs_root / f"cpu{cpu}/topology/thread_siblings_list"
+            siblings = tuple(i for i in _parse_cpulist(path.read_text()) if i in allowed)
+            if cpu not in siblings:
+                return ()
+            for sibling in siblings:
+                cores[sibling] = siblings
+    except (OSError, ValueError):
+        return ()
+    if len(set(cores.values())) < 32 + len(domains):
+        return ()
+    reserved: list[tuple[int, ...]] = []
+    for domain in domains:
+        candidates = {cores[i] for i in domain if i in cores and cores[i][0] == i}.difference(reserved)
+        if not candidates:
+            return ()
+        reserved.append(max(candidates))
+    return tuple(reserved)
+
+
+@contextmanager
+def async_learner_affinity(scheduling: CpuSchedulingCfg | None, *, cuda: bool) -> Iterator[Callable[[], None]]:
+    """Spawn the collector on the remaining CPUs, then pin the in-process learner before updates."""
+    if not cuda or sys.platform != "linux":
+        yield lambda: None
+        return
+    allowed = os.sched_getaffinity(0)
+    reserved = select_learner_cores(scheduling, (tuple(allowed),))
+    if not reserved:
+        yield lambda: None
+        return
+    core = reserved[0]
+    try:
+        os.sched_setaffinity(0, allowed.difference(core))
+        yield lambda: os.sched_setaffinity(0, {core[0]})
+    finally:
+        os.sched_setaffinity(0, allowed)
 
 
 def select_cpu_placement(
