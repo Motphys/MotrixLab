@@ -68,14 +68,14 @@ class _GetterRead:
     getters: tuple[Callable[[mtx.SceneData], np.ndarray], ...]
     trailing_shape: tuple[int, ...]
 
-    def read_into(self, source: mtx.SceneData, destination: torch.Tensor, mask: np.ndarray | None) -> None:
+    def read_into(self, source: mtx.SceneData, destination: torch.Tensor, rows: np.ndarray | None) -> None:
         columns = destination.numpy().reshape(destination.shape[0], len(self.getters), -1)
         for column, getter in enumerate(self.getters):
             values = getter(source).reshape(source.shape[0], -1)
-            if mask is None:
+            if rows is None:
                 np.copyto(columns[:, column], values)
             else:
-                columns[mask, column] = values
+                columns[rows, column] = values
 
 
 class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
@@ -716,16 +716,12 @@ class _MotrixSimReadProgram(ReadProgram):
                 for column, values in enumerate(sources):
                     self._ref_tensors[ref][rows, column] = values[rows]
             if self._getter_reads and (ids is None or ids.size):
-                # Getters consume a compact SceneData batch in mask order, then
-                # scatter back to original rows in the program-owned arena.
-                mask = None
-                source = self._source
-                if ids is not None:
-                    mask = np.zeros(self._source.shape[0], dtype=bool)
-                    mask[ids] = True
-                    source = self._source.get(mask)
+                # Preserve mask order and deduplication without scanning every
+                # world for each getter when only a few rows reset.
+                selected = None if ids is None else np.unique(ids)
+                source = self._source if selected is None else self._source.get(mtx.DisjointIndices(selected))
                 for ref, read in self._getter_reads.items():
-                    read.read_into(source, self._ref_tensors[ref], mask)
+                    read.read_into(source, self._ref_tensors[ref], selected)
 
 
 def compile_read_program(
