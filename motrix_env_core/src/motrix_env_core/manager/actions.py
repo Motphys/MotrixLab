@@ -41,26 +41,27 @@ class ActionState:
     action_queue: torch.Tensor
     action_ptr: torch.Tensor
 
-    def current(self) -> torch.Tensor:
-        """Return current raw actions: host ``(N, A)``, kernel lane ``(A,)``.
+    def history(self, offset: int) -> torch.Tensor:
+        """Gather raw actions ``offset`` control steps ago, counting the current step as zero.
 
-        The returned view shares history storage and does not advance the cursor.
-        The gather form keeps the index on tensors so compiled terms trace it
-        without a data-dependent scalar extraction.
+        Unfilled slots are zero. Keep the cursor on tensors so compiled terms
+        can read history without synchronizing with the host.
         """
         queue = self.action_queue
-        index = self.action_ptr.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
+        width = queue.shape[1]
+        if type(offset) is not int or not 0 <= offset < width:
+            raise ValueError(f"Action history offset must be an integer in [0, {width}), got {offset!r}.")
+        slot = (self.action_ptr - offset) % width if offset else self.action_ptr
+        index = slot.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
         return queue.gather(1, index).squeeze(1)
+
+    def current(self) -> torch.Tensor:
+        """Return the current raw actions."""
+        return self.history(0)
 
     def previous(self) -> torch.Tensor:
-        """Return previous raw actions: host ``(N, A)``, kernel lane ``(A,)``.
-
-        The returned view wraps around the ring without copying data.
-        """
-        queue = self.action_queue
-        prev = (self.action_ptr.view(1, 1) - 1) % queue.shape[1]
-        index = prev.expand(queue.shape[0], 1, queue.shape[-1])
-        return queue.gather(1, index).squeeze(1)
+        """Return the previous raw actions."""
+        return self.history(1)
 
 
 @dataclass(frozen=True)
@@ -81,12 +82,12 @@ class ActionTerm(abc.ABC):
     def __init__(self) -> None:
         self.sim: dict[str, torch.Tensor] = {}
 
-    def _bind(self, sim: dict[str, torch.Tensor], num_envs: int, seed: int) -> None:
+    def _bind(self, sim: dict[str, torch.Tensor], num_envs: int, seed: int, *, history_length: int = 2) -> None:
         """Framework-owned raw policy action history allocation."""
         self.sim = sim
         size = self.action_space.shape[0]
         self.state = ActionState(
-            torch.zeros((num_envs, 2, size)),
+            torch.zeros((num_envs, history_length, size)),
             torch.zeros(1, dtype=torch.int64),
         )
 
@@ -193,6 +194,8 @@ class ActionCfg(abc.ABC):
     """Configuration that creates one environment-local action term."""
 
     actuators: ActuatorSelector | None = ActuatorSelector("robot")
+    history_length: int = 2
+    """Raw policy action frames to retain, including the current frame (minimum two)."""
 
     @property
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
@@ -250,11 +253,15 @@ class ActionManager:
         self.actuators = self._resolve_actuators(cfgs, entity_map)
         self.terms: dict[str, ActionTerm] = {}
         for name, cfg in cfgs.items():
+            if type(cfg.history_length) is not int or cfg.history_length < 2:
+                raise ValueError(f"action.{name}.history_length must be an integer >= 2, got {cfg.history_length!r}.")
             term = cfg(build_context)
             if not isinstance(term, ActionTerm):
                 raise TypeError(f"Manager action {name!r} config must return an ActionTerm.")
             self.terms[name] = term
-            term._bind(sim_model_params[name], build_context.num_envs, build_context.seed)
+            term._bind(
+                sim_model_params[name], build_context.num_envs, build_context.seed, history_length=cfg.history_length
+            )
         self.space, self.slices = self._build_action_space()
         self.layout = tuple(ActionTermLayout(name, self.slices[name], self.actuators[name]) for name in self.terms)
 

@@ -316,6 +316,35 @@ def test_action_selector_routes_local_names_and_action_slices(action_route_conte
     torch.testing.assert_close(manager.terms["exact"].state.current(), actions[:, 2:])
 
 
+def test_action_history_windows_are_independent(action_route_context: BuildContext) -> None:
+    manager = _manager(
+        {
+            "robot": _RouteActionCfg(),
+            "ankle": _RouteActionCfg(actuators=ActuatorSelector("auxiliary", names=("ankle",)), history_length=3),
+        },
+        action_route_context,
+    )
+    robot, ankle = manager.terms["robot"], manager.terms["ankle"]
+    robot.sim["ctrl"] = torch.empty(2, 2)
+    ankle.sim["ctrl"] = torch.empty(2, 1)
+    actions = torch.arange(1, 25, dtype=torch.float32).reshape(4, 2, 3)
+    manager.process_actions(actions[0])
+    torch.testing.assert_close(ankle.state.history(2), torch.zeros(2, 1))
+    for step in actions[1:]:
+        manager.process_actions(step)
+    torch.testing.assert_close(robot.state.previous(), actions[-2, :, :2])
+    torch.testing.assert_close(ankle.state.history(2), actions[-3, :, 2:])
+    for offset in (-1, 2):
+        with pytest.raises(ValueError, match="offset"):
+            robot.state.history(offset)
+
+
+@pytest.mark.parametrize("length", [1, 2.5])
+def test_invalid_action_history_length(action_route_context: BuildContext, length: int | float) -> None:
+    with pytest.raises(ValueError, match=r"robot\.history_length"):
+        _manager({"robot": _RouteActionCfg(history_length=length)}, action_route_context)
+
+
 def test_action_default_route_selects_only_robot(action_route_context: BuildContext) -> None:
     model = action_route_context.model
     assert model is not None
@@ -351,9 +380,11 @@ def _make_term(width: int) -> JointPositionActionTerm:
         },
         num_envs,
         17,
+        history_length=width,
     )
     # Seed the history ring explicitly to cover wraparound at arbitrary widths.
-    term.state = type(term.state)(queue, torch.tensor([width - 1]))
+    term.state.action_queue.copy_(queue)
+    term.state.action_ptr.fill_(width - 1)
     return term
 
 
@@ -362,8 +393,9 @@ def _check_process(width: int, compiled: bool) -> None:
     state = term.state
     term.sim["ctrl"] = torch.empty(term.state.current().shape)
 
-    def control(actions: torch.Tensor) -> None:
+    def control(actions: torch.Tensor) -> torch.Tensor:
         term.process_actions(actions)
+        return state.history(width - 1)
 
     process = torch.compile(control, backend="inductor", fullgraph=True) if compiled else control
     history = state.action_queue.clone()
@@ -376,7 +408,8 @@ def _check_process(width: int, compiled: bool) -> None:
         expected = term.action_offsets + actions * torch.tensor([0.5, 2.0, 0.0])
 
         original = actions.clone()
-        process(actions)
+        oldest = process(actions)
+        torch.testing.assert_close(oldest, history[:, (slot + 1) % width])
         torch.testing.assert_close(actions, original)
         torch.testing.assert_close(term.sim["ctrl"], expected)
         torch.testing.assert_close(state.current(), actions)
