@@ -217,7 +217,7 @@ class AppoTrainer(TrainerBase):
                     )
                 )
                 boot.message("starting collector")
-                worker = CollectorWorker(
+                collector = CollectorWorker(
                     env_spec,
                     context.num_envs,
                     seed,
@@ -226,79 +226,88 @@ class AppoTrainer(TrainerBase):
                     stop,
                     startup_tx,
                     metrics_queue,
-                ).start(
+                )
+                with self.collector_startup(
+                    collector,
                     ctx,
+                    resources=resources,
+                    learner_device=device,
+                    scheduling=context.cpu_scheduling,
                     name="appo-collector",
                     runtime=WorkerRuntime(
                         seed=seed,
                         log_path=log_dir / "collector.log",
                         cpu_scheduling=self.context.cpu_scheduling,
                     ),
-                )
-                resources.callback(stop_worker, worker)
-                resources.callback(stop.set)
-                startup_tx.close()
-                boot.message("waiting for collector environment metadata")
-                wait_ready(
-                    worker,
-                    startup_rx,
-                    cfg.worker_timeout,
-                    on_wait=boot.refresh,
-                )
-                dims, sim_device = startup_rx.recv()
-                if context.run is not None:
-                    runs.annotate_run(context.run_dir, sim_device=sim_device)
-                boot.mark_ready("collector")
-                boot.message("building learner")
-                learner = APPOLearner(cfg, dims.obs_dim, dims.critic_dim, dims.action_dim, device)
-                if checkpoint is not None:
-                    learner.load_state_dict(checkpoint["learner"])
-                    restore_rng(checkpoint["rng"])
-                modules = {"actor": learner.actor, "critic": learner.critic}
-                norms = {"actor_norm": learner.actor.obs_normalizer, "critic_norm": learner.critic.obs_normalizer}
-                spec = inference_spec(learner.actor, learner.critic, dims)
-                # Keep shared stats and sender allocations alive until the child exits.
-                weights = WeightChannelShared(spec)
-                sender = (
-                    GpuIpcWeightSender(weights, device) if weight_transport == "cuda_ipc" else HostWeightSender(weights)
-                )
-                sender.publish(modules, norms)
-                boot.mark_ready("learner")
-                schema = chunk_schema(
-                    cfg.rollout_steps,
-                    dims.obs_dim // dims.obs_history,
-                    dims.critic_dim // dims.critic_history,
-                    dims.action_dim,
-                    critic_history=dims.critic_history,
-                    critic_uses_policy=dims.critic_uses_policy,
-                )
-                if transport == "cuda_ipc":
-                    # Parent owns the allocation until the collector has stopped.
-                    slots = torch.empty(
-                        (cfg.queue_chunks, context.num_envs, schema.feature_width), device=device, dtype=torch.float32
+                ) as worker:
+                    resources.callback(stop_worker, worker)
+                    resources.callback(stop.set)
+                    startup_tx.close()
+                    boot.message("waiting for collector environment metadata")
+                    wait_ready(
+                        worker,
+                        startup_rx,
+                        cfg.worker_timeout,
+                        on_wait=boot.refresh,
                     )
-                    ring_connection = GpuRingConnection(
-                        RingCursors(), slots, schema, cfg.queue_chunks, context.num_envs
+                    dims, sim_device = startup_rx.recv()
+                    if context.run is not None:
+                        runs.annotate_run(context.run_dir, sim_device=sim_device)
+                    boot.mark_ready("collector")
+                    boot.message("building learner")
+                    learner = APPOLearner(cfg, dims.obs_dim, dims.critic_dim, dims.action_dim, device)
+                    if checkpoint is not None:
+                        learner.load_state_dict(checkpoint["learner"])
+                        restore_rng(checkpoint["rng"])
+                    modules = {"actor": learner.actor, "critic": learner.critic}
+                    norms = {"actor_norm": learner.actor.obs_normalizer, "critic_norm": learner.critic.obs_normalizer}
+                    spec = inference_spec(learner.actor, learner.critic, dims)
+                    # Keep shared stats and sender allocations alive until the child exits.
+                    weights = WeightChannelShared(spec)
+                    sender = (
+                        GpuIpcWeightSender(weights, device)
+                        if weight_transport == "cuda_ipc"
+                        else HostWeightSender(weights)
                     )
-                    ring = ring_connection.endpoint()
-                else:
-                    ring = HostTransitionRing(schema, cfg.queue_chunks, context.num_envs)
-                    ring_connection = ring
-                history = ChunkHistory(dims.obs_history, dims.critic_history, dims.critic_uses_policy)
-                startup_rx.send(CollectorConnection(ring_connection, weights, sender.params, str(chunk_device)))
-                boot.start()
-                panel = session.metrics_panel(
-                    total_iterations=cfg.max_iterations,
-                    initial_iteration=training_log.iteration,
-                    initial_env_steps=training_log.env_steps,
-                    reductions=training_log.reductions,
-                    default_reduction=training_log.default_reduction,
-                )
-                metrics_logger = TrainingMetrics(
-                    [training_log, panel],
-                    initial_iteration=training_log.iteration,
-                    initial_env_steps=training_log.env_steps,
-                )
+                    sender.publish(modules, norms)
+                    boot.mark_ready("learner")
+                    schema = chunk_schema(
+                        cfg.rollout_steps,
+                        dims.obs_dim // dims.obs_history,
+                        dims.critic_dim // dims.critic_history,
+                        dims.action_dim,
+                        critic_history=dims.critic_history,
+                        critic_uses_policy=dims.critic_uses_policy,
+                    )
+                    if transport == "cuda_ipc":
+                        # Parent owns the allocation until the collector has stopped.
+                        slots = torch.empty(
+                            (cfg.queue_chunks, context.num_envs, schema.feature_width),
+                            device=device,
+                            dtype=torch.float32,
+                        )
+                        ring_connection = GpuRingConnection(
+                            RingCursors(), slots, schema, cfg.queue_chunks, context.num_envs
+                        )
+                        ring = ring_connection.endpoint()
+                    else:
+                        ring = HostTransitionRing(schema, cfg.queue_chunks, context.num_envs)
+                        ring_connection = ring
+                    history = ChunkHistory(dims.obs_history, dims.critic_history, dims.critic_uses_policy)
+                    startup_rx.send(CollectorConnection(ring_connection, weights, sender.params, str(chunk_device)))
+                    boot.start()
+                    panel = session.metrics_panel(
+                        total_iterations=cfg.max_iterations,
+                        initial_iteration=training_log.iteration,
+                        initial_env_steps=training_log.env_steps,
+                        reductions=training_log.reductions,
+                        default_reduction=training_log.default_reduction,
+                    )
+                    metrics_logger = TrainingMetrics(
+                        [training_log, panel],
+                        initial_iteration=training_log.iteration,
+                        initial_env_steps=training_log.env_steps,
+                    )
                 metrics_logger.start()
                 last_received = time.monotonic()
                 wait_started = last_received

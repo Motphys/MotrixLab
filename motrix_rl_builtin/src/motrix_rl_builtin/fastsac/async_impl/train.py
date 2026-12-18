@@ -217,6 +217,9 @@ class Trainer(TrainerBase):
             async_options.collector_inference_device,
             default_device,
             cpus_per_collector=cpus_per_collector,
+            cpu_scheduling=self._context.cpu_scheduling,
+            learner_cpu_cores=async_options.learner_cpu_cores,
+            collector_cpu_cores=async_options.collector_cpu_cores,
             sim_device=str(sim_device),
         )
         if cfg.agent.batch_size % num_learners != 0:

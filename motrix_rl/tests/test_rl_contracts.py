@@ -2,11 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import multiprocessing as mp
+import os
+import sys
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass
+from unittest.mock import Mock
+
+import pytest
+import torch
 
 from motrix_rl.contracts import AgentProvider, RlFramework, TrainerBase, TrainerContext, TrainerHandle
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.log.live import JSONL_FILENAME, JsonlSink, MotrixLiveLogger
+from motrix_rl.worker import Worker, WorkerRuntime
 
 
 @dataclass
@@ -63,6 +73,45 @@ class _Trainer(TrainerBase):
 
     def play(self, policy):
         raise NotImplementedError
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux affinity")
+@pytest.mark.parametrize("fail_startup, device", [(True, "cuda"), (False, "cuda"), (False, "cpu")])
+def test_collector_startup_preserves_wide_mask_until_handshake(monkeypatch, fail_startup, device):
+    current = {1, 3, 11, 12}
+    startup_mask = {1, 12} if device == "cuda" else current
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: current.copy())
+    monkeypatch.setattr("motrix_rl.cpu_scheduling.select_learner_cores", lambda cfg, domains: ((3, 11),))
+
+    def bind(pid, cpus):
+        nonlocal current
+        current = set(cpus)
+
+    def spawn(*args, **kwargs):
+        assert current == startup_mask
+        return handle
+
+    monkeypatch.setattr(os, "sched_setaffinity", bind)
+    collector = Mock(spec=Worker, start=spawn)
+    handle = Mock()
+    with pytest.raises(RuntimeError, match="startup" if fail_startup else "training"):
+        with ExitStack() as resources:
+            with _Trainer().collector_startup(
+                collector,
+                mp.get_context("spawn"),
+                resources=resources,
+                learner_device=torch.device(device),
+                scheduling=CpuSchedulingCfg(),
+                name="collector",
+                runtime=WorkerRuntime(),
+            ) as worker:
+                assert worker is handle
+                assert current == startup_mask
+                if fail_startup:
+                    raise RuntimeError("startup")
+            assert current == ({3} if device == "cuda" else startup_mask)
+            raise RuntimeError("training")
+    assert current == {1, 3, 11, 12}
 
 
 def _train(tmp_path, error=None):

@@ -6,17 +6,23 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from motrix_rl.cpu_scheduling import CpuSchedulingCfg
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg, collector_startup_affinity
 from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
+    from multiprocessing.context import BaseContext
+
+    import torch
+
     from motrix_env_core.registry import EnvBuildSpec
     from motrix_env_core.renderer import RenderConfig
+    from motrix_rl.worker import Worker, WorkerHandle, WorkerPlacement, WorkerRuntime
 
 CfgT = TypeVar("CfgT")
 
@@ -25,6 +31,28 @@ _FAILURE_REASON_LIMIT = 2048
 
 class TrainerBase(ABC):
     """Runnable trainer contract implemented by RL integrations."""
+
+    @contextmanager
+    def collector_startup(
+        self,
+        collector: Worker,
+        ctx: BaseContext,
+        *,
+        resources: ExitStack,
+        learner_device: torch.device,
+        scheduling: CpuSchedulingCfg | None,
+        name: str,
+        runtime: WorkerRuntime,
+        placement: WorkerPlacement | None = None,
+    ) -> Iterator[WorkerHandle]:
+        """Start one collector for an in-process learner and scope their startup handshake.
+
+        Register worker cleanup immediately inside the block. Initialization stays
+        on the wide collector mask; the parent switches to its learner core only
+        after successful startup. The enclosing training stack restores affinity.
+        """
+        with collector_startup_affinity(resources, scheduling, cuda=learner_device.type == "cuda"):
+            yield collector.start(ctx, name=name, placement=placement, runtime=runtime)
 
     @abstractmethod
     def train(self) -> None:
