@@ -217,16 +217,10 @@ class _ToyBackend(SimBackend):
             result.zero_()
 
 
+@dataclass(frozen=True)
 class _VelocityAction(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,))
-
-    def _process(self, actions: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions)
-
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        pass
 
 
 @configclass(kw_only=True)
@@ -235,7 +229,10 @@ class _VelocityActionCfg(ActionCfg):
     def simbinding(self) -> dict[str, SimWrite]:
         return {"ctrl": CtrlTargetsWrite(selection=self.actuators)}
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (1,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         return _VelocityAction()
 
 

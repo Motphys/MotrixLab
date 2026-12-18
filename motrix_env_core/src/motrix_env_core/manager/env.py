@@ -251,7 +251,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._manager_context = ManagerContext(
             env_id=torch.arange(self.num_envs, dtype=torch.int64),
             shared=self._shared,
-            actions={name: term.state for name, term in self._action_manager.terms.items()},
+            actions=dict(self._action_manager.terms),
             commands=dict(self._command_manager.terms),
             metrics=dict(self._metrics_manager.metrics),
             dt=float(self.cfg.ctrl_dt),

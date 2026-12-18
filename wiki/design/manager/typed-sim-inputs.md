@@ -243,7 +243,10 @@ BodyJoint*Query 使用 `selection=BodySelector(...)`，保留 articulated DOF �
 InitialBasePositionQuery、InitialBaseQuaternionQuery 与 InitialBodyJointPositionQuery
 均使用 BodySelector；`body.default_position` / `body.default_quaternion` 分别声明无环境轴的初始
 世界位置与 xyzw 四元数，标量选择为 `(3,)` / `(4,)`，tuple 选择为 `(B, 3)` / `(B, 4)`。
-Action 配置通过 `ActionCfg.simbinding: dict[str, SimModelDeclaration | SimDataQuery | SimWrite]` property 唯一声明模型 Input、实时 Query 与显式 Write，默认返回 `{}`，可按配置字段生成。框架在模型编译前读取、复制并校验一次各配置的声明快照（非空字符串 key 与合法叶子），收集直接声明的 ModelQuery 并编译模型，不构造 Action runtime 探测依赖。编译后先正常调用 command 的 `cfg(ctx)`、物化指标并验证 kernel-data，再调用一次 `ActionCfg.__call__(ctx: BuildContext) -> ActionTerm`；此时 `ctx.actions` 为空，`ctx.commands` 完整。随后向 runtime 绑定模型 leaves、读取 `action_space` 并分配公共两帧 raw history，最后绑定 read/write views。`ActionTerm` 与 `FuncActionTerm` 均不接受 `simbinding` 构造参数，也不持有声明属性，只持有绑定结果 `self.sim: dict[str, torch.Tensor]`；绑定后 key 固定，term 只读输入或原地写声明的输出，不修改映射结构。不添加 `FuncActionTermCfg`、第二套声明或兼容入口。框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，不创建 runtime；收集与绑定复用同一份 Action 快照，不再读取 property。CommandManager 直接调用 `cfg(ctx) -> CommandTerm`，不向配置注入 kwargs；EventManager 直接调用 `cfg(ctx)`。函数式事件的 params（含函数默认值）在模型编译前递归收集 Input、Query、Write 声明，不提前执行自定义 event 工厂。诊断路径、解析和构建内共享缓存由框架负责。
+
+`ActionCfg.simbinding` 统一声明模型 Input、实时 Query 和显式 Write，默认返回 `{}`。框架在模型编译前读取、复制并校验一次声明快照，收集与绑定复用同一份快照。
+模型编译后，框架按声明键向 `cfg.action_space(model=model)` 和 `cfg(ctx, model=model)` 提供同一份只读模型输入映射；实时 Query 和 Write 不进入 `model`，只在运行期绑定到 `term.sim`。动作项显式保存运行期需要的模型值或派生量。
+Command 和 Event 工厂均直接接收 `ctx`。构建顺序和动作历史见 [Manager Runtime](./runtime.md)。
 BuildContext 不持有解析缓存或提供 resolver，不返回完整模型包装。
 InitialBasePositionQuery、InitialBaseQuaternionQuery 与 InitialBodyJointPositionQuery
 表达无环境轴的初始状态 Tensor。普通 SimModelDeclaration 只读取已编译模型元数据，
@@ -417,11 +420,10 @@ Root selector 返回单 link 信号，不保留 link 轴；集合 selector 即�
 
 `ActionCfg.actuators: ActuatorSelector | None` 默认为 `ActuatorSelector("robot")`，省略名称时选择 robot 实体全部 actuator；`None` 表示不保留执行器路由。配置不提供 `actuator_names`。Selector 使用 entity-local actuator 名，不是 target joint 名；框架保留未知、重复和跨 action 路由重叠校验。写入由 ActionCfg 的 `simbinding` property 显式声明，不从路由隐式生成。
 
-`FuncActionTerm` 从 `motrix_env_core.manager.actions` 导入，必需 `action_space`，可选 `process=None`、`reset=None`，不接收 `params` 或 `apply`。普通同步函数签名为 `process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`、`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`；空间函数为 `space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box`，也可直接提供 Box。`Mapping` 从 `collections.abc` 导入。process 接收借用的只读当前策略动作与 runtime sim 映射，直接原地填写声明的 Write Tensor，不得原地修改 actions；空间函数在 read/write views 绑定前只读取模型 leaves。依赖只由 ActionCfg 的 `simbinding` property 声明，runtime 仅持有 `sim` 绑定结果。此入口不要求 runtime 子类、State 或 initializer。
+`JointPositionActionCfg` 在普通模式下的 `simbinding` 声明 `ctrl_range`（`self.actuators.range`，即 `ActuatorControlRangeQuery`）与显式 `ctrl`（`CtrlTargetsWrite`），不声明 joint limits、kp 或 force range。`use_default_offset=True` 时额外声明 `default_position=ActuatorJointPositionQuery(selection=cfg.actuators, key_pose="default")`；False 时不声明姿态依赖。effort-normalized 模式额外声明 `self.actuators.default_kp` 与 `self.actuators.force_range`。模型结果按选中 actuator 顺序排列，default_position、kp 为 `(A,)`，范围为 `(A,2)`。
 
-`JointPositionActionCfg.__call__(ctx: BuildContext)` 创建具体 `JointPositionActionTerm`。普通模式的 `simbinding` 声明 `ctrl_range`（`self.actuators.range`，即 `ActuatorControlRangeQuery`）与显式 `ctrl`（`CtrlTargetsWrite`），不声明 joint limits、kp 或 force range。`use_default_offset=True` 时额外声明 `default_position=ActuatorJointPositionQuery(selection=cfg.actuators, key_pose="default")`，仅表达模型姿态事实；False 时不声明姿态依赖。effort-normalized 模式额外显式声明 `self.actuators.default_kp` 与 `self.actuators.force_range`。模型结果都按选中 actuator 顺序排列，default_position、kp 为 `(A,)`，范围为 `(A,2)`，不是按 body joint 顺序排列的大包。
-
-模型 leaves 绑定后的首次 `action_space` 访问在具体 action 内生成 `self._offset` 并推导保存 `self._scales`，缓存空间；后续访问与每步执行不重新推导。`use_default_offset: bool = True` 时借用已绑定的 `default_position` Tensor，忽略标量 `offset`，不再次 resolve；False 时按 `ctrl_range` 的执行器行数、dtype 和 device 将显式 `offset: float = 0.0` 广播为 `(A,)`，不要求 default key pose，也不读取其值。普通 scale 使用 `torch.full_like(self._offset, action_scale)`。派生 offset、scale 不放入 key 固定的 `self.sim`；只读 `action_offsets`、`action_scales` 属性向 deploy 提供绑定后的策略参数。`_process(actions)` 计算 `actions * self._scales + self._offset`，再按 actuator `ctrl_range` clamp，不按 joint limits clamp。
+`action_space()` 根据控制范围、偏移和缩放构建策略动作空间，`__call__()` 返回 `JointPositionActionTerm`。`use_default_offset=True` 时借用 `model["default_position"]`，忽略标量 `offset`；False 时按 `model["ctrl_range"]` 的执行器行数、dtype 和 device 将 `offset: float = 0.0` 广播为 `(A,)`，不读取 default key pose。
+`JointPositionActionTerm` 显式保存名义控制范围与供 deploy 读取的 `action_offsets`、`action_scales`。`process(actions)` 计算 `actions * action_scales + action_offsets`，按 actuator 控制范围而非 joint limits 裁剪，写入 `self.sim["ctrl"]`。
 `ActuatorJointPositionQuery` 按所选 actuator target joint 编译请求的命名姿态；目标必须是单自由度关节。
 默认模式缺少目标或指定 pose 时带参数路径报错。只编译请求的姿态事实；
 命名 `"default"` offset 不使用初始状态 Query，为 reset 选择其他 `init_key_pose` 不改变该 offset。
@@ -437,12 +439,12 @@ ActionManager 仅持有有序 engine 名 tuple 路由。
 `ActuatorJointPositionQuery` 必须在编译前直接声明，按选择顺序编译命名姿态 `(A,)`。
 缺少关节目标或 pose 明确报错，不从未声明的 body pose 隐式派生。
 `ActuatorControlRangeQuery` 只读取原始名义控制范围，`ctrl_range=None` 时返回 `(-inf, inf)`，不校验 POSITION 类型或要求范围已定义。位置 action 在两种模式下都直接绑定 `self.actuators.range`，不额外声明类型或范围校验依赖，也不新增结构元数据 Input。
-缩放及其必要物理校验由 action 负责：action_scale 必须有限且为正；普通模式填充 action_scale，不读取 gains 或 force limits；effort-normalized 模式使用 `action_scale * max(abs(force_range)) / kp`，要求有限 force range 及正 effort limit，零 kp 对应零 scale。Input 只返回原始名义模型属性，不承担动作策略推导；数值 sim key 仍为 `ctrl_range`。
+缩放及其必要物理校验由 action 负责：action_scale 必须有限且为正；普通模式填充 action_scale，不读取 gains 或 force limits；effort-normalized 模式使用 `action_scale * max(abs(force_range)) / kp`，要求有限 force range 及正 effort limit，零 kp 对应零 scale。Input 只返回原始名义模型属性，不承担动作策略推导；控制范围的构建期键为 `model["ctrl_range"]`。
 
 需要关节限位的 reward/reset 直接声明 `JointPositionLimitsQuery(selection=joints)`
 或 `joints.position_limits`，绑定单个 `(J, 2)` `position_limits` Tensor。数值函数通过
 `position_limits[:, 0]` / `position_limits[:, 1]` 读取下限 / 上限，不使用分离的上下限 Query，
-不依赖 action state 或 action sim。
+不依赖动作项或其 `sim` 映射。
 G1 walk deploy 仍要求解析后的 action offset 等于 `RobotSpec.default_joint_position`，artifact schema 不增加任意 offset 字段。
 
 ## 验证与性能

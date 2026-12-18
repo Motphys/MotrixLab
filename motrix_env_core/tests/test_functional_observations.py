@@ -15,6 +15,7 @@ from test_observation_postprocessing import _SourceCfg
 
 from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
+from motrix_env_core.manager.actions import build_action
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
@@ -217,9 +218,9 @@ def _bound_inputs(ctx: ManagerContext, static: torch.Tensor, *, position: torch.
 def test_inference_uses_bound_queries_action_command_and_static_tensor_dimensions() -> None:
     context = _context()
     build = _build_context()
-    action = _TestActionCfg()(build)
-    action._bind({}, build.num_envs, build.seed)
-    context.actions = {"test": action.state}
+    cfg = _TestActionCfg()
+    space = cfg.action_space(model={})
+    context.actions = {"test": build_action(cfg, build, model={}, name="test", space=space)}
     context.commands = {"counter": _CounterCommandCfg()(build)}
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     static = torch.zeros(2, 4)

@@ -4,6 +4,7 @@
 """MBRL replay contracts over real Manager schedules and CPU simulator I/O."""
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 import pytest
@@ -28,7 +29,7 @@ from motrix_rl_supermimic.world_context import WorldContextTerm, WorldContextTer
 from motrix_rl_supermimic.world_state import EuclideanState, StateTerm
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm, build_action
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.observations import FuncObservationCfg
@@ -90,7 +91,7 @@ def test_named_context_terms_derive_width_and_capture_live_partial_reset_data(dy
     env.reset(torch.tensor([1]))
     reference_before = env.command_terms["reference"].context.clone()
     position_before = env._sim_reads.view(env._term_query_keys[POSITION]).clone()
-    previous_before = env.action_terms["velocity"].state.current().clone()
+    previous_before = env.action_terms["velocity"].current().clone()
     expected = torch.cat((reference_before, position_before, previous_before), -1)
     second = env.snapshot_transition(env.step(torch.zeros(2, 1)))
     torch.testing.assert_close(second["xi"], expected)
@@ -141,9 +142,10 @@ def test_term_factories_follow_default_device() -> None:
     ctx = BuildContext(cfg=cfg, actions={}, commands={}, num_envs=2, seed=0)
     with torch.device("meta"):
         command = _ToyCommandCfg()(ctx)
-        action = _VelocityActionCfg()(ctx)
-        action._bind({}, ctx.num_envs, ctx.seed)
-    for tensor in (command.command, command.frame, command.context, command.targets, action.state.action_queue):
+        action_cfg = _VelocityActionCfg()
+        space = action_cfg.action_space(model={})
+        action = build_action(action_cfg, ctx, model={}, name="velocity", space=space)
+    for tensor in (command.command, command.frame, command.context, command.targets, action.current()):
         assert tensor.device.type == "meta"
 
 
@@ -229,15 +231,9 @@ def test_transition_dispatch_captures_before_command_mutation(dynamo_eager: None
     torch.testing.assert_close(env.state.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[2]))
 
 
+@dataclass(frozen=True)
 class _AuxiliaryAction(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = Box(-1.0, 1.0, (2,))
-
-    def _process(self, actions: torch.Tensor) -> None:
-        return None
-
-    def _reset(self, env_ids: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         pass
 
 
@@ -245,7 +241,10 @@ class _AuxiliaryAction(ActionTerm):
 class _AuxiliaryActionCfg(ActionCfg):
     actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> Box:
+        return Box(-1.0, 1.0, (2,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         return _AuxiliaryAction()
 
 
@@ -385,7 +384,7 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
         imagined.heads.goal(imagined.contexts.reference_context(env.command_terms["reference"].frame)),
     )
     torch.testing.assert_close(env.command_terms["reference"].context, torch.zeros(3, 0))
-    torch.testing.assert_close(env.action_terms["velocity"].state.current(), torch.zeros(3, 1))
+    torch.testing.assert_close(env.action_terms["velocity"].current(), torch.zeros(3, 1))
     torch.testing.assert_close(
         env.state.obs.value,
         imagined.heads.critic_observation(
@@ -420,8 +419,8 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
                     env._sim_reads.view(env._term_query_keys[POSITION]),
                     env._sim_reads.view(env._term_query_keys[VELOCITY]),
                 ),
-                action=env.action_terms["velocity"].state.current(),
-                previous=env.action_terms["velocity"].state.current(),
+                action=env.action_terms["velocity"].current(),
+                previous=env.action_terms["velocity"].previous(),
                 xi=env.command_terms["reference"].context,
             )
         ),
@@ -459,7 +458,7 @@ def test_shared_heads_frame_reward_units_and_action_history(
             )[:, 1],
             action[:, 0],
         )
-        torch.testing.assert_close(env.action_terms["velocity"].state.current(), action)
+        torch.testing.assert_close(env.action_terms["velocity"].current(), action)
         assert env.command_terms["reference"].frame.tolist() == [(step + 2) % len(TARGETS)] * 3
         assert transition["f"].tolist() == [(step + 1) % len(TARGETS)] * 3
         assert transition["ep_step"].tolist() == [step] * 3
@@ -519,7 +518,7 @@ def test_partial_autoreset_preserves_terminal_snapshots_and_live_rows(env: Super
     torch.testing.assert_close(
         result.obs["goal"], torch.tensor([TARGETS[3], TARGETS[0], TARGETS[3]])[:, None].expand(-1, env.cfg.goal_frames)
     )
-    torch.testing.assert_close(env.action_terms["velocity"].state.current(), torch.tensor([[0.05], [0.0], [-0.05]]))
+    torch.testing.assert_close(env.action_terms["velocity"].current(), torch.tensor([[0.05], [0.0], [-0.05]]))
     assert env.sim.reset_rows[-1].tolist() == [1]
     torch.testing.assert_close(
         result.obs.policy[1].reshape(-1, 4), torch.tensor([[0.0, 1.0, 0.0, 0.0]]).expand(2, -1), atol=1e-3, rtol=0
@@ -553,7 +552,7 @@ def test_public_partial_reset_uses_manager_actions_commands_and_read_program(env
         before[1],
     )
     assert env.command_terms["reference"].frame.tolist() == [0, 2, 0]
-    assert env.action_terms["velocity"].state.current()[:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])
+    assert env.action_terms["velocity"].current()[:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])
     env.step(torch.full((3, 1), 0.1))
     assert env.command_terms["reference"].frame.tolist() == [1, 3, 1]
     assert env.snapshot_transition(env.state)["a_prev"][:, 0].tolist() == pytest.approx([0.0, 0.2, 0.0])

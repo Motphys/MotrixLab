@@ -13,7 +13,7 @@ from typing import Protocol
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionState
+from motrix_env_core.manager.actions import ActionHistory, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.sim.read import SimDataQuery
@@ -86,6 +86,16 @@ class ImaginationTerm(ABC):
 
 
 @dataclass(frozen=True)
+class _ImaginedAction(ActionTerm):
+    """Replay provides only two raw samples, not physical action processing state."""
+
+    raw_history: ActionHistory = field(init=True, kw_only=True)
+
+    def process(self, actions: torch.Tensor) -> None:
+        raise RuntimeError("Imagination only supports reading raw action history, not processing actions.")
+
+
+@dataclass(frozen=True)
 class ImaginedExecution:
     """One standalone invocation's manager state and independent physical inputs."""
 
@@ -98,9 +108,9 @@ class ImaginationContextFactory:
 
     The reference follows the :class:`ReferenceView` contract; simulator views
     come from the world state's :meth:`WorldStateManager.views` (the inverse of
-    capture). Action history construction preserves gradients through both
-    action samples. No physical inputs are synthesized and no mutable contexts
-    are cached.
+    capture). Action terms expose only the current and previous raw samples,
+    preserving gradients through both. Physical processing state and older
+    history cannot be reconstructed from replay. No mutable contexts are cached.
 
     Besides imagination rollouts, :meth:`context` is the framework's general
     standalone-context builder: any consumer outside the manager env (batch
@@ -144,7 +154,7 @@ class ImaginationContextFactory:
     ) -> ImaginedExecution:
         """Assemble raw tensors into a runnable Manager context.
 
-        ``action`` lands in the slot ``ActionState.current()`` returns — it is
+        ``action`` lands in the slot ``ActionTerm.current()`` returns — it is
         the action the observation terms should see, typically the last applied
         one — while ``previous`` fills the history slot behind it.
         """
@@ -205,11 +215,13 @@ class ImaginationContextFactory:
             sim_states[self._query_keys[query]] = view
         return self._assemble(reference.frame, actions, {self.reference_command: reference}, sim_states)
 
-    def _actions(self, action: torch.Tensor, previous: torch.Tensor) -> dict[str, ActionState]:
+    def _actions(self, action: torch.Tensor, previous: torch.Tensor) -> dict[str, ActionTerm]:
         return {
-            name: ActionState(
-                torch.stack((previous[..., part], action[..., part]), 1),
-                torch.ones(1, dtype=torch.long, device=action.device),
+            name: _ImaginedAction(
+                raw_history=ActionHistory(
+                    torch.stack((previous[..., part], action[..., part]), 1),
+                    torch.ones(1, dtype=torch.long, device=action.device),
+                )
             )
             for name, part in self.action_slices.items()
         }
@@ -223,7 +235,7 @@ class ImaginationContextFactory:
     def _assemble(
         self,
         frame: torch.Tensor,
-        actions: Mapping[str, ActionState],
+        actions: Mapping[str, ActionTerm],
         commands: Mapping[str, ReferenceView],
         sim_states: Mapping[str, torch.Tensor],
     ) -> ImaginedExecution:

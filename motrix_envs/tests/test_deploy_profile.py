@@ -16,7 +16,7 @@ from motrix_deploy.profile import build_deployment_profile, registered_profile_c
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkTaskSpec
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionTerm, FuncActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm, build_action
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
@@ -143,17 +143,19 @@ def test_go2_deployment_rejects_unsupported_fallen_termination(monkeypatch: pyte
         build_go2_walk_profile("go2-walk-flat")
 
 
-def _other_action_process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
-    sim["ctrl"].copy_(actions)
+@dataclass(frozen=True)
+class _OtherAction(ActionTerm):
+    def process(self, actions: torch.Tensor) -> None:
+        self.sim["ctrl"].copy_(actions)
 
 
 @configclass(kw_only=True)
 class _OtherActionCfg(ActionCfg):
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
-        return FuncActionTerm(
-            process=_other_action_process,
-            action_space=gym.spaces.Box(-1.0, 1.0, shape=(2,)),
-        )
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, shape=(2,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+        return _OtherAction()
 
 
 @pytest.mark.parametrize("env_name", ["k1-wbt-freekick", "dex-evt-wbt-dance"])
@@ -165,25 +167,30 @@ def test_g1_wbt_deploy_rejects_other_wbt_robot_configs(env_name: str) -> None:
 
 
 def test_g1_deploy_requires_joint_position_action_semantics() -> None:
-    cfg = JointPositionActionCfg()
+    cfg = JointPositionActionCfg(use_default_offset=False)
     ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
-    term = cfg(ctx)
+    model = {"ctrl_range": torch.tensor([[-1.0, 1.0], [-1.0, 1.0]])}
+    space = cfg.action_space(model=model)
+    term = build_action(cfg, ctx, model=model, name="joint_position", space=space)
     assert _single_joint_position_action_term({"joint_position": term}, {"joint_position": cfg}) is term
 
-    # A generic functional term may have the same simulator keys without
+    # A custom term may have the same simulator keys without
     # performing the reference/scale/clamp operation exported by this compiler.
     other_cfg = _OtherActionCfg()
-    other_term = other_cfg(ctx)
-    other_term.sim = {key: torch.zeros(2) for key in cfg.simbinding}
+    other_space = other_cfg.action_space(model={})
+    other_term = build_action(other_cfg, ctx, model={}, name="joint_position", space=other_space)
+    other_term.sim["ctrl"] = torch.zeros(1, 2)
     with pytest.raises(TypeError, match="Expected JointPositionActionCfg"):
         _single_joint_position_action_term({"joint_position": other_term}, {"joint_position": other_cfg})
 
 
 @pytest.mark.parametrize("names", [(), ("other",), ("joint_position", "other")])
 def test_g1_deploy_requires_one_joint_position_action(names: tuple[str, ...]) -> None:
-    cfg = JointPositionActionCfg()
+    cfg = JointPositionActionCfg(use_default_offset=False)
     ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
-    terms: dict[str, ActionTerm] = {name: cfg(ctx) for name in names}
+    model = {"ctrl_range": torch.tensor([[-1.0, 1.0]])}
+    space = cfg.action_space(model=model)
+    terms = {name: build_action(cfg, ctx, model=model, name=name, space=space) for name in names}
     with pytest.raises(ValueError, match="requires exactly one"):
         _single_joint_position_action_term(terms, {name: cfg for name in names})
 

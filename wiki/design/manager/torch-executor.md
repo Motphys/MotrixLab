@@ -77,15 +77,15 @@ Reset 调度仅由 `ResolvedResetProgram` 和 `ResetManager` 持有；普通 `Re
 
 ## 批量 term 约定
 
-ctx（`ManagerContext` 宿主实例）字段全部是**整批**张量：
+`ManagerContext` 中按环境排列的数据保留整批环境轴，常量和共享数据按其自身布局读取：
 
 - Query 绑定的显式 `torch.Tensor` 参数 → `(N, ...)` 张量；`ManagerContext` 无 simulator 数据映射
 - `SimModelDeclaration` 常量参数 → 无环境轴的 Tensor 或合法 kernel-data（如 `HeightFieldGrid`），不是任意对象；
   由框架构建期统一解析，执行器不调用模型 resolver 或 backend
 - `ctx.commands[name].field` → per-env 字段 `(N, ...)`；嵌套 kernel_data（如
   `motion.clip.joint_pos`）为 shared `(F, J)`，term 自行按 `steps[:, 0]` gather
-- `ctx.actions[name]` 是真实 `ActionState`；`.current()/previous()` 为纯 tensor
-  gather 方法，返回 `(N, A)`；`action_queue/action_ptr` 同理
+- `ctx.actions[name]` 是常驻的 `ActionTerm`，可读取其加工状态；`current()`、`previous()` 和 `history(offset)`
+  从框架注入的 `raw_history` 读取 `(N, A)` 原始策略动作，不代表执行器目标
 - `ctx.metrics[name]` → `(N, 1)` 可写张量
 - `ctx.dt` float、`ctx.env_id` `(N,)`、`ctx.sim_reset_requested` `(N,1)` bool
 
@@ -116,7 +116,8 @@ CommandTerm 不携带声明，kernel-data 不识别 sim 专用 metadata；共享
 True 表示回合级重置（含初始化与显式重开），False 表示仅 sim reset、当前回合继续；
 它不等于 `terminated`，也不必然表示上一回合已经结束。
 `ManagerContext` 不保存 reset 选择字段。
-ActionTerm 的 `process/_reset` 保持宿主路径不变。
+`ActionManager.process_actions()` 在 prephysics kernel 内记录原始策略动作并调用 `term.process(actions)`；
+回合重置时 `ActionManager.reset()` 先清空选中行的历史，再调用 `term.reset(env_ids)`。
 
 Query 参数由 resolver 准备为 read key 引用，执行器独立持有 simulator 输入映射并调用
 `TermCall.invoke(ctx, ..., sim_states=map, sim_writes=map)`。读写路由映射只用于内部参数绑定，不自动传给数值 dispatch；

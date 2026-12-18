@@ -4,10 +4,8 @@
 """Robot-only SBTO carrying with reset-time physical parameter randomization."""
 
 from collections.abc import Mapping
-from functools import cached_property
 
 import torch
-from gymnasium.spaces import Box
 
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
@@ -72,25 +70,6 @@ _CARRY_LINKS = (
 )
 
 
-class CarryJointPositionActionTerm(JointPositionActionTerm):
-    """Keep the affine targets within 95% of the physical joint range."""
-
-    @cached_property
-    def action_space(self) -> Box:
-        space = super().action_space
-        limits = self.sim["joint_limits"]
-        midpoint = limits.mean(dim=-1)
-        half_range = (limits[:, 1] - limits[:, 0]) * (0.5 * 0.95)
-        self.target_lower = midpoint - half_range
-        self.target_upper = midpoint + half_range
-        return space
-
-    def _process(self, actions: torch.Tensor) -> None:
-        super()._process(actions)
-        targets = self.sim["ctrl"]
-        targets.copy_(torch.clamp(targets, min=self.target_lower, max=self.target_upper))
-
-
 @configclass(kw_only=True)
 class CarryJointPositionActionCfg(JointPositionActionCfg):
     joints: JointSelector = JointSelector()
@@ -99,8 +78,14 @@ class CarryJointPositionActionCfg(JointPositionActionCfg):
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
         return {**super().simbinding, "joint_limits": JointPositionLimitsQuery(selection=self.joints)}
 
-    def __call__(self, ctx: BuildContext) -> CarryJointPositionActionTerm:
-        return CarryJointPositionActionTerm(self)
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> JointPositionActionTerm:
+        # Restrict executed targets to the inner 95% without narrowing the policy space.
+        limits = model["joint_limits"]
+        midpoint = limits.mean(dim=-1, keepdim=True)
+        half_range = (limits[:, 1:] - limits[:, :1]) * (0.5 * 0.95)
+        bounds = torch.clamp(model["ctrl_range"], min=midpoint - half_range, max=midpoint + half_range)
+        offset, scales = self._offset_and_scales(model)
+        return JointPositionActionTerm(offset, scales, bounds)
 
 
 def randomize_carry_dynamics(

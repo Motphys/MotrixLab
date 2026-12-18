@@ -3,13 +3,11 @@
 
 from types import SimpleNamespace
 
-import gymnasium as gym
 import numpy as np
 import pytest
 import torch
 
 from motrix_env_core.config.scene import KeyPoseCfg, ModelFileCfg, RobotCfg
-from motrix_env_core.manager.actions import ActionTerm
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.random import RandomSource
@@ -34,21 +32,6 @@ from motrix_envs.locomotion.wbt.mdp.reset import (
     reset_body_pos,
     reset_body_rot_vel,
 )
-
-
-class _Action(ActionTerm):
-    def _process(self, actions: torch.Tensor) -> torch.Tensor:
-        return actions
-
-    def _reset(self, ids: torch.Tensor) -> None:
-        pass
-
-
-def _action() -> ActionTerm:
-    term = _Action()
-    term.action_space = gym.spaces.Box(-1.0, 1.0, (3,))
-    term._bind({}, 1, 17)
-    return term
 
 
 class _FakeObjs:
@@ -89,7 +72,7 @@ def _env() -> SimpleNamespace:
         cfg=SimpleNamespace(scene=SimpleNamespace(objs=_FakeObjs(robot))),
         num_envs=1,
         seed=17,
-        actions={"joint_position": _action()},
+        actions={},
         commands={},
         model=SimModel(
             query_values={},
@@ -110,7 +93,7 @@ def test_actions_observation_reads_current_actions() -> None:
         cfg=SimpleNamespace(),
         num_envs=1,
         seed=17,
-        actions={"joint_position": _action()},
+        actions={},
         commands={},
     )
     cfg = FuncObservationCfg(func=actions_obs, params={"action_name": "joint_position"})

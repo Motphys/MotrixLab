@@ -5,7 +5,7 @@
 
 from motrix_env_core.manager.actions import (
     ActionCfg,
-    ActionState,
+    ActionHistory,
     ActionTerm,
     ManagerActionsCfg,
 )
@@ -34,7 +34,7 @@ from motrix_env_core.manager.terms import BaseTerm
 __all__ = [
     "ActionCfg",
     "ActionTerm",
-    "ActionState",
+    "ActionHistory",
     "CommandCfg",
     "CommandTerm",
     "ManagerActionsCfg",

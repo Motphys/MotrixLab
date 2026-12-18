@@ -3,6 +3,9 @@
 
 """Action history and delayed targets on the live manager action term."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -10,7 +13,12 @@ import torch
 
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionManager, ActionTerm, collect_action_simbindings
+from motrix_env_core.manager.actions import (
+    ActionCfg,
+    ActionManager,
+    ActionTerm,
+    collect_action_simbindings,
+)
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
@@ -44,10 +52,12 @@ def _manager(
     return ActionManager(cfgs, context, model.entity_map, sim_model_params)
 
 
-def _process(term: ActionTerm, actions: torch.Tensor) -> torch.Tensor:
-    term.sim["ctrl"] = torch.empty_like(actions)
+def _process(manager: ActionManager, actions: torch.Tensor) -> torch.Tensor:
+    term = manager.terms["position"]
+    if "ctrl" not in term.sim:
+        term.sim["ctrl"] = torch.empty_like(actions)
     original = actions.clone()
-    term.process_actions(actions)
+    manager.process_actions(actions)
     torch.testing.assert_close(actions, original)
     return term.sim["ctrl"]
 
@@ -94,11 +104,10 @@ def test_joint_position_factory_aligns_model_inputs_to_actuator_order(
     term = manager.terms["position"]
     order = torch.tensor(indices if indices is not None else (0, 1))
     assert isinstance(term, JointPositionActionTerm)
-    torch.testing.assert_close(term.sim["default_position"], torch.tensor([-0.2, 0.1])[order])
     torch.testing.assert_close(term.action_offsets, torch.tensor([-0.2, 0.1])[order])
-    torch.testing.assert_close(_process(term, torch.zeros(2, order.numel())), term.action_offsets.expand(2, -1))
+    torch.testing.assert_close(_process(manager, torch.zeros(2, order.numel())), term.action_offsets.expand(2, -1))
     assert config.simbinding["ctrl_range"] == ActuatorControlRangeQuery(selection=config.actuators)
-    torch.testing.assert_close(term.sim["ctrl_range"], torch.tensor([[-3.0, 4.0], [-0.5, 0.75]])[order])
+    torch.testing.assert_close(term.ctrl_range, torch.tensor([[-3.0, 4.0], [-0.5, 0.75]])[order])
     expected_scales = torch.tensor([1.0, 0.0]) if effort_scaled else torch.tensor([0.5, 0.5])
     torch.testing.assert_close(term.action_scales, expected_scales[order])
     expected_bounds = torch.tensor([4.2, 0.0]) if effort_scaled else torch.tensor([8.4, 1.3])
@@ -106,7 +115,7 @@ def test_joint_position_factory_aligns_model_inputs_to_actuator_order(
     np.testing.assert_allclose(manager.space.low, -expected_bounds[order].numpy())
     assert config.simbinding["ctrl"] == CtrlTargetsWrite(selection=config.actuators)
     torch.testing.assert_close(
-        _process(term, torch.ones(2, order.numel())),
+        _process(manager, torch.ones(2, order.numel())),
         (term.action_offsets + expected_scales[order]).expand(2, -1),
     )
     # Both raw signs exceed every selected policy bound. Saturation follows the
@@ -115,8 +124,8 @@ def test_joint_position_factory_aligns_model_inputs_to_actuator_order(
     expected_ctrl = (
         torch.tensor([[4.0, 0.1], [-3.0, 0.1]]) if effort_scaled else torch.tensor([[4.0, 0.75], [-3.0, -0.5]])
     )
-    torch.testing.assert_close(_process(term, actions), expected_ctrl[:, order])
-    torch.testing.assert_close(term.state.current(), actions)
+    torch.testing.assert_close(_process(manager, actions), expected_ctrl[:, order])
+    torch.testing.assert_close(term.current(), actions)
 
 
 @pytest.mark.parametrize("use_default_offset", [True, False])
@@ -141,12 +150,12 @@ def test_position_action_subset_does_not_require_unselected_motor_metadata(use_d
     assert isinstance(term, JointPositionActionTerm)
     torch.testing.assert_close(term.action_offsets, torch.tensor([0.25 if use_default_offset else -0.5]))
     assert cfg.simbinding["ctrl_range"] == ActuatorControlRangeQuery(selection=cfg.actuators)
-    torch.testing.assert_close(term.sim["ctrl_range"], torch.tensor([[-1.0, 2.0]]))
+    torch.testing.assert_close(term.ctrl_range, torch.tensor([[-1.0, 2.0]]))
     np.testing.assert_allclose(manager.space.high, [3.5 if use_default_offset else 5.0])
     torch.testing.assert_close(
-        _process(term, torch.ones(2, 1)), torch.full((2, 1), 0.75 if use_default_offset else 0.0)
+        _process(manager, torch.ones(2, 1)), torch.full((2, 1), 0.75 if use_default_offset else 0.0)
     )
-    torch.testing.assert_close(_process(term, torch.tensor([[100.0], [-100.0]])), torch.tensor([[2.0], [-1.0]]))
+    torch.testing.assert_close(_process(manager, torch.tensor([[100.0], [-100.0]])), torch.tensor([[2.0], [-1.0]]))
     assert cfg.simbinding["ctrl"] == CtrlTargetsWrite(selection=cfg.actuators)
 
 
@@ -164,15 +173,15 @@ def test_explicit_position_offset_broadcasts_without_joint_pose_metadata() -> No
     term = manager.terms["position"]
     assert isinstance(term, JointPositionActionTerm)
     offsets = term.action_offsets
-    space = term.action_space
+    space = manager.space
     # Configuration is captured at build time and finalized only once.
     cfg.offset = -3.0
     assert term.action_offsets is offsets
-    assert term.action_space is space
+    assert manager.space is space
     torch.testing.assert_close(offsets, torch.tensor([0.5, 0.5]))
-    assert offsets.device == term.sim["ctrl_range"].device
+    assert offsets.device == term.ctrl_range.device
     torch.testing.assert_close(
-        _process(term, torch.tensor([[0.0, 0.25], [-0.25, 0.0]])), torch.tensor([[0.5, 1.0], [0.0, 0.5]])
+        _process(manager, torch.tensor([[0.0, 0.25], [-0.25, 0.0]])), torch.tensor([[0.5, 1.0], [0.0, 0.5]])
     )
     np.testing.assert_allclose(manager.space.high, [1.25, 0.75])
     np.testing.assert_allclose(manager.space.low, [-1.25, -0.75])
@@ -180,9 +189,8 @@ def test_explicit_position_offset_broadcasts_without_joint_pose_metadata() -> No
 
 @pytest.mark.parametrize("action_scale", [0.0, -1.0, float("inf"), float("-inf"), float("nan")])
 def test_position_action_requires_positive_finite_scale(action_scale: float) -> None:
-    with pytest.raises(ValueError, match="action_scale must be positive and finite"):
-        ctx = BuildContext(cfg=EnvCfg(), actions={}, commands={}, num_envs=2, seed=17)
-        JointPositionActionCfg(action_scale=action_scale)(ctx)
+    with pytest.raises(ValueError, match="positive and finite"):
+        JointPositionActionCfg(action_scale=action_scale).action_space(model={})
 
 
 def _single_position_manager(
@@ -225,26 +233,34 @@ def test_effort_normalized_action_requires_finite_positive_effort(
 
 
 def test_effort_scaling_and_action_space_are_finalized_once_from_nominal_inputs() -> None:
-    manager = _single_position_manager(force_range=(-8.0, 4.0), effort_scaled=True)
-    term = manager.terms["position"]
-    assert isinstance(term, JointPositionActionTerm)
-    space = term.action_space
+    cfg = JointPositionActionCfg(
+        use_default_offset=False, action_scale=0.5, action_scales_by_effort_limit_over_p_gain=True
+    )
+    ctx = BuildContext(cfg=EnvCfg(), actions={}, commands={}, num_envs=2, seed=17)
+    model = {
+        "ctrl_range": torch.tensor([[-1.0, 1.0]]),
+        "kp": torch.tensor([2.0]),
+        "force_range": torch.tensor([[-8.0, 4.0]]),
+    }
+    manager = ActionManager(
+        {"position": cfg},
+        ctx,
+        SceneEntityMap(entities={"robot": EntityNames(actuators={"servo": "servo"})}, actuator_names=("servo",)),
+        {"position": model},
+    )
+    space = manager.space
     np.testing.assert_allclose(space.high, [0.5])
     # Model leaves are borrowed constants. Even if the producer changes the
     # source tensor later, finalized action policy scaling must not be recomputed.
-    term.sim["kp"].fill_(100.0)
-    term.sim["force_range"].fill_(0.0)
-    assert term.action_space is space
-    torch.testing.assert_close(_process(term, torch.tensor([[0.25], [-0.25]])), torch.tensor([[0.5], [-0.5]]))
+    model["kp"].fill_(100.0)
+    model["force_range"].fill_(0.0)
+    assert manager.space is space
+    torch.testing.assert_close(_process(manager, torch.tensor([[0.25], [-0.25]])), torch.tensor([[0.5], [-0.5]]))
 
 
+@dataclass(frozen=True)
 class _RouteActionTerm(ActionTerm):
-    @property
-    def action_space(self) -> gym.spaces.Box:
-        bounds = self.sim["bounds"].numpy()
-        return gym.spaces.Box(bounds[:, 0], bounds[:, 1])
-
-    def _process(self, actions: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions * 2.0)
 
 
@@ -257,7 +273,11 @@ class _RouteActionCfg(ActionCfg):
             "ctrl": CtrlTargetsWrite(selection=self.actuators),
         }
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        bounds = model["bounds"].numpy()
+        return gym.spaces.Box(bounds[:, 0], bounds[:, 1])
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         return _RouteActionTerm()
 
 
@@ -312,8 +332,8 @@ def test_action_selector_routes_local_names_and_action_slices(action_route_conte
     manager.process_actions(actions)
     torch.testing.assert_close(buffers["selected"], actions[:, :2] * 2)
     torch.testing.assert_close(buffers["exact"], actions[:, 2:] * 2)
-    torch.testing.assert_close(manager.terms["selected"].state.current(), actions[:, :2])
-    torch.testing.assert_close(manager.terms["exact"].state.current(), actions[:, 2:])
+    torch.testing.assert_close(manager.terms["selected"].current(), actions[:, :2])
+    torch.testing.assert_close(manager.terms["exact"].current(), actions[:, 2:])
 
 
 def test_action_history_windows_are_independent(action_route_context: BuildContext) -> None:
@@ -329,14 +349,14 @@ def test_action_history_windows_are_independent(action_route_context: BuildConte
     ankle.sim["ctrl"] = torch.empty(2, 1)
     actions = torch.arange(1, 25, dtype=torch.float32).reshape(4, 2, 3)
     manager.process_actions(actions[0])
-    torch.testing.assert_close(ankle.state.history(2), torch.zeros(2, 1))
+    torch.testing.assert_close(ankle.history(2), torch.zeros(2, 1))
     for step in actions[1:]:
         manager.process_actions(step)
-    torch.testing.assert_close(robot.state.previous(), actions[-2, :, :2])
-    torch.testing.assert_close(ankle.state.history(2), actions[-3, :, 2:])
+    torch.testing.assert_close(robot.previous(), actions[-2, :, :2])
+    torch.testing.assert_close(ankle.history(2), actions[-3, :, 2:])
     for offset in (-1, 2):
         with pytest.raises(ValueError, match="offset"):
-            robot.state.history(offset)
+            robot.history(offset)
 
 
 @pytest.mark.parametrize("length", [1, 2.5])
@@ -366,36 +386,36 @@ def test_action_selectors_cannot_share_ownership(action_route_context: BuildCont
         _manager(cfgs, action_route_context)
 
 
-def _make_term(width: int) -> JointPositionActionTerm:
+def _history_manager(width: int) -> ActionManager:
     num_envs, num_actions = width + 1, 3
     queue = torch.arange(num_envs * width * num_actions, dtype=torch.float32).reshape(num_envs, width, num_actions) / 8
     ctx = BuildContext(cfg=EnvCfg(), actions={}, commands={}, num_envs=num_envs, seed=17)
-    term = JointPositionActionCfg(action_scale=0.5, action_scales_by_effort_limit_over_p_gain=True)(ctx)
-    term._bind(
-        {
-            "default_position": torch.tensor([0.25, -2.0, 0.75]),
-            "kp": torch.tensor([1.0, 0.25, 0.0]),
-            "force_range": torch.tensor([[-1.0, 1.0]]).expand(num_actions, -1),
-            "ctrl_range": torch.tensor([[-torch.inf, torch.inf]]).expand(num_actions, -1),
-        },
-        num_envs,
-        17,
-        history_length=width,
-    )
+    cfg = JointPositionActionCfg(action_scale=0.5, action_scales_by_effort_limit_over_p_gain=True, history_length=width)
+    names = ("a", "b", "c")
+    entities = SceneEntityMap(entities={"robot": EntityNames(actuators={n: n for n in names})}, actuator_names=names)
+    model = {
+        "default_position": torch.tensor([0.25, -2.0, 0.75]),
+        "kp": torch.tensor([1.0, 0.25, 0.0]),
+        "force_range": torch.tensor([[-1.0, 1.0]]).expand(num_actions, -1),
+        "ctrl_range": torch.tensor([[-torch.inf, torch.inf]]).expand(num_actions, -1),
+    }
+    manager = ActionManager({"position": cfg}, ctx, entities, {"position": model})
+    term = manager.terms["position"]
     # Seed the history ring explicitly to cover wraparound at arbitrary widths.
-    term.state.action_queue.copy_(queue)
-    term.state.action_ptr.fill_(width - 1)
-    return term
+    term.raw_history.action_queue.copy_(queue)
+    term.raw_history.action_ptr.fill_(width - 1)
+    return manager
 
 
 def _check_process(width: int, compiled: bool) -> None:
-    term = _make_term(width)
-    state = term.state
-    term.sim["ctrl"] = torch.empty(term.state.current().shape)
+    manager = _history_manager(width)
+    term = manager.terms["position"]
+    state = term.raw_history
+    term.sim["ctrl"] = torch.empty(term.current().shape)
 
     def control(actions: torch.Tensor) -> torch.Tensor:
-        term.process_actions(actions)
-        return state.history(width - 1)
+        manager.process_actions(actions)
+        return term.history(width - 1)
 
     process = torch.compile(control, backend="inductor", fullgraph=True) if compiled else control
     history = state.action_queue.clone()
@@ -429,14 +449,14 @@ def test_joint_position_action_compiles_fullgraph() -> None:
 
 
 def test_reset_action_history_is_lane_local() -> None:
-    term = _make_term(4)
-    state = term.state
+    manager = _history_manager(4)
+    state = manager.terms["position"].raw_history
     selected = torch.tensor([1, 3])
     remaining = torch.tensor([0, 2, 4])
     history = state.action_queue.clone()
     pointer = state.action_ptr.clone()
 
-    term.reset(selected)
+    manager.reset(selected)
 
     torch.testing.assert_close(state.action_queue[selected], torch.zeros_like(history[selected]))
     torch.testing.assert_close(state.action_queue[remaining], history[remaining])

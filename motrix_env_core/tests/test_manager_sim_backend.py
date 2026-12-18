@@ -20,7 +20,6 @@ from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.actions import (
     ActionCfg,
     ActionTerm,
-    FuncActionTerm,
     ManagerActionsCfg,
 )
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
@@ -239,12 +238,9 @@ class _FakeBackend(SimBackend):
         return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 
+@dataclass(frozen=True)
 class _CtrlActionTerm(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
-
-    def _process(self, actions: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions * 2.0)
 
 
@@ -256,7 +252,10 @@ class _CtrlActionCfg(ActionCfg):
     def simbinding(self) -> dict[str, SimWrite]:
         return {} if self.actuators is None else {"ctrl": CtrlTargetsWrite(selection=self.actuators)}
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (1,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         return _CtrlActionTerm()
 
 
@@ -388,15 +387,22 @@ def test_action_config_snapshot_precedes_compile_and_runtime_construction(
         def __call__(self, ctx: BuildContext) -> CommandTerm:
             return MeasuredCommand(torch.zeros(ctx.num_envs, 1))
 
+    @dataclass(frozen=True)
+    class GainAction(ActionTerm):
+        gain: torch.Tensor
+
+        def process(self, actions: torch.Tensor) -> None:
+            self.sim["ctrl"].copy_(actions * self.gain)
+
     class SnapshotActionCfg(_CtrlActionCfg):
         @property
         def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
             stages.append("declare")
             return declarations
 
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             stages.append("construct")
-            assert ctx.model is not None
+            assert tuple(model) == ("gain",)
             assert ctx.actions == {}
             command = ctx.commands["measured"]
             assert isinstance(command, MeasuredCommand)
@@ -404,7 +410,7 @@ def test_action_config_snapshot_precedes_compile_and_runtime_construction(
             assert command.distance.dtype == torch.float32
             borrowed_metrics.append(command.distance)
             declarations.clear()
-            term = super().__call__(ctx)
+            term = GainAction(model["gain"])
             built.append(term)
             return term
 
@@ -427,21 +433,23 @@ def test_action_config_snapshot_precedes_compile_and_runtime_construction(
     assert borrowed_metrics[0] is env.command_terms["measured"].distance
     assert built == [env.action_terms["ctrl"]]
     assert not declarations
-    torch.testing.assert_close(built[0].sim["gain"], torch.tensor([2.0]))
+    torch.testing.assert_close(built[0].gain, torch.tensor([2.0]))
     env.apply_action(torch.full((2, 1), 0.25), None)
     torch.testing.assert_close(built[0].sim["ctrl"], torch.full((2, 1), 0.5))
 
 
-def test_functional_config_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_action_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
     built: list[ActionTerm] = []
     seen: list[Mapping[str, torch.Tensor]] = []
 
-    def process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
-        seen.append(sim)
-        sim["ctrl"].copy_(actions * 2 + sim["position"][:, 1:2])
+    @dataclass(frozen=True)
+    class PositionAction(ActionTerm):
+        def process(self, actions: torch.Tensor) -> None:
+            seen.append(self.sim)
+            self.sim["ctrl"].copy_(actions * 2 + self.sim["position"][:, 1:2])
 
-    class FunctionalCfg(_CtrlActionCfg):
+    class PositionCfg(_CtrlActionCfg):
         @property
         def simbinding(self) -> dict[str, SimDataQuery | SimWrite]:
             return {
@@ -449,15 +457,13 @@ def test_functional_config_query_and_write_share_bound_sim_and_instance(monkeypa
                 "ctrl": CtrlTargetsWrite(selection=self.actuators),
             }
 
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
-            term = FuncActionTerm(
-                action_space=gym.spaces.Box(-1.0, 1.0, (1,)),
-                process=process,
-            )
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            assert not model
+            term = PositionAction()
             built.append(term)
             return term
 
-    env = ManagerEnv(_FakeManagerCfg(actions={"ctrl": FunctionalCfg()}), num_envs=2, backend="fake-manager")
+    env = ManagerEnv(_FakeManagerCfg(actions={"ctrl": PositionCfg()}), num_envs=2, backend="fake-manager")
     assert built == [env.action_terms["ctrl"]]
     env.initialize()
     seen.clear()
@@ -465,7 +471,7 @@ def test_functional_config_query_and_write_share_bound_sim_and_instance(monkeypa
     actions = torch.full((2, 1), 0.25)
     env.step(actions)
     torch.testing.assert_close(actions, torch.full((2, 1), 0.25))
-    torch.testing.assert_close(built[0].state.current(), actions)
+    torch.testing.assert_close(built[0].current(), actions)
     torch.testing.assert_close(env.sim.ctrl_targets[:, 1:2], before + 0.5)
     assert env.sim.step_calls == [env.cfg.sim_substeps]
     assert len(seen) == 1
@@ -1223,7 +1229,7 @@ def test_preinitialize_action_only_fills_buffers_without_simulator_writes() -> N
     np.testing.assert_array_equal(backend.ctrl_targets, initial_ctrl)
     torch.testing.assert_close(backend.dof_vel, initial_velocity)
     torch.testing.assert_close(env.action_terms["ctrl"].sim["ctrl"], torch.ones(3, 1))
-    torch.testing.assert_close(env.action_terms["ctrl"].state.current(), torch.full((3, 1), 0.5))
+    torch.testing.assert_close(env.action_terms["ctrl"].current(), torch.full((3, 1), 0.5))
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -1297,7 +1303,7 @@ def test_functional_step_events_keep_identical_nested_paths_independent(monkeypa
     def process_without_controls(self, actions: torch.Tensor) -> None:
         pass
 
-    monkeypatch.setattr(_CtrlActionTerm, "_process", process_without_controls)
+    monkeypatch.setattr(_CtrlActionTerm, "process", process_without_controls)
     cfg = _FakeManagerCfg(
         actions={"unused": _CtrlActionCfg(actuators=None)},
         events={

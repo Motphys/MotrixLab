@@ -72,7 +72,7 @@ simulator dependencies through the config's `simbinding` property, while command
 only for live Queries. Numerical terms may bind a `SimModelDeclaration` producing a Tensor or valid
 kernel-data; structural metadata stays in the build layer, as explained in “Build-time model dependencies”.
 Numerical callbacks receive `ManagerContext`, not the build-time context.
-Its `ctx.actions` is typed as `Mapping[str, ActionState]`, `ctx.commands` as
+Its `ctx.actions` is typed as `Mapping[str, ActionTerm]`, `ctx.commands` as
 `Mapping[str, CommandTerm]`, and `ctx.metrics` as `Mapping[str, torch.Tensor]`.
 `ManagerContext` has no simulator data mapping; bind explicit Tensor arguments using Query declarations.
 These mappings are ordinary `dict` objects at runtime with keys fixed after construction;
@@ -133,44 +133,74 @@ joint_action = JointPositionActionCfg(
 )
 ```
 
-For a custom action, subclass `ActionCfg` to hold static settings and implement
-`__call__(ctx: BuildContext) -> ActionTerm` to return an unbound runtime. The config’s
-`simbinding` property is the sole host-side simulator declaration surface, typed as
-`dict[str, SimModelDeclaration | SimDataQuery | SimWrite]`. It defaults to `{}` and may generate
-declarations from config fields.
-The built-in position action uses a concrete `JointPositionActionTerm` and keeps action
-offsets and derived scales in runtime-owned fields, not the simulator input mapping. Actions that only compose
-ordinary functions can use `FuncActionTerm`.
+**Custom action**: suppose the policy outputs controls directly in `[-1, 1]` and the term
+clips each control to the actuator’s nominal range. The config builds the space and the term. It uses `bounds`
+to determine the action dimension and stores the bounds on the term for clipping at each step:
 
-`FuncActionTerm` requires `action_space`; `process=None` and `reset=None` are optional. It has no `simbinding`, `params`, or `apply` argument. The callback signatures are
-`process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None` and
-`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`.
-Use ordinary synchronous functions with exactly these annotated positional arguments.
-Process receives the borrowed, read-only current policy action tensor and directly fills
-its declared Write Tensors in `sim` in place; it must not modify `actions` in place.
-`action_space` accepts either a float32 one-dimensional `gym.spaces.Box` or a function
-`space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box`. The space function may read
-only model leaves: Query/Write views are bound later. Callbacks must not add, remove,
-or replace mapping entries. Import `Mapping` from `collections.abc`.
+```python
+from collections.abc import Mapping
+from dataclasses import dataclass
 
-`ActionTerm` and `FuncActionTerm` access bound results through `self.sim: dict[str, torch.Tensor]`;
-declarations stay in the config's `simbinding`. Query leaves are read-only full-batch snapshots from
-the latest refresh; callbacks add no refresh. Every output must be a declared `SimWrite`: callbacks
-write its Tensor in place and return `None`. The framework does not consume returned targets or
-infer writes from the actuator route.
+import gymnasium as gym
+import torch
 
-For class-based implementations, inherit `ActionTerm`, call `super().__init__()` without arguments,
-keep declarations in the config’s `simbinding` property, provide an `action_space` property,
-and override `_process(actions: torch.Tensor) -> None` or
-`_reset(env_ids: torch.Tensor) -> None` as needed; both default to no-ops. Use `self.sim`
-for bound leaves. The base owns common `ActionState`, whose `current()/previous()` expose
-raw policy actions to observations and rewards. `process_actions(actions)` first records
-exactly two frames of raw history, then calls `_process(actions)` once to transform the
-actions and fill Writes in place. The supplied `actions` is a borrowed, read-only slice:
-do not modify it in place. The base allocates no processing copy or staging buffer;
-components that need genuine processing state, such as a filter, own it and reset it in `_reset`.
-Episode reset clears selected rows' history, then calls `_reset`; partial reset leaves
-the shared cursor and other rows unchanged. Sim-only reset does not clear raw action history.
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm
+from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.write import SimWrite
+
+
+@dataclass(frozen=True)
+class ClippedControl(ActionTerm):
+    bounds: torch.Tensor
+
+    def process(self, actions: torch.Tensor) -> None:
+        targets = actions.clamp(min=self.bounds[:, 0], max=self.bounds[:, 1])
+        self.sim["ctrl"].copy_(targets)
+
+
+@configclass(kw_only=True)
+class ClippedControlCfg(ActionCfg):
+    @property
+    def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+        if self.actuators is None:
+            raise ValueError("ClippedControl requires actuators")
+        return {"bounds": self.actuators.range, "ctrl": self.actuators.write.ctrl}
+
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, shape=(model["bounds"].shape[0],))
+
+    def __call__(
+        self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]
+    ) -> ClippedControl:
+        return ClippedControl(bounds=model["bounds"])
+```
+
+Declare all simulator dependencies in `ActionCfg.simbinding`. Both `action_space()` and `__call__()`
+receive the same read-only `model` mapping. It contains only the model inputs under their declared keys
+(the `bounds` Tensor in this example) and is empty if there are no model dependencies.
+The Manager calls `action_space()` and validates the returned `Box` before calling `__call__()` to build the term.
+The framework binds `raw_history` before making the term available. Do not allocate, pass in, or update the history yourself.
+Store only model values or derived quantities needed at runtime on the term, not the mapping or the space.
+
+Define the term as a `@dataclass(frozen=True)`. Its `self.sim` contains only live Queries and Writes,
+not model values such as `bounds`. Queries read the latest refreshed, read-only full-batch snapshot.
+Implement `process(actions: torch.Tensor) -> None`. Treat the borrowed action slice as read-only and
+fill declared Writes in place without replacing mapping entries. The framework does not infer outputs
+from return values or actuator routes. For processing state such as a filter, store the Tensors on the
+term and optionally implement `reset(env_ids: torch.Tensor) -> None` to reset selected rows.
+
+**Reading raw actions**: `ctx.actions[name]` is the same term as `env.action_terms[name]`. Observations
+and rewards can read its processed results or call `current()`, `previous()`, and `history(offset)` for
+raw policy actions. `ActionCfg.history_length` includes the current frame and defaults to 2, the minimum.
+For example, set it to 3 to read the action from two control steps ago with `history(2)`. Offsets must
+be integers satisfying `0 <= offset < history_length`. Valid slots not yet filled return zeros.
+
+`ActionManager.process_actions()` records the raw action before calling `process()`. On episode reset,
+`ActionManager.reset()` clears the selected history rows before calling the term's `reset()`, leaving
+the shared cursor and other rows unchanged. A simulator-only reset preserves history and skips the action reset.
 
 Each control step first executes due interval events in `apply_action`, after action-shape validation.
 The fused pre-physics kernel then runs **process → step events**, computing outputs into buffers only.
@@ -225,8 +255,8 @@ to zero. Native reset controls do not guarantee holding the final reset pose; Ac
 targets the task needs, including actuator coordinates and transmission conversion.
 Delay is not automatically carried into XML exports or deployment.
 
-The position-action runtime derives and caches policy bounds from control ranges, offset,
-and scales; the Box expresses those per-actuator bounds.
+`JointPositionActionCfg.action_space()` derives the per-actuator policy bounds for the `Box`
+from control ranges, offsets, and scales.
 
 `ActionCfg.actuators: ActuatorSelector | None` defaults to `ActuatorSelector("robot")`,
 selecting all actuators of that scene entity. Supply `ActuatorSelector(entity="robot", names=(...))`
@@ -736,11 +766,10 @@ only Tensors or valid kernel-data. Model inputs and nominal Tensors are read-onl
 operation-specific derived data. Do not read `ctx.model` or manually call Input/Selector `resolve()`
 in term factories or numerical callbacks.
 
-The built-in `JointPositionActionCfg.__call__(ctx: BuildContext) -> ActionTerm` creates a concrete
-`JointPositionActionTerm`. In ordinary mode, the config’s `simbinding` declares
+The built-in `JointPositionActionCfg.__call__()` returns a `JointPositionActionTerm`. In ordinary mode, the config’s `simbinding` declares
 the following simulator leaves; `default_position` is declared only when using the default pose:
 
-| Sim key | Declaration | Shape / meaning |
+| `simbinding` key | Declaration | Shape / meaning |
 | --- | --- | --- |
 | `ctrl_range` | `self.actuators.range` (`ActuatorControlRangeQuery`) | `(A, 2)`, nominal control bounds |
 | `ctrl` | `CtrlTargetsWrite` | `(N, A)`, explicit control output buffer |
@@ -756,13 +785,13 @@ POSITION-type or defined-range requirements.
 `kp` (`self.actuators.default_kp`, `(A,)`) and `force_range` (`self.actuators.force_range`, `(A, 2)`),
 and uses `action_scale * max(abs(force_range)) / kp`. Force bounds must be finite with a positive
 maximum absolute value; zero nominal kp produces zero scale.
-After binding, read the two `(A,)` Tensors through the read-only properties `action_offsets` and
-`action_scales`. Actions compute `actions * action_scales + action_offsets`, clamp to actuator
+The factory computes offsets and scales at build time. The term exposes them as two `(A,)` Tensors,
+`action_offsets` and `action_scales`. Actions compute `actions * action_scales + action_offsets`, clamp to actuator
 `ctrl_range`, and write `self.sim["ctrl"]`.
 
 With `JointPositionActionCfg.use_default_offset=True`, `ActuatorJointPositionQuery(key_pose="default")`
-binds the named `"default"` key pose to `self.sim["default_position"]`; the runtime uses this as
-`self._offset`, ignoring the scalar `offset` setting. The backend compiles the requested named pose
+provides the named `"default"` key pose. The factory uses `model["default_position"]` as the action
+offset, ignoring the scalar `offset` setting. The backend compiles the requested named pose
 directly in selected actuator order. This is distinct from initial-state Queries: choosing another `init_key_pose` for reset
 does not change the action offset. Missing poses or targets, or joints without one scalar per named
 joint, are construction errors in this mode.
@@ -791,7 +820,7 @@ Rewards and resets that need joint limits declare `JointPositionLimitsQuery(sele
 (or `joints.position_limits`), binding one `(J, 2)` `position_limits` Tensor.
 Column 0 is the lower bound and column 1 the upper bound; numerical functions use
 `position_limits[:, 0]` and `position_limits[:, 1]`.
-They do not read limits from action state or the action's `sim` mapping.
+They do not read limits from the action term or its `sim` mapping.
 
 The G1 walk deploy exporter still requires the resolved action offset to equal
 `RobotSpec.default_joint_position`; arbitrary offsets are not added to the artifact schema.

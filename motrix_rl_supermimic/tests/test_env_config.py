@@ -191,7 +191,7 @@ def test_observation_postprocessing_matches_real_environment(
     state = torch.cat(
         (env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])), -1
     )
-    action = env.action_terms["velocity"].state.current()
+    action = env.action_terms["velocity"].current()
     ctx = task.contexts.context(
         env.command_terms["reference"].frame.clone(),
         state=state,

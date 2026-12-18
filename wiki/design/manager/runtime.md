@@ -14,7 +14,7 @@ observation 和 episode 状态使用 torch 张量，仿真通过 backend-neutral
 
 ```text
 ArrayEnv lifecycle
-  ├── action terms（host）
+  ├── action terms（kernel-data，prephysics 中执行 process）
   ├── SimBackend.step / read program（backend）
   ├── ManagerKernels（Torch executor，整批张量调度）
   ├── observation / reward / termination outputs
@@ -92,7 +92,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 **范围与验收**
 
-- 第一版只在 Manager 工作流支持任务自建的数据。静态常量仍用显式参数，模拟器读写仍走 Query/Write，原始动作历史仍由 `ActionState` 管理，私有加工状态仍留在 term。共享数据不是隐式跨步历史，也不引入新的 Manager。
+- `shared` 只保存任务自建的共享数据。静态常量仍用显式参数，仿真读写走 Query/Write。`ActionManager` 管理原始动作历史；滤波等加工状态由动作项持有，其他项可通过 `ctx.actions[name]` 读取。
 - 验证同一实例内构建期和运行期读取同一份存储，独立实例之间不串写；用非零偏差验证观测和控制方向相反，局部回合重置和仿真重置后仍对应原样本。检查非法字段诊断、空配置兼容性，以及 eager 与整图编译下读取的一致性。
 - 独立构建 Context 的执行路径不能假定真实环境的映射可直接复用。例如想象 rollout 的批量和样本来源不同；在定义采样或复制规则前，`ImaginedTask` 对非空共享配置明确报错，而不是用空映射或重新采样静默替代。
 
@@ -115,8 +115,10 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 
 1. backend 构造并完成 scene 编译，在 model 编译前读取、复制并校验一次各 `ActionCfg.simbinding` 声明快照，不构造 Action runtime；
 2. 从快照与函数式 params 收集模型依赖并编译 model；
-3. 构建并发布 `shared`，创建 Command terms 并物化指标，再调用一次各 action 的 `cfg(ctx)`（`ctx.actions` 为空、`ctx.commands` 完整）；绑定模型 leaves、读取 action space 并按各 term 的 `history_length` 分配公共 raw history。创建其他数值 terms 后编译 read、write 和 reset declarations，最后向 action 实例绑定 read/write views；
-4. 为每个 term 执行一次 `canonicalize_kernel_data`；
+3. 构建并发布 `shared`，创建 Command terms 并物化指标，再按声明解析各动作项的模型 Tensor。
+   `ActionManager` 对每项先调用 `cfg.action_space(model=model)`，再由 `build_action` 校验返回的 `Box` 非空、一维且 dtype 为 `float32`。
+   `build_action` 调用一次 `cfg(ctx, model=model)`（`ctx.actions` 为空、`ctx.commands` 完整），取得 `ActionTerm`，并在发布前绑定 `raw_history`；
+4. 验证动作项的 kernel-data，构建其余数值项并按声明绑定实时读写视图；
 5. 环境组装并校验 `ManagerContext`；resolver（`ManagerProgramResolver`）仅接收显式依赖，构造 layout、read plan 和
    per-term-kind typed call records：term dispatch 以签名校验（`inspect` + 类型标注），不做任何
    代码生成或 dispatcher 编译；
@@ -154,7 +156,7 @@ Collector-owned `CollectorMetrics` composes episode return/length tracking, comp
 
 Third-party backends that already track total returns and lengths use shared environment diagnostics without creating a second return tracker. Reward diagnostics preserve their existing instantaneous range and per-reset-batch episode range/mean semantics; these are distinct from equally weighted environment episode summaries. Device conversion and third-party tag formatting belong to the adapter, not the framework's accumulation arithmetic.
 
-Term-owned `metric()` fields remain supported for genuine state owned by commands/actions; they are not independent metric callbacks. Independent metric functions should project that state rather than duplicate its ownership. Nonfinite samples are not silently replaced with zero: task diagnostics must explicitly define their own validity handling.
+Term-owned `metric()` fields report state owned by commands. Independent metric functions can read action and command state without duplicating its ownership. Nonfinite samples are not silently replaced with zero: task diagnostics must explicitly define their own validity handling.
 
 ### Interval events（pre-physics）
 
@@ -184,7 +186,10 @@ Observation、reward、termination、event 配置由框架直接调用 `cfg(ctx)
 `params`（含嵌套 Mapping 与函数默认参数）和 Action `simbinding` 构建快照中直接声明的
 `ModelQuery`，由框架在环境构建时收集并按声明值去重。普通 `SimModelDeclaration` 只读取已编译 metadata，
 不通过方法隐藏查询依赖；框架不提前执行数值工厂探测依赖，也不增加第二套查询声明或 alias。
-Action 配置通过 `ActionCfg.simbinding: dict[str, SimModelDeclaration | SimDataQuery | SimWrite]` property 唯一声明模型 Input、实时 Query 与显式 Write，默认返回 `{}`，可按配置字段生成。框架在模型编译前读取、复制并校验一次各配置的声明快照（非空字符串 key 与合法叶子），收集直接声明的 ModelQuery 并编译模型，不构造 Action runtime 探测依赖。编译后先构建共享数据，再正常调用 command 的 `cfg(ctx)`、物化指标并验证 kernel-data，再调用一次 `ActionCfg.__call__(ctx: BuildContext) -> ActionTerm`；此时 `ctx.actions` 为空，`ctx.commands` 完整。随后向 runtime 绑定模型 leaves、读取 `action_space` 并按各 term 的 `history_length` 分配公共 raw history，最后绑定 read/write views。`ActionTerm` 与 `FuncActionTerm` 均不接受 `simbinding` 构造参数，也不持有声明属性，只持有绑定结果 `self.sim: dict[str, torch.Tensor]`；绑定后 key 固定，term 只读输入或原地写声明的输出，不修改映射结构。不添加 `FuncActionTermCfg`、第二套声明或兼容入口。框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，不创建 runtime；收集与绑定复用同一份 Action 快照，不再读取 property。CommandManager 正常调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证 kernel-data，不通过 Input resolver 或 identity cache 构造 command，也不向配置注入 kwargs；EventManager 直接调用 `cfg(ctx)`；模型编译前递归收集 FuncEventCfg 的 params（含函数默认值）中的 Input、Query、Write 声明，不提前执行自定义 event 工厂。诊断路径、解析和构建内共享缓存由框架负责。
+`ActionCfg.simbinding` 是动作项声明仿真依赖的唯一入口，默认返回 `{}`。框架在模型编译前读取、复制并校验一次声明快照，要求非空字符串键和合法声明；收集与绑定复用同一份快照。
+`ActionCfg.action_space` 和 `ActionCfg.__call__` 接收同一份只读 `model` 映射，只包含该项按键声明的模型输入，无模型依赖时为空映射。工厂将运行期需要的值显式保存在项上。
+`ActionTerm.sim` 只绑定实时 Query 和显式 Write 的全批 Tensor，绑定后 key 固定。动作空间由宿主处理，不进入 kernel-data。
+`CommandManager` 直接调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证 kernel-data，不通过 Input resolver 或 identity cache 构造 command，也不向配置注入 kwargs。`EventManager` 直接调用 `cfg(ctx)`，不提前执行自定义事件工厂。
 环境持有唯一的已解析模型输入表，Action 与后续数值 term 共用按声明值去重的绑定结果；BuildContext 仅传递构建信息，不持有解析缓存或提供 resolver。
 MDP 不手动解析 Input/Selector；实时信号直接声明 Query。
 具体类型与边界见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
@@ -266,7 +271,7 @@ control manager 不提供通用 `compile_writes`，也不编译 interval/reset p
 `events[<term name>].<local key>`。合并后的 key 必须全局唯一，
 重复时在编译前报错。interval 事件使用独立 program，不受此全局唯一约束。
 环境将 program-owned 全批输出 views 绑定到各 ActionTerm 的 `self.sim`；
-`ActionManager.process_actions(actions)` 切片、记录公共两帧 raw history 并调用常驻 term 的 `_process`，`_process(actions)` 直接填充声明的 `self.sim` Write views。
+`ActionManager.process_actions(actions)` 按项切片，先记录各项的原始动作，再调用 `term.process(actions)` 填写声明的 `self.sim` Write views。
 环境通过 `EventManager.bind_step_buffers(...)` 一次性绑定 program-owned step 输出；EventManager 借用该映射，
 执行时调用 `apply_step(ctx, sim_states=map)`，不再逐步传递或重新绑定 buffer。
 step 事件的 dispatch 使用 `ctx.env_id` 作为全批环境索引，直接写传入的 buffer
@@ -362,34 +367,56 @@ reset 的 Query/Input/Write 使用同一显式名称选择和 `preserve_order=Tr
 
 ## 4. Term 协议
 
-Action runtime 继承 `ActionTerm`；其他 term 遵循各自的 descriptor 或 kernel-data protocol：
+Action 与 Command 都是常驻的 frozen dataclass，遵循 kernel-data 契约。下面列出主要字段和数值接口（省略框架注入字段的初始化细节）：
 
 ```python
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 
-class ActionCfg:
+class ActionCfg(ABC):
     history_length: int = 2
 
     @property
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
         return {}
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm: ...
+    @abstractmethod
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box: ...
+
+    @abstractmethod
+    def __call__(
+        self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]
+    ) -> ActionTerm: ...
 
 
-class ActionTerm:
-    action_space: gym.spaces.Box
-    state: ActionState  # framework-owned raw history, current()/previous()/history(offset)
-    sim: dict[str, torch.Tensor]  # bound model/read/write leaves
+@dataclass(frozen=True)
+class ActionHistory:
+    action_queue: torch.Tensor
+    action_ptr: torch.Tensor
 
-    def _process(self, actions: torch.Tensor) -> None: ...
-    def _reset(self, env_ids: torch.Tensor) -> None: ...
+
+@dataclass(frozen=True)
+class ActionTerm(ABC):
+    raw_history: ActionHistory = field(init=False, repr=False, compare=False)
+    sim: dict[str, torch.Tensor] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def current(self) -> torch.Tensor: ...
+    def previous(self) -> torch.Tensor: ...
+    def history(self, offset: int) -> torch.Tensor: ...
+
+    @abstractmethod
+    def process(self, actions: torch.Tensor) -> None: ...
+    def reset(self, env_ids: torch.Tensor) -> None: ...
+
 
 class ManagerContext:
     env_id: torch.Tensor
     shared: Mapping[str, torch.Tensor | SharedData]
-    actions: Mapping[str, ActionState]
+    actions: Mapping[str, ActionTerm]
     commands: Mapping[str, CommandTerm]
     metrics: Mapping[str, torch.Tensor]
 
@@ -425,6 +452,7 @@ class CommandCfg:
     def __call__(self, ctx: BuildContext) -> CommandTerm: ...
 
 
+@dataclass(frozen=True)
 class CommandTerm:
     sim: dict[str, torch.Tensor]
 
@@ -463,13 +491,15 @@ WBT 在 motion clip wrap 时使用该机制。sim-reset dispatch 通过 `env_ids
 直接填参数树中紧凑 `(K, *write_shape)` 的 Write 叶子；第 j 个写入行对应 `env_ids[j]`，不能再按原始行号索引写入缓冲。
 per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `advance` 图内。
 
-`FuncActionTerm` 从 `motrix_env_core.manager.actions` 导入，必需 `action_space`，可选 `process=None`、`reset=None`，不接收 `params`。普通同步函数签名为 `process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`、`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`；空间函数为 `space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box`，也可直接提供 Box。`Mapping` 从 `collections.abc` 导入。process 接收借用只读的当前策略动作与 runtime sim 映射；空间函数在 read/write views 绑定前只读取模型 leaves。依赖只由 ActionCfg 的 `simbinding` property 声明，runtime 仅持有 `sim` 绑定结果。此入口不要求 runtime 子类、State 或 initializer。
+`ctx.actions[name]` 与 `env.action_terms[name]` 指向同一个 `ActionTerm`。数值消费者可以读取项上的加工结果和原始动作历史，不调用其他项的生命周期方法。`ActionManager` 与 SuperMimic 的无仿真器任务构建共用 `build_action`，由框架按动作维度和 `history_length` 分配并绑定 `ActionHistory`，工厂不传入历史。历史中的 `action_queue` 为 `(N, H, A)`，`action_ptr` 为所有环境行共享的游标。
 
-ActionTerm 是继承式 host runtime，`process_actions()` / `reset()` 包装可覆写的 `_process(actions)` / `_reset(env_ids)` 回调，两个回调默认均为空操作。下游不需要声明 State 子类、initializer 或绑定钩子。基类持有公共 `ActionState`，`ctx.actions[name]` 与 `env.action_terms[name].state` 访问同一 raw history；`current()` / `previous()` 读取当前与上一帧原始策略动作。
+- `ActionManager.process_actions()` 在物理推进前每控制步推进一次该项的游标并记录原始动作，再调用必需的 `process(actions)`。借用的策略动作切片和历史只读。每个输出必须在 `simbinding` 中声明 `SimWrite`，回调原地填写 `self.sim[key]` 并返回 `None`，不从返回值或路由推断输出。Query 读取最近刷新快照，不隐式刷新。
+- `H = ActionCfg.history_length` 包含当前帧，必须为不小于 2 的整数，默认 2。`history(offset)` 按控制步回看，整数偏移满足 `0 <= offset < H`；0 和 1 分别对应 `current()` 和 `previous()`。未填满的有效历史槽返回零。
+- 回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用可选的 `term.reset(env_ids)` 重置加工状态；共享游标和其他行不变。仅重置仿真时不重置动作项或原始历史。
 
-基类在调用 `_process` 前推进 cursor 一次并写入 raw actions，回调接收借用只读的当前策略动作，不得原地修改调用方 Tensor 或 raw history。基类不克隆动作、不持有 processed 暂存；有实际处理状态需求的组件自行持有其数据。每个 `ActionCfg.history_length` 独立指定包含当前帧在内的原始策略动作帧数，必须为不小于 2 的整数，默认 2。`history(offset)` 按控制步回看，整数偏移必须满足 `0 <= offset < history_length`；0 和 1 分别对应 `current()` 和 `previous()`，读取尚未填满的有效历史槽返回零。episode reset 清空选中 lanes 的 history，再执行 `_reset`；共享 cursor 和其他 lanes 不变，sim-only reset 不清 raw history。执行器目标延迟通过 `ActuatorCfg.delay_min_lag/delay_max_lag` 声明，由 Manager 的 control 组件路由 ActionTerm 的控制请求；所有 Event mode 禁止 `CtrlTargetsWrite`。history 每控制 tick 在物理推进前前进一次，不在 backend.step 内推进。reset 初值读取实际原生 controls，不按 joint/position/motor 类型或 reset 后的 q 推导。ResetManager 直接执行原生 reset write program 后，`controls.reset(ids)` 只读取 actual controls 回填内部 requested/applied/history 并采样 lag，绝不再次 native 提交；若未来其他合法来源提供显式 reset controls，须加入同一个原生 reset plan，Manager reset Event 仍禁止 controls。所需控制目标由 Action 负责，不存在特殊的 ActionTerm reset-controls API；DirectEnv 不接入。详见[执行器命令延迟](./actuator-delay.md)。
+执行器目标延迟独立于原始策略动作历史，通过 `ActuatorCfg.delay_min_lag/delay_max_lag` 声明。Manager 的 control 组件路由动作项的控制请求，所有 Event mode 禁止 `CtrlTargetsWrite`。`ResetManager` 执行原生 reset write program 后，`controls.reset(ids)` 读取实际原生 controls 回填内部 requested/applied/history 并采样 lag，不从关节姿态推导、不再次提交。Action 不提供特殊的 reset-controls 接口，DirectEnv 不接入。详见[执行器命令延迟](./actuator-delay.md)。
 
-所有 Action 输出都必须在 `ActionCfg.simbinding` 中显式声明 `SimWrite`。处理回调原地填充 `self.sim[key]` 的 write buffer，返回 `None`；框架不消费返回的 targets，也不按配置路由隐式创建输出。Query 绑定最近 refresh 的全批快照，不因 Action 回调额外 refresh。`JointPositionActionCfg.__call__(ctx: BuildContext)` 创建具体 `JointPositionActionTerm`。普通模式的 `simbinding` 仅声明 `ctrl_range` 和 `ctrl` Write，`use_default_offset=True` 时额外声明 `default_position: ActuatorJointPositionQuery(key_pose="default")`；effort-normalized 模式额外声明 `kp`（`self.actuators.default_kp`）与 `force_range`（`self.actuators.force_range`），不声明 joint limits。`ctrl_range` 直接使用 `self.actuators.range`，读取原始名义控制范围；`None` 返回 `(-inf, inf)`，两种模式均不增加 POSITION 类型或范围已定义的限制。普通 scale 为静态 `action_scale`；effort 模式计算 `action_scale * max(abs(force_range)) / kp`，zero kp 对应 zero scale。模型 leaves 绑定后的首次 cached `action_space` 访问在具体 action 内确定 `self._offset`、推导 `self._scales` 并缓存空间；不逐 step 推导，不向 key 固定的 `self.sim` 放入动作偏移或派生 scale，不新增 initializer 或绑定框架。绑定后只读 property `action_offsets` / `action_scales` 暴露这两个 `(A,)` Tensor。`_process(actions)` 直接计算 `actions * self._scales + self._offset` 并按 actuator `ctrl_range` clamp，不按 joint limits clamp。`use_default_offset=True`（默认）时以绑定的 `self.sim["default_position"]` 作为 `self._offset`，忽略配置标量 offset，不读取 `init_joint_pos`，为 reset 选择其他 `init_key_pose` 不改变 action offset；False 时不声明姿态 Input，不依赖 default pose，runtime 在首次 `action_space` 访问时按 `ctrl_range` 的 actuator 数量将 `offset: float = 0.0` 广播为 `(A,)` 的 `self._offset`。reward/reset 自行声明关节限位数值输入，不从 action state 或 action sim 读取限位；G1 walk deploy 仍要求解析后的 offset 等于 `RobotSpec.default_joint_position`，artifact schema 不扩展。跨 term 数据依赖仍通过 `ManagerContext` 表达。
+内置 `JointPositionActionCfg` 在构建时从 `model` 读取名义控制范围和按配置声明的默认姿态、增益与力范围，计算 `action_offsets`、`action_scales` 和动作空间。`JointPositionActionTerm.process` 将 `actions * action_scales + action_offsets` 按执行器名义控制范围裁剪，原地写入 `self.sim["ctrl"]`。关节限位由需要它们的 reward/reset 自行声明。具体声明和公式见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
 
 Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``initialize()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Reward terms use the analogous ``RewardTerm(dispatch, *args)`` form and return one float32 tensor per environment batch. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, rewards and terminations.
 
