@@ -34,6 +34,7 @@ import torch
 from motrix_env_core.array.env import EnvObs
 from motrix_env_core.manager.compilation import apply_default_thread_cap, compile_options
 from motrix_env_core.manager.kernel import EvaluationOutputs
+from motrix_env_core.manager.observations import ObservationRows
 from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
     CommandUpdateHook,
@@ -60,6 +61,7 @@ class ManagerKernels:
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
     publish_observation_kernel: Callable[[EnvObs, torch.Tensor], None]
+    observe_rows_kernel: Callable[[torch.Tensor], ObservationRows]
 
 
 _K = TypeVar("_K")
@@ -145,6 +147,7 @@ class TorchManagerExecutor:
             reward_weights=self.reward_weights,
             prephysics_kernel=self.prephysics,
             publish_observation_kernel=self.publish_observation,
+            observe_rows_kernel=self._build_observe_rows(),
         )
 
     def prephysics(self, actions: torch.Tensor) -> None:
@@ -194,6 +197,35 @@ class TorchManagerExecutor:
             "publish_observation", lambda: self._build_compiled_observe(publish=True)
         )
         kernel(outputs, reset_mask)
+
+    def _build_observe_rows(self) -> Callable[[torch.Tensor], ObservationRows]:
+        ctx = self.ctx
+        groups = self._observation_manager.groups
+        sim_states = self.sim_states
+        num_envs = ctx.env_id.numel()
+
+        def observe_rows(env_ids: torch.Tensor) -> ObservationRows:
+            rows = ctx._observation_rows(env_ids)
+            result = {}
+            for name, group in groups.items():
+                values = []
+                for term in group.terms:
+                    raw = term.call.invoke(rows, sim_states=sim_states, env_ids=env_ids)
+                    # A term returning a constant batch has no sliced inputs.
+                    if raw.shape == (num_envs, term.size):
+                        raw = raw[env_ids]
+                    shape = (env_ids.numel(), term.size)
+                    if raw.shape != shape:
+                        raise ValueError(f"Observation {name}.{term.name} must return a Tensor of shape {shape}.")
+                    value = raw.to(device=env_ids.device, dtype=torch.float32, copy=True)
+                    term.call.postprocessing.apply(rows, value)
+                    values.append(value)
+                result[name] = tuple(values)
+            return result
+
+        if self.compile_enabled:
+            return torch.compile(observe_rows, dynamic=True, options=compile_options())
+        return observe_rows
 
     def _build_compiled_evaluate(
         self,

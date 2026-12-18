@@ -570,6 +570,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._observation_manager.bind_observe_kernel(
             self._manager_kernels.observe_kernel,
             publish_kernel=self._manager_kernels.publish_observation_kernel,
+            observe_rows_kernel=self._manager_kernels.observe_rows_kernel,
         )
         self._kernel_buffers = self._make_kernel_buffers()
         self._metrics = self._make_metrics_view()

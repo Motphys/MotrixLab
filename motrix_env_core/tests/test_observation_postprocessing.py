@@ -3,12 +3,14 @@
 
 """Observation transforms belong to each term, before publication and history."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 
 import pytest
 import torch
 from test_functional_terms import _context
-from test_manager_env import _ManagerEnvCfg
+from test_manager_env import _CounterCommandCfg, _ManagerEnvCfg
+from test_manager_sim_backend import _core_model, _FakeBackend, _FakeManagerCfg
 
 from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
@@ -25,7 +27,10 @@ from motrix_env_core.manager.observations import (
     create_observation_groups,
 )
 from motrix_env_core.manager.resolver import resolve_observation_calls
+from motrix_env_core.manager.shared import SharedData, SharedDataCfg
 from motrix_env_core.mdp.observations import actions_obs
+from motrix_env_core.sim.model import ActuatorKpQuery, ModelQuery, SimModel
+from motrix_env_core.sim.read import DofPositionQuery, SimDataQuery
 
 
 def _copy_source(ctx: ManagerContext, source: torch.Tensor) -> torch.Tensor:
@@ -57,10 +62,156 @@ def cheap_compile(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
 
     def compile_kernel(fn: Callable, **kwargs: object) -> Callable:
         if request.param:
-            return compile_torch(fn, backend="eager", fullgraph=True, dynamic=False)
+            return compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs["dynamic"])
         return fn
 
     monkeypatch.setattr(torch, "compile", compile_kernel)
+
+
+def test_sparse_observations_gather_live_inputs_and_share_model_values(
+    cheap_compile: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    query = ActuatorKpQuery()
+    # A shared model vector can have the same length as the environment batch.
+    gain = torch.arange(1.0, 9.0)
+
+    def compile_model(self: _FakeBackend, queries: Iterable[ModelQuery]) -> SimModel:
+        assert tuple(queries) == (query,)
+        model = _core_model()
+        model.query_values[query] = gain
+        return model
+
+    class CounterCfg(_CounterCommandCfg):
+        @property
+        def simbinding(self) -> dict[str, SimDataQuery]:
+            return {"position": DofPositionQuery()}
+
+    @dataclass(frozen=True, slots=True)
+    class _SharedPair(SharedData):
+        per_env: torch.Tensor
+        bias: float
+
+    @configclass(kw_only=True)
+    class _SharedPairCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> SharedData:
+            return _SharedPair(per_env=torch.arange(ctx.num_envs, dtype=torch.float32)[:, None], bias=0.5)
+
+    @configclass(kw_only=True)
+    class _SharedVecCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.arange(ctx.num_envs, dtype=torch.float32)[:, None] * 2.0
+
+    def observe(ctx: ManagerContext, inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        counter = ctx.commands["counter"]
+        pair = ctx.shared["pair"]
+        return torch.cat(
+            (
+                inputs["position"][:, :1] * inputs["gain"],
+                ctx.env_id[:, None],
+                ctx.actions["ctrl"].current(),
+                counter.command,
+                counter.sim["position"],
+                pair.per_env + pair.bias,
+                ctx.shared["vec"],
+                ctx.metrics["double"].reshape(-1, 1) + ctx.metrics["counter_step_sum"],
+                ctx.terminated[:, None],
+                ctx.reward[:, None],
+                ctx.sim_reset_requested,
+            ),
+            dim=1,
+        )
+
+    monkeypatch.setattr(_FakeBackend, "_compile_model", compile_model)
+    term = FuncObservationCfg(func=observe, params={"inputs": {"position": DofPositionQuery(), "gain": query}})
+    cfg = _FakeManagerCfg(
+        shared={"pair": _SharedPairCfg(), "vec": _SharedVecCfg()},
+        commands={"counter": CounterCfg()},
+        observations={"policy": {"sensor": term}},
+    )
+    env = ManagerEnv(cfg, num_envs=8, backend="fake-manager")
+    env.initialize()
+    env.sim.dof_pos[:, 0].copy_(gain)
+    env.step(gain[:, None] / 8)
+    ctx = env._manager_context
+    ctx.commands["counter"].command[:, 0].copy_(gain)
+    ctx.metrics["double"].copy_(gain.reshape_as(ctx.metrics["double"]))
+    ctx.reward.copy_(-gain)
+    ctx.terminated[6] = True
+    ctx.sim_reset_requested[0] = True
+    manager = env._observation_manager
+    expected = manager.preview(torch.arange(8)).obs.policy
+    for ids in (torch.tensor([6, 0]), torch.tensor([3])):
+        before = manager.observation.policy.clone()
+        assert torch.equal(manager.preview(ids).obs.policy, expected[ids])
+        assert torch.equal(manager.observation.policy, before)
+        manager.publish_reset(ids)
+        before[ids] = expected[ids]
+        assert torch.equal(manager.observation.policy, before)
+
+
+def test_sparse_constant_batch_preserves_history_and_borrowed_source(cheap_compile: None) -> None:
+    source = torch.arange(8)[:, None]
+    term = _SourceCfg(source=source, scale=2.0, history_length=2)
+    cfg = _ManagerEnvCfg(observations={"policy": {"signal": term}}, rewards={}, terminations={})
+    env = ManagerEnv(cfg, num_envs=8)
+    env.initialize()
+    manager = env._observation_manager
+    ids = torch.tensor([7, 2])
+    source.add_(10)
+    preview = manager.preview(ids)
+    expected = torch.stack((ids, ids + 10), dim=1).float() * 2
+    torch.testing.assert_close(preview.obs.policy, expected)
+    manager.publish_reset(ids)
+    torch.testing.assert_close(manager.observation.policy[ids], expected[:, -1:].expand(-1, 2))
+    source.zero_()
+    torch.testing.assert_close(preview.obs.policy, expected)
+
+
+def test_sparse_noise_clip_scale_own_borrowed_views(cheap_compile: None) -> None:
+    source = torch.tensor([[-1.0, 0.0, 0.49, 1.0]])
+    original = source.clone()
+
+    def observe(ctx: ManagerContext, source: torch.Tensor) -> torch.Tensor:
+        return source.expand(ctx.env_id.numel(), -1)
+
+    term = FuncObservationCfg(
+        func=observe, params={"source": source}, noise=UniformNoiseCfg(amplitude=0.05), clip=(-0.5, 0.5), scale=-3.0
+    )
+    group = ManagerObservationGroupCfg(terms={"signal": term}, enable_corruption=True)
+    env = ManagerEnv(_ManagerEnvCfg(observations={"policy": group}, rewards={}, terminations={}), num_envs=8)
+    env.initialize()
+    manager = env._observation_manager
+    ids = torch.tensor([5, 1])
+    preview = manager.preview(ids).obs.policy
+    manager.publish_reset(ids)
+    reset = manager.observation.policy[ids]
+    for values in (preview, reset):
+        assert values.shape == (2, 4)
+        assert bool((values >= (original + 0.05).clamp(-0.5, 0.5) * -3.0).all())
+        assert bool((values <= (original - 0.05).clamp(-0.5, 0.5) * -3.0).all())
+    assert not torch.equal(preview, reset)
+    assert torch.equal(source, original)
+
+
+def test_sparse_capture_only_evaluates_truncated_simulator_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    batches = []
+
+    def observe(ctx: ManagerContext, position: torch.Tensor = DofPositionQuery()) -> torch.Tensor:
+        batches.append(position.shape[0])
+        return position
+
+    term = FuncObservationCfg(func=observe, scale=3.0)
+    cfg = _FakeManagerCfg(observations={"policy": {"signal": term}}, max_episode_seconds=0.03)
+    env = ManagerEnv(cfg, num_envs=16, backend="fake-manager")
+    env.initialize()
+    env.state.episode_steps[9] = cfg.max_episode_steps - 1
+    batches.clear()
+    state = env.step(torch.zeros(16, 1))
+    assert batches == [1, 16]
+    assert state.final_obs is not None
+    torch.testing.assert_close(state.final_obs.env_ids, torch.tensor([9]))
+    torch.testing.assert_close(state.final_obs.obs.policy, state.obs.policy[[0]])
 
 
 def test_noise_then_clip_then_scale_without_mutating_source(cheap_compile: None) -> None:

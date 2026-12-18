@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 class ManagerContext:
     """Framework-owned manager data available to every compiled term.
 
-    Terms receive this host instance directly: attribute access, ``dict``
+    Full-batch terms receive this host instance directly: attribute access, ``dict``
     string lookups, and term-state methods trace under Dynamo with guards on
     object identity. Every entry is the live host object — the actual
     ``CommandTerm``/``ActionState`` dataclass instances and writable torch views over the
@@ -84,6 +84,40 @@ class ManagerContext:
                     f"manager_context field {'.'.join(leaf_path)!r} must return "
                     f"{value_type.__name__}, got {type(leaf_value).__name__}."
                 )
+
+    def _observation_rows(self, env_ids: torch.Tensor) -> ManagerContext:
+        """Gather read-only observation inputs in the requested environment order."""
+        num_envs = self.env_id.numel()
+
+        def batched(value: object) -> bool:
+            return isinstance(value, torch.Tensor) and value.ndim > 0 and value.shape[0] == num_envs
+
+        commands = {}
+        for name, cmd in self.commands.items():
+            # Nested data (e.g. a motion library) has its own indexing scheme.
+            updates = {item.name: value[env_ids] for item in fields(cmd) if batched(value := getattr(cmd, item.name))}
+            commands[name] = replace(cmd, sim={key: v[env_ids] for key, v in cmd.sim.items()}, **updates)
+        shared = {}
+        for name, item in self.shared.items():
+            if isinstance(item, SharedData):
+                updates = {f.name: value[env_ids] for f in fields(item) if batched(value := getattr(item, f.name))}
+                shared[name] = replace(item, **updates)
+            else:
+                shared[name] = item[env_ids] if batched(item) else item
+        return replace(
+            self,
+            env_id=env_ids,
+            actions={
+                name: action_types.ActionState(action_queue=state.action_queue[env_ids], action_ptr=state.action_ptr)
+                for name, state in self.actions.items()
+            },
+            commands=commands,
+            metrics={name: v[env_ids] if batched(v) else v for name, v in self.metrics.items()},
+            sim_reset_requested=self.sim_reset_requested[env_ids],
+            terminated=self.terminated[env_ids],
+            reward=self.reward[env_ids],
+            shared=shared,
+        )
 
 
 @dataclass(frozen=True, slots=True)

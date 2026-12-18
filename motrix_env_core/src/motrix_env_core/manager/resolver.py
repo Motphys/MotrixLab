@@ -143,6 +143,7 @@ class PreparedArg(abc.ABC):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
         """Return the numerical argument without retaining execution mappings."""
 
@@ -157,6 +158,7 @@ class ConstantArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
         return self.value
 
@@ -171,10 +173,12 @@ class SimArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if sim_states is None:
             raise ValueError(f"Manager query input {self.key!r} requires explicit sim_states.")
-        return sim_states[self.key]
+        value = sim_states[self.key]
+        return value if env_ids is None else value[env_ids]
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,7 @@ class WriteArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if sim_writes is None:
             raise ValueError(f"Manager write output {self.key!r} requires explicit sim_writes.")
@@ -203,8 +208,9 @@ class MapArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        return {key: child.resolve(sim_states, sim_writes) for key, child in self.items}
+        return {key: child.resolve(sim_states, sim_writes, env_ids) for key, child in self.items}
 
 
 @dataclass(frozen=True)
@@ -248,9 +254,10 @@ class FunctionCall:
         *runtime_args: Any,
         sim_states: Mapping[str, torch.Tensor] | None = None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
-        args = tuple(arg.resolve(sim_states, sim_writes) for arg in self.args)
-        kwargs = {name: arg.resolve(sim_states, sim_writes) for name, arg in self.kwargs.items()}
+        args = tuple(arg.resolve(sim_states, sim_writes, env_ids) for arg in self.args)
+        kwargs = {name: arg.resolve(sim_states, sim_writes, env_ids) for name, arg in self.kwargs.items()}
         return self.function(*runtime_args, *args, **kwargs)
 
 
@@ -264,8 +271,9 @@ class TermCall(FunctionCall):
         *outputs: torch.Tensor | Mapping[str, torch.Tensor],
         sim_states: Mapping[str, torch.Tensor] | None = None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
-        return super().invoke(ctx, *outputs, sim_states=sim_states, sim_writes=sim_writes)
+        return super().invoke(ctx, *outputs, sim_states=sim_states, sim_writes=sim_writes, env_ids=env_ids)
 
 
 @dataclass(frozen=True)
