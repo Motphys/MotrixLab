@@ -6,13 +6,11 @@ import pytest
 import torch
 
 from motrix_rl import numa as system_numa
-from motrix_rl.cpu_scheduling import CpuSchedulingCfg
 from motrix_rl.topology import (
     AsyncTrainerTopology,
     CollectorInfo,
     LearnerInfo,
     _allocate_worker_cpus,
-    isolate_async_learners,
     resolve_async_trainer_topology,
     resolve_collector_inference_devices,
     resolve_learner_devices,
@@ -22,14 +20,24 @@ from motrix_rl.topology import (
 
 def test_async_rank_isolation_preserves_numa_domains_and_excludes_siblings(monkeypatch):
     domains = ((0, 1, 4, 5), (2, 3, 6, 7))
-    topology = AsyncTrainerTopology(
-        learners=tuple(LearnerInfo(i, torch.device(f"cuda:{i}"), i, domain) for i, domain in enumerate(domains)),
-        collectors=tuple(CollectorInfo(i, 8, torch.device("cpu"), i, domain) for i, domain in enumerate(domains)),
-    )
-    monkeypatch.setattr("motrix_rl.topology.select_learner_cores", lambda cfg, cpus: ((1, 5), (3, 7)))
-    isolated = isolate_async_learners(topology, CpuSchedulingCfg())
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0, 1])
+    monkeypatch.setattr(system_numa, "gpu_numa_node", lambda index, runtime: index)
+    monkeypatch.setattr(system_numa, "numa_node_cpus", lambda node: domains[node])
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(8)), raising=False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+
+    def reserve(cfg, cpus):
+        assert cpus == domains
+        return ((1, 5), (3, 7))
+
+    monkeypatch.setattr("motrix_rl.topology.select_learner_cores", reserve)
+    args = (16, 2, 2, ["cuda:0", "cuda:1"], "cpu", torch.device("cuda:0"))
+    isolated = resolve_async_trainer_topology(*args)
     assert [rank.cpus for rank in isolated.learners] == [(1,), (3,)]
     assert [worker.cpus for worker in isolated.collectors] == [(0, 4), (2, 6)]
+    for options in ({"learner_cpu_cores": "1"}, {"collector_cpu_cores": "0"}, {"cpus_per_collector": 1}):
+        explicit = resolve_async_trainer_topology(*args, **options)
+        assert [tuple(rank.cpus) for rank in explicit.learners] == list(domains)
 
 
 def test_split_num_envs_requires_even_division() -> None:

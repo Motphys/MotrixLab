@@ -124,7 +124,9 @@ class AsyncTrainerTopology:
         return tuple(collector.num_envs for collector in self.collectors)
 
 
-def isolate_async_learners(topology: AsyncTrainerTopology, scheduling: CpuSchedulingCfg | None) -> AsyncTrainerTopology:
+def _isolate_async_learners(
+    topology: AsyncTrainerTopology, scheduling: CpuSchedulingCfg | None
+) -> AsyncTrainerTopology:
     """Keep spawned learner ranks on distinct cores in their assigned NUMA domains."""
     if any(rank.device.type != "cuda" for rank in topology.learners):
         return topology
@@ -370,6 +372,9 @@ def resolve_async_trainer_topology(
     *,
     cpus_per_collector: int | None = None,
     sim_device: str = "cpu",
+    cpu_scheduling: CpuSchedulingCfg | None = CpuSchedulingCfg(),
+    learner_cpu_cores: str | None = None,
+    collector_cpu_cores: str | None = None,
 ) -> AsyncTrainerTopology:
     """Resolve the generic worker layout for an asynchronous trainer.
 
@@ -382,6 +387,9 @@ def resolve_async_trainer_topology(
         default_device: Device used by a single learner.
         cpus_per_collector: Optional number of CPUs per collector slice.
         sim_device: Simulation placement. Unindexed CUDA follows the owning learner.
+        cpu_scheduling: Framework placement policy. Explicit worker budgets take precedence.
+        learner_cpu_cores: Optional learner CPU specification applied at worker startup.
+        collector_cpu_cores: Optional collector CPU specification applied at worker startup.
 
     Returns:
         A complete generic trainer topology.
@@ -442,7 +450,7 @@ def resolve_async_trainer_topology(
     for rank in range(num_learners):
         device = rank_device(rank)
         node = _resolve_device_numa_node(device, multi_node)
-        learners.append(LearnerInfo(rank=rank, device=device, numa_node=node, cpus=base_cpus(node)))
+        learners.append(LearnerInfo(rank=rank, device=device, numa_node=node, cpus=tuple(base_cpus(node))))
 
     collectors: list[CollectorInfo] = []
     collector_learner_ranks: list[int] = []
@@ -492,9 +500,12 @@ def resolve_async_trainer_topology(
         )
         for collector, learner_rank in zip(collectors, collector_learner_ranks)
     )
-    return AsyncTrainerTopology(
+    topology = AsyncTrainerTopology(
         learners=tuple(learners),
         collectors=tuple(collectors),
         transition_channels=transition_channels,
         weight_channels=weight_channels,
     )
+    if cpus_per_collector is not None or learner_cpu_cores is not None or collector_cpu_cores is not None:
+        return topology
+    return _isolate_async_learners(topology, cpu_scheduling)

@@ -28,7 +28,6 @@ from motrix_rl import runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
-from motrix_rl.cpu_scheduling import async_learner_affinity
 from motrix_rl.device import index_cuda_device, resolve_training_device
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.perf_timing import timing_scope_from_perf
@@ -191,75 +190,76 @@ class SuperMimicTrainer(TrainerBase):
                 metrics: TrainingMetrics | None = None
                 try:
                     boot.message("initializing collector")
-                    pin_learner = resources.enter_context(
-                        async_learner_affinity(context.cpu_scheduling, cuda=device_t.type == "cuda")
-                    )
-                    worker = collector.start(
+                    with self.collector_startup(
+                        collector,
                         ctx,
+                        resources=resources,
+                        learner_device=device_t,
+                        scheduling=context.cpu_scheduling,
                         name="supermimic-collector",
                         placement=WorkerPlacement(numa_node=collector_node),
                         runtime=WorkerRuntime(log_path=collector_log),
-                    )
-                    startup_tx.close()
-                    while not startup_rx.poll(0.05):
-                        boot.refresh()
-                        worker.check()
-                        if not worker.is_alive:
-                            raise RuntimeError("Collector exited before startup metadata")
-                        if time.monotonic() - started > col.worker_timeout:
-                            raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
-                    try:
-                        metadata: CollectorStartup = startup_rx.recv()
-                    except EOFError:
-                        # Collector cleanup closes startup before Worker publishes its failure.
-                        worker.join(timeout=col.worker_timeout)
-                        worker.check()
-                        raise
-                    boot.mark_ready("collector")
-                    if context.run is not None:
-                        runs.annotate_run(context.run_dir, sim_device=str(sim_device))
-                    schema = metadata.schema
-                    observation_spec = metadata.env_observation_spec
-                    action_space = metadata.action_space
-                    if action_space.shape != task.heads.action_space.shape:
-                        raise ValueError("Real and imagined action dimensions must match")
-                    if (
-                        observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
-                        or observation_spec["goal"].history_length != task.heads.observation_spec["goal"].history_length
-                    ):
-                        raise ValueError("Real and imagined goal observation specifications must match")
-                    expected_schema = transition_schema(
-                        state_dim=task.world_state.size,
-                        context_dim=task.world_context.size,
-                        action_dim=task.heads.action_dim,
-                    )
-                    if schema.fields != expected_schema.fields:
-                        raise ValueError("Real and imagined transition schemas must match")
-                    if transition_ipc:
-                        cursors = RingCursors()
-                        slots = torch.zeros(
-                            (col.queue_blocks, context.num_envs, schema.feature_width),
-                            dtype=torch.float32,
-                            device=device_t,
+                    ) as worker:
+                        startup_tx.close()
+                        while not startup_rx.poll(0.05):
+                            boot.refresh()
+                            worker.check()
+                            if not worker.is_alive:
+                                raise RuntimeError("Collector exited before startup metadata")
+                            if time.monotonic() - started > col.worker_timeout:
+                                raise TimeoutError(f"No collector startup metadata for {col.worker_timeout}s")
+                        try:
+                            metadata: CollectorStartup = startup_rx.recv()
+                        except EOFError:
+                            # Collector cleanup closes startup before Worker publishes its failure.
+                            worker.join(timeout=col.worker_timeout)
+                            worker.check()
+                            raise
+                        boot.mark_ready("collector")
+                        if context.run is not None:
+                            runs.annotate_run(context.run_dir, sim_device=str(sim_device))
+                        schema = metadata.schema
+                        observation_spec = metadata.env_observation_spec
+                        action_space = metadata.action_space
+                        if action_space.shape != task.heads.action_space.shape:
+                            raise ValueError("Real and imagined action dimensions must match")
+                        if (
+                            observation_spec["goal"].space.shape != task.heads.observation_spec["goal"].space.shape
+                            or observation_spec["goal"].history_length
+                            != task.heads.observation_spec["goal"].history_length
+                        ):
+                            raise ValueError("Real and imagined goal observation specifications must match")
+                        expected_schema = transition_schema(
+                            state_dim=task.world_state.size,
+                            context_dim=task.world_context.size,
+                            action_dim=task.heads.action_dim,
                         )
-                        ring = GpuIpcTransitionRing(cursors, slots, schema, col.queue_blocks, context.num_envs)
-                        startup_rx.send(GpuRingConnection(schema, slots, cursors))
-                    else:
-                        ring = HostTransitionRing(schema, col.queue_blocks, context.num_envs)
-                        startup_rx.send(ring)
-                    boot.start()
-                    panel = session.metrics_panel(
-                        total_iterations=t.iterations,
-                        initial_iteration=learner.iteration,
-                        initial_env_steps=learner.sim_steps,
-                    )
-                    metrics = TrainingMetrics(
-                        [training_log, panel],
-                        initial_iteration=learner.iteration,
-                        initial_env_steps=learner.sim_steps,
-                        system_sink=training_log,
-                    )
-                    pin_learner()
+                        if schema.fields != expected_schema.fields:
+                            raise ValueError("Real and imagined transition schemas must match")
+                        if transition_ipc:
+                            cursors = RingCursors()
+                            slots = torch.zeros(
+                                (col.queue_blocks, context.num_envs, schema.feature_width),
+                                dtype=torch.float32,
+                                device=device_t,
+                            )
+                            ring = GpuIpcTransitionRing(cursors, slots, schema, col.queue_blocks, context.num_envs)
+                            startup_rx.send(GpuRingConnection(schema, slots, cursors))
+                        else:
+                            ring = HostTransitionRing(schema, col.queue_blocks, context.num_envs)
+                            startup_rx.send(ring)
+                        boot.start()
+                        panel = session.metrics_panel(
+                            total_iterations=t.iterations,
+                            initial_iteration=learner.iteration,
+                            initial_env_steps=learner.sim_steps,
+                        )
+                        metrics = TrainingMetrics(
+                            [training_log, panel],
+                            initial_iteration=learner.iteration,
+                            initial_env_steps=learner.sim_steps,
+                            system_sink=training_log,
+                        )
                     metrics.start()
                     last_observation: float | None = None
                     last_received = time.monotonic()

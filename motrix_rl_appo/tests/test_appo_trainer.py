@@ -385,7 +385,7 @@ def test_cleanup_failure_still_closes_logging_and_panel(
     monkeypatch.setattr(trainer_module, "TrainingLogger", Log)
     runtimes: list[WorkerRuntime] = []
 
-    def capture_start(self, ctx, *, name: str, runtime: WorkerRuntime) -> FakeWorker:
+    def capture_start(self, ctx, *, name: str, runtime: WorkerRuntime, placement=None) -> FakeWorker:
         runtimes.append(runtime)
         return FakeWorker()
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
@@ -166,22 +166,23 @@ def select_learner_cores(
 
 
 @contextmanager
-def async_learner_affinity(scheduling: CpuSchedulingCfg | None, *, cuda: bool) -> Iterator[Callable[[], None]]:
-    """Spawn the collector on the remaining CPUs, then pin the in-process learner before updates."""
+def collector_startup_affinity(
+    resources: ExitStack, scheduling: CpuSchedulingCfg | None, *, cuda: bool
+) -> Iterator[None]:
+    """Keep the parent wide during startup, pin it for training, restore on teardown."""
     if not cuda or sys.platform != "linux":
-        yield lambda: None
+        yield
         return
     allowed = os.sched_getaffinity(0)
     reserved = select_learner_cores(scheduling, (tuple(allowed),))
     if not reserved:
-        yield lambda: None
+        yield
         return
     core = reserved[0]
-    try:
-        os.sched_setaffinity(0, allowed.difference(core))
-        yield lambda: os.sched_setaffinity(0, {core[0]})
-    finally:
-        os.sched_setaffinity(0, allowed)
+    os.sched_setaffinity(0, allowed.difference(core))
+    resources.callback(os.sched_setaffinity, 0, allowed)
+    yield
+    os.sched_setaffinity(0, {core[0]})
 
 
 def select_cpu_placement(
