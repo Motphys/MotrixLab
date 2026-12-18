@@ -8,7 +8,7 @@ The CPU Inductor regression is marked slow because it compiles numerical graphs;
 all remaining contracts are model-only unit tests with no simulator dependency.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from unittest.mock import Mock
 
@@ -95,6 +95,8 @@ def test_construction_input_errors_identify_the_consumer(model: SimModel) -> Non
 def test_environment_action_event_and_reward_share_one_model_input_resolution() -> None:
     from test_manager_sim_backend import _CtrlActionCfg, _FakeManagerCfg
 
+    from motrix_env_core.manager.actions import ActionTerm
+    from motrix_env_core.manager.context import BuildContext
     from motrix_env_core.manager.env import ManagerEnv
     from motrix_env_core.manager.events import FuncEventCfg
     from motrix_env_core.manager.rewards import FuncRewardCfg
@@ -118,10 +120,16 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
     ) -> None:
         output.copy_(position[:1].expand(env_ids.numel(), 1))
 
+    action_inputs: list[torch.Tensor] = []
+
     class SharedInputActionCfg(_CtrlActionCfg):
         @property
         def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
             return {**super().simbinding, "position": PositionInput()}
+
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            action_inputs.append(model["position"])
+            return super().__call__(ctx, model=model)
 
     cfg = _FakeManagerCfg()
     cfg.actions = {"joint_position": SharedInputActionCfg()}
@@ -138,7 +146,7 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
     cfg.rewards = {"position": FuncRewardCfg(func=_identity, weight=1.0, params={"values": PositionInput()})}
     env = ManagerEnv(cfg, backend="fake-manager")
     assert len(calls) == 1
-    expected = env.action_terms["joint_position"].sim["position"]
+    (expected,) = action_inputs
     assert env._resolved_sim_model_params[PositionInput()] is expected
     (reset_event,) = env._reset_program.sim_reset_terms
     event_call = reset_event.call

@@ -4,7 +4,8 @@
 """Residual position targets with Manager-owned raw action history."""
 
 import math
-from functools import cached_property
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 import gymnasium as gym
 import torch
@@ -18,19 +19,13 @@ from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite
 
 
+@dataclass(frozen=True)
 class QuadrupedPositionAction(ActionTerm):
-    def __init__(self, action_scale: float) -> None:
-        super().__init__()
-        if not math.isfinite(action_scale) or action_scale <= 0.0:
-            raise ValueError("Quadruped action scale must be finite and positive")
-        self.action_scale = action_scale
+    default_position: torch.Tensor
+    action_scale: float
 
-    @cached_property
-    def action_space(self) -> gym.spaces.Box:
-        return asymmetric_residual_action_space(self.sim["range"].T, self.sim["default_position"], self.action_scale)
-
-    def _process(self, actions: torch.Tensor) -> None:
-        self.sim["ctrl"].copy_(self.sim["default_position"] + self.action_scale * actions)
+    def process(self, actions: torch.Tensor) -> None:
+        self.sim["ctrl"].copy_(self.default_position + self.action_scale * actions)
 
 
 @configclass(kw_only=True)
@@ -48,5 +43,10 @@ class QuadrupedPositionActionCfg(ActionCfg):
             "ctrl": self.actuators.write.ctrl,
         }
 
-    def __call__(self, ctx: BuildContext) -> QuadrupedPositionAction:
-        return QuadrupedPositionAction(self.action_scale)
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        if not math.isfinite(self.action_scale) or self.action_scale <= 0.0:
+            raise ValueError("Quadruped action scale must be finite and positive")
+        return asymmetric_residual_action_space(model["range"].T, model["default_position"], self.action_scale)
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> QuadrupedPositionAction:
+        return QuadrupedPositionAction(model["default_position"], self.action_scale)

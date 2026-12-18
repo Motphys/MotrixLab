@@ -12,7 +12,7 @@ import torch
 
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionState
+from motrix_env_core.manager.actions import ActionTermLayout
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg
@@ -105,7 +105,7 @@ class TransitionCapture:
         world_context: WorldContext,
         recorder: TransitionRecorder,
         reference: ReferenceCommand,
-        action_states: tuple[tuple[ActionState, slice], ...],
+        action_layout: tuple[ActionTermLayout, ...],
     ) -> None:
         self._ctx = ctx
         self._sim_states = sim_states
@@ -114,7 +114,7 @@ class TransitionCapture:
         self._world_context = world_context
         self._recorder = recorder
         self._reference = reference
-        self._action_states = action_states
+        self._action_layout = action_layout
         self.begin = torch.compile(self._capture_begin, dynamic=False)
         self.actions = torch.compile(self._capture_actions, dynamic=False)
         self.end = torch.compile(self._capture_end, dynamic=False)
@@ -125,9 +125,10 @@ class TransitionCapture:
         self._recorder.frame.copy_(self._reference.frame)
 
     def _capture_actions(self) -> None:
-        for state, action_slice in self._action_states:
-            self._recorder.action[:, action_slice].copy_(state.current())
-            self._recorder.previous[:, action_slice].copy_(state.previous())
+        for entry in self._action_layout:
+            term = self._ctx.actions[entry.name]
+            self._recorder.action[:, entry.input_slice].copy_(term.current())
+            self._recorder.previous[:, entry.input_slice].copy_(term.previous())
 
     def _capture_end(self) -> None:
         self._world_state.capture(self._recorder.s1, sim_states=self._sim_states)
@@ -207,7 +208,7 @@ class SuperMimicEnv(ManagerEnv):
             self.world_context,
             self._recorder,
             self._reference_command,
-            tuple((term.state, self._action_manager.slices[name]) for name, term in self.action_terms.items()),
+            self._action_manager.layout,
         )
 
     def _pre_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:

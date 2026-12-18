@@ -1,6 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -34,20 +35,21 @@ class _BiasCfg(SharedDataCfg):
         return torch.full((ctx.num_envs, 1), float(ctx.seed))
 
 
+@dataclass(frozen=True)
 class _ControlAction(ActionTerm):
-    def __init__(self, bias: torch.Tensor, target: torch.Tensor) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,))
-        self.bias = bias
-        self.target = target
+    bias: torch.Tensor
+    target: torch.Tensor
 
-    def _process(self, actions: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         self.target.copy_(actions - self.bias)
 
 
 @configclass
 class _ActionCfg(ActionCfg):
-    def __call__(self, ctx: BuildContext) -> _ControlAction:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (1,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         bias, control = ctx.shared["bias"], ctx.shared["control"]
         assert isinstance(bias, torch.Tensor) and isinstance(control, _Control)
         return _ControlAction(bias, control.target)

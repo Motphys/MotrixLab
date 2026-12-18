@@ -4,7 +4,8 @@
 """Tensor-only joint-position actions with declarative simulator inputs."""
 
 import math
-from functools import cached_property
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 import gymnasium as gym
 import torch
@@ -18,57 +19,15 @@ from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite
 
 
+@dataclass(frozen=True)
 class JointPositionActionTerm(ActionTerm):
-    """Derive policy scaling once from bound nominal actuator facts."""
+    action_offsets: torch.Tensor
+    action_scales: torch.Tensor
+    ctrl_range: torch.Tensor
 
-    def __init__(self, cfg: "JointPositionActionCfg") -> None:
-        if cfg.actuators is None:
-            raise ValueError("JointPositionActionCfg requires a non-empty actuator route.")
-        if not math.isfinite(cfg.action_scale) or cfg.action_scale <= 0.0:
-            raise ValueError(f"action_scale must be positive and finite, got {cfg.action_scale}")
-        super().__init__()
-        self._use_default_offset = cfg.use_default_offset
-        self._configured_offset = cfg.offset
-        self._action_scale = cfg.action_scale
-        self._effort_normalized = cfg.action_scales_by_effort_limit_over_p_gain
-
-    @cached_property
-    def action_space(self) -> gym.spaces.Box:
-        """Finalize offsets and scales once, before read/write views bind."""
-        bounds = self.sim["ctrl_range"]
-        self._offset = (
-            self.sim["default_position"]
-            if self._use_default_offset
-            else bounds.new_full((bounds.shape[0],), self._configured_offset)
-        )
-        if self._effort_normalized:
-            force_range = self.sim["force_range"]
-            if not torch.isfinite(force_range).all():
-                raise ValueError("JointPositionActionTerm force_range must contain two finite values")
-            effort = force_range.abs().amax(dim=1)
-            if (effort <= 0.0).any():
-                raise ValueError("JointPositionActionTerm force_range must define a positive effort limit")
-            kp = self.sim["kp"]
-            safe_kp = torch.where(kp == 0.0, torch.ones_like(kp), kp)
-            self._scales = torch.where(kp == 0.0, torch.zeros_like(kp), self._action_scale * effort / safe_kp)
-        else:
-            self._scales = torch.full_like(self._offset, self._action_scale)
-        return joint_position_action_space_from_ctrl_ranges(bounds, self._offset, self._scales)
-
-    @property
-    def action_offsets(self) -> torch.Tensor:
-        """Finalized policy offsets, available after manager binding."""
-        return self._offset
-
-    @property
-    def action_scales(self) -> torch.Tensor:
-        """Finalized policy scales, available after manager binding."""
-        return self._scales
-
-    def _process(self, actions: torch.Tensor) -> None:
-        targets = actions * self._scales + self._offset
-        bounds = self.sim["ctrl_range"]
-        self.sim["ctrl"].copy_(torch.clamp(targets, min=bounds[:, 0], max=bounds[:, 1]))
+    def process(self, actions: torch.Tensor) -> None:
+        targets = actions * self.action_scales + self.action_offsets
+        self.sim["ctrl"].copy_(torch.clamp(targets, min=self.ctrl_range[:, 0], max=self.ctrl_range[:, 1]))
 
 
 @configclass(kw_only=True)
@@ -100,8 +59,37 @@ class JointPositionActionCfg(ActionCfg):
             declarations["force_range"] = self.actuators.force_range
         return declarations
 
-    def __call__(self, ctx: BuildContext) -> JointPositionActionTerm:
-        return JointPositionActionTerm(self)
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        if not math.isfinite(self.action_scale) or self.action_scale <= 0.0:
+            raise ValueError("JointPositionActionCfg requires a positive and finite action_scale")
+        if self.action_scales_by_effort_limit_over_p_gain:
+            force_range = model["force_range"]
+            if not torch.isfinite(force_range).all():
+                raise ValueError("JointPositionActionTerm force_range must contain two finite values")
+            effort = force_range.abs().amax(dim=1)
+            if (effort <= 0.0).any():
+                raise ValueError("JointPositionActionTerm force_range must define a positive effort limit")
+        offset, scales = self._offset_and_scales(model)
+        return joint_position_action_space_from_ctrl_ranges(model["ctrl_range"], offset, scales)
+
+    def _offset_and_scales(self, model: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        bounds = model["ctrl_range"]
+        offset = (
+            model["default_position"] if self.use_default_offset else bounds.new_full((bounds.shape[0],), self.offset)
+        )
+        if self.action_scales_by_effort_limit_over_p_gain:
+            force_range = model["force_range"]
+            effort = force_range.abs().amax(dim=1)
+            kp = model["kp"]
+            safe_kp = torch.where(kp == 0.0, torch.ones_like(kp), kp)
+            scales = torch.where(kp == 0.0, torch.zeros_like(kp), self.action_scale * effort / safe_kp)
+        else:
+            scales = torch.full_like(offset, self.action_scale)
+        return offset, scales
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> JointPositionActionTerm:
+        offset, scales = self._offset_and_scales(model)
+        return JointPositionActionTerm(offset, scales, model["ctrl_range"])
 
 
 __all__ = ["JointPositionActionCfg"]

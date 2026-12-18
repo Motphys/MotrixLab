@@ -16,7 +16,7 @@ from motrix_env_core.manager.actions import (
     ActionCfg,
     ActionManager,
     ActionTerm,
-    FuncActionTerm,
+    build_action,
     collect_action_simbindings,
 )
 from motrix_env_core.manager.commands import CommandCfg, CommandManager, CommandTerm
@@ -83,12 +83,11 @@ class ConstructedCommand(CommandTerm):
         pass
 
 
+@dataclass(frozen=True)
 class _InputAction(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (2,))
+    gain: torch.Tensor
 
-    def _process(self, actions: torch.Tensor) -> None:
+    def process(self, actions: torch.Tensor) -> None:
         pass
 
 
@@ -101,13 +100,19 @@ class _InputActionCfg(ActionCfg):
     def simbinding(self) -> dict[str, SimModelDeclaration]:
         return {"gain": self.declaration}
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
-        return _InputAction()
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (model["gain"].numel(),))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+        return _InputAction(model["gain"])
 
 
 def test_action_config_queries_are_collected_without_running_factories() -> None:
     class DeferredActionCfg(_InputActionCfg):
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            raise AssertionError("Dependency collection must not build action spaces")
+
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             raise AssertionError("Dependency collection must not execute action factories")
 
     cfg = ManagerBasedEnvCfg(actions={"injected": DeferredActionCfg()})
@@ -126,22 +131,27 @@ def test_action_simbindings_copy_config_declarations_before_factory_mutation() -
         def simbinding(self) -> dict[str, SimModelDeclaration]:
             return declarations
 
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             declarations.clear()
-            return super().__call__(ctx)
+            return super().__call__(ctx, model=model)
 
     cfg = SnapshotCfg()
     inputs = collect_action_simbindings(cfg, context="action.snapshot")
     ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
-    cfg(ctx)
+    model = {"gain": torch.ones(2)}
+    space = cfg.action_space(model=model)
+    build_action(cfg, ctx, model=model, name="snapshot", space=space)
     assert declarations == {}
     assert inputs == {"gain": declaration}
 
 
 def test_action_simbindings_default_to_empty_declarations() -> None:
     class UnboundCfg(ActionCfg):
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
-            return _InputAction()
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            raise AssertionError("Dependency collection must not build action spaces")
+
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            raise AssertionError("Declaration collection must not build actions")
 
     assert collect_action_simbindings(UnboundCfg(), context="action.unbound") == {}
 
@@ -165,9 +175,13 @@ def test_action_simbindings_bind_named_shared_tensor_and_construct_each_runtime_
     built: list[ActionTerm] = []
 
     class CountingCfg(_InputActionCfg):
-        def __call__(self, context: BuildContext) -> ActionTerm:
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            assert model["gain"] is expected
+            return super().action_space(model=model)
+
+        def __call__(self, context: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             assert context is ctx
-            term = super().__call__(context)
+            term = super().__call__(context, model=model)
             built.append(term)
             return term
 
@@ -177,49 +191,31 @@ def test_action_simbindings_bind_named_shared_tensor_and_construct_each_runtime_
     manager = ActionManager(cfgs, ctx, (), sim_model_params)
     terms = manager.terms
     assert built == list(terms.values())
-    assert terms["first"].sim["gain"] is expected
-    assert terms["second"].sim["gain"] is expected
-    assert terms["first"].state.action_queue.data_ptr() != terms["second"].state.action_queue.data_ptr()
+    assert terms["first"].gain is expected
+    assert terms["second"].gain is expected
+    assert terms["first"].raw_history.action_queue.data_ptr() != terms["second"].raw_history.action_queue.data_ptr()
 
 
-def test_functional_config_declarations_bind_and_reuse_callback_sim_mapping() -> None:
-    declaration = TensorInput()
-    expected = torch.tensor([2.0, 3.0])
-    seen: list[Mapping[str, torch.Tensor]] = []
+def test_build_action_rejects_host_data_before_publication() -> None:
+    @dataclass(frozen=True)
+    class InvalidAction(ActionTerm):
+        label: str
 
-    def space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
-        seen.append(sim)
-        assert sim["gain"] is expected
-        return gym.spaces.Box(-1.0, 1.0, (sim["gain"].numel(),))
+        def process(self, actions: torch.Tensor) -> None:
+            pass
 
-    def process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
-        seen.append(sim)
-        sim["gain"].add_(actions[0])
+    class InvalidCfg(ActionCfg):
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            return gym.spaces.Box(-1.0, 1.0, (1,))
 
-    def reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None:
-        seen.append(sim)
-        sim["gain"].zero_()
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            return InvalidAction("host-only")
 
-    class FunctionalCfg(_InputActionCfg):
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
-            return FuncActionTerm(action_space=space, process=process, reset=reset)
-
-    cfg = FunctionalCfg(declaration=declaration)
-    ctx = BuildContext(
-        cfg=ManagerBasedEnvCfg(),
-        actions={},
-        commands={},
-        num_envs=2,
-        seed=1,
-    )
-    manager = ActionManager({"functional": cfg}, ctx, (), {"functional": {"gain": expected}})
-    term = manager.terms["functional"]
-    manager.process_actions(torch.ones(2, 2))
-    torch.testing.assert_close(expected, torch.tensor([3.0, 4.0]))
-    term.reset(torch.tensor([0]))
-    torch.testing.assert_close(expected, torch.zeros(2))
-    assert len(seen) == 3
-    assert all(sim is term.sim for sim in seen)
+    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    cfg = InvalidCfg()
+    space = cfg.action_space(model={})
+    with pytest.raises(TypeError, match=r"action\.invalid.*label"):
+        build_action(cfg, ctx, model={}, name="invalid", space=space)
 
 
 def test_reward_manager_construction_preserves_functional_model_input() -> None:

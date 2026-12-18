@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import abc
-import inspect
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, get_type_hints
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 import gymnasium as gym
 import numpy as np
@@ -16,6 +14,7 @@ import torch
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
@@ -24,22 +23,22 @@ from motrix_env_core.sim.write import SimWrite
 
 
 @dataclass(frozen=True, slots=True)
-class ActionState:
+class ActionHistory:
     """Manager-owned raw-action history shared by every action type.
 
-    Array fields are zero-copy torch tensors over host-owned numpy arenas, so
-    host code may write through ``tensor.numpy()`` views while kernels write
-    through the tensors — both see one backing buffer.
-
-    Attributes:
-        action_queue: Raw policy actions, host ``(N, W, A)`` and kernel
-            lane ``(W, A)``; ``W >= 2`` retains current and previous actions.
-        action_ptr: Shared one-element integer cursor holding the current
-            slot. Only the manager advances it; partial reset leaves it intact.
+    Only the manager advances the shared cursor. Partial reset clears selected
+    rows without moving it or changing other environments' history.
     """
 
-    action_queue: torch.Tensor
-    action_ptr: torch.Tensor
+    action_queue: torch.Tensor  # (num_envs, history_length, action_dim)
+    action_ptr: torch.Tensor  # (1,)
+
+    def _push(self, actions: torch.Tensor) -> None:
+        # Tensor cursor arithmetic keeps the pre-physics graph free of host syncs.
+        queue = self.action_queue
+        self.action_ptr.copy_((self.action_ptr + 1) % queue.shape[1])
+        index = self.action_ptr.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
+        queue.scatter_(1, index, actions.unsqueeze(1))
 
     def history(self, offset: int) -> torch.Tensor:
         """Gather raw actions ``offset`` control steps ago, counting the current step as zero.
@@ -73,120 +72,32 @@ class ActionTermLayout:
     actuator_names: tuple[str, ...] | None
 
 
+@dataclass(frozen=True)
 class ActionTerm(abc.ABC):
-    """Extensible host-side action pipeline with kernel-bound state."""
+    """Live kernel data shared by the action pipeline and numerical consumers.
 
-    action_space: gym.spaces.Box
-    state: ActionState
-
-    def __init__(self) -> None:
-        self.sim: dict[str, torch.Tensor] = {}
-
-    def _bind(self, sim: dict[str, torch.Tensor], num_envs: int, seed: int, *, history_length: int = 2) -> None:
-        """Framework-owned raw policy action history allocation."""
-        self.sim = sim
-        size = self.action_space.shape[0]
-        self.state = ActionState(
-            torch.zeros((num_envs, history_length, size)),
-            torch.zeros(1, dtype=torch.int64),
-        )
-
-    def process_actions(self, actions: torch.Tensor) -> None:
-        """Record raw tensor actions and process one batched action slice.
-
-        Cursor arithmetic and the history write stay on tensors so compiled
-        pre-physics kernels trace the ring push without a host sync. Actions
-        are borrowed read-only: callbacks must not mutate the caller tensor.
-        Components own any processed state they actually need.
-        """
-        state = self.state
-        queue = state.action_queue
-        width = queue.shape[1]
-        ptr = (state.action_ptr + 1) % width
-        state.action_ptr.copy_(ptr)
-        index = ptr.view(1, 1, 1).expand(queue.shape[0], 1, queue.shape[-1])
-        state.action_queue.scatter_(1, index, actions.unsqueeze(1))
-        self._process(actions)
-
-    def _process(self, actions: torch.Tensor) -> None:
-        """Fill declared simulator writes once per policy step from read-only actions."""
-
-    def reset(self, env_ids: torch.Tensor) -> None:
-        """Clear raw history and reset action-specific state for selected rows."""
-        self.state.action_queue.index_fill_(0, env_ids, 0.0)
-        self._reset(env_ids)
-
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        """Reset action-specific state for selected environment rows."""
-
-
-def _validate_action_function(
-    function: Callable[..., None | gym.spaces.Box], *, name: str, is_space: bool = False
-) -> None:
-    """Validate functional callbacks once, before simulator dependencies bind."""
-    if not inspect.isfunction(function):
-        raise TypeError(f"{name} must be an ordinary Python function, not a callable class or bound method.")
-    if (
-        inspect.iscoroutinefunction(function)
-        or inspect.isgeneratorfunction(function)
-        or inspect.isasyncgenfunction(function)
-    ):
-        raise TypeError(f"{name} must be a synchronous function, not a coroutine or generator.")
-    parameters = tuple(inspect.signature(function).parameters.values())
-    expected = (Mapping[str, torch.Tensor],) if is_space else (torch.Tensor, Mapping[str, torch.Tensor])
-    if len(parameters) != len(expected) or any(
-        parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        for parameter in parameters
-    ):
-        signature = "(sim)" if is_space else "(actions_or_env_ids, sim)"
-        raise TypeError(f"{name} must take exactly the positional parameters {signature}.")
-    annotations = get_type_hints(function, include_extras=True)
-    for parameter, annotation in zip(parameters, expected, strict=True):
-        if annotations.get(parameter.name) != annotation:
-            raise TypeError(f"{name} parameter {parameter.name!r} must be annotated as {annotation}.")
-    return_type = gym.spaces.Box if is_space else type(None)
-    if annotations.get("return") is not return_type:
-        raise TypeError(f"{name} must annotate its return as {'gym.spaces.Box' if is_space else 'None'}.")
-
-
-class FuncActionTerm(ActionTerm):
-    """Compose typed numerical functions with manager-owned raw action history.
-
-    Functions receive the same fixed-key simulator mapping as native action
-    terms. Space functions run after model leaves bind, before read/write views.
+    The framework installs history before publication and binds live read/write
+    views in ``sim``. Subclasses declare only their own numerical fields.
     """
 
-    def __init__(
-        self,
-        *,
-        process: Callable[[torch.Tensor, Mapping[str, torch.Tensor]], None] | None = None,
-        action_space: gym.spaces.Box | Callable[[Mapping[str, torch.Tensor]], gym.spaces.Box],
-        reset: Callable[[torch.Tensor, Mapping[str, torch.Tensor]], None] | None = None,
-    ) -> None:
-        super().__init__()
-        if process is not None:
-            _validate_action_function(process, name="FuncActionTerm.process")
-        if reset is not None:
-            _validate_action_function(reset, name="FuncActionTerm.reset")
-        if not isinstance(action_space, gym.spaces.Box):
-            _validate_action_function(action_space, name="FuncActionTerm.action_space", is_space=True)
-        self._process_function = process
-        self._reset_function = reset
-        self._space = action_space
+    raw_history: ActionHistory = field(init=False, repr=False, compare=False)
+    sim: dict[str, torch.Tensor] = field(default_factory=dict, init=False, repr=False, compare=False)
 
-    @property
-    def action_space(self) -> gym.spaces.Box:
-        if not isinstance(self._space, gym.spaces.Box):
-            self._space = self._space(self.sim)
-        return self._space
+    def current(self) -> torch.Tensor:
+        return self.raw_history.current()
 
-    def _process(self, actions: torch.Tensor) -> None:
-        if self._process_function is not None:
-            self._process_function(actions, self.sim)
+    def previous(self) -> torch.Tensor:
+        return self.raw_history.previous()
 
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        if self._reset_function is not None:
-            self._reset_function(env_ids, self.sim)
+    def history(self, offset: int) -> torch.Tensor:
+        return self.raw_history.history(offset)
+
+    @abc.abstractmethod
+    def process(self, actions: torch.Tensor) -> None:
+        """Fill declared writes from borrowed read-only actions after the history push."""
+
+    def reset(self, env_ids: torch.Tensor) -> None:
+        """Reset action-specific state after the manager clears selected history rows."""
 
 
 @configclass(kw_only=True)
@@ -203,8 +114,12 @@ class ActionCfg(abc.ABC):
         return {}
 
     @abc.abstractmethod
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
-        """Construct one runtime; the framework binds its declared inputs."""
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        """Describe the raw policy input using borrowed, read-only nominal model inputs."""
+
+    @abc.abstractmethod
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+        """Build the numerical term from the same read-only model inputs."""
 
 
 @configclass
@@ -234,6 +149,32 @@ def collect_action_simbindings(
     return declarations
 
 
+def build_action(
+    cfg: ActionCfg, ctx: BuildContext, *, model: Mapping[str, torch.Tensor], name: str, space: gym.spaces.Box
+) -> ActionTerm:
+    """Materialize one action for a manager or a simulator-free task builder."""
+    if type(cfg.history_length) is not int or cfg.history_length < 2:
+        raise ValueError(f"action.{name}.history_length must be an integer >= 2, got {cfg.history_length!r}.")
+    if not isinstance(space, gym.spaces.Box):
+        raise TypeError(f"Manager action {name!r} must produce a gym.spaces.Box.")
+    if len(space.shape) != 1 or space.shape[0] <= 0:
+        raise ValueError(f"Manager action {name!r} space must have a non-empty one-dimensional shape.")
+    if space.dtype != np.dtype(np.float32):
+        raise TypeError(f"Manager action {name!r} space dtype must be float32, got {space.dtype}.")
+    term = cfg(ctx, model=model)
+    if not isinstance(term, ActionTerm):
+        raise TypeError(f"Manager action {name!r} config must return an ActionTerm.")
+    history = ActionHistory(
+        torch.zeros((ctx.num_envs, cfg.history_length, space.shape[0])),
+        torch.zeros(1, dtype=torch.int64),
+    )
+    # Bind framework-owned history once, before publishing the frozen term.
+    # Keep the factory's instance and all its borrowed tensor views intact.
+    object.__setattr__(term, "raw_history", history)
+    validate_kernel_data(term, context=f"action.{name}")
+    return term
+
+
 class ActionManager:
     """Build and execute the configured manager action terms.
 
@@ -248,21 +189,23 @@ class ActionManager:
         cfgs: dict[str, ActionCfg],
         build_context: BuildContext,
         entity_map: SceneEntityMap,
-        sim_model_params: Mapping[str, dict[str, Any]],
+        sim_model_params: Mapping[str, Mapping[str, torch.Tensor]],
     ) -> None:
         self.actuators = self._resolve_actuators(cfgs, entity_map)
         self.terms: dict[str, ActionTerm] = {}
+        self.slices: dict[str, slice] = {}
+        lows, highs = [], []
+        offset = 0
         for name, cfg in cfgs.items():
-            if type(cfg.history_length) is not int or cfg.history_length < 2:
-                raise ValueError(f"action.{name}.history_length must be an integer >= 2, got {cfg.history_length!r}.")
-            term = cfg(build_context)
-            if not isinstance(term, ActionTerm):
-                raise TypeError(f"Manager action {name!r} config must return an ActionTerm.")
-            self.terms[name] = term
-            term._bind(
-                sim_model_params[name], build_context.num_envs, build_context.seed, history_length=cfg.history_length
-            )
-        self.space, self.slices = self._build_action_space()
+            model = sim_model_params[name]
+            space = cfg.action_space(model=model)
+            self.terms[name] = build_action(cfg, build_context, model=model, name=name, space=space)
+            size = space.shape[0]
+            self.slices[name] = slice(offset, offset + size)
+            lows.append(space.low)
+            highs.append(space.high)
+            offset += size
+        self.space = gym.spaces.Box(np.concatenate(lows), np.concatenate(highs), dtype=np.float32)
         self.layout = tuple(ActionTermLayout(name, self.slices[name], self.actuators[name]) for name in self.terms)
 
     @staticmethod
@@ -289,31 +232,16 @@ class ActionManager:
             routes[term_name] = names
         return routes
 
-    def _build_action_space(self):
-        lows, highs, slices = [], [], {}
-        offset = 0
-        for name, term in self.terms.items():
-            space = term.action_space
-            if not isinstance(space, gym.spaces.Box):
-                raise TypeError(f"Manager action {name!r} must produce a gym.spaces.Box.")
-            if len(space.shape) != 1 or space.shape[0] <= 0:
-                raise ValueError(f"Manager action {name!r} space must have a non-empty one-dimensional shape.")
-            if space.dtype != np.dtype(np.float32):
-                raise TypeError(f"Manager action {name!r} space dtype must be float32, got {space.dtype}.")
-            size = space.shape[0]
-            slices[name] = slice(offset, offset + size)
-            lows.append(space.low)
-            highs.append(space.high)
-            offset += size
-        return gym.spaces.Box(np.concatenate(lows), np.concatenate(highs), dtype=np.float32), slices
-
     def process_actions(self, actions: torch.Tensor) -> None:
         """Advance raw action history and process callbacks once per policy step."""
         for name, term in self.terms.items():
-            term.process_actions(actions[:, self.slices[name]])
+            inputs = actions[:, self.slices[name]]
+            term.raw_history._push(inputs)
+            term.process(inputs)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         for term in self.terms.values():
+            term.raw_history.action_queue.index_fill_(0, env_ids, 0.0)
             term.reset(env_ids)
 
 

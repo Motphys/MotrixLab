@@ -64,7 +64,7 @@ obs = state.obs["policy"]
 Command 的同名 property 只声明实时 Query。数值项可绑定 Tensor 或合法 kernel-data 类型的
 `SimModelDeclaration`；结构元数据留在构建层，详见下文「构建期模型依赖」。
 数值回调接收 `ManagerContext`，不要与构建期 context 混用。
-其中 `ctx.actions` 的类型为 `Mapping[str, ActionState]`，`ctx.commands` 为
+其中 `ctx.actions` 的类型为 `Mapping[str, ActionTerm]`，`ctx.commands` 为
 `Mapping[str, CommandTerm]`，`ctx.metrics` 为 `Mapping[str, torch.Tensor]`。
 `ManagerContext` 不提供 simulator 数据映射；通过 Query 声明绑定显式 Tensor 参数。
 这些映射运行时是普通 `dict`，构造后 key 固定；回调只读取条目或原地更新 tensor，不修改映射结构。
@@ -116,36 +116,69 @@ joint_action = JointPositionActionCfg(
 )
 ```
 
-自定义动作时，继承 `ActionCfg` 保存静态设置，实现
-`__call__(ctx: BuildContext) -> ActionTerm` 返回未绑定 runtime。配置的 `simbinding` property
-是唯一 host 仿真依赖声明入口，类型为 `dict[str, SimModelDeclaration | SimDataQuery | SimWrite]`，
-默认返回 `{}`，可根据配置字段生成。
-内置位置动作使用具体的 `JointPositionActionTerm`，将动作偏移与派生缩放保存在 runtime 自有字段，
-而不是仿真输入映射。只需组合普通函数的动作可使用 `FuncActionTerm`。
+**自定义动作**：例如，让策略在 `[-1, 1]` 内直接给出控制量，再按每个执行器的名义控制范围裁剪。
+配置负责构建动作空间和动作项，动作项只负责每步计算。这里用 `bounds` 确定动作维度，并把它保存在项上供每步裁剪：
 
-`FuncActionTerm` 必须提供 `action_space`；`process=None`、`reset=None` 均为可选参数，不提供 `simbinding`、`params` 或 `apply`。回调签名为
-`process(actions: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`、
-`reset(env_ids: torch.Tensor, sim: Mapping[str, torch.Tensor]) -> None`。
-使用普通同步函数，严格保留这些带注解的位置参数。process 接收借用、只读的当前策略动作张量，
-直接原地填写 `sim` 中声明的 Write Tensor，不得原地修改 `actions`。`action_space` 接受 float32 一维 `gym.spaces.Box`，
-或 `space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box` 函数。空间函数只能读取模型 leaves，
-Query/Write views 会在之后绑定。回调不增删或替换映射条目；`Mapping` 从 `collections.abc` 导入。
+```python
+from collections.abc import Mapping
+from dataclasses import dataclass
 
-`ActionTerm` 与 `FuncActionTerm` 通过 `self.sim: dict[str, torch.Tensor]` 访问绑定结果，
-声明保留在配置的 `simbinding` 中。Query 叶子为最近 refresh 的全批只读快照，回调不额外 refresh。
-每项输出都必须声明为 `SimWrite`，回调原地写入对应 Tensor 并返回 `None`；框架不消费返回的
-targets，也不按执行器路由推断写入。
+import gymnasium as gym
+import torch
 
-需要类式实现时，继承 `ActionTerm`，调用无参数的 `super().__init__()`，
-声明仍留在配置的 `simbinding` property 中。提供 `action_space` property，按需覆写
-`_process(actions: torch.Tensor) -> None` 与
-`_reset(env_ids: torch.Tensor) -> None`；两个回调默认均为空操作，通过 `self.sim` 访问绑定 leaves。
-基类持有公共 `ActionState`，其 `current()/previous()` 为观测和奖励暴露原始策略动作。
-`process_actions(actions)` 先记录固定两帧 raw history，再调用一次 `_process(actions)`，
-由它完成动作变换并原地填写 Write。传入的 `actions` 是借用的只读切片，不能原地修改；
-基类不分配加工副本或暂存缓冲，需要滤波等真实加工状态的组件自行持有并在 `_reset` 中重置。
-回合 reset 清空选中行 history，再调用 `_reset`；partial reset 不改变共享 cursor 和其他行，
-sim-only reset 不清 raw action history。
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm
+from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.read import SimDataQuery
+from motrix_env_core.sim.write import SimWrite
+
+
+@dataclass(frozen=True)
+class ClippedControl(ActionTerm):
+    bounds: torch.Tensor
+
+    def process(self, actions: torch.Tensor) -> None:
+        targets = actions.clamp(min=self.bounds[:, 0], max=self.bounds[:, 1])
+        self.sim["ctrl"].copy_(targets)
+
+
+@configclass(kw_only=True)
+class ClippedControlCfg(ActionCfg):
+    @property
+    def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
+        if self.actuators is None:
+            raise ValueError("ClippedControl requires actuators")
+        return {"bounds": self.actuators.range, "ctrl": self.actuators.write.ctrl}
+
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, shape=(model["bounds"].shape[0],))
+
+    def __call__(
+        self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]
+    ) -> ClippedControl:
+        return ClippedControl(bounds=model["bounds"])
+```
+
+在 `ActionCfg.simbinding` 中声明全部仿真依赖。`action_space()` 和 `__call__()` 接收同一份只读的 `model` 映射，
+映射只包含按声明键提供的模型输入（本例为 `bounds` Tensor）；没有模型依赖时映射为空。
+Manager 先调用 `action_space()` 并校验返回的 `Box`，再调用 `__call__()` 构造动作项。
+框架在动作项可用前为其绑定 `raw_history`，无需自行分配、传入或更新历史。
+只将运行时需要的模型值或派生量保存为动作项字段，不要保存整个映射或动作空间。
+
+动作项是 `@dataclass(frozen=True)`。`self.sim` 只含实时 Query 和 Write，不含 `bounds` 这样的模型值。
+Query 读取最近一次刷新的全批只读快照。必须实现 `process(actions: torch.Tensor) -> None`，
+将借用的动作切片视为只读，原地填写声明的 Write，不替换映射条目。框架不从返回值或执行器路由推断输出。
+有滤波等加工状态时，在项上保存对应 Tensor，可实现 `reset(env_ids: torch.Tensor) -> None` 重置选中行。
+
+**读取原始动作**：`ctx.actions[name]` 就是 `env.action_terms[name]` 中的动作项。观测和奖励可读取其加工结果，
+也可用 `current()`、`previous()`、`history(offset)` 读取未经加工的策略动作。`ActionCfg.history_length`
+包含当前帧，默认 2，最小为 2。例如设为 3 后，`history(2)` 返回两个控制步前的动作；
+偏移必须是满足 `0 <= offset < history_length` 的整数，尚未填满的有效历史槽返回零。
+
+`ActionManager.process_actions()` 先记录原始动作，
+再调用 `process()`。回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用项的 `reset()`；
+共享游标与其他行不变。仅重置仿真时，不清空动作历史，也不重置动作项。
 
 每个控制步在 `apply_action` 完成动作 shape 校验后，先执行到期的 interval 事件，
 再在 fused pre-physics kernel 内依次运行 **process → step events**，只计算并填写输出 buffer。
@@ -194,7 +227,7 @@ Manager 在 action 请求计算后、物理推进前推进一次 history；全�
 最终 reset 姿态，任务需要的控制目标仍由 Action 负责，包括必要的 actuator 坐标与传动转换。
 延迟不会随 XML export/deploy 自动传播。
 
-位置动作 runtime 按控制范围、offset 和缩放推导并缓存空间，Box 表达各 actuator 的策略动作边界。
+`JointPositionActionCfg.action_space()` 按控制范围、偏移和缩放构建 `Box`，表达各执行器的策略动作边界。
 
 `ActionCfg.actuators: ActuatorSelector | None` 默认为 `ActuatorSelector("robot")`，
 选择该场景实体内全部 actuator。可传入 `ActuatorSelector(entity="robot", names=(...))`
@@ -637,10 +670,10 @@ initial_height = FuncRewardCfg(
 数值输入仅接受 Tensor 或合法 kernel-data；模型输入与名义 Tensor 只读，组件自行持有
 操作所需的派生数据。不在 term 工厂或数值回调中读取 `ctx.model` 或手动调用 Input/Selector 的 `resolve()`。
 
-内置 `JointPositionActionCfg.__call__(ctx: BuildContext) -> ActionTerm` 创建具体的 `JointPositionActionTerm`，
-配置在普通模式的 `simbinding` 声明以下仿真 leaves；`default_position` 仅在启用默认姿态时声明：
+内置 `JointPositionActionCfg` 的 `__call__()` 返回 `JointPositionActionTerm`。
+普通模式下，`simbinding` 声明以下依赖；`default_position` 仅在启用默认姿态时声明：
 
-| Sim key | 声明 | 形状与含义 |
+| `simbinding` 键 | 声明 | 形状与含义 |
 | --- | --- | --- |
 | `ctrl_range` | `self.actuators.range`（`ActuatorControlRangeQuery`） | `(A, 2)`，名义控制范围 |
 | `ctrl` | `CtrlTargetsWrite` | `(N, A)`，显式控制输出缓冲 |
@@ -654,11 +687,11 @@ initial_height = FuncRewardCfg(
 `JointPositionActionCfg.action_scales_by_effort_limit_over_p_gain` 时，额外声明
 `kp`（`self.actuators.default_kp`，`(A,)`）与 `force_range`（`self.actuators.force_range`，`(A, 2)`），
 并使用 `action_scale * max(abs(force_range)) / kp`，要求 force range 有限且最大绝对值为正；名义 kp 为零时 scale 为零。
-绑定完成后可通过只读 property `action_offsets` 和 `action_scales` 读取两个 `(A,)` Tensor。
+工厂在构建时计算偏移和缩放，项上的 `action_offsets` 和 `action_scales` 是两个 `(A,)` Tensor。
 动作计算 `actions * action_scales + action_offsets`，按 actuator `ctrl_range` 裁剪并写入 `self.sim["ctrl"]`。
 
 `JointPositionActionCfg.use_default_offset=True` 时，`ActuatorJointPositionQuery(key_pose="default")`
-将命名的 `"default"` key pose 绑定到 `self.sim["default_position"]`，runtime 用它作为 `self._offset`，
+提供命名的 `"default"` key pose。工厂用 `model["default_position"]` 作为动作偏移，
 忽略标量 `offset` 配置。backend 直接按所选 actuator 顺序编译请求的命名姿态。
 它不同于初始状态 Query：为 reset 选择其他 `init_key_pose` 不改变 action offset。
 此模式缺少 pose、目标，或 named joint 不能一一对应标量时，均在构建期报错。
@@ -683,7 +716,7 @@ engine JOINT 目标的映射，不登记非关节 transmission。
 需要关节限位的 reward 和 reset 自行声明 `JointPositionLimitsQuery(selection=joints)`
 （或 `joints.position_limits`），绑定一个 `(J, 2)` 的 `position_limits` Tensor。
 第 0 列为下限、第 1 列为上限；数值函数使用 `position_limits[:, 0]` 与 `position_limits[:, 1]`，
-不从 action state 或 action 的 `sim` 映射读取限位。
+不从动作项或其 `sim` 映射读取限位。
 
 G1 walk deploy exporter 仍要求解析后的 action offset 等于
 `RobotSpec.default_joint_position`；artifact schema 不增加任意 offset 字段。

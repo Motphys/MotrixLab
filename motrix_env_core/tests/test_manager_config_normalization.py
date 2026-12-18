@@ -1,10 +1,11 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from unittest.mock import Mock
 
+import gymnasium as gym
 import pytest
 import torch
 from test_functional_terms import _context
@@ -77,7 +78,10 @@ class _CommandCfg(CommandCfg):
 
 @configclass
 class _ActionCfg(ActionCfg):
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        raise AssertionError("Normalization must not build action spaces")
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         raise AssertionError("Normalization must not execute action factories")
 
 

@@ -9,6 +9,7 @@ observation lifetimes, perf phases, and term validation can be asserted
 without a simulator backend.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from dataclasses import field as dataclass_field
 
@@ -42,6 +43,7 @@ from motrix_env_core.manager import (  # noqa: E402
     TerminationTermCfg,
     metric,
 )
+from motrix_env_core.manager.actions import build_action
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
 from motrix_env_core.manager.resolver import ObservationTermCall, resolve_observation_calls
@@ -49,40 +51,17 @@ from motrix_env_core.mdp.observations import add_uniform_noise
 from motrix_env_core.sim.selection.actuator import ActuatorSelector  # noqa: E402
 
 
+@dataclass(frozen=True)
 class _TestActionTerm(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
-        self.data = {"reset_flags": torch.empty(0, 1, dtype=torch.bool), "source": torch.empty(0, 1)}
+    source: torch.Tensor
+    reset_flags: torch.Tensor
 
-    def _process(self, actions: torch.Tensor) -> None:
-        self.data["source"].copy_(actions)
+    def process(self, actions: torch.Tensor) -> None:
+        self.source.copy_(actions)
 
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        self.data["source"].resize_(self.state.action_queue.shape[0], self.action_space.shape[0])
-        flags = self.data["reset_flags"]
-        flags.resize_(self.state.action_queue.shape[0], 1).zero_()
-        flags[env_ids] = True
-
-
-class _SecondActionTerm(_TestActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(
-            np.asarray([-2.0, -3.0], dtype=np.float32),
-            np.asarray([2.0, 3.0], dtype=np.float32),
-        )
-
-
-def _test_action_space(_: ManagerEnv, __: np.ndarray | None) -> gym.spaces.Box:
-    return gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
-
-
-def _second_action_space(_: ManagerEnv, __: np.ndarray | None) -> gym.spaces.Box:
-    return gym.spaces.Box(
-        np.asarray([-2.0, -3.0], dtype=np.float32),
-        np.asarray([2.0, 3.0], dtype=np.float32),
-    )
+    def reset(self, env_ids: torch.Tensor) -> None:
+        self.reset_flags.zero_()
+        self.reset_flags[env_ids] = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +80,7 @@ class _InjectedObservationCfg(ObservationTermCfg):
     action_gain: float
 
     def __call__(self, env: ManagerEnv) -> ObsTerm:
-        source = env.commands["counter"].source
-        env.actions["test"].data["source"] = source
-        source.resize_(env.num_envs, 1).zero_()
+        source = env.actions["test"].source
         return ObsTerm(
             _injected_observation,
             _ObservationParams(torch.from_numpy(np.asarray([1.0], dtype=np.float32)), float(self.action_gain), source),
@@ -149,8 +126,7 @@ def _injected_reward(ctx: ManagerContext, source: torch.Tensor):
 @configclass(kw_only=True)
 class _InjectedRewardCfg(RewardTermCfg):
     def __call__(self, env: ManagerEnv) -> RewardTerm:
-        env.actions["test"].data["source"] = env.commands["counter"].source
-        return RewardTerm(_injected_reward, env.actions["test"].data["source"])
+        return RewardTerm(_injected_reward, env.actions["test"].source)
 
 
 def _injected_termination(ctx: ManagerContext, threshold, source: torch.Tensor) -> bool:
@@ -164,11 +140,10 @@ class _InjectedTerminationCfg(TerminationTermCfg):
     threshold: float
 
     def __call__(self, env: ManagerEnv) -> TerminationTerm:
-        env.actions["test"].data["source"] = env.commands["counter"].source
         return TerminationTerm(
             _injected_termination,
             float(self.threshold),
-            env.actions["test"].data["source"],
+            env.actions["test"].source,
             metric_names=("source_at_termination",),
         )
 
@@ -177,16 +152,23 @@ class _InjectedTerminationCfg(TerminationTermCfg):
 class _TestActionCfg(ActionCfg):
     actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
-        return _TestActionTerm()
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (1,), dtype=np.float32)
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+        return _TestActionTerm(torch.zeros(ctx.num_envs, 1), torch.zeros(ctx.num_envs, 1, dtype=torch.bool))
 
 
 @configclass(kw_only=True)
 class _SecondActionCfg(ActionCfg):
     actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
-        return _SecondActionTerm()
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        high = np.asarray([2.0, 3.0], dtype=np.float32)
+        return gym.spaces.Box(-high, high)
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+        return _TestActionTerm(torch.zeros(ctx.num_envs, 2), torch.zeros(ctx.num_envs, 1, dtype=torch.bool))
 
 
 @configclass(kw_only=True)
@@ -197,7 +179,6 @@ class _CounterCommandCfg(CommandCfg):
             command=torch.zeros(shape, dtype=torch.float32),
             double=torch.zeros(shape, dtype=torch.float32),
             reward_sum=torch.zeros(shape, dtype=torch.float32),
-            source=torch.zeros(shape, dtype=torch.float32),
         )
 
 
@@ -210,13 +191,12 @@ class _CounterGauges:
 
 @dataclass(frozen=True, slots=True)
 class _CounterCommand(CommandTerm):
-    source: torch.Tensor
     double: torch.Tensor = metric()
     reward_sum: torch.Tensor = metric(name="reward_sum")
     gauges: _CounterGauges = dataclass_field(default_factory=_CounterGauges)
 
     def update(self: "_CounterCommand", ctx: ManagerContext) -> None:
-        self.double[:, 0] = 2.0 * self.source[:, 0]
+        self.double[:, 0] = 2.0 * ctx.actions["test"].source[:, 0]
 
     def advance(self: "_CounterCommand", ctx: ManagerContext) -> None:
         self.command[:, 0] += ctx.dt
@@ -472,7 +452,7 @@ def test_action_and_command_terms_are_environment_owned() -> None:
 
     assert isinstance(env.action_terms["test"], ActionTerm)
     assert env.action_terms["test"] is env._action_manager.terms["test"]
-    assert env.action_terms["test"].state.action_queue.shape[0] == 3
+    assert env.action_terms["test"].raw_history.action_queue.shape[0] == 3
     assert _counter_command(env) is env.command_terms["counter"]
     build = env._build_context()
     assert build.num_envs == 3 and build.seed == 1
@@ -494,8 +474,8 @@ def test_same_cfg_class_instances_keep_independent_runtime_state() -> None:
     first.initialize()
     second.initialize()
 
-    first_queue = first.action_terms["test"].state.action_queue
-    second_queue = second.action_terms["test"].state.action_queue
+    first_queue = first.action_terms["test"].raw_history.action_queue
+    second_queue = second.action_terms["test"].raw_history.action_queue
     assert first_queue.data_ptr() != second_queue.data_ptr()
     assert _counter_command(first).command.data_ptr() != _counter_command(second).command.data_ptr()
     assert _counter_command(first).double.data_ptr() != _counter_command(second).double.data_ptr()
@@ -589,13 +569,13 @@ def test_manager_cfg_accepts_dict_groups_and_empty_commands() -> None:
 def test_action_factories_create_independent_terms() -> None:
     cfg = _TestActionCfg()
     ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=17)
-    first, second = cfg(ctx), cfg(ctx)
+    space = cfg.action_space(model={})
+    first = build_action(cfg, ctx, model={}, name="first", space=space)
+    second = build_action(cfg, ctx, model={}, name="second", space=space)
     assert first is not second
-    first._bind({}, 2, 17)
-    second._bind({}, 2, 17)
-    first.reset(torch.arange(2))
-    first.process_actions(torch.ones(2, 1))
-    torch.testing.assert_close(second.state.current(), torch.zeros(2, 1))
+    first.process(torch.ones(2, 1))
+    torch.testing.assert_close(second.source, torch.zeros(2, 1))
+    assert first.raw_history.action_queue.data_ptr() != second.raw_history.action_queue.data_ptr()
 
 
 def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -> None:
@@ -637,8 +617,8 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
     assert env.action_space.shape == (3,)
     np.testing.assert_array_equal(env.action_space.low, [-1.0, -2.0, -3.0])
     np.testing.assert_array_equal(env.action_space.high, [1.0, 2.0, 3.0])
-    np.testing.assert_array_equal(env.action_terms["test"].state.current(), actions[:, :1])
-    np.testing.assert_array_equal(env.action_terms["second"].state.current(), actions[:, 1:])
+    np.testing.assert_array_equal(env.action_terms["test"].current(), actions[:, :1])
+    np.testing.assert_array_equal(env.action_terms["second"].current(), actions[:, 1:])
     env._refresh_sim_reads()
     env._observation_manager.commit()
     np.testing.assert_array_equal(state.obs.policy, actions)
@@ -649,8 +629,8 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
 
     state.terminated[:] = torch.tensor([False, True])
     env._reset_done_envs()
-    np.testing.assert_array_equal(env.action_terms["test"].data["reset_flags"][:, 0], [False, True])
-    np.testing.assert_array_equal(env.action_terms["second"].data["reset_flags"][:, 0], [False, True])
+    np.testing.assert_array_equal(env.action_terms["test"].reset_flags[:, 0], [False, True])
+    np.testing.assert_array_equal(env.action_terms["second"].reset_flags[:, 0], [False, True])
 
 
 def test_multiple_action_terms_validate_total_action_shape() -> None:
@@ -795,9 +775,8 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
     command = _counter_command(env)
     assert env._compiled_manager_program is not None
     context = env._compiled_manager_program.context
-    assert context.actions["test"] is action.state
+    assert context.actions["test"] is action
     assert context.commands["counter"] is command
-    assert context.actions["test"].action_queue is action.state.action_queue
     assert context.dt == float(env.cfg.ctrl_dt)
     assert [term.output_slice for term in env.manager_layout.observations["policy"].terms] == [
         slice(0, 2),
@@ -805,7 +784,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
         slice(3, 4),
     ]
 
-    action.process_actions(torch.tensor([0.25, 0.75])[:, None])
+    env._action_manager.process_actions(torch.tensor([0.25, 0.75])[:, None])
     env.compute_transition(state)
     # Exercise dispatch independently of the cached normal-publication lifecycle.
     env._manager_kernels.observe_kernel(state.obs)
@@ -863,7 +842,7 @@ def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
     assert isinstance(action, ActionTerm)
-    action.process_actions(torch.tensor([1.0, 2.0])[:, None])
+    env._action_manager.process_actions(torch.tensor([1.0, 2.0])[:, None])
     derived = _counter_command(env).double
     derived.fill_(-1.0)
 
@@ -891,7 +870,7 @@ def test_command_term_updates_lifecycle_and_selected_reset_ids() -> None:
     env._reset_done_envs()
 
     np.testing.assert_array_equal(command[:, 0], [1.0, -1.0, 3.0])
-    np.testing.assert_array_equal(np.flatnonzero(action.data["reset_flags"][:, 0]), [1])
+    np.testing.assert_array_equal(np.flatnonzero(action.reset_flags[:, 0]), [1])
     assert tuple(term_field.name for term_field in fields(env.cfg.commands)) == ("counter",)
 
 
@@ -924,7 +903,6 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
                 command=torch.zeros(ctx.num_envs, 1),
                 double=torch.zeros(ctx.num_envs, 1),
                 reward_sum=torch.zeros(ctx.num_envs, 1),
-                source=torch.zeros(ctx.num_envs, 1),
             )
 
     cfg = _ManagerEnvCfg(commands={"counter": EpisodeCommandCfg()})
@@ -1124,7 +1102,7 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
     assert isinstance(action, ActionTerm)
-    action.process_actions(torch.tensor([0.25, 0.5, 0.75])[:, None])
+    env._action_manager.process_actions(torch.tensor([0.25, 0.5, 0.75])[:, None])
     state.terminated[:] = torch.tensor([False, True, False])
     env._refresh_sim_reads()
     env._reset_done_envs()

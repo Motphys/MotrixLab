@@ -20,7 +20,6 @@ from motrix_env_core.manager.shared import SharedData
 
 if TYPE_CHECKING:
     from motrix_env_core.base import EnvCfg
-    from motrix_env_core.manager.actions import ActionTerm
     from motrix_env_core.sim import SimModel
 
 
@@ -31,7 +30,7 @@ class ManagerContext:
     Terms receive this host instance directly: attribute access, ``dict``
     string lookups, and term-state methods trace under Dynamo with guards on
     object identity. Every entry is the live host object — the actual
-    ``CommandTerm``/``ActionState`` dataclass instances and writable torch views over the
+    ``CommandTerm``/``ActionTerm`` dataclass instances and writable torch views over the
     per-environment metrics arrays — so kernels and host lifecycle observe one
     state. The class is deliberately not frozen: terms write flags with
     augmented assignment (``ctx.sim_reset_requested |= mask``), whose in-place
@@ -39,7 +38,7 @@ class ManagerContext:
     """
 
     env_id: torch.Tensor
-    actions: Mapping[str, action_types.ActionState]
+    actions: Mapping[str, action_types.ActionTerm]
     commands: Mapping[str, command_types.CommandTerm]
     metrics: Mapping[str, torch.Tensor]
     dt: float
@@ -121,7 +120,7 @@ class BuildContext:
     """
 
     cfg: EnvCfg
-    actions: Mapping[str, ActionTerm]
+    actions: Mapping[str, action_types.ActionTerm]
     commands: Mapping[str, command_types.CommandTerm]
     # Compiled scene model when one exists; model-free task builds construct
     # terms without it.

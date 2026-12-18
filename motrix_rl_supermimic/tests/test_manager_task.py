@@ -4,7 +4,7 @@
 """Imagination selects existing Manager numerical calls, not lifecycle hooks."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import gymnasium as gym
 import pytest
@@ -20,7 +20,7 @@ from motrix_rl_supermimic.world_context import WorldContext, WorldContextTerm, W
 from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, StateTermCfg, WorldStateManager
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.actions import ActionCfg, ActionTerm, FuncActionTerm
+from motrix_env_core.manager.actions import ActionCfg, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
 from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
@@ -136,20 +136,17 @@ class _SoftCfg(TerminationTermCfg):
 class _OneDofActionCfg(ActionCfg):
     actuators: ActuatorSelector | None = None
 
-    def __call__(self, ctx: BuildContext) -> ActionTerm:
+    def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+        return gym.spaces.Box(-1.0, 1.0, (1,))
+
+    def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
         return _OneDofAction()
 
 
+@dataclass(frozen=True)
 class _OneDofAction(ActionTerm):
-    def __init__(self) -> None:
-        super().__init__()
-        self.action_space = gym.spaces.Box(-1.0, 1.0, (1,))
-
-    def _process(self, actions: torch.Tensor) -> None:
-        pass
-
-    def _reset(self, env_ids: torch.Tensor) -> None:
-        pass
+    def process(self, actions: torch.Tensor) -> None:
+        raise AssertionError("Imagined rollouts must not process physical actions")
 
 
 @configclass
@@ -221,36 +218,26 @@ def make_task(world_state: WorldStateManager | None = None) -> ImaginedTask:
 def test_imagined_action_rejects_captured_simulator_dependencies(
     declaration: SimModelDeclaration | SimDataQuery, message: str
 ) -> None:
-    declarations = {"dependency": declaration}
-    contexts: list[BuildContext] = []
-
     @configclass
     class DependentActionCfg(_OneDofActionCfg):
         @property
         def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery]:
-            return declarations
+            return {"dependency": declaration}
 
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
-            contexts.append(ctx)
-            declarations.clear()
-            return _OneDofAction()
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            raise AssertionError("Unsupported dependencies must be rejected before building the action space")
+
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            raise AssertionError("Unsupported dependencies must be rejected before building the action")
 
     cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state_term(SimStateTerm(4)))})
     cfg.actions = {"action": DependentActionCfg()}
     with pytest.raises(ValueError, match=f"imagination.action.action.dependency: {message}"):
         ImaginedTask(cfg, "cpu")
-    assert len(contexts) == 1
-    assert contexts[0].cfg is cfg
-    assert contexts[0].num_envs == 1
-    assert contexts[0].model is None
 
 
 def test_imagined_action_writes_do_not_allocate_fake_simulator_buffers() -> None:
     terms: list[ActionTerm] = []
-
-    def space(sim: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
-        assert sim == {}
-        return gym.spaces.Box(-1.0, 1.0, (2,))
 
     @configclass
     class OutputActionCfg(_OneDofActionCfg):
@@ -258,8 +245,13 @@ def test_imagined_action_writes_do_not_allocate_fake_simulator_buffers() -> None
         def simbinding(self) -> dict[str, SimWrite]:
             return {"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))}
 
-        def __call__(self, ctx: BuildContext) -> ActionTerm:
-            term = FuncActionTerm(action_space=space)
+        def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
+            return gym.spaces.Box(-1.0, 1.0, (2,))
+
+        def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
+            assert ctx.cfg is cfg and ctx.num_envs == 1 and ctx.model is None
+            assert model == {}
+            term = _OneDofAction()
             terms.append(term)
             return term
 
@@ -269,7 +261,7 @@ def test_imagined_action_writes_do_not_allocate_fake_simulator_buffers() -> None
     assert task.heads.action_dim == 2
     assert len(terms) == 1
     assert terms[0].sim == {}
-    assert terms[0].state.current().shape == (1, 2)
+    assert terms[0].current().shape == (1, 2)
 
 
 @pytest.mark.parametrize("kind", ["mixed", "term_major", "goal_history", "goal_nonflat"])
@@ -376,6 +368,7 @@ def test_runtime_slices_named_physical_inputs_and_preserves_all_gradients() -> N
     assert ctx.sim_states[runtime.query_keys[OBJECT_QUERY]].data_ptr() == state.reshape(6, 5)[:, 2:].data_ptr()
     assert reference.context.data_ptr() == context.data_ptr()
     for name, part in runtime.action_slices.items():
+        assert isinstance(ctx.context.actions[name], ActionTerm)
         torch.testing.assert_close(ctx.context.actions[name].current(), action.reshape(6, 3)[:, part])
         torch.testing.assert_close(ctx.context.actions[name].previous(), previous.reshape(6, 3)[:, part])
     loss = sum(value.sum() for value in ctx.sim_states.values())
@@ -675,7 +668,7 @@ def test_imagined_evaluation_does_not_mutate_the_supplied_context() -> None:
         reference.context,
         reference.command,
         state,
-        ctx.context.actions["action"].action_queue,
+        ctx.context.actions["action"].raw_history.action_queue,
         ctx.context.sim_reset_requested,
     )
     before = [tensor.clone() for tensor in watched]

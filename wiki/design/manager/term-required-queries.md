@@ -35,9 +35,10 @@ RewardTerm(
 ```
 
 Action 通过 `ActionCfg.simbinding` property 唯一声明 Query、模型 Input 与 Write，默认返回 `{}`；
-框架在模型编译前读取、复制并校验一次快照，不创建 runtime。编译后先构造 commands 并物化指标，
-再调用一次 action `cfg(ctx)`（`ctx.actions` 为空、`ctx.commands` 完整），绑定模型 leaves、读取空间并分配
-两帧 raw history，最后绑定 read/write views。runtime 无 `simbinding` 参数或属性，只有 `sim` 绑定结果。
+框架在模型编译前读取、复制并校验一次快照，不创建 runtime。编译后先构造共享数据和 commands 并物化指标，
+再调用 `cfg.action_space(model=model)`，由 `build_action` 校验空间并构造动作项。
+动作工厂 `cfg(ctx, model=model)` 使用同一份只读模型映射，返回 `ActionTerm`（此时 `ctx.actions` 为空、`ctx.commands` 完整）。
+框架在发布动作项前绑定原始动作历史。项显式保存需要的数值，`self.sim` 只绑定实时 Query/Write 视图，详见 [Manager Runtime](./runtime.md)。
 框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，
 不构造 runtime；收集与绑定复用同一份快照，不重复读取 property。
 CommandCfg 的 `simbinding: dict[str, SimDataQuery]` property 是唯一 host 实时输入声明，默认返回 `{}`，

@@ -26,7 +26,7 @@ import numpy as np
 import torch
 from gymnasium.spaces import Box
 
-from motrix_env_core.manager.actions import ActionTerm, collect_action_simbindings
+from motrix_env_core.manager.actions import build_action, collect_action_simbindings
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
@@ -196,16 +196,7 @@ class ImaginedTask:
                 name: collect_action_simbindings(action, context=f"action.{name}")
                 for name, action in action_cfgs.items()
             }
-            actions: dict[str, ActionTerm] = {}
-            for name, action in action_cfgs.items():
-                term = action(build)
-                if not isinstance(term, ActionTerm):
-                    raise TypeError(f"imagination.action.{name}: config must return an ActionTerm.")
-                actions[name] = term
-            action_slices: dict[str, slice] = {}
-            action_offset = 0
-            for name, term in actions.items():
-                declarations = action_simbindings[name]
+            for name, declarations in action_simbindings.items():
                 for key, value in declarations.items():
                     if isinstance(value, SimDataQuery):
                         raise ValueError(f"imagination.action.{name}.{key}: simulator Query is unavailable.")
@@ -213,10 +204,18 @@ class ImaginedTask:
                         raise ValueError(
                             f"imagination.action.{name}.{key}: model input requires a compiled scene model."
                         )
-                # Imagination uses action metadata/history, never process callbacks
-                # or backend writes; output declarations need no fake buffers.
-                term._bind({}, num_envs=1, seed=0)
-                action_width = term.action_space.shape[0]
+            # Factories see the configured terms at build time. Rollouts only bind
+            # raw samples; no processing callbacks or simulator writes run here.
+            actions = {}
+            spaces = []
+            action_slices: dict[str, slice] = {}
+            action_offset = 0
+            for name, action in action_cfgs.items():
+                model: dict[str, torch.Tensor] = {}
+                space = action.action_space(model=model)
+                actions[name] = build_action(action, build, model=model, name=name, space=space)
+                spaces.append(space)
+                action_width = space.shape[0]
                 action_slices[name] = slice(action_offset, action_offset + action_width)
                 action_offset += action_width
 
@@ -262,8 +261,8 @@ class ImaginedTask:
             if len(groups["goal"].output_shape) != 1:
                 raise ValueError("MBRL goal observation must be flat")
             action_space = Box(
-                np.concatenate([term.action_space.low for term in actions.values()]),
-                np.concatenate([term.action_space.high for term in actions.values()]),
+                np.concatenate([space.low for space in spaces]),
+                np.concatenate([space.high for space in spaces]),
                 dtype=np.float32,
             )
             observation_spec = ObservationSpec(groups={name: group.observation_spec for name, group in groups.items()})
