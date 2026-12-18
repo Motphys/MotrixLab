@@ -61,7 +61,7 @@ class ManagerKernels:
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
     publish_observation_kernel: Callable[[EnvObs, torch.Tensor], None]
-    observe_rows_kernel: Callable[[torch.Tensor], ObservationRows]
+    observe_rows_kernel: Callable[[torch.Tensor], ObservationRows] | None = None
 
 
 _K = TypeVar("_K")
@@ -198,22 +198,42 @@ class TorchManagerExecutor:
         )
         kernel(outputs, reset_mask)
 
-    def _build_observe_rows(self) -> Callable[[torch.Tensor], ObservationRows]:
+    def _build_observe_rows(self) -> Callable[[torch.Tensor], ObservationRows] | None:
         ctx = self.ctx
+        if not ctx._can_slice_observation_rows():
+            return None
         groups = self._observation_manager.groups
         sim_states = self.sim_states
         num_envs = ctx.env_id.numel()
+        plan = tuple(
+            (
+                name,
+                tuple(
+                    (
+                        term,
+                        not (
+                            any(arg.has_ambiguous_tensor(num_envs) for arg in term.call.args)
+                            or any(arg.has_ambiguous_tensor(num_envs) for arg in term.call.kwargs.values())
+                        ),
+                    )
+                    for term in group.terms
+                ),
+            )
+            for name, group in groups.items()
+        )
+        if not any(sparse_eligible for _, terms in plan for _, sparse_eligible in terms):
+            return None
 
         def observe_rows(env_ids: torch.Tensor) -> ObservationRows:
             rows = ctx._observation_rows(env_ids)
             result = {}
-            for name, group in groups.items():
+            for name, terms in plan:
                 values = []
-                for term in group.terms:
-                    raw = term.call.invoke(rows, sim_states=sim_states, env_ids=env_ids)
-                    # A term returning a constant batch has no sliced inputs.
-                    if raw.shape == (num_envs, term.size):
-                        raw = raw[env_ids]
+                for term, sparse_eligible in terms:
+                    if sparse_eligible:
+                        raw = term.call.invoke(rows, sim_states=sim_states, env_ids=env_ids)
+                    else:
+                        raw = term.call.invoke(ctx, sim_states=sim_states)[env_ids]
                     shape = (env_ids.numel(), term.size)
                     if raw.shape != shape:
                         raise ValueError(f"Observation {name}.{term.name} must return a Tensor of shape {shape}.")

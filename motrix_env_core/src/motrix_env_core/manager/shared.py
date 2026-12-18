@@ -24,6 +24,14 @@ if TYPE_CHECKING:
 class SharedData:
     """Base for frozen task dataclasses whose tensor storage is shared across terms."""
 
+    def slice_rows(self, env_ids: torch.Tensor) -> SharedData:
+        """Return a read-only row-aligned view for sparse observations.
+
+        Subclasses containing per-environment tensors should override this
+        method explicitly; the default keeps all fields unchanged.
+        """
+        return self
+
 
 @configclass(kw_only=True)
 class SharedDataCfg(abc.ABC):

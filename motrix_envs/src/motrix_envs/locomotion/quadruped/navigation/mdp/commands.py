@@ -4,7 +4,7 @@
 """Pose-navigation command term for the generic quadruped navigation task."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -96,6 +96,25 @@ class NavigationCommand(CommandTerm):
     # of (position, heading) fails when the target is not reached.
     position_reached: torch.Tensor = metric(name="target_position_reached", dtype=torch.float32)
     heading_reached: torch.Tensor = metric(name="target_heading_reached", dtype=torch.float32)
+
+    def slice_rows(self: "NavigationCommand", env_ids: torch.Tensor) -> "NavigationCommand":
+        return replace(
+            self,
+            command=self.command[env_ids],
+            sim={key: value[env_ids] for key, value in self.sim.items()},
+            target=self.target[env_ids],
+            spawn_xy=self.spawn_xy[env_ids],
+            min_distance=self.min_distance[env_ids],
+            ever_reached=self.ever_reached[env_ids],
+            arrival=self.arrival[env_ids],
+            approach=self.approach[env_ids],
+            position_error=self.position_error[env_ids],
+            heading_error=self.heading_error[env_ids],
+            distance=self.distance[env_ids],
+            reached=self.reached[env_ids],
+            position_reached=self.position_reached[env_ids],
+            heading_reached=self.heading_reached[env_ids],
+        )
 
     def update(self, ctx: ManagerContext) -> None:
         root_pos = self.sim["root_pos"]

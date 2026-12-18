@@ -14,7 +14,8 @@ import torch
 
 import motrix_env_core.manager.actions as action_types
 import motrix_env_core.manager.commands as command_types
-from motrix_env_core.manager.kernel_data.data import iter_leaves, leaf_value_type
+from motrix_env_core.manager.kernel_data.data import is_kernel_data, iter_leaves, leaf_value_type
+from motrix_env_core.manager.metrics import _field_metric
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.shared import SharedData
 
@@ -85,25 +86,42 @@ class ManagerContext:
                     f"{value_type.__name__}, got {type(leaf_value).__name__}."
                 )
 
+    def _can_slice_observation_rows(self) -> bool:
+        """Return whether every command and shared entry can be row-sliced without guessing shapes."""
+        num_envs = self.env_id.numel()
+
+        def has_ambiguous_leaf(value: object) -> bool:
+            if isinstance(value, (torch.Tensor, np.ndarray)):
+                return value.ndim > 0 and value.shape[0] == num_envs
+            if isinstance(value, Mapping):
+                return any(has_ambiguous_leaf(child) for child in value.values())
+            if is_kernel_data(value):
+                return any(has_ambiguous_leaf(leaf) for _, _, leaf in iter_leaves(value))
+            return False
+
+        for cmd in self.commands.values():
+            if type(cmd).slice_rows is not command_types.CommandTerm.slice_rows:
+                continue
+            for item in fields(cmd):
+                if item.name in ("command", "sim") or _field_metric(item) is not None:
+                    continue
+                if has_ambiguous_leaf(getattr(cmd, item.name)):
+                    return False
+
+        for item in self.shared.values():
+            if isinstance(item, SharedData):
+                if type(item).slice_rows is not SharedData.slice_rows:
+                    continue
+                if has_ambiguous_leaf(item):
+                    return False
+            elif has_ambiguous_leaf(item):
+                return False
+
+        return True
+
     def _observation_rows(self, env_ids: torch.Tensor) -> ManagerContext:
         """Gather read-only observation inputs in the requested environment order."""
         num_envs = self.env_id.numel()
-
-        def batched(value: object) -> bool:
-            return isinstance(value, torch.Tensor) and value.ndim > 0 and value.shape[0] == num_envs
-
-        commands = {}
-        for name, cmd in self.commands.items():
-            # Nested data (e.g. a motion library) has its own indexing scheme.
-            updates = {item.name: value[env_ids] for item in fields(cmd) if batched(value := getattr(cmd, item.name))}
-            commands[name] = replace(cmd, sim={key: v[env_ids] for key, v in cmd.sim.items()}, **updates)
-        shared = {}
-        for name, item in self.shared.items():
-            if isinstance(item, SharedData):
-                updates = {f.name: value[env_ids] for f in fields(item) if batched(value := getattr(item, f.name))}
-                shared[name] = replace(item, **updates)
-            else:
-                shared[name] = item[env_ids] if batched(item) else item
         return replace(
             self,
             env_id=env_ids,
@@ -111,12 +129,18 @@ class ManagerContext:
                 name: action_types.ActionState(action_queue=state.action_queue[env_ids], action_ptr=state.action_ptr)
                 for name, state in self.actions.items()
             },
-            commands=commands,
-            metrics={name: v[env_ids] if batched(v) else v for name, v in self.metrics.items()},
+            commands={name: cmd.slice_rows(env_ids) for name, cmd in self.commands.items()},
+            metrics={
+                name: v[env_ids] if isinstance(v, torch.Tensor) and v.ndim > 0 and v.shape[0] == num_envs else v
+                for name, v in self.metrics.items()
+            },
             sim_reset_requested=self.sim_reset_requested[env_ids],
             terminated=self.terminated[env_ids],
             reward=self.reward[env_ids],
-            shared=shared,
+            shared={
+                name: item.slice_rows(env_ids) if isinstance(item, SharedData) else item
+                for name, item in self.shared.items()
+            },
         )
 
 

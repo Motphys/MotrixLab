@@ -29,6 +29,7 @@ from motrix_env_core.manager.actions import ActionTermLayout
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.kernel_data import (
     is_kernel_data,
+    iter_leaves,
 )
 from motrix_env_core.manager.metrics import MetricTerm
 from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
@@ -147,12 +148,17 @@ class PreparedArg(abc.ABC):
     ) -> Any:
         """Return the numerical argument without retaining execution mappings."""
 
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        """Return whether this argument contains an untagged tensor whose leading dim equals ``num_envs``."""
+        return False
+
 
 @dataclass(frozen=True)
 class ConstantArg(PreparedArg):
     """Literal term argument passed through unchanged (strings, tensors...)."""
 
     value: Any
+    shared: bool = False
 
     def resolve(
         self,
@@ -161,6 +167,19 @@ class ConstantArg(PreparedArg):
         env_ids: torch.Tensor | None = None,
     ) -> Any:
         return self.value
+
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        if self.shared:
+            return False
+        value = self.value
+        if isinstance(value, (torch.Tensor, np.ndarray)):
+            return value.ndim > 0 and value.shape[0] == num_envs
+        if is_kernel_data(value):
+            return any(
+                isinstance(leaf, (torch.Tensor, np.ndarray)) and leaf.ndim > 0 and leaf.shape[0] == num_envs
+                for _, _, leaf in iter_leaves(value)
+            )
+        return False
 
 
 @dataclass(frozen=True)
@@ -211,6 +230,9 @@ class MapArg(PreparedArg):
         env_ids: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         return {key: child.resolve(sim_states, sim_writes, env_ids) for key, child in self.items}
+
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        return any(child.has_ambiguous_tensor(num_envs) for _, child in self.items)
 
 
 @dataclass(frozen=True)
@@ -642,7 +664,8 @@ class ManagerTermResolver:
             if value not in self._sim_model_params:
                 raise ValueError(f"Manager model input {value!r} has no compiled binding")
             return ConstantArg(
-                validate_model_declaration_value(self._sim_model_params[value], context="Manager model declaration")
+                validate_model_declaration_value(self._sim_model_params[value], context="Manager model declaration"),
+                shared=True,
             )
         if is_kernel_data(value):
             return ConstantArg(value)

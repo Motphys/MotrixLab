@@ -4,7 +4,7 @@
 """Observation transforms belong to each term, before publication and history."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 import torch
@@ -89,17 +89,20 @@ def test_sparse_observations_gather_live_inputs_and_share_model_values(
     @dataclass(frozen=True, slots=True)
     class _SharedPair(SharedData):
         per_env: torch.Tensor
+        gain: torch.Tensor
         bias: float
+
+        def slice_rows(self, env_ids: torch.Tensor) -> "_SharedPair":
+            return replace(self, per_env=self.per_env[env_ids])
 
     @configclass(kw_only=True)
     class _SharedPairCfg(SharedDataCfg):
         def __call__(self, ctx: BuildContext) -> SharedData:
-            return _SharedPair(per_env=torch.arange(ctx.num_envs, dtype=torch.float32)[:, None], bias=0.5)
-
-    @configclass(kw_only=True)
-    class _SharedVecCfg(SharedDataCfg):
-        def __call__(self, ctx: BuildContext) -> torch.Tensor:
-            return torch.arange(ctx.num_envs, dtype=torch.float32)[:, None] * 2.0
+            return _SharedPair(
+                per_env=torch.arange(ctx.num_envs, dtype=torch.float32)[:, None],
+                gain=torch.arange(1.0, ctx.num_envs + 1.0),
+                bias=0.5,
+            )
 
     def observe(ctx: ManagerContext, inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
         counter = ctx.commands["counter"]
@@ -111,8 +114,7 @@ def test_sparse_observations_gather_live_inputs_and_share_model_values(
                 ctx.actions["ctrl"].current(),
                 counter.command,
                 counter.sim["position"],
-                pair.per_env + pair.bias,
-                ctx.shared["vec"],
+                (pair.per_env + pair.bias) * pair.gain,
                 ctx.metrics["double"].reshape(-1, 1) + ctx.metrics["counter_step_sum"],
                 ctx.terminated[:, None],
                 ctx.reward[:, None],
@@ -124,7 +126,7 @@ def test_sparse_observations_gather_live_inputs_and_share_model_values(
     monkeypatch.setattr(_FakeBackend, "_compile_model", compile_model)
     term = FuncObservationCfg(func=observe, params={"inputs": {"position": DofPositionQuery(), "gain": query}})
     cfg = _FakeManagerCfg(
-        shared={"pair": _SharedPairCfg(), "vec": _SharedVecCfg()},
+        shared={"pair": _SharedPairCfg()},
         commands={"counter": CounterCfg()},
         observations={"policy": {"sensor": term}},
     )
@@ -147,6 +149,60 @@ def test_sparse_observations_gather_live_inputs_and_share_model_values(
         manager.publish_reset(ids)
         before[ids] = expected[ids]
         assert torch.equal(manager.observation.policy, before)
+
+
+def test_sparse_preview_does_not_mis_slice_ambiguous_shared_gain(cheap_compile: None) -> None:
+    @configclass(kw_only=True)
+    class _SharedGainCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.arange(1.0, ctx.num_envs + 1.0)
+
+    def observe(ctx: ManagerContext, position: torch.Tensor = DofPositionQuery()) -> torch.Tensor:
+        return position[:, :1] * ctx.shared["gain"]
+
+    cfg = _FakeManagerCfg(
+        shared={"gain": _SharedGainCfg()},
+        observations={"policy": {"sensor": FuncObservationCfg(func=observe)}},
+    )
+    env = ManagerEnv(cfg, num_envs=8, backend="fake-manager")
+    env.initialize()
+    env.sim.dof_pos[:, 0].copy_(torch.arange(1.0, 9.0))
+    env._refresh_sim_reads()
+    manager = env._observation_manager
+    expected = manager.preview(torch.arange(8)).obs.policy
+    ids = torch.tensor([3])
+    assert torch.equal(manager.preview(ids).obs.policy, expected[ids])
+
+
+def test_sparse_preview_handles_per_env_constant_bias_with_sim_query(cheap_compile: None) -> None:
+    bias = torch.arange(8, dtype=torch.float32)[:, None] * 10.0
+    sparse_batches = []
+
+    def biased(ctx: ManagerContext, position: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        return position[:, :1] + bias
+
+    def pure(ctx: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+        sparse_batches.append(position.shape[0])
+        return position[:, :1]
+
+    cfg = _FakeManagerCfg(
+        observations={
+            "policy": {
+                "biased": FuncObservationCfg(func=biased, params={"position": DofPositionQuery(), "bias": bias}),
+                "pure": FuncObservationCfg(func=pure, params={"position": DofPositionQuery()}),
+            }
+        }
+    )
+    env = ManagerEnv(cfg, num_envs=8, backend="fake-manager")
+    env.initialize()
+    env.sim.dof_pos[:, 0].copy_(torch.arange(1.0, 9.0))
+    env._refresh_sim_reads()
+    manager = env._observation_manager
+    expected = manager.preview(torch.arange(8)).obs.policy
+    sparse_batches.clear()
+    ids = torch.tensor([6, 1])
+    assert torch.equal(manager.preview(ids).obs.policy, expected[ids])
+    assert sparse_batches == [2]
 
 
 def test_sparse_constant_batch_preserves_history_and_borrowed_source(cheap_compile: None) -> None:
