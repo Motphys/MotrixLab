@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import torch
 from torch import nn
 
-from motrix_env_core.observations import append_observation
-from motrix_rl_supermimic.actor_graph import ActorLossGraph, ActorModels
+from motrix_rl_supermimic.actor import ActorLoss, ActorModels, process_actor_gradients
+from motrix_rl_supermimic.actor_graph import ActorLossGraph
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.critic_graph import CriticFitGraph
 from motrix_rl_supermimic.imagined_task import ImaginedTask
@@ -28,9 +28,9 @@ from motrix_rl_supermimic.networks import Critic, WorldModel, build_policy, reso
 from motrix_rl_supermimic.optim import MuonAdam, policy_multiplier
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import ReplayBuffer, ReplayNotReady
-from motrix_rl_supermimic.survival import SurvivalCumprod
 from motrix_rl_supermimic.transitions import Transitions
 from motrix_rl_supermimic.wm_graph import WMLossGraph
+from motrix_rl_supermimic.world_state import select_active, stack_states
 
 __all__ = ["Learner"]
 
@@ -194,17 +194,18 @@ class Learner:
                 compile_kernel=t.compile_wm_kernel,
             )
         self._nonfinite_actor = torch.zeros((), device=device)
-        self._actor_loss_graph = None
+        actor_models = ActorModels(self.wm_imag, self.critic)
+        self.actor: ActorLoss | ActorLossGraph
         if t.cuda_graph_actor_loss:
-            self._actor_loss_graph = ActorLossGraph(
-                self.pi, ActorModels(self.wm_imag, self.critic), self.task, t, nonfinite=self._nonfinite_actor
-            )
+            self.actor = ActorLossGraph(self.pi, actor_models, task, t, nonfinite=self._nonfinite_actor)
+        else:
+            self.actor = ActorLoss(self.pi, actor_models, task, t)
         self.iteration = self.sim_steps = 0
         self.decay_at: int | None = None
         self.output = Path(output_dir)
         self._last_imag_survival = torch.zeros(())
         if t.compile or t.compile_wm:
-            self.wm.step = torch.compile(self.wm.step)
+            self.wm.advance = torch.compile(self.wm.advance)
         if t.compile:
             self.pi.forward = torch.compile(self.pi.forward)
             # Keep TaskMDP heads compiled as one shared tensor-only boundary;
@@ -233,8 +234,12 @@ class Learner:
         self.sim_steps += self.buffer.N
         if row.reward.numel() == 0:
             return torch.zeros((), device=self.dev)
-        ctx = self.task.contexts.context(
-            row.frame, state=row.state, action=row.previous_action, previous=row.previous_action, xi=row.context
+        ctx = self.task.contexts.policy_context(
+            self.task.world_state.unpack(row.state),
+            row.frame,
+            row.context,
+            row.previous_action,
+            row.previous_action,
         )
         self.pi.obs_norm.update(self.task.heads.observation(ctx))
         self.pi.goal_norm.update(self.task.heads.goal(ctx))
@@ -283,16 +288,17 @@ class Learner:
         if self._wm_loss_graph is not None:
             loss = self._wm_loss_graph(batch["s"][:, 0], batch["a"], batch["xi"], batch["s1"], batch["mask"])
         else:
-            state = batch["s"][:, 0]
+            world = self.wm.world_state
+            initial = state = world.unpack(batch["s"][:, 0])
             predictions = []
             for j in range(cfg.wm_window):
-                active = batch["mask"][:, j, None].bool()
-                state = torch.where(active, state, batch["s"][:, 0])
-                state = self.wm.step(state, batch["a"][:, j], self.task.heads.normalize_context(batch["xi"][:, j]))
+                active = batch["mask"][:, j].bool()
+                state = select_active(active, state, initial)
+                state = self.wm.advance(state, batch["a"][:, j], self.task.heads.normalize_context(batch["xi"][:, j]))
                 predictions.append(state)
-            states = torch.stack(predictions, 1)
+            states = stack_states(predictions, dim=1)
             std = torch.maximum(self.wm.inc_norm.std(), self.err_floor)
-            error = (self.wm.state_error(states, batch["s1"]) / std).square().mean(-1)
+            error = (world.error(states, world.unpack(batch["s1"])) / std).square().mean(-1)
             loss = (error * batch["mask"]).sum() / cfg.wm_batch
         self.opt_wm.zero_grad(set_to_none=True)
         loss.backward()
@@ -311,27 +317,17 @@ class Learner:
 
     def observation_history(self, history: dict[str, torch.Tensor]) -> torch.Tensor:
         """Reconstruct noisy frames, then repeat the actual episode first frame."""
-        ctx = self.task.contexts.context(
-            history["f"],
-            state=history["s"],
-            action=history["a_prev"],
-            previous=history["a_prev"],
-            xi=history["xi"],
+        previous = history["a_prev"].flatten(0, 1)
+        ctx = self.task.contexts.policy_context(
+            self.task.world_state.unpack(history["s"].flatten(0, 1)),
+            history["f"].flatten(),
+            history["xi"].flatten(0, 1),
+            previous,
+            previous,
         )
         obs = self.task.heads.observation(ctx).reshape(*history["f"].shape, self.task.heads.observation_dim)
         # Gather after noise so repeated padding shares one noisy realization.
         return obs.gather(1, history["index"][..., None].expand_as(obs))
-
-    def critic_input(
-        self, state: torch.Tensor, frame: torch.Tensor, context: torch.Tensor, goal: torch.Tensor
-    ) -> torch.Tensor:
-        # Preserve the critic's action-independent inputs and normalized context.
-        zero_action = context.new_zeros((*frame.shape, self.task.heads.action_dim))
-        ctx = self.task.contexts.context(frame, state=state, action=zero_action, previous=zero_action, xi=context)
-        observation = self.task.heads.critic_observation(ctx).reshape(
-            *frame.shape, self.task.heads.critic_observation_dim
-        )
-        return torch.cat((observation, goal), -1)
 
     def _apply_lr(self) -> float:
         """Base cosine on every optimizer; the policy additionally carries the
@@ -387,10 +383,8 @@ class Learner:
     def policy_update(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         cfg = self.cfg.trainer
         start, history = self.starts()
-        state = start["s"]
-        initial = state
+        initial = start["s"]
         xi, frame, previous = start["xi"], start["f"], start["a_prev"]
-        context = self.task.heads.normalize_context(xi)
         with torch.no_grad():
             obs = self.observation_history(history)
         # Goals depend only on reference frames; query the complete sequence once
@@ -400,72 +394,20 @@ class Learner:
         goal_sequence = self.task.heads.goal(self.task.contexts.reference_context(reference_frames)).reshape(
             *reference_frames.shape, self.goal_dim
         )
-        goal = initial_goal = goal_sequence[0]
-        states, frames, goals, actions, previous_actions = [], [], [], [], []
         _requires_grad(self.wm, False)
         _requires_grad(self.critic, False)
         try:
-            if self._actor_loss_graph is not None:
-                result = self._actor_loss_graph(start["s"], xi, frame, previous, obs, goal_sequence)
-                loss, states = result.loss, result.states
-                frames, goals = result.frames, result.goals
-                r, d, before = result.rewards, result.terminations, result.survival_before
-            else:
-                encoded_goals = self.pi.encode_goal(goal_sequence)
-                goal = goal_sequence[0]
-                wm_actor = self.wm_imag if self.wm_imag is not self.wm else self.wm
-                for t in range(cfg.horizon):
-                    previous_actions.append(previous)
-                    action = self.pi(obs, goal, encoded_goals[t])
-                    state = wm_actor.step(state, action, context)
-                    frame = frame + 1
-                    obs_ctx = self.task.contexts.context(frame, state=state, action=action, previous=previous, xi=xi)
-                    next_obs = self.task.heads.observation(obs_ctx)
-                    obs = append_observation(obs, next_obs)
-                    goal = goal_sequence[t + 1]
-                    states.append(state)
-                    frames.append(frame)
-                    goals.append(goal)
-                    actions.append(action)
-                    previous = action
-
-                def flat(xs: Sequence[torch.Tensor]) -> torch.Tensor:
-                    return torch.stack(xs).flatten(0, 1)
-
-                all_states = flat(states)
-                reward_ctx = self.task.contexts.context(
-                    flat(frames),
-                    state=all_states,
-                    action=flat(actions),
-                    previous=flat(previous_actions),
-                    xi=xi[None].expand(cfg.horizon, -1, -1).flatten(0, 1),
-                )
-                r = self.task.heads.reward(reward_ctx).view(cfg.horizon, -1)
-                d = self.task.heads.soft_termination(reward_ctx).view(cfg.horizon, -1)
-                survival = SurvivalCumprod.apply(1 - d)
-                before = torch.cat((torch.ones_like(survival[:1]), survival[:-1]), 0)
-                discounts = (cfg.gamma ** torch.arange(cfg.horizon, device=self.dev))[:, None]
-                objective = (discounts * before * r).sum(0)
-                objective = objective + cfg.gamma**cfg.horizon * survival[-1] * self.critic(
-                    self.critic_input(state, frame, context, goal)
-                )
-                loss = -objective.mean()
-            if self._actor_loss_graph is not None:
+            result = self.actor(initial, xi, frame, previous, obs, goal_sequence)
+            loss, critic_features = result.loss, result.critic_features
+            r, d, before = result.rewards, result.terminations, result.survival_before
+            if isinstance(self.actor, ActorLossGraph):
                 # Partial update graph: backward/clip/guard share one capture.
                 # Fixed .grad buffers are overwritten, never accumulated.
-                norm = self._actor_loss_graph.backward(loss)
+                norm = self.actor.backward(loss)
             else:
                 self.opt_pi.zero_grad(set_to_none=True)
                 loss.backward()
-                norm = nn.utils.clip_grad_norm_(self.pi.parameters(), 1.0)
-                nn.utils.clip_grad_value_(self.pi.parameters(), 0.1)
-                finite = torch.isfinite(norm)
-                self._nonfinite_actor += (~finite).to(self._nonfinite_actor.dtype)
-                for parameter in self.pi.parameters():
-                    if parameter.grad is not None:
-                        parameter.grad = torch.where(
-                            torch.isfinite(parameter.grad), parameter.grad, torch.zeros_like(parameter.grad)
-                        )
+                norm = process_actor_gradients(tuple(self.pi.parameters()), self._nonfinite_actor)
             self.opt_pi.step()
             if self.pi_avg is not None:
                 with torch.no_grad():
@@ -476,12 +418,7 @@ class Learner:
         finally:
             _requires_grad(self.wm, True)
             _requires_grad(self.critic, True)
-        with torch.no_grad():
-            stacked = torch.cat((initial[None], torch.stack(states).detach()), 0).flatten(0, 1)
-            fs = torch.cat((start["f"][None], torch.stack(frames)), 0).flatten()
-            gs = torch.cat((initial_goal[None], torch.stack(goals)), 0).flatten(0, 1)
-            cs = context[None].expand(cfg.horizon + 1, -1, -1).flatten(0, 1)
-            features, targets, normalized_features = self._prepare_critic(stacked, fs, cs, gs, r, d)
+        features, targets, normalized_features = self._prepare_critic(critic_features.detach(), r, d)
         value_loss = self._critic_fit(features, targets, normalized_features)
         self._last_imag_survival = before[-1].detach().mean()
         return (
@@ -494,16 +431,13 @@ class Learner:
     @torch.no_grad()
     def _prepare_critic(
         self,
-        state: torch.Tensor,
-        frame: torch.Tensor,
-        context: torch.Tensor,
-        goal: torch.Tensor,
+        features: torch.Tensor,
         rewards: torch.Tensor,
         terminations: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Update statistics once, then build targets and inputs with those statistics."""
         cfg = self.cfg.trainer
-        features = self.critic_input(state, frame, context, goal).view(cfg.horizon + 1, cfg.pi_batch, -1)
+        features = features.detach()
         self.critic.norm.update(features)
         values = self.critic(features)
         targets = _lambda_returns(rewards, terminations, values, cfg.gamma, cfg.lam)
@@ -612,8 +546,8 @@ class Learner:
         self.critic.load_state_dict(ck["critic"])
         self.opt_wm.load_state_dict(ck["opt_wm"])
         self.opt_pi.load_state_dict(ck["opt_pi"])
-        if self._actor_loss_graph is not None:
-            self._actor_loss_graph.reset()
+        if isinstance(self.actor, ActorLossGraph):
+            self.actor.reset()
         # Execution flags/LR storage belong to the destination learner, while
         # moments, counters and mathematical hyperparameters come from the file.
         critic_state = copy.deepcopy(ck["opt_v"])

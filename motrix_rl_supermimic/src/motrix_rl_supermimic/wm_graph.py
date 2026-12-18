@@ -19,6 +19,7 @@ from torch import nn
 
 from motrix_rl_supermimic.loss_graph import TensorTuple, capture_loss_graph
 from motrix_rl_supermimic.networks import WorldModel, run_mlp
+from motrix_rl_supermimic.world_state import select_active, stack_states
 
 __all__ = ["FlattenFullLoss", "WMLossGraph"]
 
@@ -63,11 +64,12 @@ class FlattenFullLoss(nn.Module):
         targets: torch.Tensor,
         mask: torch.Tensor,
     ) -> torch.Tensor:
-        state = initial_flat
+        world = self.wm.world_state
+        initial = state = world.unpack(initial_flat)
         predictions = []
         out_std = torch.sqrt(self.out_var + self.out_eps**2)
         for j in range(self.window):
-            state = torch.where(mask[:, j, None].bool(), state, initial_flat)
+            state = select_active(mask[:, j].bool(), state, initial)
             xi_n = self.normalize_context(xis[:, j])
             inp = torch.cat((self.wm.world_state.features(state), actions[:, j], xi_n), -1)
             inp = (inp - self.in_mean) / torch.sqrt(self.in_var + self.in_eps**2)
@@ -75,9 +77,9 @@ class FlattenFullLoss(nn.Module):
             prediction = y * out_std + self.out_mean
             state = self.wm.world_state.integrate(state, prediction, structured=self.wm.structured, dt=self.wm.dt)
             predictions.append(state)
-        states = torch.stack(predictions, 1)
+        states = stack_states(predictions, dim=1)
         std = torch.maximum(torch.sqrt(self.inc_var + self.wm.inc_norm.eps**2), self.err_floor)
-        error = (self.wm.state_error(states, targets) / std).square().mean(-1)
+        error = (world.error(states, world.unpack(targets)) / std).square().mean(-1)
         return (error * mask).sum() / self.batch
 
 

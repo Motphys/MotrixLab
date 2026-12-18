@@ -18,7 +18,7 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.world_context import WorldContext
-from motrix_rl_supermimic.world_state import WorldStateManager
+from motrix_rl_supermimic.world_state import WorldState, WorldStateManager, map_state
 
 
 class TaskMirror(Protocol):
@@ -39,14 +39,12 @@ class ReferenceView:
     imagination synthesizes this view so the identical term functions run in
     physics and imagination without task-authored mirrors or bindings.
 
-    ``physical_state`` is the flat canonical world state, ``context`` the flat
-    world context, and ``command`` the goal vector derived from ``frame``.
+    Tasks can bind their decoded state and derived tensors in a typed subclass.
     """
 
     frame: torch.Tensor
     context: torch.Tensor
     command: torch.Tensor
-    physical_state: torch.Tensor
 
 
 @dataclass(kw_only=True)
@@ -71,9 +69,15 @@ class ImaginationTerm(ABC):
         """Derive the reference goal vector for each frame index."""
         raise NotImplementedError
 
-    def reference_view(self, frame: torch.Tensor, context: torch.Tensor, state: torch.Tensor) -> ReferenceView:
-        """Bind one independent numerical reference; tasks may add typed derived fields."""
-        return ReferenceView(frame, context, self.goals(frame), state)
+    def derive(self, state: WorldState) -> dict[str, torch.Tensor]:
+        """Compute batched evaluation inputs once, independent of trajectory layout."""
+        return {}
+
+    def reference_view(
+        self, frame: torch.Tensor, context: torch.Tensor, state: WorldState, derived: dict[str, torch.Tensor]
+    ) -> ReferenceView:
+        """Policy-only calls bind decoded states without evaluation-only inputs."""
+        return ReferenceView(frame, context, self.goals(frame))
 
     @abstractmethod
     def valid_starts(self, frame: torch.Tensor, horizon: int) -> torch.Tensor:
@@ -150,14 +154,45 @@ class ImaginationContextFactory:
         xi = xi.reshape(n, self.world_context.size)
         action = action.reshape(n, self.action_dim)
         previous = previous.reshape(n, self.action_dim)
-        actions = {
-            name: ActionState(
-                torch.stack((previous[..., part], action[..., part]), 1),
-                torch.ones(1, dtype=torch.long, device=action.device),
-            )
-            for name, part in self.action_slices.items()
-        }
-        reference = self.term.reference_view(frame, xi, state)
+        decoded = self.world_state.unpack(state)
+        return self._bind(frame, xi, decoded, self.term.derive(decoded), action, previous)
+
+    def policy_context(
+        self, state: WorldState, frame: torch.Tensor, xi: torch.Tensor, action: torch.Tensor, previous: torch.Tensor
+    ) -> ImaginedExecution:
+        """Bind online observations without computing reward/critic-only derivations."""
+        return self._bind(frame, xi, state, {}, action, previous)
+
+    def trajectory(
+        self,
+        frames: torch.Tensor,
+        states: WorldState,
+        action: torch.Tensor,
+        previous: torch.Tensor,
+        xi: torch.Tensor,
+        normalized: torch.Tensor,
+    ) -> tuple[ImaginedExecution, ImaginedExecution]:
+        """Use all time-major rows for the critic and only transition endpoints for rewards."""
+        batch = frames.numel() - action.shape[0]
+        full = map_state(lambda x: x.flatten(0, 1), states)
+        derived = self.term.derive(full)
+        endpoints = map_state(lambda x: x[batch:], full)
+        reward = self._bind(frames[batch:], xi, endpoints, {k: v[batch:] for k, v in derived.items()}, action, previous)
+        zeros = action.new_zeros((frames.numel(), self.action_dim))
+        critic = self._bind(frames, normalized, full, derived, zeros, zeros)
+        return reward, critic
+
+    def _bind(
+        self,
+        frame: torch.Tensor,
+        xi: torch.Tensor,
+        state: WorldState,
+        derived: dict[str, torch.Tensor],
+        action: torch.Tensor,
+        previous: torch.Tensor,
+    ) -> ImaginedExecution:
+        reference = self.term.reference_view(frame, xi, state, derived)
+        actions = self._actions(action, previous)
         views = self.world_state.views(state)
         if self._query_keys is None:
             self._query_keys = {query: f"imagination.views[{index}]" for index, query in enumerate(views)}
@@ -168,12 +203,21 @@ class ImaginationContextFactory:
             if query not in self._query_keys:
                 raise ValueError(f"World-state simulator view query {query!r} has no imagination binding")
             sim_states[self._query_keys[query]] = view
-        return self._assemble(frame, actions, {self.reference_command: reference}, sim_states)
+        return self._assemble(reference.frame, actions, {self.reference_command: reference}, sim_states)
+
+    def _actions(self, action: torch.Tensor, previous: torch.Tensor) -> dict[str, ActionState]:
+        return {
+            name: ActionState(
+                torch.stack((previous[..., part], action[..., part]), 1),
+                torch.ones(1, dtype=torch.long, device=action.device),
+            )
+            for name, part in self.action_slices.items()
+        }
 
     def reference_context(self, frame: torch.Tensor) -> ImaginedExecution:
         frame = frame.reshape(-1)
         empty = frame.new_empty((frame.numel(), 0), dtype=torch.float32)
-        reference = ReferenceView(frame, empty, self.term.goals(frame), empty)
+        reference = ReferenceView(frame, empty, self.term.goals(frame))
         return self._assemble(frame, {}, {self.reference_command: reference}, {})
 
     def _assemble(

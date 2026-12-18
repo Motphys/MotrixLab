@@ -101,20 +101,15 @@ def test_compiled_critic_preparation_matches_eager_updates(tmp_path: Path, devic
             for parameter, expected_parameter in zip(learner.critic.parameters(), reference.parameters(), strict=True):
                 parameter.add_(0.05)
                 expected_parameter.add_(0.05)
-        state = torch.randn(rows, learner.task.world_state.size, device=device, generator=generator) + iteration
-        state.requires_grad_()
-        frame = torch.arange(rows, device=device) + iteration
-        context = torch.randn(
-            rows, learner.task.world_context.size, device=device, generator=generator, requires_grad=True
-        )
-        goal = torch.randn(rows, learner.goal_dim, device=device, generator=generator, requires_grad=True)
+        features_in = torch.randn(4, 2, norm.mean.numel(), device=device, generator=generator) + iteration
+        features_in.requires_grad_()
         rewards = torch.randn(3, 2, device=device, generator=generator, requires_grad=True)
         # Include both hard and soft terminations, including the final bootstrap.
         terminations = torch.tensor([[0.0, 0.2], [1.0, 0.0], [0.0, 1.0]], device=device, requires_grad=True)
-        inputs = (state, frame, context, goal, rewards, terminations)
+        inputs = (features_in, rewards, terminations)
         saved = tuple(value.detach().clone() for value in inputs)
         with torch.no_grad():
-            all_features = Learner.critic_input(learner, state, frame, context, goal).view(4, 2, -1)
+            all_features = features_in.detach().clone()
             # Original eager sequence: include bootstrap samples in statistics,
             # update once, then evaluate all values using the updated statistics.
             reference.norm.update(all_features)

@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, NamedTuple
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from typing import Any, Generic, NamedTuple, TypeVar
 
 import torch
 
@@ -29,7 +29,41 @@ class StateStatistics(NamedTuple):
     delta: torch.Tensor
 
 
-class StateRepresentation(ABC):
+StateT = TypeVar("StateT")
+# Each term has its own concrete StateT. Only this heterogeneous boundary erases it.
+WorldState = dict[str, Any]
+
+
+def _map_leaves(fn: Callable[..., torch.Tensor], first: Any, *others: Any) -> Any:
+    """Map matching tensor leaves of a tensor or a nested state dataclass."""
+    if isinstance(first, torch.Tensor):
+        return fn(first, *others)
+    return type(first)(
+        **{
+            f.name: _map_leaves(fn, getattr(first, f.name), *(getattr(other, f.name) for other in others))
+            for f in fields(first)
+        }
+    )
+
+
+def map_state(fn: Callable[..., torch.Tensor], first: WorldState, *others: WorldState) -> WorldState:
+    return {name: _map_leaves(fn, value, *(other[name] for other in others)) for name, value in first.items()}
+
+
+def stack_states(states: Sequence[WorldState], *, dim: int) -> WorldState:
+    return map_state(lambda *xs: torch.stack(xs, dim), *states)
+
+
+def select_active(active: torch.Tensor, state: WorldState, initial: WorldState) -> WorldState:
+    """Reset masked training lanes, broadcasting over each leaf's own trailing axes."""
+
+    def select(x: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
+        return torch.where(active.reshape(-1, *([1] * (x.ndim - 1))), x, x0)
+
+    return map_state(select, state, initial)
+
+
+class StateRepresentation(ABC, Generic[StateT]):
     """Pure numerical representation of one named state slice.
 
     Methods define the slice's dynamics encoding while preserving arbitrary
@@ -59,31 +93,39 @@ class StateRepresentation(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def features(self, state: torch.Tensor) -> torch.Tensor:
-        """Encode one flat state slice as world-model input features."""
+    def unpack(self, flat: torch.Tensor) -> StateT:
+        """Decode replay rows into a tensor or a dataclass of batched tensors."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def pack(self, state: StateT) -> torch.Tensor:
+        """Encode a state at a flat storage or external inference boundary."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def features(self, state: StateT) -> torch.Tensor:
+        """Encode one decoded state slice as world-model input features."""
         raise NotImplementedError
 
     @abstractmethod
     def integrate(
-        self, state: torch.Tensor, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
-    ) -> torch.Tensor:
-        """Apply predicted delta to one flat state slice."""
+        self, state: StateT, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+    ) -> StateT:
+        """Apply predicted delta to one decoded state slice."""
         raise NotImplementedError
 
     @abstractmethod
-    def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
-        """Encode the relative change between flat state slices."""
+    def delta(self, state: StateT, next_state: StateT) -> torch.Tensor:
+        """Encode the relative change between decoded state slices."""
         raise NotImplementedError
 
     @abstractmethod
-    def targets(
-        self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
-    ) -> torch.Tensor:
-        """Return the predictor target for two flat state slices."""
+    def targets(self, state: StateT, next_state: StateT, *, structured: bool = False, dt: float = 0.02) -> torch.Tensor:
+        """Return the predictor target for two decoded state slices."""
         raise NotImplementedError
 
     def statistics(
-        self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+        self, state: StateT, next_state: StateT, *, structured: bool = False, dt: float = 0.02
     ) -> StateStatistics:
         return StateStatistics(
             self.features(state),
@@ -92,8 +134,8 @@ class StateRepresentation(ABC):
         )
 
     @abstractmethod
-    def error(self, pred: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
-        """Return prediction-space residuals between flat state slices."""
+    def error(self, pred: StateT, truth: StateT) -> torch.Tensor:
+        """Return prediction-space residuals between decoded state slices."""
         raise NotImplementedError
 
     @abstractmethod
@@ -105,25 +147,26 @@ class StateRepresentation(ABC):
         """
         raise NotImplementedError
 
-    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
-        """Present one flat state slice as simulator views for imagination.
+    def views(self, state: StateT) -> Mapping[SimDataQuery, torch.Tensor]:
+        """Present one decoded state slice as simulator views for imagination.
 
-        The default empty mapping serves tasks whose terms read the canonical
-        snapshot (``ReferenceView.physical_state``); tasks whose numerical
-        terms declare simulator query inputs override this with an explicit reverse
-        binding. It is independent of capture and never inferred from it.
-        Query keys are fixed declarations owned by the representation,
-        created at construction rather than during numerical evaluation.
+        Task representations explicitly declare reverse bindings independent of capture.
         """
         return {}
 
 
 @dataclass(frozen=True)
-class EuclideanState(StateRepresentation):
+class EuclideanState(StateRepresentation[torch.Tensor]):
     """Additive dynamics for task state with no robot-specific geometry."""
 
     size: int
     error_scale: float = 1.0
+
+    def unpack(self, flat: torch.Tensor) -> torch.Tensor:
+        return flat
+
+    def pack(self, state: torch.Tensor) -> torch.Tensor:
+        return state
 
     @property
     def feature_dim(self) -> int:
@@ -191,12 +234,8 @@ class StateTermCfg(ABC):
 class WorldStateManager:
     """Ordered state capture whose terms own their numerical representations.
 
-    State slices address captured tensors; prediction slices may have different
-    widths, such as rotation vectors replacing quaternions. All numerical methods
-    concatenate only the trailing feature dimension and retain arbitrary batches.
-
-    Terms receive only their own flat tensor slice. Numerical methods return
-    tensors; the manager composes those results without shared decoded state.
+    Capture and replay use flat storage. Recurrence uses a fixed mapping of
+    decoded terms; only features and prediction-space outputs concatenate.
     """
 
     def __init__(self, terms: Mapping[str, StateTerm]) -> None:
@@ -247,8 +286,14 @@ class WorldStateManager:
                 )
             target.copy_(value)
 
-    def views(self, state: torch.Tensor) -> Mapping[SimDataQuery, torch.Tensor]:
-        """Merge explicit per-representation reverse bindings of one flat state.
+    def unpack(self, flat: torch.Tensor) -> WorldState:
+        return {name: term.representation.unpack(flat[..., self.slices[name]]) for name, term in self.terms.items()}
+
+    def pack(self, state: WorldState) -> torch.Tensor:
+        return torch.cat([term.representation.pack(state[name]) for name, term in self.terms.items()], -1)
+
+    def views(self, state: WorldState) -> Mapping[SimDataQuery, torch.Tensor]:
+        """Merge explicit per-representation reverse bindings of one decoded state.
 
         Each term owns a disjoint set of sim keys; a duplicate key means two
         terms claim the same view over different state slices, which capture
@@ -256,37 +301,30 @@ class WorldStateManager:
         """
         merged: dict[SimDataQuery, torch.Tensor] = {}
         for name, term in self.terms.items():
-            for key, view in term.representation.views(state[..., self.slices[name]]).items():
+            for key, view in term.representation.views(state[name]).items():
                 if key in merged:
                     raise ValueError(f"World-state terms declare duplicate sim view {key!r}.")
                 merged[key] = view
         return merged
 
-    def features(self, state: torch.Tensor) -> torch.Tensor:
-        return torch.cat(
-            [term.representation.features(state[..., self.slices[name]]) for name, term in self.terms.items()], -1
-        )
+    def features(self, state: WorldState) -> torch.Tensor:
+        return torch.cat([term.representation.features(state[name]) for name, term in self.terms.items()], -1)
 
     def integrate(
-        self, state: torch.Tensor, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
-    ) -> torch.Tensor:
-        return torch.cat(
-            [
-                term.representation.integrate(
-                    state[..., self.slices[name]], prediction[..., part], structured=structured, dt=dt
-                )
-                for (name, term), part in zip(self.terms.items(), self._prediction_slices.values())
-            ],
-            -1,
-        )
+        self, state: WorldState, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+    ) -> WorldState:
+        return {
+            name: term.representation.integrate(
+                state[name], prediction[..., self._prediction_slices[name]], structured=structured, dt=dt
+            )
+            for name, term in self.terms.items()
+        }
 
     def statistics(
-        self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+        self, state: WorldState, next_state: WorldState, *, structured: bool = False, dt: float = 0.02
     ) -> StateStatistics:
         samples = [
-            term.representation.statistics(
-                state[..., self.slices[name]], next_state[..., self.slices[name]], structured=structured, dt=dt
-            )
+            term.representation.statistics(state[name], next_state[name], structured=structured, dt=dt)
             for name, term in self.terms.items()
         ]
         return StateStatistics(
@@ -295,34 +333,26 @@ class WorldStateManager:
             torch.cat([sample.delta for sample in samples], -1),
         )
 
-    def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
+    def delta(self, state: WorldState, next_state: WorldState) -> torch.Tensor:
         return torch.cat(
-            [
-                term.representation.delta(state[..., self.slices[name]], next_state[..., self.slices[name]])
-                for name, term in self.terms.items()
-            ],
+            [term.representation.delta(state[name], next_state[name]) for name, term in self.terms.items()],
             -1,
         )
 
     def targets(
-        self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+        self, state: WorldState, next_state: WorldState, *, structured: bool = False, dt: float = 0.02
     ) -> torch.Tensor:
         return torch.cat(
             [
-                term.representation.targets(
-                    state[..., self.slices[name]], next_state[..., self.slices[name]], structured=structured, dt=dt
-                )
+                term.representation.targets(state[name], next_state[name], structured=structured, dt=dt)
                 for name, term in self.terms.items()
             ],
             -1,
         )
 
-    def error(self, pred: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
+    def error(self, pred: WorldState, truth: WorldState) -> torch.Tensor:
         return torch.cat(
-            [
-                term.representation.error(pred[..., self.slices[name]], truth[..., self.slices[name]])
-                for name, term in self.terms.items()
-            ],
+            [term.representation.error(pred[name], truth[name]) for name, term in self.terms.items()],
             -1,
         )
 

@@ -16,7 +16,7 @@ import torch.nn as nn
 
 from motrix_env_core.observations import ObservationGroupSpec
 from motrix_rl_supermimic.config import AgentCfg
-from motrix_rl_supermimic.world_state import WorldStateManager
+from motrix_rl_supermimic.world_state import WorldState, WorldStateManager
 
 __all__ = [
     "Critic",
@@ -140,13 +140,15 @@ class WorldModel(nn.Module):
         self.inc_norm = RunningNorm(self.out_dim, eps=1e-4)
 
     def inputs(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        return torch.cat((self.world_state.features(state), action, context), -1)
+        return torch.cat((self.world_state.features(self.world_state.unpack(state)), action, context), -1)
 
     def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
-        return self.world_state.delta(state, next_state)
+        return self.world_state.delta(self.world_state.unpack(state), self.world_state.unpack(next_state))
 
     def targets(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
-        return self.world_state.targets(state, next_state, structured=self.structured, dt=self.dt)
+        return self.world_state.targets(
+            self.world_state.unpack(state), self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
+        )
 
     @torch.no_grad()
     def update_norms(
@@ -157,7 +159,9 @@ class WorldModel(nn.Module):
         context: torch.Tensor,
     ) -> None:
         """Share transition decoding across valid dynamics samples."""
-        statistics = self.world_state.statistics(state, next_state, structured=self.structured, dt=self.dt)
+        statistics = self.world_state.statistics(
+            self.world_state.unpack(state), self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
+        )
         self.in_norm.update(torch.cat((statistics.features, action, context), -1))
         self.out_norm.update(statistics.targets)
         self.inc_norm.update(statistics.delta)
@@ -174,17 +178,23 @@ class WorldModel(nn.Module):
             raise ValueError("Compiled world-model normalizer updates require CUDA")
         self.update_norms = torch.compile(self.update_norms, fullgraph=True, dynamic=False)
 
-    def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        inputs = torch.cat((self.world_state.features(state), action, context), -1)
+    def predict(self, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        inputs = torch.cat((features, action, context), -1)
         output = run_mlp(self.net, self.in_norm(inputs), self.amp_dtype)
-        prediction = output * self.out_norm.std() + self.out_norm.mean
+        return output * self.out_norm.std() + self.out_norm.mean
+
+    def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        return self.world_state.pack(self.advance(self.world_state.unpack(state), action, context))
+
+    def advance(self, state: WorldState, action: torch.Tensor, context: torch.Tensor) -> WorldState:
+        prediction = self.predict(self.world_state.features(state), action, context)
         return self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
 
     def forward(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         return self.step(state, action, context)
 
     def state_error(self, prediction: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
-        return self.world_state.error(prediction, truth)
+        return self.world_state.error(self.world_state.unpack(prediction), self.world_state.unpack(truth))
 
 
 class Policy(nn.Module):

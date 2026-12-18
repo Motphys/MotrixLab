@@ -99,7 +99,12 @@ def test_compiled_norms_match_sequential_eager_and_preserve_views(structured: bo
         inputs = tuple(value.clone() for value in (state, following, action, context))
         snapshot_before = tuple(tuple(buffer.clone() for buffer in norm.buffers()) for norm in snapshot_norms)
         rng = torch.get_rng_state().clone()
-        statistics = baseline.world_state.statistics(state, following, structured=structured, dt=baseline.dt)
+        statistics = baseline.world_state.statistics(
+            baseline.world_state.unpack(state),
+            baseline.world_state.unpack(following),
+            structured=structured,
+            dt=baseline.dt,
+        )
         reference_update(baseline.in_norm, torch.cat((statistics.features, action, context), -1))
         reference_update(baseline.out_norm, statistics.targets)
         reference_update(baseline.inc_norm, statistics.delta)
