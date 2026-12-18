@@ -68,6 +68,34 @@ Manager 持有该 canonical instance，host lifecycle 和 compiled kernel 共享
 Manager group 的顺序是行为契约的一部分：action slice、observation layout 和 term 执行顺序均由配置映射顺序决定。配置字段支持普通
 `dict` 或对应的 typed group，但归一化后必须得到稳定的有序映射。
 
+### Shared Data：环境实例内的共享数据
+
+多个 term 需要同一份任务数据、但这份数据没有独立调度需求时，用 `shared` 声明。例如，编码器零偏在构建时按环境和关节采样一次，Observation 在测量值上加偏差，Action 从控制目标中减去同一偏差。两者必须使用相同的关节顺序、单位和样本。偏差不属于原始动作历史，不需要空 Command，也不是仿真模型的名义参数。
+
+**声明与构建**
+
+从 `motrix_env_core.manager.shared` 导入 `SharedDataCfg` 和 `SharedData`。配置字典中值为 `None` 的条目不参与构建。
+
+- `ManagerBasedEnvCfg.shared` 是按名称组织的 `SharedDataCfg` 配置，默认空。配置使用 `@configclass`；同一个映射可以混用两种工厂返回值：单个 `torch.Tensor`，或继承 `SharedData` 的任务自定义 frozen dataclass。具体工厂标注实际返回类型。`SharedData` 只标记结构化数据边界，没有 `update`、`advance` 或 `reset` 方法。运行时字段遵守现有 kernel-data 契约，不保存宿主、后端、配置对象或随机数生成器。
+- 单个量直接用 `ctx.shared["encoder_bias"]`，相关字段按组用 `ctx.shared["physics"].kp`。名称固定对应一种返回类型，不自动包装、解包或展平。构建边界先检查条目类型：Tensor 直接作为叶子，结构化条目按现有 kernel-data 规则递归校验；不放宽通用校验器对根对象的限制。裸字典、列表、标量不作为共享条目的顶层返回值。
+- `ManagerEnv` 在模型编译后、Command 构建前，按配置名各构建一次。所有共享工厂看到的 `shared`、`commands`、`actions` 均为空；只使用显式配置和构建参数（如 `num_envs`、`seed`），不读取 `ctx.model`、不解析 Selector、不依赖其他共享项。整个集合校验成功后再交给消费者；错误定位到 `shared.<name>.<field>`。不同环境实例不得复用可变存储。
+- `BuildContext.shared` 和 `ManagerContext.shared` 均为 `Mapping[str, torch.Tensor | SharedData]`，默认空。先完成 kernel-data 校验和必要的规范化，再发布同一批对象；后续绑定不能替换已借出的 Tensor。工厂可以按具体类型检查依赖并仅保存需要的 Tensor，数值回调按固定名称读取。映射不提供动态注册、懒加载或按名称隐式构造。
+
+**存储与写入**
+
+| 数据 | 构建时所有者 | 运行时写入者 | 读取者 |
+|---|---|---|---|
+| 编码器零偏 `(N, J)` | 校准配置工厂，按任务约定的关节顺序采样 | 无 | Action、Observation |
+| 启动时抽取的物理参数 | 随机化配置工厂 | 无 | Reset Event 按 `env_ids` 读取并写入仿真 |
+
+`shared` 保存的是当前值，不是每步快照。结构、字段引用和 Tensor 布局在发布后固定；frozen 只约束字段赋值，不保护 Tensor 内容。默认只读。若任务需要更新某字段，必须指定唯一写入者和既有执行阶段，原地更新，其他 term 只读。框架不推导依赖顺序、不增加调度点、不自动清零或重采样。Episode reset 和 sim-only reset 默认均保留数据；若要在回合开始时重采样，由既有 reset 逻辑区分重置原因，只写相应的原始环境行，且必须先于首次消费。启动随机化不需要额外 reset 回调。
+
+**范围与验收**
+
+- 第一版只在 Manager 工作流支持任务自建的数据。静态常量仍用显式参数，模拟器读写仍走 Query/Write，原始动作历史仍由 `ActionState` 管理，私有加工状态仍留在 term。共享数据不是隐式跨步历史，也不引入新的 Manager。
+- 验证同一实例内构建期和运行期读取同一份存储，独立实例之间不串写；用非零偏差验证观测和控制方向相反，局部回合重置和仿真重置后仍对应原样本。检查非法字段诊断、空配置兼容性，以及 eager 与整图编译下读取的一致性。
+- 独立构建 Context 的执行路径不能假定真实环境的映射可直接复用。例如想象 rollout 的批量和样本来源不同；在定义采样或复制规则前，`ImaginedTask` 对非空共享配置明确报错，而不是用空映射或重新采样静默替代。
+
 ## 3. 生命周期
 
 ### 初始化
@@ -87,7 +115,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 
 1. backend 构造并完成 scene 编译，在 model 编译前读取、复制并校验一次各 `ActionCfg.simbinding` 声明快照，不构造 Action runtime；
 2. 从快照与函数式 params 收集模型依赖并编译 model；
-3. 创建 Command terms 并物化指标，再调用一次各 action 的 `cfg(ctx)`（`ctx.actions` 为空、`ctx.commands` 完整）；绑定模型 leaves、读取 action space 并按各 term 的 `history_length` 分配公共 raw history。创建其他数值 terms 后编译 read、write 和 reset declarations，最后向 action 实例绑定 read/write views；
+3. 构建并发布 `shared`，创建 Command terms 并物化指标，再调用一次各 action 的 `cfg(ctx)`（`ctx.actions` 为空、`ctx.commands` 完整）；绑定模型 leaves、读取 action space 并按各 term 的 `history_length` 分配公共 raw history。创建其他数值 terms 后编译 read、write 和 reset declarations，最后向 action 实例绑定 read/write views；
 4. 为每个 term 执行一次 `canonicalize_kernel_data`；
 5. 环境组装并校验 `ManagerContext`；resolver（`ManagerProgramResolver`）仅接收显式依赖，构造 layout、read plan 和
    per-term-kind typed call records：term dispatch 以签名校验（`inspect` + 类型标注），不做任何
@@ -156,7 +184,7 @@ Observation、reward、termination、event 配置由框架直接调用 `cfg(ctx)
 `params`（含嵌套 Mapping 与函数默认参数）和 Action `simbinding` 构建快照中直接声明的
 `ModelQuery`，由框架在环境构建时收集并按声明值去重。普通 `SimModelDeclaration` 只读取已编译 metadata，
 不通过方法隐藏查询依赖；框架不提前执行数值工厂探测依赖，也不增加第二套查询声明或 alias。
-Action 配置通过 `ActionCfg.simbinding: dict[str, SimModelDeclaration | SimDataQuery | SimWrite]` property 唯一声明模型 Input、实时 Query 与显式 Write，默认返回 `{}`，可按配置字段生成。框架在模型编译前读取、复制并校验一次各配置的声明快照（非空字符串 key 与合法叶子），收集直接声明的 ModelQuery 并编译模型，不构造 Action runtime 探测依赖。编译后先正常调用 command 的 `cfg(ctx)`、物化指标并验证 kernel-data，再调用一次 `ActionCfg.__call__(ctx: BuildContext) -> ActionTerm`；此时 `ctx.actions` 为空，`ctx.commands` 完整。随后向 runtime 绑定模型 leaves、读取 `action_space` 并按各 term 的 `history_length` 分配公共 raw history，最后绑定 read/write views。`ActionTerm` 与 `FuncActionTerm` 均不接受 `simbinding` 构造参数，也不持有声明属性，只持有绑定结果 `self.sim: dict[str, torch.Tensor]`；绑定后 key 固定，term 只读输入或原地写声明的输出，不修改映射结构。不添加 `FuncActionTermCfg`、第二套声明或兼容入口。框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，不创建 runtime；收集与绑定复用同一份 Action 快照，不再读取 property。CommandManager 正常调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证 kernel-data，不通过 Input resolver 或 identity cache 构造 command，也不向配置注入 kwargs；EventManager 直接调用 `cfg(ctx)`；模型编译前递归收集 FuncEventCfg 的 params（含函数默认值）中的 Input、Query、Write 声明，不提前执行自定义 event 工厂。诊断路径、解析和构建内共享缓存由框架负责。
+Action 配置通过 `ActionCfg.simbinding: dict[str, SimModelDeclaration | SimDataQuery | SimWrite]` property 唯一声明模型 Input、实时 Query 与显式 Write，默认返回 `{}`，可按配置字段生成。框架在模型编译前读取、复制并校验一次各配置的声明快照（非空字符串 key 与合法叶子），收集直接声明的 ModelQuery 并编译模型，不构造 Action runtime 探测依赖。编译后先构建共享数据，再正常调用 command 的 `cfg(ctx)`、物化指标并验证 kernel-data，再调用一次 `ActionCfg.__call__(ctx: BuildContext) -> ActionTerm`；此时 `ctx.actions` 为空，`ctx.commands` 完整。随后向 runtime 绑定模型 leaves、读取 `action_space` 并按各 term 的 `history_length` 分配公共 raw history，最后绑定 read/write views。`ActionTerm` 与 `FuncActionTerm` 均不接受 `simbinding` 构造参数，也不持有声明属性，只持有绑定结果 `self.sim: dict[str, torch.Tensor]`；绑定后 key 固定，term 只读输入或原地写声明的输出，不修改映射结构。不添加 `FuncActionTermCfg`、第二套声明或兼容入口。框架在环境构建时从函数式 params 与已捕获的 Action 快照收集 ModelQuery 并按声明值去重，不创建 runtime；收集与绑定复用同一份 Action 快照，不再读取 property。CommandManager 正常调用一次 `cfg(ctx) -> CommandTerm`，随后物化指标并验证 kernel-data，不通过 Input resolver 或 identity cache 构造 command，也不向配置注入 kwargs；EventManager 直接调用 `cfg(ctx)`；模型编译前递归收集 FuncEventCfg 的 params（含函数默认值）中的 Input、Query、Write 声明，不提前执行自定义 event 工厂。诊断路径、解析和构建内共享缓存由框架负责。
 环境持有唯一的已解析模型输入表，Action 与后续数值 term 共用按声明值去重的绑定结果；BuildContext 仅传递构建信息，不持有解析缓存或提供 resolver。
 MDP 不手动解析 Input/Selector；实时信号直接声明 Query。
 具体类型与边界见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
@@ -360,6 +388,7 @@ class ActionTerm:
 
 class ManagerContext:
     env_id: torch.Tensor
+    shared: Mapping[str, torch.Tensor | SharedData]
     actions: Mapping[str, ActionState]
     commands: Mapping[str, CommandTerm]
     metrics: Mapping[str, torch.Tensor]

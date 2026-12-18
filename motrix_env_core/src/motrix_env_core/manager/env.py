@@ -41,6 +41,7 @@ from motrix_env_core.manager.observations import (
 )
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTermCfg
+from motrix_env_core.manager.shared import SharedDataCfg, build_shared_data
 from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.manager.terminations import (
     ManagerTerminationsCfg,
@@ -98,6 +99,11 @@ class ManagerBasedEnvCfg(EnvCfg):
     rewards: dict[str, RewardTermCfg | None] = field(default_factory=dict)
     metrics: dict[str, MetricTermCfg | None] = field(default_factory=dict)
     terminations: dict[str, TerminationTermCfg | None] = field(default_factory=dict)
+
+    shared: dict[str, SharedDataCfg | None] = field(default_factory=dict, kw_only=True)
+
+    def shared_cfgs(self) -> dict[str, SharedDataCfg]:
+        return manager_group_to_dict(self.shared, None, SharedDataCfg, label="shared")
 
     def command_cfgs(self) -> dict[str, CommandCfg]:
         return manager_group_to_dict(self.commands, ManagerCommandsCfg, CommandCfg, label="command")
@@ -231,7 +237,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # compiled ctrl write program; routing happens here, the backend only
         # receives the merged targets.
         # BuildContext availability follows this fixed order (see its docstring):
-        # commands -> actions -> events -> rewards -> metrics -> terminations -> observations.
+        # shared data -> commands -> actions -> events -> rewards -> metrics -> terminations -> observations.
         # Action declarations were captured before model compilation; runtimes are constructed below.
         # Event and numerical factories see the complete action and command collections.
         self._actuator_controls = ActuatorControlManager(self.sim, cfg.scene, self.num_envs)
@@ -244,6 +250,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
 
         self._manager_context = ManagerContext(
             env_id=torch.arange(self.num_envs, dtype=torch.int64),
+            shared=self._shared,
             actions={name: term.state for name, term in self._action_manager.terms.items()},
             commands=dict(self._command_manager.terms),
             metrics=dict(self._metrics_manager.metrics),
@@ -279,6 +286,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._compiled_manager_program: ResolvedManagerProgram | None = None
 
     def _build_managers(self, cfg: ManagerBasedEnvCfg) -> None:
+        self._shared = build_shared_data(
+            cfg.shared_cfgs(),
+            BuildContext(cfg=cfg, actions={}, commands={}, num_envs=self.num_envs, seed=self._build_seed),
+        )
         self._command_manager = CommandManager(
             cfg.command_cfgs(),
             build_context=self._build_context(actions={}, commands={}),
@@ -435,6 +446,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     ) -> BuildContext:
         return BuildContext(
             cfg=self.cfg,
+            shared=self._shared,
             actions=self._action_manager.terms if actions is None else actions,
             commands=self._command_manager.terms if commands is None else commands,
             model=self._model,
