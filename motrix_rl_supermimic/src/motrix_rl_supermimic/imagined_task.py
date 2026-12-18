@@ -182,6 +182,8 @@ class ImaginedTask:
 
     def __init__(self, cfg: SuperMimicEnvCfg, device: str) -> None:
         with torch.device(device):
+            if cfg.shared_cfgs():
+                raise ValueError("ImaginedTask does not support shared data: rollout rows have no shared-data binding.")
             cfg.validate_goal_frames()
             if not cfg.world_model_state or cfg.imagination is None or cfg.soft_termination is None:
                 raise ValueError("MBRL configuration requires world_model_state, imagination and soft_termination")

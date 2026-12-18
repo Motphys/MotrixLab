@@ -192,6 +192,19 @@ class FixtureTaskCfg(SuperMimicEnvCfg):
         self.rewards = {"task": _RewardCfg(weight=3.0)}
 
 
+def test_imagined_task_rejects_unbound_shared_data() -> None:
+    from motrix_env_core.manager.shared import SharedDataCfg
+
+    @configclass
+    class BiasCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.zeros(ctx.num_envs, 1)
+
+    cfg = FixtureTaskCfg(shared={"bias": BiasCfg()})
+    with pytest.raises(ValueError, match="does not support shared data"):
+        ImaginedTask(cfg.for_imagined(), "cpu")
+
+
 def make_task(world_state: WorldStateManager | None = None) -> ImaginedTask:
     state = state_term(SimStateTerm(4)) if world_state is None else world_state.terms["state"]
     cfg = replace(FixtureTaskCfg(), world_model_state={"state": _FixtureStateCfg(term=state)})

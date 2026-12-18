@@ -16,6 +16,7 @@ import motrix_env_core.manager.actions as action_types
 import motrix_env_core.manager.commands as command_types
 from motrix_env_core.manager.kernel_data.data import iter_leaves, leaf_value_type
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.shared import SharedData
 
 if TYPE_CHECKING:
     from motrix_env_core.base import EnvCfg
@@ -64,6 +65,7 @@ class ManagerContext:
     # so a hook observes the current step's reward — per-step curriculum
     # accumulators (return-based start sampling) fold it in place.
     reward: torch.Tensor
+    shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
         """Establish the kernel leaf-type contract for every constructed context."""
@@ -88,13 +90,15 @@ class ManagerContext:
 class BuildContext:
     """Explicit construction inputs and independently owned terms, without an environment.
 
-    ManagerEnv constructs terms in this order: commands, command metric
+    ManagerEnv constructs terms in this order: shared data, commands, command metric
     materialization/validation, actions, events, rewards, metrics, terminations, then
     observations. All event factories, including reset events, see the complete
     action and command mappings.
 
     Availability during each factory call:
 
+    * Shared data: all mappings are empty. All later factories see the complete
+      shared mapping; no factory may replace its entries or their tensor storage.
     * Command: ``actions`` and ``commands`` are empty. Command factories must
       be independent; runtime hooks receive the complete command mapping later.
     * Action: ``actions`` is empty and ``commands`` is complete. Configs declare
@@ -124,6 +128,7 @@ class BuildContext:
     model: SimModel | None = None
     num_envs: int = field(kw_only=True)
     seed: int = field(kw_only=True)
+    shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
 
 
 __all__ = ["BuildContext", "ManagerContext"]
