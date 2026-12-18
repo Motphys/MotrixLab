@@ -10,7 +10,11 @@ import gymnasium as gym
 import pytest
 import torch
 from motrix_rl_supermimic.env import SuperMimicEnvCfg
-from motrix_rl_supermimic.imagination import ImaginationCfg, ImaginationContextFactory, ImaginationTerm
+from motrix_rl_supermimic.imagination import (
+    ImaginationCfg,
+    ImaginationContextFactory,
+    ImaginationTerm,
+)
 from motrix_rl_supermimic.imagined_task import ImaginedTask, ObservationHeadCall
 from motrix_rl_supermimic.world_context import WorldContext, WorldContextTerm, WorldContextTermCfg
 from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, StateTermCfg, WorldStateManager
@@ -353,7 +357,6 @@ def test_runtime_slices_named_physical_inputs_and_preserves_all_gradients() -> N
     torch.testing.assert_close(ctx.sim_states[runtime.query_keys[OBJECT_QUERY]], state.reshape(6, 5)[:, 2:])
     reference = ctx.context.commands["reference"]
     torch.testing.assert_close(reference.context, context.reshape(6, 3))
-    torch.testing.assert_close(reference.physical_state, state.reshape(6, 5))
     torch.testing.assert_close(reference.frame, torch.arange(6))
     torch.testing.assert_close(reference.command, torch.ones(6, 3))
     assert ctx.sim_states[runtime.query_keys[AGENT_QUERY]].data_ptr() == state.data_ptr()
@@ -625,7 +628,7 @@ def test_contexts_use_configured_reference_command_name() -> None:
         torch.testing.assert_close(ctx.context.commands["timeline"].frame, frame)
         torch.testing.assert_close(ctx.context.commands["timeline"].command, torch.ones(2, 3))
     torch.testing.assert_close(physical.context.commands["timeline"].context, xi)
-    torch.testing.assert_close(physical.context.commands["timeline"].physical_state, state)
+    torch.testing.assert_close(physical.sim_states[task.contexts.query_keys[STATE_QUERY]], state)
 
 
 @pytest.mark.parametrize("shape", [(), (4,), (3, 5)])
@@ -658,7 +661,7 @@ def test_imagined_evaluation_does_not_mutate_the_supplied_context() -> None:
         reference.frame,
         reference.context,
         reference.command,
-        reference.physical_state,
+        state,
         ctx.context.actions["action"].action_queue,
         ctx.context.sim_reset_requested,
     )

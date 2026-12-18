@@ -5,6 +5,7 @@
 
 import weakref
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 import pytest
 import torch
@@ -16,6 +17,9 @@ from motrix_rl_supermimic.world_state import (
     StateStatistics,
     StateTerm,
     WorldStateManager,
+    map_state,
+    select_active,
+    stack_states,
 )
 
 from motrix_env_core.manager.resolver import ManagerTermResolver
@@ -28,8 +32,14 @@ def capture_state(state: torch.Tensor) -> torch.Tensor:
     return state
 
 
-class ParticleCodec(StateRepresentation):
+class ParticleCodec(StateRepresentation[torch.Tensor]):
     """Small task with passive drift and different raw/feature widths."""
+
+    def unpack(self, flat: torch.Tensor) -> torch.Tensor:
+        return flat
+
+    def pack(self, state: torch.Tensor) -> torch.Tensor:
+        return state
 
     size = 2
     feature_dim = 3
@@ -227,7 +237,7 @@ def test_duplicate_sim_view_keys_are_rejected() -> None:
         }
     )
     with pytest.raises(ValueError, match="duplicate sim view"):
-        combined.views(torch.zeros(2, 8))
+        combined.views(combined.unpack(torch.zeros(2, 8)))
 
 
 @pytest.mark.parametrize("structured", [False, True])
@@ -249,7 +259,7 @@ def test_mixed_state_model_step_matches_flat_path_and_compiles(structured: bool)
     context = torch.randn(2, 1)
     inputs = model.inputs(state, action, context)
     prediction = run_mlp(model.net, model.in_norm(inputs)) * model.out_norm.std() + model.out_norm.mean
-    expected = world.integrate(state, prediction, structured=structured, dt=model.dt)
+    expected = world.pack(world.integrate(world.unpack(state), prediction, structured=structured, dt=model.dt))
     actual = torch.compile(model.step, backend="aot_eager", fullgraph=True)(state, action, context)
     torch.testing.assert_close(actual, expected)
     assert actual.shape == state.shape
@@ -277,7 +287,9 @@ def test_combined_world_model_statistics_preserve_normalizer_updates(structured:
     # Two updates protect ordered accumulation, not just one batch's moments.
     for _ in range(2):
         state = torch.randn(2, 3, world.size)
-        next_state = world.integrate(state, torch.randn(2, 3, world.prediction_dim) * 0.01, structured=structured)
+        next_state = world.pack(
+            world.integrate(world.unpack(state), torch.randn(2, 3, world.prediction_dim) * 0.01, structured=structured)
+        )
         action, context = torch.randn(2, 3, 2), torch.randn(2, 3, 1)
         expected.in_norm.update(expected.inputs(state, action, context))
         expected.out_norm.update(expected.targets(state, next_state))
@@ -288,3 +300,26 @@ def test_combined_world_model_statistics_preserve_normalizer_updates(structured:
         expected_buffers = dict(expected.get_submodule(name).named_buffers())
         for key, value in actual_buffers.items():
             torch.testing.assert_close(value, expected_buffers[key])
+
+
+@dataclass(frozen=True)
+class ParticleState:
+    position: torch.Tensor
+    velocity: torch.Tensor
+
+
+def test_mixed_recurrence_masks_lanes_and_preserves_time_major_gradients() -> None:
+    # A scalar and a matrix per lane need different mask broadcasting.
+    x = torch.arange(8.0).view(2, 2, 2).requires_grad_()
+    v = torch.tensor([1.0, 2.0], requires_grad=True)
+    initial = {"particle": ParticleState(x, v), "bias": v[:, None]}
+    predicted = map_state(lambda leaf: leaf * 3, initial)
+    following = select_active(torch.tensor([True, False]), predicted, initial)
+    trajectory = stack_states([initial, following], dim=0)
+    flat = map_state(lambda leaf: leaf.flatten(0, 1), trajectory)
+    torch.testing.assert_close(flat["particle"].position, torch.stack((x[0], x[1], 3 * x[0], x[1])))
+    torch.testing.assert_close(flat["particle"].velocity, torch.tensor([1.0, 2.0, 3.0, 2.0]))
+    torch.testing.assert_close(flat["bias"].squeeze(-1), flat["particle"].velocity)
+    dx, dv = torch.autograd.grad(flat["particle"].position.sum() + flat["bias"].sum(), (x, v))
+    torch.testing.assert_close(dv, torch.tensor([4.0, 2.0]))
+    torch.testing.assert_close(dx, dv[:, None, None].expand_as(x))

@@ -9,7 +9,8 @@ import pytest
 import torch
 from _helpers import make_toy_task
 from _supermimic_toy import ToyEnvCfg
-from motrix_rl_supermimic.actor_graph import ActorGradients, ActorLoss, ActorLossGraph, ActorModels
+from motrix_rl_supermimic.actor import ActorLoss, ActorModels, process_actor_gradients
+from motrix_rl_supermimic.actor_graph import ActorGradients, ActorLossGraph
 from motrix_rl_supermimic.config import TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import Critic, Policy, WorldModel
@@ -49,31 +50,14 @@ def actor_inputs(
     return pi, ActorModels(wm, critic), task, cfg, (state, xi, frame, previous, obs, goals)
 
 
-def test_actor_views_share_weights_but_refresh_replaced_normalizer_buffers():
+def test_eager_actor_uses_live_norms_and_registers_only_policy():
     pi, models, task, cfg, args = actor_inputs("cpu")
     module = ActorLoss(pi, models, task, cfg)
     assert list(module.parameters()) == list(pi.parameters())
-    for actual, borrowed in ((models.wm, module.models.wm), (models.critic, module.models.critic)):
-        assert all(a is b for a, b in zip(actual.parameters(), borrowed.parameters()))
-
-    pairs = (
-        (pi.obs_norm, module.pi.obs_norm),
-        (pi.goal_norm, module.pi.goal_norm),
-        (models.wm.in_norm, module.models.wm.in_norm),
-        (models.wm.out_norm, module.models.wm.out_norm),
-        (models.wm.inc_norm, module.models.wm.inc_norm),
-        (models.critic.norm, module.models.critic.norm),
-    )
-    addresses = [snapshot.var.data_ptr() for _, snapshot in pairs]
-    for actual, snapshot in pairs:
-        actual.update(torch.randn(8, actual.mean.numel()))
-        assert actual.var.data_ptr() != snapshot.var.data_ptr()
-    module.sync_norms()
-    for (actual, snapshot), address in zip(pairs, addresses):
-        torch.testing.assert_close(snapshot.mean, actual.mean)
-        torch.testing.assert_close(snapshot.var, actual.var)
-        assert snapshot.var.data_ptr() == address
-
+    pi.obs_norm.update(torch.randn(8, pi.obs_norm.mean.numel()))
+    assert module.rollout.pi.obs_norm is pi.obs_norm
+    assert module.rollout.wm.in_norm is models.wm.in_norm
+    assert module.models.critic.norm is models.critic.norm
     module(*args)[0].backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in pi.parameters())
     assert all(p.grad is None for p in models.wm.parameters())
@@ -88,13 +72,14 @@ def test_batched_goal_encoding_matches_per_step_loss_and_gradients(monkeypatch: 
     def encode_per_step(goals: torch.Tensor) -> torch.Tensor:
         return torch.stack([encode_goal(step_goals) for step_goals in goals])
 
-    monkeypatch.setattr(direct.pi, "encode_goal", encode_per_step)
     batched_pi = copy.deepcopy(pi)
+    monkeypatch.setattr(direct.pi, "encode_goal", encode_per_step)
     batched = ActorLoss(batched_pi, models, task, cfg)
     rng = torch.get_rng_state()
     expected = direct(*args)
-    assert len(expected) == 7
-    assert expected[1].shape == (cfg.horizon * cfg.pi_batch, task.world_state.size)
+    assert len(expected) == 5
+    assert expected[1].shape == (cfg.horizon + 1, cfg.pi_batch, task.heads.critic_observation_dim + task.heads.goal_dim)
+    assert not expected[1].requires_grad
     torch.set_rng_state(rng)
     actual = batched(*args)
     torch.testing.assert_close(actual[0], expected[0])
@@ -111,7 +96,7 @@ def test_actor_loss_uses_supplied_goal_sequence() -> None:
 
     outputs = module(*args[:-1], goals)
 
-    torch.testing.assert_close(outputs[3], goals[1:])
+    torch.testing.assert_close(outputs[1][..., -goals.shape[-1] :], goals)
     assert torch.isfinite(outputs[0])
 
 
@@ -130,7 +115,15 @@ def test_actor_loss_uses_configured_reward_term_and_preserves_action_gradients()
     state = torch.zeros(3, task.world_state.size)
     frame = torch.zeros(3, dtype=torch.long)
     action = torch.ones(3, task.heads.action_dim, requires_grad=True)
-    rewards, _ = module.reward_termination(state, frame, action, torch.zeros_like(action), torch.empty(3, 0))
+    rewards, _, _ = module.rollout.evaluate(
+        task.world_state.unpack(state.repeat(2, 1, 1)),
+        frame.repeat(2),
+        action,
+        torch.zeros_like(action),
+        torch.empty(3, 0),
+        torch.empty(3, 0),
+        torch.zeros(2, 3, task.heads.goal_dim),
+    )
     scale = task.heads.reward_weight * task.heads.dt
     torch.testing.assert_close(rewards, torch.full_like(rewards, 4 * scale))
     torch.testing.assert_close(torch.autograd.grad(rewards.sum(), action)[0], torch.full_like(action, scale))
@@ -151,7 +144,8 @@ def test_actor_graph_matches_direct_loss_and_gradients():
         observations = torch.randn(8, 4, device="cuda")
         pi.obs_norm.update(observations)
         direct_pi.obs_norm.update(observations)
-        direct.sync_norms()
+        for norm in (models.wm.in_norm, models.wm.out_norm, models.critic.norm):
+            norm.update(torch.randn(8, norm.mean.numel(), device="cuda"))
         torch.cuda.manual_seed(51)
         expected = direct(*args)
         expected[0].backward()
@@ -162,6 +156,7 @@ def test_actor_graph_matches_direct_loss_and_gradients():
         torch.cuda.manual_seed(51)
         actual = graph(*args)
         torch.testing.assert_close(actual.loss, expected[0])
+        torch.testing.assert_close(actual.critic_features, expected[1])
         torch.testing.assert_close(actual.rewards, expected[-3])
         torch.testing.assert_close(actual.terminations, expected[-2])
         assert nonfinite == 0
@@ -189,8 +184,17 @@ def test_actor_gradient_processing_matches_native_clip_and_guard(scale: float) -
         parameter.grad = None if gradient is None else gradient.clone()
     norm = torch.nn.utils.clip_grad_norm_(references, 1.0)
     torch.nn.utils.clip_grad_value_(references, 0.1)
+    eager = tuple(torch.nn.Parameter(torch.zeros(4)) for _ in gradients)
+    for parameter, gradient in zip(eager, gradients, strict=True):
+        parameter.grad = None if gradient is None else gradient.clone()
+    eager_counter = torch.zeros(())
+    eager_norm = process_actor_gradients(eager, eager_counter)
+    torch.testing.assert_close(eager_norm, norm, equal_nan=True)
+    assert eager_counter == int(not torch.isfinite(norm))
     processing(gradients)
     assert counter == 0  # Capture preparation never counts an update.
+    for live, captured in zip(eager, parameters, strict=True):
+        torch.testing.assert_close(live.grad, captured.grad, rtol=0, atol=0)
     addresses = [None if p.grad is None else p.grad.data_ptr() for p in parameters]
     processing.count_enabled.fill_(1)
     processing(gradients)
