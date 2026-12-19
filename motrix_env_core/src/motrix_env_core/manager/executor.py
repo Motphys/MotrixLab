@@ -214,7 +214,11 @@ class TorchManagerExecutor:
         metric_plan = self.metrics
         metrics_manager = self._metrics_manager
 
-        def kernel(reward_view: torch.Tensor, terminated_view: torch.Tensor, truncated_view: torch.Tensor) -> None:
+        def kernel(
+            reward_view: torch.Tensor,
+            terminated_view: torch.Tensor,
+            truncated_view: torch.Tensor,
+        ) -> None:
             for hook in update_hooks:
                 hook.invoke(ctx)
             terminated = torch.zeros_like(terminated_view)
@@ -236,7 +240,11 @@ class TorchManagerExecutor:
                 raw_terms[:, term.index] = value
                 weighted_terms[:, term.index] = weighted
                 total = weighted if total is None else total + weighted
-            reward_view.copy_(total if total is not None else torch.zeros_like(reward_view))
+            # Metrics and command.advance consume ctx.reward before auto-reset.
+            if total is None:
+                reward_view.zero_()
+            else:
+                reward_view.copy_(total.masked_fill(ctx.sim_failed, 0.0))
             if metrics_manager is not None:
                 for term in metric_plan:
                     metrics_manager.accumulate(term.name, term.invoke(ctx, sim_states=sim_states))

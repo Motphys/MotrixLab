@@ -204,6 +204,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
         sim_reset_requested=torch.zeros(3, dtype=torch.bool),
         terminated=torch.zeros(3, dtype=torch.bool),
         truncated=torch.zeros(3, dtype=torch.bool),
+        sim_failed=torch.zeros(3, dtype=torch.bool),
         episode_steps=torch.zeros(3, dtype=torch.int64),
         max_episode_steps=0,
         reward=torch.zeros(3),

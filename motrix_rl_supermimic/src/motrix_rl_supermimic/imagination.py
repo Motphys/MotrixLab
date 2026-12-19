@@ -250,6 +250,7 @@ class ImaginationContextFactory:
             sim_reset_requested=torch.zeros(n, 1, dtype=torch.bool, device=device),
             terminated=torch.zeros(n, dtype=torch.bool, device=device),
             truncated=torch.zeros(n, dtype=torch.bool, device=device),
+            sim_failed=torch.zeros(n, dtype=torch.bool, device=device),
             episode_steps=torch.zeros(n, dtype=torch.int64, device=device),
             max_episode_steps=0,
             # The standalone context has no reward total to mirror; the

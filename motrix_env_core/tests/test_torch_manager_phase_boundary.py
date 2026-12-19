@@ -38,6 +38,7 @@ class _FrameCommand(CommandTerm):
             ctx.metrics["scalar"].copy_(self.command[:, 4])
 
     def advance(self, ctx: ManagerContext) -> None:
+        ctx.metrics["advance_reward"].copy_(ctx.reward)
         # Alternate between orthogonal unit quaternions and opposite scalar signs.
         self.command[:, :4].copy_(self.command[:, [1, 0, 3, 2]])
         self.command[:, 4].neg_()
@@ -83,11 +84,16 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         env_id=torch.arange(3),
         actions={},
         commands={"frame": command},
-        metrics={"quaternion": torch.full((3,), float("nan")), "scalar": torch.full((3,), float("nan"))},
+        metrics={
+            "advance_reward": torch.empty(3),
+            "quaternion": torch.full((3,), float("nan")),
+            "scalar": torch.full((3,), float("nan")),
+        },
         dt=0.25,
         sim_reset_requested=torch.zeros(3, dtype=torch.bool),
         terminated=outputs.terminated,
         truncated=outputs.truncated,
+        sim_failed=torch.zeros(3, dtype=torch.bool),
         episode_steps=torch.zeros(3, dtype=torch.int64),
         max_episode_steps=0,
         rand=RandomSource(),
@@ -137,6 +143,7 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         ),
         (current, [[0.0, -1.0, 1.0], [1.0, -1.0, 0.0], [0.0, 1.0, 1.0]], [[True, True], [False, True], [True, False]]),
     )
+    failed = ctx.sim_failed
     for next_frame, raw_values, mask_values in expected_frames:
         before = command.command.clone()
         runtime.evaluate(runtime.reward_weights, buffers, outputs)
@@ -146,7 +153,10 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         masks = torch.tensor(mask_values)
         torch.testing.assert_close(buffers[0], raw)
         torch.testing.assert_close(buffers[1], weighted)
-        torch.testing.assert_close(outputs.reward, weighted.sum(dim=1))
+        expected_reward = weighted.sum(dim=1).masked_fill(failed, 0.0)
+        torch.testing.assert_close(outputs.reward, expected_reward)
+        torch.testing.assert_close(ctx.metrics["advance_reward"], expected_reward)
+        failed[1] = True
         torch.testing.assert_close(buffers[2], masks)
         torch.testing.assert_close(outputs.terminated, masks[:, 0])
         torch.testing.assert_close(outputs.truncated, masks[:, 1])

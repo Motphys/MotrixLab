@@ -544,6 +544,12 @@ Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` for
 
 ## Transition reward and nested metrics
 
-The evaluate kernel publishes the weighted transition reward to `ctx.reward` before command
-`advance` hooks. It aliases `state.reward`. Nested kernel-data metrics are initialized to zero
+`ctx.sim_failed` is a borrowed, read-only boolean tensor of shape `(num_envs,)`. It reports
+nonzero backend status codes from the latest physics step, not task-defined failures or an independent
+finite-value check. Command updates, metrics and reset hooks can use it to exclude failed rows.
+The executor masks the total reward for these rows before metrics and `command.advance` read
+`ctx.reward`, which aliases `state.reward`. The environment also clears the affected reward breakdown
+before auto-reset. A task termination or time limit alone does not clear rewards.
+
+Nested kernel-data metrics are initialized to zero
 and collected recursively so motion curricula can own their statistics.
