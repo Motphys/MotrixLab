@@ -57,6 +57,9 @@ class ManagerContext:
     terminated: torch.Tensor
     # Independent timeout union, published alongside terminated before rewards.
     truncated: torch.Tensor
+    # Borrowed, read-only per-row status from the latest physics step. It is
+    # available before termination evaluation and remains valid through reset.
+    sim_failed: torch.Tensor
     # Completed steps before evaluation; ArrayEnv increments after the transition.
     episode_steps: torch.Tensor
     max_episode_steps: int  # Zero disables the standard time_out term.

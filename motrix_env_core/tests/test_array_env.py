@@ -261,11 +261,16 @@ def test_physics_error_clears_nonfinite_reward_without_changing_healthy_rows(fai
     env.next_errors[1] = 2
     env.next_terminated[2] = True
     env.counters[1] = failed_reward
+    borrowed = torch.tensor([1.0, failed_reward, 2.0, 3.0])
+    env.state.reward_terms.update({"score": borrowed, "column": borrowed[:, None]})
 
     state = _step(env)
 
     torch.testing.assert_close(state.reward, torch.tensor([1.0, 0.0, 1.0, 1.0]))
     assert state.terminated.tolist() == [False, True, True, False]
+    torch.testing.assert_close(state.reward_terms["score"], torch.tensor([1.0, 0.0, 2.0, 3.0]))
+    torch.testing.assert_close(state.reward_terms["column"], state.reward_terms["score"][:, None])
+    assert not torch.isfinite(borrowed[1])
     assert bool(torch.isfinite(state.obs.policy).all())
 
 

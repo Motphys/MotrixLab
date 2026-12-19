@@ -61,6 +61,7 @@ def _ctx() -> ManagerContext:
         sim_reset_requested=torch.zeros((_NUM_ENVS, 1), dtype=torch.bool),
         terminated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
         truncated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
+        sim_failed=torch.zeros(_NUM_ENVS, dtype=torch.bool),
         episode_steps=torch.zeros(_NUM_ENVS, dtype=torch.int64),
         max_episode_steps=0,
         reward=torch.zeros(_NUM_ENVS, dtype=torch.float32),

@@ -264,6 +264,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             truncated=self._truncated,
             episode_steps=self._episode_steps,
             max_episode_steps=self.cfg.max_episode_steps or 0,
+            sim_failed=self.engine_error_mask,
             reward=self._reward_manager.total_reward,
         )
         self._program_resolver = ManagerProgramResolver(
@@ -724,6 +725,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._final_obs = None
         self._reset_rows(env_ids, sim_reset_ids)
         self._episode_steps.index_fill_(0, env_ids, 0)
+
+    def _clear_failed_reward_terms(self) -> None:
+        # Manager diagnostics are persistent column views. Mask both owned matrices
+        # at the reset boundary rather than scanning each term on every step.
+        failed = self.engine_error_mask[:, None]
+        self._reward_manager.term_rewards.masked_fill_(failed, 0.0)
+        self._reward_manager.weighted_term_rewards.masked_fill_(failed, 0.0)
 
     def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
         """Reset done lanes and requested sim-reset lanes in one pass.

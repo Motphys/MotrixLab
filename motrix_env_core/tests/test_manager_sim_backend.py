@@ -609,6 +609,7 @@ def test_engine_error_terminates_and_resets_only_failed_rows(failed_reward: floa
     def transition_with_failed_reward(state):
         compute_transition(state)
         state.reward[1] = failed_reward
+        state.reward_terms["unit"][1] = failed_reward
 
     monkeypatch.setattr(env, "compute_transition", transition_with_failed_reward)
     status = env.engine_error_codes
@@ -624,6 +625,7 @@ def test_engine_error_terminates_and_resets_only_failed_rows(failed_reward: floa
     assert status is env.engine_error_codes
     assert status.tolist() == [0, 7, 0]
     torch.testing.assert_close(state.reward, torch.tensor([env.cfg.ctrl_dt, 0.0, env.cfg.ctrl_dt]))
+    torch.testing.assert_close(state.reward_terms["unit"], state.reward)
     assert len(runtime.reset_calls) == 1
     assert runtime.reset_calls[0][0].tolist() == [1]
     torch.testing.assert_close(state.obs.policy, runtime.dof_pos)
@@ -638,6 +640,7 @@ def test_engine_error_terminates_and_resets_only_failed_rows(failed_reward: floa
     assert not bool(state.done.any())
     assert not bool(env.engine_error_mask.any())
     assert not bool(status.any())
+    torch.testing.assert_close(state.reward_terms["unit"], torch.full((3,), env.cfg.ctrl_dt))
     assert state.episode_steps.tolist() == [2, 1, 2]
     assert not runtime.reset_calls
 

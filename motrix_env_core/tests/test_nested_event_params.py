@@ -53,6 +53,7 @@ def _context() -> ManagerContext:
         sim_reset_requested=torch.zeros(4, dtype=torch.bool),
         terminated=torch.zeros(4, dtype=torch.bool),
         truncated=torch.zeros(4, dtype=torch.bool),
+        sim_failed=torch.zeros(4, dtype=torch.bool),
         episode_steps=torch.zeros(4, dtype=torch.int64),
         max_episode_steps=0,
         reward=torch.zeros(4),
