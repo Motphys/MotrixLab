@@ -56,13 +56,8 @@ from motrix_env_core.sim import (
     SitePositionQuery,
 )
 from motrix_env_core.sim.model import (
-    ActuatorDampingQuery,
-    ActuatorKpQuery,
-    GeomFrictionQuery,
     InitialBodyJointPositionQuery,
     InitialLinkQuaternionQuery,
-    LinkCenterOfMassQuery,
-    LinkMassQuery,
     TerrainHeightQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -71,13 +66,6 @@ from motrix_env_core.sim.selection.geom import GeomPairSelector, GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.sim.write import (
-    ActuatorDampingWrite,
-    ActuatorKpWrite,
-    GeomFrictionWrite,
-    LinkComWrite,
-    LinkMassWrite,
-)
 from motrix_envs.config.scene import StandardSceneAssetsCfg, StandardSceneCfg
 from motrix_envs.locomotion.humanoid.mdp.command import WalkCommandCfg
 from motrix_envs.locomotion.humanoid.mdp.observations import gait_phase_obs
@@ -151,14 +139,15 @@ def make_walk_events_cfg(
     }
     if not randomization.enabled:
         return events
+    actuators = ActuatorSelector(entity=None)
     if randomization.kp_scale_range[1] > randomization.kp_scale_range[0]:
         events["randomize_kp"] = FuncEventCfg(
             func=randomize_parameter,
             mode="reset",
             params={
-                "nominal": ActuatorKpQuery(selection=ActuatorSelector(entity=None)),
+                "nominal": actuators.default_kp,
                 "ranges": randomization.kp_scale_range,
-                "output": ActuatorKpWrite(selection=ActuatorSelector(entity=None)),
+                "output": actuators.write.kp,
             },
         )
     if randomization.damping_scale_range[1] > randomization.damping_scale_range[0]:
@@ -166,9 +155,9 @@ def make_walk_events_cfg(
             func=randomize_parameter,
             mode="reset",
             params={
-                "nominal": ActuatorDampingQuery(selection=ActuatorSelector(entity=None)),
+                "nominal": actuators.default_damping,
                 "ranges": randomization.damping_scale_range,
-                "output": ActuatorDampingWrite(selection=ActuatorSelector(entity=None)),
+                "output": actuators.write.damping,
             },
         )
     if (
@@ -179,9 +168,9 @@ def make_walk_events_cfg(
             func=randomize_walk_friction,
             mode="reset",
             params={
-                "nominal": GeomFrictionQuery(selection=GeomSelector(entity=None, names=ground_geom)),
+                "nominal": GeomSelector(entity=None, names=ground_geom).default_friction,
                 "scale_range": randomization.sliding_friction_range,
-                "output": GeomFrictionWrite(selection=GeomSelector(entity=None, names=(ground_geom,))),
+                "output": GeomSelector(entity=None, names=(ground_geom,)).write.friction,
             },
         )
     if randomization.link_mass_scale_range[1] > randomization.link_mass_scale_range[0]:
@@ -190,20 +179,20 @@ def make_walk_events_cfg(
             func=randomize_parameter,
             mode="reset",
             params={
-                "nominal": LinkMassQuery(selection=nonbase),
+                "nominal": nonbase.default_mass,
                 "ranges": randomization.link_mass_scale_range,
-                "output": LinkMassWrite(selection=nonbase),
+                "output": nonbase.write.mass,
             },
         )
+    base_link = LinkSelector(entity=None, names=(robot.resolved_base_link_name,))
     if randomization.base_mass_offset_range[1] > randomization.base_mass_offset_range[0]:
-        names = (robot.resolved_base_link_name,)
         events["randomize_base_mass"] = FuncEventCfg(
             func=randomize_walk_base_mass,
             mode="reset",
             params={
-                "nominal": LinkMassQuery(selection=LinkSelector(entity=None, names=names)),
+                "nominal": base_link.default_mass,
                 "offset_range": randomization.base_mass_offset_range,
-                "output": LinkMassWrite(selection=LinkSelector(entity=None, names=names)),
+                "output": base_link.write.mass,
             },
         )
     if any(width > 0.0 for width in randomization.base_com_offset_noise):
@@ -211,11 +200,9 @@ def make_walk_events_cfg(
             func=randomize_parameter_offset,
             mode="reset",
             params={
-                "nominal": LinkCenterOfMassQuery(
-                    selection=LinkSelector(entity=None, names=(robot.resolved_base_link_name,))
-                ),
+                "nominal": base_link.default_center_of_mass,
                 "amplitude": torch.tensor(randomization.base_com_offset_noise),
-                "output": LinkComWrite(selection=LinkSelector(entity=None, names=(robot.resolved_base_link_name,))),
+                "output": base_link.write.center_of_mass,
             },
         )
     return events

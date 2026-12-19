@@ -413,6 +413,29 @@ def test_direct_env_clears_metrics_between_steps() -> None:
     assert third.reward_terms == {}
 
 
+def test_direct_failure_clears_rewards_without_mutating_borrowed_terms() -> None:
+    borrowed = torch.tensor([1.0, float("nan"), 3.0])
+
+    class FailedRowEnv(_FakeDirectEnv):
+        def physics_step(self) -> None:
+            super().physics_step()
+            self.engine_error_codes[1] = 2
+
+        def compute_transition(self, state: ArrayEnvState) -> None:
+            super().compute_transition(state)
+            state.reward.copy_(borrowed)
+            state.reward_terms.update({"score": borrowed, "column": borrowed[:, None]})
+            state.terminated[2] = True
+
+    env = FailedRowEnv(_FakeDirectCfg(), 3, backend="fake-direct")
+    state = env.step(torch.zeros(3, 2))
+    expected = torch.tensor([1.0, 0.0, 3.0])
+    torch.testing.assert_close(state.reward, expected)
+    torch.testing.assert_close(state.reward_terms["score"], expected)
+    torch.testing.assert_close(state.reward_terms["column"], expected[:, None])
+    assert torch.isnan(borrowed[1])
+
+
 def test_direct_initialize_clears_previous_transition_diagnostics() -> None:
     class MetricEnv(_FakeDirectEnv):
         def compute_transition(self, state: ArrayEnvState) -> None:

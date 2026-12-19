@@ -82,7 +82,7 @@ _LOCOMOTION_DATA_QUERIES = {
     **_BASE_SIM_QUERIES,
     "colliding": GeomPairSelector(pairs=_collision_pairs(_WALK_GEOMS)).colliding,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _INITIAL_DOF_POSITION_QUERY = InitialDofPositionQuery()
 _FLOOR_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("floor",)))

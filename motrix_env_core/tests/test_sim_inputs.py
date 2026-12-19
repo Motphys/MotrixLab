@@ -63,7 +63,7 @@ def model() -> SimModel:
 def test_joint_selector_model_properties_preserve_selection_and_order(model: SimModel) -> None:
     joints = JointSelector(names=("left_hip", "left_knee"))
     defaults = joints.default_position
-    limits = joints.position_limits
+    limits = joints.default_position_limits
     assert defaults == InitialJointPositionQuery(selection=joints)
     assert limits == JointPositionLimitsQuery(selection=joints)
     assert defaults.selection is joints

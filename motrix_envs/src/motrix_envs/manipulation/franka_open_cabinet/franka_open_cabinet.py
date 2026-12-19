@@ -37,7 +37,7 @@ _SIM_DATA_QUERIES = {
     "right_finger_pos": GeomSelector(entity=None, names=("right_finger_pad",)).position,
 }
 
-_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _CABINET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="sektion"))
 _SIM_MODEL_QUERIES = (_ACTUATOR_CTRL_RANGE_QUERY, _CABINET_JOINT_NAMES_QUERY)
 

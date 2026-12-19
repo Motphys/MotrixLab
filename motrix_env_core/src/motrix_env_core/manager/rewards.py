@@ -84,6 +84,12 @@ class RewardManager:
         self.weighted_term_rewards = torch.empty_like(self.term_rewards)
         self.reward_terms = {name: self.weighted_term_rewards[:, index] for index, name in enumerate(self.terms)}
 
+    def clear_failed_rewards(self, failed: torch.Tensor) -> None:
+        """Clear failed rows in place to preserve the published reward column views."""
+        self.total_reward.masked_fill_(failed, 0.0)
+        self.term_rewards.masked_fill_(failed[:, None], 0.0)
+        self.weighted_term_rewards.masked_fill_(failed[:, None], 0.0)
+
 
 __all__ = [
     "FuncRewardCfg",

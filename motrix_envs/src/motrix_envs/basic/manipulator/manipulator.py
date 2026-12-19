@@ -63,7 +63,7 @@ _SIM_DATA_QUERIES = {
     "touch": SensorSelector(names=_TOUCH_SENSORS).values,
     "hand_object_colliding": GeomPairSelector(pairs=_HAND_OBJECT_PAIRS).colliding,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY, _DOF_POSITION_LIMITS_QUERY)
 

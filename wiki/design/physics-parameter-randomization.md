@@ -28,10 +28,12 @@ Ordinary Inputs read already compiled metadata and carry no indirect query depen
 `EventCfg` has no `model_inputs()` or query-declaration hook. Each randomization
 query preserves the term's target tuple and ordering without separate user wiring.
 Joint scale and contact response terms bind their `nominal` parameter to selector
-properties returning a `ModelQuery`, which inherits the `SimModelDeclaration` resolve protocol.
+`default_` properties returning a `ModelQuery`, which inherits the `SimModelDeclaration` resolve protocol.
 Actuator force ranges bind `motrix_env_core.sim.model.ActuatorForceRangeQuery`
-(or `ActuatorSelector(...).force_range`). Resolution reads nominal model metadata,
-not a live backend query. These values
+(or `ActuatorSelector(...).default_force_range`). Resolution reads nominal model metadata,
+not a live backend query. For instance, `actuators.force_range` reads per-environment bounds
+including overrides, while `actuators.default_force_range` supplies the immutable sampling baseline.
+These nominal values
 have no additional clone, shape, finiteness, ordering, float32 range or
 response-derived spring preflight. Configuration assembly owns sampling operations
 and range constraints, including cross-component contact impedance constraints.
@@ -70,7 +72,7 @@ terms["inertia"] = FuncEventCfg(
     func=randomize_link_inertia,
     params={
         "output": links.write.inertia,
-        "nominal": links.inertia,
+        "nominal": links.default_inertia,
         "log_range": (-0.1, 0.1),
         "shear_range": (-0.05, 0.05),
     },
@@ -80,7 +82,7 @@ terms["joint_damping"] = FuncEventCfg(
     func=randomize_parameter,
     params={
         "output": joints.write.damping,
-        "nominal": joints.damping,
+        "nominal": joints.default_damping,
         "ranges": (0.9, 1.1),
     },
 )

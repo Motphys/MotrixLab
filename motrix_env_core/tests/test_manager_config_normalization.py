@@ -42,12 +42,20 @@ def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
     forward = FuncEventCfg(
         mode="reset",
         func=randomize_parameter,
-        params={"output": forward_selection.write.damping, "nominal": forward_selection.damping, "ranges": (1.0, 1.0)},
+        params={
+            "output": forward_selection.write.damping,
+            "nominal": forward_selection.default_damping,
+            "ranges": (1.0, 1.0),
+        },
     )
     reverse = FuncEventCfg(
         mode="reset",
         func=randomize_parameter,
-        params={"output": reverse_selection.write.damping, "nominal": reverse_selection.damping, "ranges": (1.0, 1.0)},
+        params={
+            "output": reverse_selection.write.damping,
+            "nominal": reverse_selection.default_damping,
+            "ranges": (1.0, 1.0),
+        },
     )
     absolute = FuncEventCfg(
         mode="reset",

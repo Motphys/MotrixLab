@@ -12,6 +12,7 @@ from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.selection._names import _resolve_names
 
 if TYPE_CHECKING:
+    from motrix_env_core.sim import read
     from motrix_env_core.sim.model import (
         ActuatorControlRangeQuery,
         ActuatorDampingQuery,
@@ -88,18 +89,39 @@ class ActuatorSelector:
         return ActuatorDampingQuery(selection=self)
 
     @property
-    def range(self) -> ActuatorControlRangeQuery:
+    def default_range(self) -> ActuatorControlRangeQuery:
         """Declare nominal control ranges in selected actuator order."""
         from motrix_env_core.sim.model import ActuatorControlRangeQuery
 
         return ActuatorControlRangeQuery(selection=self)
 
     @property
-    def force_range(self) -> ActuatorForceRangeQuery:
+    def default_force_range(self) -> ActuatorForceRangeQuery:
         """Declare nominal force ranges in selected actuator order."""
         from motrix_env_core.sim.model import ActuatorForceRangeQuery
 
         return ActuatorForceRangeQuery(selection=self)
+
+    @property
+    def kp(self) -> read.ActuatorKpQuery:
+        """Read effective per-world actuator kp, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.ActuatorKpQuery(selection=self)
+
+    @property
+    def damping(self) -> read.ActuatorDampingQuery:
+        """Read effective per-world actuator damping, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.ActuatorDampingQuery(selection=self)
+
+    @property
+    def force_range(self) -> read.ActuatorForceRangeQuery:
+        """Read effective per-world actuator force range, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.ActuatorForceRangeQuery(selection=self)
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,7 @@ _SIM_DATA_QUERIES = {
     "finger_pos": LinkSelector(entity=None, names="finger").position,
     "target_pos": LinkSelector(entity=None, names="target").position,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 

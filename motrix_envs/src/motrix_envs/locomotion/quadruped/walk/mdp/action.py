@@ -38,7 +38,7 @@ class QuadrupedPositionActionCfg(ActionCfg):
         if self.actuators is None:
             raise ValueError("Quadruped position action requires an actuator selection")
         return {
-            "range": self.actuators.range,
+            "range": self.actuators.default_range,
             "default_position": ActuatorJointPositionQuery(selection=self.actuators, key_pose=self.key_pose),
             "ctrl": self.actuators.write.ctrl,
         }

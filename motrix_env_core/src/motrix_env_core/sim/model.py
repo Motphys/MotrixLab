@@ -127,6 +127,46 @@ class GeomSpecsQuery(ModelQuery[dict[str, GeomSpec]]):
         return compiler.compile_geom_specs(names)
 
 
+def _geom_parameter(
+    compiler: SimModelCompiler, selection: GeomSelector, field: Literal["size", "local_pose"]
+) -> torch.Tensor:
+    names = selection.resolve(compiler.entity_map, context=f"Geom {field} query {selection!r}")
+    specs = compiler.compile_geom_specs(names)
+    rows = []
+    for name in (names,) if isinstance(names, str) else names:
+        spec = specs[name]
+        if field == "size":
+            if spec.geom_type not in ("sphere", "capsule", "cylinder", "box", "ellipsoid"):
+                raise ValueError(f"Geom {name!r} ({spec.geom_type}) has no resizable primitive size.")
+            value = spec.size
+        else:
+            value = spec.local_pose
+        if value is None:
+            raise ValueError(f"Geom {name!r} has no nominal {field}.")
+        rows.append(value)
+    return torch.tensor(rows[0] if isinstance(names, str) else rows, dtype=torch.float32)
+
+
+@dataclass(frozen=True)
+class GeomSizeQuery(ModelQuery[torch.Tensor]):
+    """Nominal primitive sizes in GeomSizeWrite order, shape ``(3,)`` or ``(G, 3)``."""
+
+    selection: GeomSelector
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        return _geom_parameter(compiler, self.selection, "size")
+
+
+@dataclass(frozen=True)
+class GeomLocalPoseQuery(ModelQuery[torch.Tensor]):
+    """Nominal parent-local xyz + xyzw poses, shape ``(7,)`` or ``(G, 7)``."""
+
+    selection: GeomSelector
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        return _geom_parameter(compiler, self.selection, "local_pose")
+
+
 @dataclass(frozen=True)
 class BodyJointNamesQuery(ModelQuery[tuple[str, ...]]):
     """Ordered ``tuple[str, ...]`` of one body tree's named joints.

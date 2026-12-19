@@ -246,7 +246,7 @@ def test_tendon_target_name_collision_is_not_registered_as_a_joint(tmp_path: Pat
         "joint_drive": "joint_drive",
     }
     all_actuators = ActuatorSelector(entity=None)
-    queries = {"types": ActuatorTypeQuery(selection=all_actuators), "range": all_actuators.range}
+    queries = {"types": ActuatorTypeQuery(selection=all_actuators), "range": all_actuators.default_range}
     model = MotrixSimModelCompiler(native, entity_map).compile(scene, queries.values())
     assert queries["types"].resolve(model, context="types") == (ActuatorType.MOTOR, ActuatorType.POSITION)
     torch.testing.assert_close(

@@ -28,7 +28,7 @@ _SIM_DATA_QUERIES = {
     **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_LEGS},
     **{f"{name}_pos": LinkSelector(entity=None, names=name).position for name in _STEWART_TOP_CONNECTS},
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 

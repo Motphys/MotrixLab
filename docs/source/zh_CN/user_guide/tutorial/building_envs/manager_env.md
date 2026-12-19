@@ -149,7 +149,7 @@ class ClippedControlCfg(ActionCfg):
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
         if self.actuators is None:
             raise ValueError("ClippedControl requires actuators")
-        return {"bounds": self.actuators.range, "ctrl": self.actuators.write.ctrl}
+        return {"bounds": self.actuators.default_range, "ctrl": self.actuators.write.ctrl}
 
     def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
         return gym.spaces.Box(-1.0, 1.0, shape=(model["bounds"].shape[0],))
@@ -457,7 +457,7 @@ reset dispatch 读取 reset 前快照；共享 write program 提交后才刷新�
 `SimModelDeclaration`），使用模型编译时取得的名义值，而非实时 effective 参数读回；不增加名义值的重复预检。
 `SimModelDeclaration` 只读模型事实，不修改模型或名义 Tensor；随机化专用的派生数据由组件自己持有。
 惯量直接使用 `FuncEventCfg(func=randomize_link_inertia, params=...)`，在 `params` 中绑定
-`nominal=links.inertia`、`output=links.write.inertia` 以及 `log_range` / `shear_range`。
+`nominal=links.default_inertia`、`output=links.write.inertia` 以及 `log_range` / `shear_range`。
 每次事件触发时，函数从只读名义惯量转换 second moment、校验物理有效性和采样范围，再采样并填充 Write；不缓存派生值，也不使用初始化钩子。
 其他随机化的采样范围与 contact impedance 跨分量物理约束仍在工厂中校验。
 关节 armature、damping 和 friction-loss 随机化的 `operation="scale"` 用 `ranges` 采样倍率，
@@ -616,16 +616,35 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
 显式 `ActuatorSelector(entity=None)` 按 engine 顺序选择全场 actuator；零执行器场景的控制 buffer
 仍为 `(N, 0)`，但这不允许任意空精确名称选择（`names=()`）。
 
-物理参数写入也可通过 Selector 的 `.write` property 声明，等价于显式传入同一 `selection`：
+对同一组关节做阻尼随机化时，用 `joints.default_damping` 作为每次采样的基准，
+用 `joints.write.damping` 写入结果。若要在观测中读取各环境实际使用的阻尼，
+用 `joints.damping`。不要用上次随机化的结果作为下一次缩放的基准，否则缩放会累积。
 
-- `ActuatorSelector(...).write.kp`、`.write.damping` 分别返回 `ActuatorKpWrite`、`ActuatorDampingWrite`。
-- `GeomSelector(...).write.friction` 返回 `GeomFrictionWrite`。
-- `LinkSelector(...).write.mass`、`.write.center_of_mass` 分别返回 `LinkMassWrite`、`LinkComWrite`。
+下列物理参数都遵循同一规则：`default_` 声明只读模型名义值，不含环境轴；
+无前缀的属性声明最近一次刷新的有效值，包含各环境的覆盖值。以阻尼为例，
+名义值形状是 `(J,)`，有效值形状是 `(N, J)`。
 
-这些 property 只创建 Write 声明，访问时不直接修改仿真器；沿用 `compile_writes` 或
-`FuncEventCfg(params={...})` 等既有绑定与提交路径，数值回调原地填写输出 Tensor。
-它们声明物理参数 override，不是位姿、速度等瞬时状态；不会改写只读模型名义值，
-也不改变名义模型 Query 与实时 effective 参数读回的区别。
+| 选择器 | 模型名义值 | 各环境有效值 |
+| --- | --- | --- |
+| `ActuatorSelector` | `.default_kp` | `.kp` |
+| `ActuatorSelector` | `.default_damping` | `.damping` |
+| `ActuatorSelector` | `.default_force_range` | `.force_range` |
+| `JointSelector` | `.default_armature` | `.armature` |
+| `JointSelector` | `.default_damping` | `.damping` |
+| `JointSelector` | `.default_friction_loss` | `.friction_loss` |
+| `LinkSelector` | `.default_mass` | `.mass` |
+| `LinkSelector` | `.default_center_of_mass` | `.center_of_mass` |
+| `LinkSelector` | `.default_inertia` | `.inertia` |
+| `GeomSelector` | `.default_friction` | `.friction` |
+| `GeomSelector` | `.default_contact_response` | `.contact_response` |
+| `GeomSelector` | `.default_contact_impedance` | `.contact_impedance` |
+
+用 `.write` 加有效值的字段名声明写入，例如 `links.write.mass`。访问属性只会创建声明；
+在 `FuncEventCfg` 的 `params` 中绑定后，由数值回调原地填写输出张量。写入不会修改模型名义值。
+
+几何体的 `geoms.default_size` 和 `geoms.default_local_pose` 分别提供可调整尺寸的基本几何体的名义尺寸
+和相对父 link 的名义位姿，写入用 `geoms.write.size` 和 `geoms.write.pose`。
+`geoms.position` 和 `geoms.quaternion` 读取的是世界坐标系下的实时位姿。
 
 项也可以把 `SimDataQuery` 作为 `ObsTerm`、`RewardTerm` 等的参数传入；框架收集这些查询，
 并在数值调用时传入对应的张量。Manager 只按相等的原始声明去重；backend compiler 可在
@@ -675,17 +694,17 @@ initial_height = FuncRewardCfg(
 
 | `simbinding` 键 | 声明 | 形状与含义 |
 | --- | --- | --- |
-| `ctrl_range` | `self.actuators.range`（`ActuatorControlRangeQuery`） | `(A, 2)`，名义控制范围 |
+| `ctrl_range` | `self.actuators.default_range`（`ActuatorControlRangeQuery`） | `(A, 2)`，名义控制范围 |
 | `ctrl` | `CtrlTargetsWrite` | `(N, A)`，显式控制输出缓冲 |
 | `default_position` | `ActuatorJointPositionQuery(selection=..., key_pose="default")` | `(A,)`，仅 `use_default_offset=True` 时读取命名默认姿态 |
 
-`ActuatorControlRangeQuery`（也可通过 `ActuatorSelector.range` 声明）读取任意 actuator 类型的
+`ActuatorControlRangeQuery`（也可通过 `ActuatorSelector.default_range` 声明）读取任意 actuator 类型的
 原始名义控制范围；范围缺失（`None`）时使用 `(-inf, inf)`。位置动作在两种模式下都直接绑定
-`self.actuators.range`，不增加 POSITION 类型或范围已定义的限制。
+`self.actuators.default_range`，不增加 POSITION 类型或范围已定义的限制。
 
 `action_scale` 必须有限且为正；普通模式直接使用该静态配置。启用
 `JointPositionActionCfg.action_scales_by_effort_limit_over_p_gain` 时，额外声明
-`kp`（`self.actuators.default_kp`，`(A,)`）与 `force_range`（`self.actuators.force_range`，`(A, 2)`），
+`kp`（`self.actuators.default_kp`，`(A,)`）与 `force_range`（`self.actuators.default_force_range`，`(A, 2)`），
 并使用 `action_scale * max(abs(force_range)) / kp`，要求 force range 有限且最大绝对值为正；名义 kp 为零时 scale 为零。
 工厂在构建时计算偏移和缩放，项上的 `action_offsets` 和 `action_scales` 是两个 `(A,)` Tensor。
 动作计算 `actions * action_scales + action_offsets`，按 actuator `ctrl_range` 裁剪并写入 `self.sim["ctrl"]`。
@@ -714,7 +733,7 @@ Query 直接在函数式 `params` 或 Action `simbinding` 快照中声明；Dire
 engine JOINT 目标的映射，不登记非关节 transmission。
 位置动作输出按 `ctrl_range` 裁剪，不按 joint limits 裁剪。
 需要关节限位的 reward 和 reset 自行声明 `JointPositionLimitsQuery(selection=joints)`
-（或 `joints.position_limits`），绑定一个 `(J, 2)` 的 `position_limits` Tensor。
+（或 `joints.default_position_limits`），绑定一个 `(J, 2)` 的 `position_limits` Tensor。
 第 0 列为下限、第 1 列为上限；数值函数使用 `position_limits[:, 0]` 与 `position_limits[:, 1]`，
 不从动作项或其 `sim` 映射读取限位。
 
@@ -722,7 +741,7 @@ G1 walk deploy exporter 仍要求解析后的 action offset 等于
 `RobotSpec.default_joint_position`；artifact schema 不增加任意 offset 字段。
 
 `ActuatorSelector` 还提供 `.ctrl`、`.write.ctrl`，以及独立名义模型 Query
-`.default_kp`、`.default_damping`、`.range`、`.force_range`，不提供 `.specs` 大包。
+`.default_kp`、`.default_damping`、`.default_range`、`.default_force_range`，不提供 `.specs` 大包。
 名义属性返回对应的 canonical 模型 Query。增益形状为 `(A,)`，范围为 `(A, 2)`，无环境轴；未设置的范围界限使用 `(-inf, inf)`。
 名义值是构建期常量，不是物理 override 后的实际参数读回；仅选中 actuator 缺少增益时明确报错，不隐式填零，未选中目标不要求该增益。
 Action 路由保存有序 engine 名 tuple，不持有 actuator specs。

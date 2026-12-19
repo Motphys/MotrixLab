@@ -49,14 +49,14 @@ class JointPositionActionCfg(ActionCfg):
         if self.actuators is None:
             raise ValueError("JointPositionActionCfg requires a non-empty actuator route.")
         declarations: dict[str, SimModelDeclaration | SimDataQuery | SimWrite] = {
-            "ctrl_range": self.actuators.range,
+            "ctrl_range": self.actuators.default_range,
             "ctrl": self.actuators.write.ctrl,
         }
         if self.use_default_offset:
             declarations["default_position"] = ActuatorJointPositionQuery(selection=self.actuators, key_pose="default")
         if self.action_scales_by_effort_limit_over_p_gain:
             declarations["kp"] = self.actuators.default_kp
-            declarations["force_range"] = self.actuators.force_range
+            declarations["force_range"] = self.actuators.default_force_range
         return declarations
 
     def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:

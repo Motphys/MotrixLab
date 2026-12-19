@@ -292,17 +292,13 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         # A CPU check avoids touching all reward columns on ordinary resets.
         # On GPU, apply the mask directly rather than synchronizing with the host.
         if not self.engine_error_mask.is_cpu or self.engine_error_mask.any():
-            self.state.reward.masked_fill_(self.engine_error_mask, 0.0)
-            self._clear_failed_reward_terms()
+            self._clear_failed_rewards()
         with self.perf.scope("select_done"):
             self._episode_steps.index_fill_(0, env_ids, 0)
 
-    def _clear_failed_reward_terms(self) -> None:
-        """Discard engine failures without mutating borrowed task diagnostic tensors."""
-        terms = self.state.reward_terms
-        for name, value in terms.items():
-            mask = self.engine_error_mask.view(-1, *([1] * (value.ndim - 1)))
-            terms[name] = value.masked_fill(mask, 0.0)
+    @abc.abstractmethod
+    def _clear_failed_rewards(self) -> None:
+        """Zero total and per-term rewards for rows selected by ``engine_error_mask``."""
 
     @abc.abstractmethod
     def reset(self, env_ids: torch.Tensor) -> None:

@@ -284,7 +284,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
                 "initial_position": torch.tensor((0.0, 0.0, 0.33)),
                 "initial_quaternion": _BODY.default_quaternion,
                 "default_joint_position": _JOINTS.default_position,
-                "joint_limits": _ACTUATORS.range,
+                "joint_limits": _ACTUATORS.default_range,
                 "heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor")),
                 "footprint": torch.tensor([[x, y] for x in (-0.25, 0.0, 0.25) for y in (-0.15, 0.0, 0.15)]),
                 "spawn_xy_range": 0.0,

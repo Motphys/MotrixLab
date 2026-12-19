@@ -122,8 +122,8 @@ def test_imported_parameters_and_local_regex_are_preserved(imported_scene):
     queries = {
         "kp": servo.default_kp,
         "damping": servo.default_damping,
-        "control_range": ActuatorSelector().range,
-        "force_range": ActuatorSelector().force_range,
+        "control_range": ActuatorSelector().default_range,
+        "force_range": ActuatorSelector().default_force_range,
         "types": ActuatorTypeQuery(),
     }
     before = reference.compile_model(queries.values())
