@@ -115,6 +115,13 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         self._metrics.clear()
         self._reward_terms.clear()
 
+    def _clear_failed_rewards(self) -> None:
+        self._reward.masked_fill_(self.engine_error_mask, 0.0)
+        # Tasks may publish borrowed views. Replace entries without modifying their sources.
+        for name, value in self._reward_terms.items():
+            mask = self.engine_error_mask.view(-1, *([1] * (value.ndim - 1)))
+            self._reward_terms[name] = value.masked_fill(mask, 0.0)
+
     def _pre_compute_observation(self) -> None:
         # Retain the starting observation through step return for collectors,
         # including same-device CPU views that do not copy the tensor.
