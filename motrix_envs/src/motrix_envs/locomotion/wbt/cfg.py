@@ -16,7 +16,7 @@ from motrix_env_core.manager import ManagerBasedEnvCfg, ManagerObservationGroupC
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -193,6 +193,7 @@ def make_wbt_terminations_cfg(
     """Bind termination subsets and their manager-allocated diagnostics."""
     tracked = LinkSelector(entity="robot", names=tracked_body_names)
     return {
+        "time_out": FuncTerminationCfg(func=time_out, time_out=True),
         "bad_ref_z": FuncTerminationCfg(
             func=bad_ref_z_termination,
             params={"threshold": 0.5, "tracked_body_pos": tracked.position},
@@ -275,6 +276,7 @@ class WbtEnvCfg(ManagerBasedEnvCfg):
     def for_play(self) -> WbtEnvCfg:
         cfg = deepcopy(self)
         cfg.max_episode_seconds = None
+        cfg.terminations.pop("time_out", None)
         motion = cfg.commands["motion"]
         motion.sampling_mode = "uniform"
         motion.start_at_timestep_zero_prob = 1.0

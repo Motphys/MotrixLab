@@ -59,6 +59,9 @@ def _make_manager(
         dt=0.01,
         sim_reset_requested=torch.zeros(count, dtype=torch.bool),
         terminated=torch.zeros(count, dtype=torch.bool),
+        truncated=torch.zeros(count, dtype=torch.bool),
+        episode_steps=torch.zeros(count, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=torch.zeros(count),
     )

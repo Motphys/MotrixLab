@@ -76,7 +76,7 @@ torch.set_float32_matmul_precision("high")
 @dataclass(frozen=True)
 class _EnvMetadata:
     observation_spec: ObservationSpec
-    max_episode_steps: int | None
+    final_obs_enabled: bool
     action_space: gym.spaces.Box
 
 
@@ -84,7 +84,7 @@ def _probe_metadata(spec: EnvBuildSpec, seed: int | None) -> _EnvMetadata:
     with execution_device_context(torch.device(spec.sim_device)), closing(build_env(spec, 1, seed=seed)) as env:
         env.reset()
         # The original Gym bounds are already on the host and safe to send through the pipe.
-        return _EnvMetadata(env.observation_spec, env.max_episode_steps, env.env.action_space)
+        return _EnvMetadata(env.observation_spec, env.env.has_truncation, env.env.action_space)
 
 
 @dataclass(frozen=True)
@@ -229,7 +229,6 @@ class Trainer(TrainerBase):
         per_collector_envs = num_envs // num_collectors
         probe = self._probe(topology.collectors[0])
         observation_spec = probe.observation_spec
-        max_episode_steps = probe.max_episode_steps
         frame_dim = observation_spec.policy.frame_space.shape[-1]
         value_frame_dim = observation_spec.value_or_policy.frame_space.shape[-1]
         dims = (
@@ -262,7 +261,7 @@ class Trainer(TrainerBase):
             sim_device=sim_devices[0],
             collector_sim_devices=sim_devices,
         )
-        final_obs_enabled = max_episode_steps is not None
+        final_obs_enabled = probe.final_obs_enabled
         transition_schema = fastsac_transition_schema(frame_dim, value_frame_dim, act_dim)
         rings: list[HostTransitionRing | RingCursors] = [
             RingCursors()

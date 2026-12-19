@@ -239,6 +239,18 @@ def _make_env(num_envs: int = 3) -> _FakeDirectEnv:
     return _FakeDirectEnv(_FakeDirectCfg(), num_envs, backend="fake-direct")
 
 
+@pytest.mark.parametrize("seconds", [None, 0.0, 0.02])
+def test_direct_truncation_capability_matches_step_limit(seconds: float | None) -> None:
+    cfg = _FakeDirectCfg(ctrl_dt=0.01, max_episode_seconds=seconds)
+    env = _FakeDirectEnv(cfg, 2, backend="fake-direct")
+    assert env.has_truncation is (seconds == 0.02)
+    env.initialize()
+    env.state.episode_steps[0] = 1
+    state = env.step(torch.zeros(2, 2))
+    assert state.truncated.tolist() == [env.has_truncation, False]
+    assert state.episode_steps.tolist() == [0 if env.has_truncation else 2, 1]
+
+
 @configclass
 class _ActuatedSceneObjsCfg(SceneObjsCfg):
     prop: BodyCfg | None = None

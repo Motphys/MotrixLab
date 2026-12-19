@@ -280,6 +280,9 @@ def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager
         dt=0.125,
         sim_reset_requested=torch.zeros(num_envs, dtype=torch.bool),
         terminated=torch.zeros(num_envs, dtype=torch.bool),
+        truncated=torch.zeros(num_envs, dtype=torch.bool),
+        episode_steps=torch.zeros(num_envs, dtype=torch.int64),
+        max_episode_steps=0,
         reward=torch.zeros(num_envs),
         rand=RandomSource(),
     )

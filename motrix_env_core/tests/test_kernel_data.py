@@ -252,6 +252,9 @@ def test_manager_context_construction_compiles_and_preserves_live_tensors() -> N
             dt=0.02,
             sim_reset_requested=torch.zeros(tensor.shape[0], dtype=torch.bool),
             terminated=torch.zeros(tensor.shape[0], dtype=torch.bool),
+            truncated=torch.zeros(tensor.shape[0], dtype=torch.bool),
+            episode_steps=torch.zeros(tensor.shape[0], dtype=torch.int64),
+            max_episode_steps=0,
             rand=rand,
             reward=tensor,
         )
@@ -279,6 +282,9 @@ def test_manager_context_rejects_invalid_leaves_at_construction(field: str, valu
         dt=0.02,
         sim_reset_requested=torch.zeros(2, dtype=torch.bool),
         terminated=torch.zeros(2, dtype=torch.bool),
+        truncated=torch.zeros(2, dtype=torch.bool),
+        episode_steps=torch.zeros(2, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=torch.zeros(2),
     )

@@ -269,9 +269,9 @@ class FastSacAgent:
         """
         cfg = self.cfg
         rewards = b["rewards"]
-        dones = b["dones"].bool()
-        truncations = b["truncations"].bool()
-        bootstrap = (truncations | ~dones).float()
+        # Replay stores terminated in "dones", independently of truncations.
+        # A real terminal state wins even if a timeout fired on the same step.
+        bootstrap = (~b["dones"].bool()).float()
 
         with self._autocast():
             with torch.no_grad():

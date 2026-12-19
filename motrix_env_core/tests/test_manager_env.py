@@ -47,6 +47,7 @@ from motrix_env_core.manager.actions import build_action
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
 from motrix_env_core.manager.resolver import ObservationTermCall, resolve_observation_calls
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.observations import add_uniform_noise
 from motrix_env_core.sim.selection.actuator import ActuatorSelector  # noqa: E402
 
@@ -228,6 +229,7 @@ class _ManagerRewardsCfg(ManagerRewardsCfg):
 
 @configclass
 class _ManagerTerminationsCfg(ManagerTerminationsCfg):
+    timeout: FuncTerminationCfg = FuncTerminationCfg(func=time_out, time_out=True)
     limit: _InjectedTerminationCfg = _InjectedTerminationCfg(threshold=0.5)
 
 
@@ -944,6 +946,42 @@ def test_done_envs_reset_before_observation_and_preserve_transition_outputs() ->
     np.testing.assert_allclose(state.reward, [0.005, 0.015, 0.005])
     np.testing.assert_array_equal(state.terminated, [False, True, False])
     assert env._compiled_manager_program is not None
+
+
+@pytest.mark.parametrize("as_timeout", [True, False])
+def test_manager_truncation_capability_follows_terms_not_duration(as_timeout: bool) -> None:
+    cfg = _ManagerEnvCfg(
+        max_episode_seconds=None if as_timeout else 0.01,
+        terminations={"limit": _InjectedTerminationCfg(threshold=0.5, time_out=as_timeout)},
+    )
+    env = ManagerEnv(cfg, num_envs=2)
+    env.physics_step = lambda: None
+    assert env.has_truncation is as_timeout
+    state = env.step(torch.tensor([[0.1], [0.9]]))
+    assert state.truncated.tolist() == [False, as_timeout]
+    assert state.terminated.tolist() == [False, not as_timeout]
+
+
+def test_custom_timeout_replaces_step_limit_and_combines_with_failure() -> None:
+    def lane(ctx: ManagerContext, index: int) -> torch.Tensor:
+        return ctx.env_id == index
+
+    cfg = _ManagerEnvCfg(
+        max_episode_seconds=0.01,
+        terminations={
+            "clip": _InjectedTerminationCfg(threshold=0.5, time_out=True),
+            "boundary": FuncTerminationCfg(func=lane, params={"index": 1}, time_out=True),
+            "failure": FuncTerminationCfg(func=lane, params={"index": 2}),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=3)
+    env.physics_step = lambda: None
+    state = env.step(torch.tensor([[0.1], [0.1], [0.9]]))
+    assert state.terminated.tolist() == [False, False, True]
+    assert state.truncated.tolist() == [False, True, True]
+    assert state.metrics["clip"].tolist() == [False, False, True]
+    assert state.episode_steps.tolist() == [1, 0, 0]
+    assert state.final_obs.env_ids.tolist() == [1, 2]
 
 
 def test_truncated_envs_reset_before_observation() -> None:

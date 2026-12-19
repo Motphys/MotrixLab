@@ -24,7 +24,7 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, ManagerObservationGroupCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.observations import actions_obs, body_joint_pos_rel_obs, body_joint_vel_obs
 from motrix_env_core.mdp.randomization import randomize_parameter
 from motrix_env_core.mdp.rewards import action_rate_reward, ang_vel_xy_reward, lin_vel_z_reward
@@ -329,7 +329,8 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
         ),
     }
     terminations: dict[str, FuncTerminationCfg] = {
-        "fallen": FuncTerminationCfg(func=fallen, params={"upvector": _UPVECTOR, "minimum": 0.5})
+        "time_out": FuncTerminationCfg(func=time_out, time_out=True),
+        "fallen": FuncTerminationCfg(func=fallen, params={"upvector": _UPVECTOR, "minimum": 0.5}),
     }
     max_episode_seconds: float = 20.0
     sim: SimCfg = SimCfg(dt=0.005, solver_iterations=3)

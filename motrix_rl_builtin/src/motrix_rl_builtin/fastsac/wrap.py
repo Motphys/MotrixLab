@@ -99,7 +99,7 @@ class FastSacEnvWrap:
     def final_frames(self, result: FastSacStepResult) -> FinalObs | None:
         final = result.final_obs
         if final is None:
-            if result.truncated.any():
+            if (result.truncated & ~result.terminated).any():
                 raise RuntimeError("FastSAC truncation bootstrap requires pre-reset final observations")
             return None
         return FinalObs(final.env_ids, self.stage_frames(final.obs.policy, final.obs.value_or_policy))
@@ -120,11 +120,6 @@ class FastSacEnvWrap:
             info={"Reward": state.reward_terms},
             episode_metrics=state.episode_metrics,
         )
-
-    @property
-    def max_episode_steps(self) -> int | None:
-        """The environment's time-limit in control steps, or ``None``."""
-        return self._env._max_episode_steps()
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:

@@ -88,6 +88,9 @@ class ManagerBasedEnvCfg(EnvCfg):
     Manager declarations may contain functions, queries and model inputs. Their
     conversion or composition through OmegaConf is not a supported contract;
     Hydra-driven training settings belong to the separate RL task configuration.
+
+    To enforce ``max_episode_seconds``, include ``FuncTerminationCfg(func=time_out,
+    time_out=True)`` in ``terminations``. Manager environments have no implicit timeout.
     """
 
     commands: dict[str, CommandCfg | None] = field(default_factory=dict)
@@ -258,6 +261,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             rand=self._random,
             sim_reset_requested=self._sim_reset_requested,
             terminated=self._termination_manager.terminated,
+            truncated=self._truncated,
+            episode_steps=self._episode_steps,
+            max_episode_steps=self.cfg.max_episode_steps or 0,
             reward=self._reward_manager.total_reward,
         )
         self._program_resolver = ManagerProgramResolver(
@@ -650,6 +656,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             self._post_physics(state)
             self._execute_evaluate_kernel()
 
+    @property
+    def has_truncation(self) -> bool:
+        """A configured timeout term can truncate independently of the episode limit."""
+        return any(term.time_out for term in self._termination_manager.terms.values())
+
     def _execute_evaluate_kernel(self) -> None:
         """Evaluate rewards and terminations against the current command."""
         assert self._manager_kernels is not None
@@ -658,7 +669,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             self._manager_kernels.reward_weights,
             self._kernel_buffers,
             EvaluationOutputs(
-                reward=self._reward_manager.total_reward, terminated=self._termination_manager.terminated
+                reward=self._reward_manager.total_reward,
+                terminated=self._termination_manager.terminated,
+                truncated=self._truncated,
             ),
         )
 

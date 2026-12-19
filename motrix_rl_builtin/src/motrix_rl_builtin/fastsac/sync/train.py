@@ -67,7 +67,7 @@ class Trainer(TrainerBase):
             action_scale=action_scale,
             action_bias=action_bias,
             observation_spec=env.observation_spec,
-            final_obs_bootstrap=env.max_episode_steps is not None,
+            final_obs_bootstrap=env.env.has_truncation,
         )
 
     def _set_seed(self, seed: int | None) -> None:

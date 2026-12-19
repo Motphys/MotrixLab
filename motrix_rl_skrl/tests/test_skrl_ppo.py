@@ -363,10 +363,11 @@ def test_ppo_record_transition_bootstraps_from_final_obs():
     rewards = torch.tensor([[1.0], [2.0], [3.0]])
     next_obs = torch.ones(3, 4)
     next_states = torch.ones(3, 4)
-    final_obs = torch.full((1, 4), 10.0)
-    final_states = torch.full((1, 4), 10.0)
+    final_obs = torch.full((2, 4), 10.0)
+    final_states = torch.full((2, 4), 10.0)
     terminated = torch.tensor([[False], [False], [True]])
-    truncated = torch.tensor([[False], [True], [False]])
+    # A simultaneous terminal signal must suppress the timeout bootstrap on row 2.
+    truncated = torch.tensor([[False], [True], [True]])
 
     agent.record_transition(
         observations=obs,
@@ -377,7 +378,7 @@ def test_ppo_record_transition_bootstraps_from_final_obs():
         next_states=next_states,
         terminated=terminated,
         truncated=truncated,
-        infos={"final_obs": (torch.tensor([1]), final_obs, final_states)},
+        infos={"final_obs": (torch.tensor([1, 2]), final_obs, final_states)},
         timestep=0,
         timesteps=1,
     )

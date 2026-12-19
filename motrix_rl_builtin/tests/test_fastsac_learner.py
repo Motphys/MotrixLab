@@ -45,6 +45,33 @@ def _tiny_agent_cfg(**overrides):
     return SimpleNamespace(**values)
 
 
+def test_terminal_critic_target_ignores_simultaneous_truncation() -> None:
+    import torch
+    from motrix_rl_builtin.fastsac.agent import FastSacAgent
+
+    agent = FastSacAgent(
+        obs_dim=5,
+        critic_obs_dim=7,
+        act_dim=3,
+        num_envs=2,
+        cfg=_tiny_agent_cfg(amp=False, compile=False),
+        device=torch.device("cpu"),
+    )
+    batch = {
+        "critic_obs": torch.zeros(2, 7),
+        "actions": torch.zeros(2, 3),
+        "next_obs": torch.ones(2, 5),
+        "next_critic_obs": torch.ones(2, 7),
+        "rewards": torch.tensor([1.0, 2.0]),
+        "effective_n_steps": torch.ones(2),
+        "dones": torch.ones(2, dtype=torch.long),
+        "truncations": torch.tensor([0, 1]),
+    }
+    _, _, maximum, minimum = agent._critic_backward(batch)
+    torch.testing.assert_close(maximum, torch.tensor(2.0))
+    torch.testing.assert_close(minimum, torch.tensor(1.0))
+
+
 def test_policy_frequency_gating_spans_update_calls() -> None:
     """Actor updates exactly every policy_frequency-th gradient step, across calls.
 
