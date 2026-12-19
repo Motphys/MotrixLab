@@ -23,7 +23,7 @@ from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_envs.locomotion.go1.cfg import Go1WalkDirectStairsEnvCfg
 
-_CONTROL_RANGE = ActuatorSelector(entity=None).range
+_CONTROL_RANGE = ActuatorSelector(entity=None).default_range
 _INITIAL_BASE_POSITION = BodySelector("robot").default_position
 _INITIAL_BASE_QUATERNION = BodySelector("robot").default_quaternion
 

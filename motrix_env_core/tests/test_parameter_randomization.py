@@ -57,7 +57,7 @@ def _inertia_config(name: str) -> FuncEventCfg:
         func=randomize_link_inertia,
         params={
             "output": links.write.inertia,
-            "nominal": links.inertia,
+            "nominal": links.default_inertia,
             "log_range": (0.0, 0.0),
             "shear_range": (0.0, 0.0),
         },
@@ -94,7 +94,7 @@ def test_joint_sampling_uses_nominal_without_cumulative_drift(parameter: str) ->
         func=randomize_parameter,
         params={
             "output": getattr(selection.write, parameter),
-            "nominal": getattr(selection, parameter),
+            "nominal": getattr(selection, f"default_{parameter}"),
             "ranges": (0.5, 1.5),
         },
     )
@@ -187,7 +187,7 @@ def test_force_range_scaling_preserves_asymmetric_ratio_and_order() -> None:
     config = FuncEventCfg(
         mode="reset",
         func=randomize_parameter,
-        params={"output": selection.write.force_range, "nominal": selection.force_range, "ranges": (0.3, 1.2)},
+        params={"output": selection.write.force_range, "nominal": selection.default_force_range, "ranges": (0.3, 1.2)},
     )
     term = _prepare(config, nominal)
     out = torch.empty(2, 2, 2)
@@ -272,7 +272,7 @@ def test_randomization_dispatch_traces_as_full_graph() -> None:
     config = FuncEventCfg(
         mode="reset",
         func=randomize_parameter,
-        params={"output": selection.write.force_range, "nominal": selection.force_range, "ranges": (0.5, 1.0)},
+        params={"output": selection.write.force_range, "nominal": selection.default_force_range, "ranges": (0.5, 1.0)},
     )
     term = _prepare(config, torch.tensor([[-3.0, 4.0]]))
     compiled = torch.compile(term.invoke, backend="eager", fullgraph=True)

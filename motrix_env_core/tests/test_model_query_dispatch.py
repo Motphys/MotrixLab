@@ -17,7 +17,7 @@ from motrix_env_core.sim.model import (
     DofPositionLimitsQuery,
     GeomContactImpedanceQuery,
     GeomContactResponseQuery,
-    GeomFrictionQuery,
+    GeomSpec,
     GeomSpecsQuery,
     InitialBasePositionQuery,
     InitialBaseQuaternionQuery,
@@ -81,7 +81,13 @@ class _DispatchCompiler(SimModelCompiler):
             "compile_link_center_of_mass",
             ("body",),
         ),
-        (GeomFrictionQuery(selection=GeomSelector(entity=None, names="geom")), "compile_geom_friction", ("geom",)),
+        (GeomSelector(entity=None, names="geom").default_friction, "compile_geom_friction", ("geom",)),
+        (GeomSelector(entity=None, names="geom").default_contact_response, "compile_geom_contact_response", ("geom",)),
+        (
+            GeomSelector(entity=None, names="geom").default_contact_impedance,
+            "compile_geom_contact_impedance",
+            ("geom",),
+        ),
         (TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor")), "compile_terrain_height", ("floor",)),
         (
             KinematicTreeQuery(selection=BodySelector(entity=None, names="robot")),
@@ -125,6 +131,38 @@ def test_collection_model_hooks_retain_whole_scalar_names(
     targets = "target" if entity is None else "engine_target"
     arguments = (targets,)
     getattr(compiler, hook).assert_called_once_with(*arguments)
+
+
+@pytest.mark.parametrize("names,indices", [("b", 1), (("b",), [1]), (("b", "a"), [1, 0])])
+def test_geom_defaults_follow_selection_and_size_write_order(
+    names: str | tuple[str, ...], indices: int | list[int]
+) -> None:
+    compiler = Mock(spec=SimModelCompiler)
+    compiler.entity_map = SceneEntityMap(entities={"robot": EntityNames(geoms={"a": "left", "b": "right"})})
+    sizes = [(1.0, 2.0, 3.0), (0.5, 0.0, 0.0)]
+    poses = [(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0), (0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0)]
+    compiler.compile_geom_specs.return_value = {
+        "left": GeomSpec(sizes[0], poses[0], "box"),
+        "right": GeomSpec(sizes[1], poses[1], "sphere"),
+    }
+    geoms = GeomSelector(names=names, preserve_order=True)
+    torch.testing.assert_close(geoms.default_size.compile_with(compiler), torch.tensor(sizes)[indices])
+    torch.testing.assert_close(geoms.default_local_pose.compile_with(compiler), torch.tensor(poses)[indices])
+    writer = Mock(spec=SimWriteCompiler)
+    writer.entity_map = compiler.entity_map
+    geoms.write.size.compile_with(writer, "sizes")
+    writer.compile_geom_size.assert_called_once_with("sizes", geoms.resolve(compiler.entity_map))
+
+
+def test_geom_size_rejects_plane_without_blocking_local_pose() -> None:
+    compiler = Mock(spec=SimModelCompiler)
+    compiler.entity_map = SceneEntityMap()
+    pose = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    compiler.compile_geom_specs.return_value = {"floor": GeomSpec((1.0, 2.0), pose, "plane")}
+    floor = GeomSelector(entity=None, names="floor")
+    with pytest.raises(ValueError, match="floor.*plane"):
+        floor.default_size.compile_with(compiler)
+    torch.testing.assert_close(floor.default_local_pose.compile_with(compiler), torch.tensor(pose))
 
 
 @pytest.mark.parametrize("names", [("target",), ("target", "other")])
@@ -238,14 +276,13 @@ def test_initial_and_limit_facts_compile_targets_and_borrow_original_declaration
 def test_parameter_selectors_compile_local_names_and_retain_original_query(
     kind: str, property_name: str, field: str, local_names: tuple[str, ...]
 ) -> None:
-    from motrix_env_core.sim.model import ActuatorForceRangeQuery
     from motrix_env_core.sim.selection.actuator import ActuatorSelector
     from motrix_env_core.sim.selection.joint import JointSelector
     from motrix_env_core.sim.selection.link import LinkSelector
 
     selectors = {"joint": JointSelector, "actuator": ActuatorSelector, "link": LinkSelector, "geom": GeomSelector}
     selector = selectors[kind]("robot", names=local_names)
-    query = ActuatorForceRangeQuery(selection=selector) if kind == "actuator" else getattr(selector, property_name)
+    query = getattr(selector, f"default_{property_name}")
     declaration = getattr(selector.write, property_name)
     names = EntityNames(**{field: {"a": "prefix_a_suffix", "b": "prefix_b_suffix"}})
     expected = ("prefix_b_suffix", "prefix_a_suffix")

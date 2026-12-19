@@ -241,7 +241,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                 params={
                     "soft_limit": 0.9,
                     "cap": 5.0,
-                    "position_limits": limit_joints.position_limits,
+                    "position_limits": limit_joints.default_position_limits,
                     "robot_dof_pos": limit_joints.position,
                 },
                 weight=-5.0,
@@ -319,7 +319,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
                 params={
                     "writes": {"position": joints.write.position, "velocity": joints.write.velocity},
                     "default_pos": reference,
-                    "position_limits": joints.position_limits,
+                    "position_limits": joints.default_position_limits,
                     "noise": 0.05,
                     "noise_scale": 1.0,
                 },

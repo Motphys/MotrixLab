@@ -38,7 +38,7 @@ _SIM_DATA_QUERIES = {
     "left_foot_pos": LinkSelector(entity=None, names="left_foot").position,
     "right_foot_pos": LinkSelector(entity=None, names="right_foot").position,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _RESET_JOINT_NAMES_QUERY = BodyJointNamesQuery(selection=BodySelector(entity=None, names="torso"))
 _SIM_MODEL_QUERIES = (

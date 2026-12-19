@@ -14,7 +14,6 @@ from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.terminations import colliding_termination
-from motrix_env_core.sim.model import LinkMassQuery
 from motrix_env_core.sim.selection.geom import GeomPairSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.config.scene import StandardSceneObjsCfg
@@ -70,7 +69,7 @@ def make_go2_walk_flat_cfg() -> QuadrupedWalkCfg:
         mode="reset",
         func=randomize_walk_base_mass,
         params={
-            "nominal": LinkMassQuery(selection=base),
+            "nominal": base.default_mass,
             "scale_range": (1.0, 1.0),
             "offset_range": (-1.5, 1.5),
             "output": base.write.mass,

@@ -167,7 +167,7 @@ class ClippedControlCfg(ActionCfg):
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
         if self.actuators is None:
             raise ValueError("ClippedControl requires actuators")
-        return {"bounds": self.actuators.range, "ctrl": self.actuators.write.ctrl}
+        return {"bounds": self.actuators.default_range, "ctrl": self.actuators.write.ctrl}
 
     def action_space(self, *, model: Mapping[str, torch.Tensor]) -> gym.spaces.Box:
         return gym.spaces.Box(-1.0, 1.0, shape=(model["bounds"].shape[0],))
@@ -518,7 +518,7 @@ compilation rather than live effective-parameter readback, without additional no
 `SimModelDeclaration` only reads model facts; it does not modify the model or nominal Tensors.
 Each component owns its randomization-specific derived data.
 Inertia directly uses `FuncEventCfg(func=randomize_link_inertia, params=...)`, binding
-`nominal=links.inertia`, `output=links.write.inertia`, and `log_range` / `shear_range` in `params`.
+`nominal=links.default_inertia`, `output=links.write.inertia`, and `log_range` / `shear_range` in `params`.
 On every event trigger, the function converts read-only nominal inertia to second moments,
 validates physical consistency and sampling ranges, then samples and fills Writes.
 It does not cache derived values or use an initialization hook.
@@ -708,17 +708,37 @@ writes requested targets; actual controls may still hold an earlier target. Expl
 actuators in engine order. With zero scene actuators these control buffers remain `(N, 0)`;
 this does not permit arbitrary empty exact-name selections (`names=()`).
 
-Physical parameter writes can also be declared through a selector's `.write` property, equivalent to passing the same explicit `selection`:
+When randomizing joint damping, use `joints.default_damping` as the baseline for each sample
+and write the result through `joints.write.damping`. To observe the damping actually used in each
+environment, read `joints.damping`.
+Scaling the previous effective value instead of the nominal value would compound the changes across resets.
 
-- `ActuatorSelector(...).write.kp` and `.write.damping` return `ActuatorKpWrite` and `ActuatorDampingWrite`, respectively.
-- `GeomSelector(...).write.friction` returns `GeomFrictionWrite`.
-- `LinkSelector(...).write.mass` and `.write.center_of_mass` return `LinkMassWrite` and `LinkComWrite`, respectively.
+For the physical parameters below, `default_` declares a read-only nominal model value without an environment
+axis. The unprefixed property declares the effective value at the latest refresh, including per-environment
+overrides. For example, joint damping has shape `(J,)` for the nominal value and `(N, J)` for the effective value.
 
-These properties only create Write declarations; accessing them does not directly modify the simulator.
-Use the existing binding and submission paths, such as `compile_writes` or `FuncEventCfg(params={...})`,
-with numerical callbacks filling output Tensors in place. They declare physical parameter overrides,
-not instantaneous state such as poses or velocities. They neither modify read-only nominal model values
-nor change the distinction between nominal model Queries and live effective-parameter readback.
+| Selector | Nominal model value | Effective value per environment |
+| --- | --- | --- |
+| `ActuatorSelector` | `.default_kp` | `.kp` |
+| `ActuatorSelector` | `.default_damping` | `.damping` |
+| `ActuatorSelector` | `.default_force_range` | `.force_range` |
+| `JointSelector` | `.default_armature` | `.armature` |
+| `JointSelector` | `.default_damping` | `.damping` |
+| `JointSelector` | `.default_friction_loss` | `.friction_loss` |
+| `LinkSelector` | `.default_mass` | `.mass` |
+| `LinkSelector` | `.default_center_of_mass` | `.center_of_mass` |
+| `LinkSelector` | `.default_inertia` | `.inertia` |
+| `GeomSelector` | `.default_friction` | `.friction` |
+| `GeomSelector` | `.default_contact_response` | `.contact_response` |
+| `GeomSelector` | `.default_contact_impedance` | `.contact_impedance` |
+
+Use `.write` followed by the effective field name to declare a write, for example `links.write.mass`.
+Accessing the property only creates a declaration. Bind it in `FuncEventCfg`'s `params` and fill the output
+Tensor in place in the numerical callback. Writes leave nominal model values unchanged.
+
+For geoms, `geoms.default_size` gives nominal sizes of resizable primitives and `geoms.default_local_pose`
+gives nominal poses relative to the parent link. Write through `geoms.write.size` and `geoms.write.pose`,
+respectively. `geoms.position` and `geoms.quaternion` read live world-space poses.
 
 Terms can also pass `SimDataQuery` objects as arguments to `ObsTerm`, `RewardTerm`, and
 other numerical terms; the framework collects the queries and supplies their tensors at invocation.
@@ -771,18 +791,18 @@ the following simulator leaves; `default_position` is declared only when using t
 
 | `simbinding` key | Declaration | Shape / meaning |
 | --- | --- | --- |
-| `ctrl_range` | `self.actuators.range` (`ActuatorControlRangeQuery`) | `(A, 2)`, nominal control bounds |
+| `ctrl_range` | `self.actuators.default_range` (`ActuatorControlRangeQuery`) | `(A, 2)`, nominal control bounds |
 | `ctrl` | `CtrlTargetsWrite` | `(N, A)`, explicit control output buffer |
 | `default_position` | `ActuatorJointPositionQuery(selection=..., key_pose="default")` | `(A,)`, named default pose, only with `use_default_offset=True` |
 
-`ActuatorControlRangeQuery`, also declared by `ActuatorSelector.range`, reads raw nominal
+`ActuatorControlRangeQuery`, also declared by `ActuatorSelector.default_range`, reads raw nominal
 control bounds for any actuator type; a missing range (`None`) becomes `(-inf, inf)`.
-The position action directly binds `self.actuators.range` in both modes without adding
+The position action directly binds `self.actuators.default_range` in both modes without adding
 POSITION-type or defined-range requirements.
 
 `action_scale` must be finite and positive; ordinary mode uses this static setting directly. Enabling
 `JointPositionActionCfg.action_scales_by_effort_limit_over_p_gain` additionally declares
-`kp` (`self.actuators.default_kp`, `(A,)`) and `force_range` (`self.actuators.force_range`, `(A, 2)`),
+`kp` (`self.actuators.default_kp`, `(A,)`) and `force_range` (`self.actuators.default_force_range`, `(A, 2)`),
 and uses `action_scale * max(abs(force_range)) / kp`. Force bounds must be finite with a positive
 maximum absolute value; zero nominal kp produces zero scale.
 The factory computes offsets and scales at build time. The term exposes them as two `(A,)` Tensors,
@@ -817,7 +837,7 @@ actuator joint targets; it must also be declared before compilation.
 and omits non-joint transmissions.
 Position-action outputs are clamped to `ctrl_range`, not joint limits.
 Rewards and resets that need joint limits declare `JointPositionLimitsQuery(selection=joints)`
-(or `joints.position_limits`), binding one `(J, 2)` `position_limits` Tensor.
+(or `joints.default_position_limits`), binding one `(J, 2)` `position_limits` Tensor.
 Column 0 is the lower bound and column 1 the upper bound; numerical functions use
 `position_limits[:, 0]` and `position_limits[:, 1]`.
 They do not read limits from the action term or its `sim` mapping.
@@ -826,7 +846,7 @@ The G1 walk deploy exporter still requires the resolved action offset to equal
 `RobotSpec.default_joint_position`; arbitrary offsets are not added to the artifact schema.
 
 `ActuatorSelector` also provides `.ctrl` and `.write.ctrl`, plus independent nominal model
-Queries `.default_kp`, `.default_damping`, `.range`, and `.force_range`; there is no `.specs`
+Queries `.default_kp`, `.default_damping`, `.default_range`, and `.default_force_range`; there is no `.specs`
 bundle. The nominal-field properties return the corresponding canonical model Queries.
 Gains have shape `(A,)`, ranges `(A, 2)`, without an environment axis; absent range bounds become `(-inf, inf)`.
 Nominal values are construction-time constants, not readback of effective physical overrides.

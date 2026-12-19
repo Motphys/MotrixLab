@@ -54,8 +54,8 @@ def test_quadruped_action_space_maps_to_actuator_control_limits(env_name: str, m
     env = registry.make(env_name, num_envs=2, mode="play")
     action = env.cfg.actions["joints"]
     default_query = ActuatorJointPositionQuery(selection=action.actuators, key_pose=action.key_pose)
-    model = env.sim.compile_model((action.actuators.range, default_query))
-    control_ranges = action.actuators.range.resolve(model, context="action bounds")
+    model = env.sim.compile_model((action.actuators.default_range, default_query))
+    control_ranges = action.actuators.default_range.resolve(model, context="action bounds")
     default = default_query.resolve(model, context="action default")
     reads = env.sim.compile_reads({"ctrl": action.actuators.ctrl})
     env.initialize()

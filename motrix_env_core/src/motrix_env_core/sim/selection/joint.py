@@ -12,6 +12,7 @@ from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.selection._names import _resolve_engine_names, _resolve_names
 
 if TYPE_CHECKING:
+    from motrix_env_core.sim import read
     from motrix_env_core.sim.model import (
         InitialJointPositionQuery,
         JointArmatureQuery,
@@ -93,32 +94,53 @@ class JointSelector:
         return InitialJointPositionQuery(selection=self)
 
     @property
-    def position_limits(self) -> JointPositionLimitsQuery:
+    def default_position_limits(self) -> JointPositionLimitsQuery:
         """Declare selected lower/upper joint limits, resolved at build time."""
         from motrix_env_core.sim.model import JointPositionLimitsQuery
 
         return JointPositionLimitsQuery(selection=self)
 
     @property
-    def armature(self) -> JointArmatureQuery:
+    def default_armature(self) -> JointArmatureQuery:
         """Declare nominal armature values in selected order."""
         from motrix_env_core.sim.model import JointArmatureQuery
 
         return JointArmatureQuery(selection=self)
 
     @property
-    def damping(self) -> JointDampingQuery:
+    def default_damping(self) -> JointDampingQuery:
         """Declare nominal damping values in selected order."""
         from motrix_env_core.sim.model import JointDampingQuery
 
         return JointDampingQuery(selection=self)
 
     @property
-    def friction_loss(self) -> JointFrictionLossQuery:
+    def default_friction_loss(self) -> JointFrictionLossQuery:
         """Declare nominal friction_loss values in selected order."""
         from motrix_env_core.sim.model import JointFrictionLossQuery
 
         return JointFrictionLossQuery(selection=self)
+
+    @property
+    def armature(self) -> read.JointArmatureQuery:
+        """Read effective per-world joint armature, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.JointArmatureQuery(selection=self)
+
+    @property
+    def damping(self) -> read.JointDampingQuery:
+        """Read effective per-world joint damping, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.JointDampingQuery(selection=self)
+
+    @property
+    def friction_loss(self) -> read.JointFrictionLossQuery:
+        """Read effective per-world joint friction loss, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.JointFrictionLossQuery(selection=self)
 
 
 @dataclass(frozen=True)

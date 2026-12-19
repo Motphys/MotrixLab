@@ -23,7 +23,7 @@ _SIM_DATA_QUERIES = {
     "dof_vel": DofVelocityQuery(),
     "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
 }
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 

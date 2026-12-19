@@ -25,7 +25,6 @@ from motrix_env_core.mdp.observations import (
     body_linear_velocity_obs,
 )
 from motrix_env_core.mdp.rewards import action_rate_reward, dof_limit_reward, undesired_contacts_reward
-from motrix_env_core.sim.model import JointPositionLimitsQuery
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
@@ -169,7 +168,7 @@ def make_wbt_rewards_cfg(
             params={
                 "soft_limit": 0.9,
                 "cap": 5.0,
-                "position_limits": joints.position_limits,
+                "position_limits": joints.default_position_limits,
                 "robot_dof_pos": joints.position,
             },
             weight=-10.0,
@@ -259,7 +258,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
             params={
                 "writes": {"position": joints.write.position, "velocity": joints.write.velocity},
                 "noise": 0.1,
-                "position_limits": JointPositionLimitsQuery(selection=joints),
+                "position_limits": joints.default_position_limits,
             },
         ),
     }

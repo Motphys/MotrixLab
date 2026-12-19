@@ -12,7 +12,14 @@ from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.selection._names import _resolve_engine_names, _resolve_names
 
 if TYPE_CHECKING:
-    from motrix_env_core.sim.model import GeomContactImpedanceQuery, GeomContactResponseQuery
+    from motrix_env_core.sim import read
+    from motrix_env_core.sim.model import (
+        GeomContactImpedanceQuery,
+        GeomContactResponseQuery,
+        GeomFrictionQuery,
+        GeomLocalPoseQuery,
+        GeomSizeQuery,
+    )
     from motrix_env_core.sim.read import (
         GeomLinearVelocityQuery,
         GeomPairCollidingQuery,
@@ -24,6 +31,7 @@ if TYPE_CHECKING:
         GeomContactResponseWrite,
         GeomFrictionWrite,
         GeomPoseWrite,
+        GeomSizeWrite,
     )
 
 
@@ -85,18 +93,60 @@ class GeomSelector:
         return GeomWriteAccessor(self)
 
     @property
-    def contact_response(self) -> GeomContactResponseQuery:
+    def default_size(self) -> GeomSizeQuery:
+        """Declare nominal primitive sizes, unaffected by per-environment overrides."""
+        from motrix_env_core.sim.model import GeomSizeQuery
+
+        return GeomSizeQuery(selection=self)
+
+    @property
+    def default_local_pose(self) -> GeomLocalPoseQuery:
+        """Declare nominal xyz + xyzw poses relative to the parent link."""
+        from motrix_env_core.sim.model import GeomLocalPoseQuery
+
+        return GeomLocalPoseQuery(selection=self)
+
+    @property
+    def default_friction(self) -> GeomFrictionQuery:
+        """Declare nominal friction parameters in selected order."""
+        from motrix_env_core.sim.model import GeomFrictionQuery
+
+        return GeomFrictionQuery(selection=self)
+
+    @property
+    def default_contact_response(self) -> GeomContactResponseQuery:
         """Declare nominal contact_response values in selected order."""
         from motrix_env_core.sim.model import GeomContactResponseQuery
 
         return GeomContactResponseQuery(selection=self)
 
     @property
-    def contact_impedance(self) -> GeomContactImpedanceQuery:
+    def default_contact_impedance(self) -> GeomContactImpedanceQuery:
         """Declare nominal contact_impedance values in selected order."""
         from motrix_env_core.sim.model import GeomContactImpedanceQuery
 
         return GeomContactImpedanceQuery(selection=self)
+
+    @property
+    def friction(self) -> read.GeomFrictionQuery:
+        """Read effective per-world geom friction, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.GeomFrictionQuery(selection=self)
+
+    @property
+    def contact_response(self) -> read.GeomContactResponseQuery:
+        """Read effective per-world geom contact response, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.GeomContactResponseQuery(selection=self)
+
+    @property
+    def contact_impedance(self) -> read.GeomContactImpedanceQuery:
+        """Read effective per-world geom contact impedance, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.GeomContactImpedanceQuery(selection=self)
 
 
 @dataclass(frozen=True)
@@ -143,6 +193,13 @@ class GeomWriteAccessor:
     """Declaration-only parameter writes for selected geoms."""
 
     selection: GeomSelector
+
+    @property
+    def size(self) -> GeomSizeWrite:
+        """Declare absolute primitive size overrides."""
+        from motrix_env_core.sim.write import GeomSizeWrite
+
+        return GeomSizeWrite(selection=self.selection)
 
     @property
     def pose(self) -> GeomPoseWrite:

@@ -165,7 +165,7 @@ def test_dof_limit_reward_aligns_model_limits_with_reordered_joint_positions() -
         params={
             "soft_limit": 0.5,
             "cap": 2.0,
-            "position_limits": joints.position_limits,
+            "position_limits": joints.default_position_limits,
             "robot_dof_pos": joints.position,
         },
         weight=-1.0,

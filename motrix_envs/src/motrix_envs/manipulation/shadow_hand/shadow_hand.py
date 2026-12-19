@@ -42,7 +42,7 @@ _SIM_DATA_QUERIES = {
     "fingertip_ang_vel": LinkSelector(entity=None, names=_FINGERTIP_LINKS).angular_velocity,
 }
 
-_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CTRL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _HAND_JOINT_POSITION_LIMITS_QUERY = BodyJointPositionLimitsQuery(
     selection=BodySelector(entity=None, names="rh_forearm")
 )

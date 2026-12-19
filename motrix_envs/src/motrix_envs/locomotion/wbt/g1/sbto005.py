@@ -16,18 +16,12 @@ from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
 from motrix_env_core.mdp.randomization import randomize_link_inertia
-from motrix_env_core.sim.model import (
-    GeomFrictionQuery,
-    JointPositionLimitsQuery,
-    LinkCenterOfMassQuery,
-    LinkMassQuery,
-    SimModelDeclaration,
-)
+from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector
-from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkMassWrite, SimWrite
+from motrix_env_core.sim.write import SimWrite
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
 
@@ -76,7 +70,7 @@ class CarryJointPositionActionCfg(JointPositionActionCfg):
 
     @property
     def simbinding(self) -> dict[str, SimModelDeclaration | SimDataQuery | SimWrite]:
-        return {**super().simbinding, "joint_limits": JointPositionLimitsQuery(selection=self.joints)}
+        return {**super().simbinding, "joint_limits": self.joints.default_position_limits}
 
     def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> JointPositionActionTerm:
         # Restrict executed targets to the inner 95% without narrowing the policy space.
@@ -175,18 +169,21 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
         joints=joints,
         action_scales_by_effort_limit_over_p_gain=True,
     )
+    floor = GeomSelector(entity="floor", names=(_FLOOR_GEOM,))
+    carry_links = LinkSelector(names=_CARRY_LINKS, preserve_order=True)
+    torso = LinkSelector(names=(_TORSO_LINK,))
     cfg.events["carry_dynamics"] = FuncEventCfg(
         func=randomize_carry_dynamics,
         mode="reset",
         params={
             "sim_writes": {
-                "friction": GeomFrictionWrite(selection=GeomSelector(entity="floor", names=(_FLOOR_GEOM,))),
-                "mass": LinkMassWrite(selection=LinkSelector(names=_CARRY_LINKS, preserve_order=True)),
-                "com": LinkComWrite(selection=LinkSelector(names=(_TORSO_LINK,))),
+                "friction": floor.write.friction,
+                "mass": carry_links.write.mass,
+                "com": torso.write.center_of_mass,
             },
-            "nominal_friction": GeomFrictionQuery(selection=GeomSelector(entity="floor", names=(_FLOOR_GEOM,))),
-            "nominal_mass": LinkMassQuery(selection=LinkSelector(names=_CARRY_LINKS, preserve_order=True)),
-            "nominal_com": LinkCenterOfMassQuery(selection=LinkSelector(names=(_TORSO_LINK,))),
+            "nominal_friction": floor.default_friction,
+            "nominal_mass": carry_links.default_mass,
+            "nominal_com": torso.default_center_of_mass,
             "friction_range": (0.3, 1.2),
             "mass_scale_range": (0.8, 1.2),
             "com_offset": torch.tensor((0.02, 0.02, 0.02), dtype=torch.float32),
@@ -196,8 +193,8 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
         func=randomize_link_inertia,
         mode="reset",
         params={
-            "output": LinkSelector(names=_CARRY_LINKS, preserve_order=True).write.inertia,
-            "nominal": LinkSelector(names=_CARRY_LINKS, preserve_order=True).inertia,
+            "output": carry_links.write.inertia,
+            "nominal": carry_links.default_inertia,
             "log_range": (-0.1, 0.1),
             "shear_range": (-0.05, 0.05),
         },
@@ -212,7 +209,7 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
             "velocity_limit": 100.0,
             "position": joints.position,
             "velocity": joints.velocity,
-            "limits": JointPositionLimitsQuery(selection=joints),
+            "limits": joints.default_position_limits,
         },
         metric_names=("dof_limit_violation_max", "dof_vel_abs_max"),
     )

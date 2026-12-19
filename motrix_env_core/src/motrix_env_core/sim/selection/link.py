@@ -14,7 +14,8 @@ from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.selection._names import _resolve_engine_names, _resolve_names
 
 if TYPE_CHECKING:
-    from motrix_env_core.sim.model import LinkInertiaQuery
+    from motrix_env_core.sim import read
+    from motrix_env_core.sim.model import LinkCenterOfMassQuery, LinkInertiaQuery, LinkMassQuery
     from motrix_env_core.sim.read import (
         LinkAngularVelocityQuery,
         LinkLinearVelocityQuery,
@@ -130,11 +131,46 @@ class LinkSelector(LinkSelectorBase):
         return LinkWriteAccessor(self)
 
     @property
-    def inertia(self) -> LinkInertiaQuery:
+    def default_inertia(self) -> LinkInertiaQuery:
         """Declare nominal inertia values in selected order."""
         from motrix_env_core.sim.model import LinkInertiaQuery
 
         return LinkInertiaQuery(selection=self)
+
+    @property
+    def default_mass(self) -> LinkMassQuery:
+        """Declare nominal link mass in selected order."""
+        from motrix_env_core.sim.model import LinkMassQuery
+
+        return LinkMassQuery(selection=self)
+
+    @property
+    def mass(self) -> read.LinkMassQuery:
+        """Read effective per-world link mass, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.LinkMassQuery(selection=self)
+
+    @property
+    def default_center_of_mass(self) -> LinkCenterOfMassQuery:
+        """Declare nominal link center of mass in selected order."""
+        from motrix_env_core.sim.model import LinkCenterOfMassQuery
+
+        return LinkCenterOfMassQuery(selection=self)
+
+    @property
+    def center_of_mass(self) -> read.LinkCenterOfMassQuery:
+        """Read effective per-world link center of mass, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.LinkCenterOfMassQuery(selection=self)
+
+    @property
+    def inertia(self) -> read.LinkInertiaQuery:
+        """Read effective per-world link inertia, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.LinkInertiaQuery(selection=self)
 
 
 @dataclass(frozen=True)

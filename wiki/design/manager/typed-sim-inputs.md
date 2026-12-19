@@ -118,8 +118,10 @@ kernel-data 不识别 sim 专用 metadata。共享读取与指标物化、绑定
 `GeomPoseWrite(selection=GeomSelector(...))` 声明相对父 link 的绝对局部位姿，布局为
 `[x, y, z, qx, qy, qz, qw]`。str 目标绑定 `(N, 7)`，tuple 目标绑定 `(N, G, 7)`；
 与实时世界坐标 `GeomPositionQuery` / `GeomQuaternionQuery` 区分，不把世界 pose 当作局部值写入。
-`selector.write.pose` 返回同一声明。名义局部 pose 来自 `GeomSpecsQuery` 的 `GeomSpec.local_pose`，
-消费者如需数值参数树，应显式声明返回 Tensor 的模型输入，不在 callback 解析模型或场景。
+`selector.write.pose` 返回同一声明。`selector.default_local_pose`（`GeomLocalPoseQuery`）返回名义局部位姿，
+`selector.default_size`（`GeomSizeQuery`）返回可调整尺寸的基本几何体的名义尺寸，与 `selector.write.size`
+采用相同的三分量约定。两者按选择顺序返回 float32 Tensor，不含环境轴；str 目标为 `(7,)` / `(3,)`，
+tuple 目标为 `(G, 7)` / `(G, 3)`。需要平面等其他几何类型的结构信息时使用 `GeomSpecsQuery`。
 
 局部 pose 与尺寸是独立覆盖通道，可在同一 WriteProgram 合并；二者均不自动改变质量、COM 或惯量。
 任务需要尺寸与惯性联动时，必须显式写入各通道并保持一致。MotrixSim 后端映射到
@@ -289,12 +291,31 @@ reset 直接声明 `BodySelector(...).write`，不注入名称字符串。相对
 `SimModelDeclaration` 只读模型事实，不修改模型或名义 Tensor；组件专用的派生数据由消费组件持有。
 Action 使用 `simbinding` 中的模型 Input 构造其自有索引或状态；
 Command 配置直接根据已声明的 scene robot 配置构造 term；Event 在 `params` 中声明模型 Input，由框架统一绑定。
+物理参数的 Selector 属性按数据来源区分：`default_` 前缀声明 `sim.model` 中无环境轴的名义值，
+下列无前缀属性声明 `sim.read` 中包含 override 的有效值，带环境轴。`.write` 后使用无前缀的字段名。
+例如 `links.default_mass` 是随机化基准，`links.mass` 是最近一次刷新时的有效质量，`links.write.mass` 是写入声明。
+
+| Selector | 名义值 | 有效值 |
+| --- | --- | --- |
+| `ActuatorSelector` | `.default_kp` | `.kp` |
+| `ActuatorSelector` | `.default_damping` | `.damping` |
+| `ActuatorSelector` | `.default_force_range` | `.force_range` |
+| `JointSelector` | `.default_armature` | `.armature` |
+| `JointSelector` | `.default_damping` | `.damping` |
+| `JointSelector` | `.default_friction_loss` | `.friction_loss` |
+| `LinkSelector` | `.default_mass` | `.mass` |
+| `LinkSelector` | `.default_center_of_mass` | `.center_of_mass` |
+| `LinkSelector` | `.default_inertia` | `.inertia` |
+| `GeomSelector` | `.default_friction` | `.friction` |
+| `GeomSelector` | `.default_contact_response` | `.contact_response` |
+| `GeomSelector` | `.default_contact_impedance` | `.contact_impedance` |
+
 仅传递名义值时直接使用具体 `ModelQuery`（继承 `SimModelDeclaration`），绑定模型编译结果，
 不添加同义准备层或实时 backend 查询。例如关节参数、actuator force range 与 contact response
 随机化直接绑定相应 Query。JointArmatureQuery、JointDampingQuery、JointFrictionLossQuery
 只接受 JointSelector；LinkInertiaQuery 只接受 LinkSelector；GeomContactResponseQuery 与
 GeomContactImpedanceQuery 只接受 GeomSelector，均通过 `selection` 声明，不接受原始目标 tuple。惯量直接使用普通 `FuncEventCfg(func=randomize_link_inertia, params=...)`，
-在 `params` 中唯一声明 `nominal: links.inertia`、`output: links.write.inertia`、`log_range` 与 `shear_range`。
+在 `params` 中唯一声明 `nominal: links.default_inertia`、`output: links.write.inertia`、`log_range` 与 `shear_range`。
 `randomize_link_inertia` 每次触发时从只读名义惯量转换 second moment、校验物理有效性与采样数值边界，
 再采样与写入。派生数据只属于本次调用，不缓存或使用初始化钩子，不修改借用的名义 Tensor，
 不手工解析 Input，也不为 `EventCfg` 增设 `model_queries()`。模型 Query 直接放在消费者的参数树中，
@@ -409,9 +430,9 @@ Root selector 返回单 link 信号，不保留 link 轴；集合 selector 即�
 `LinkSelector(entity=None, names=engine_names)` 显式指定集合，不支持省略 names 或全场 pattern 搜索。
 非空 entity 始终按原有 entity-local 规则解析，不接受 engine 名 fallback。
 
-名义模型属性拆成 `default_kp`、`default_damping`、`range`、`force_range`，不提供 `.specs`
+名义模型属性拆成 `default_kp`、`default_damping`、`default_range`、`default_force_range`，不提供 `.specs`
 大包。gain/damping 返回 `(A,)`；范围返回 `(A,2)`，无界范围表示 `(-inf,inf)`。
-`.range` 声明通用 `ActuatorControlRangeQuery`，读取任意 actuator 类型的控制范围；
+`.default_range` 声明通用 `ActuatorControlRangeQuery`，读取任意 actuator 类型的控制范围；
 `ctrl_range=None` 时返回 `(-inf,inf)`，不要求 POSITION 类型。它们返回 `sim.model` 中实现 `ModelQuery`（继承 `SimModelDeclaration`）的 canonical
 `ActuatorKpQuery`、`ActuatorDampingQuery`、`ActuatorControlRangeQuery`、`ActuatorForceRangeQuery`，
 构建期按选中顺序绑定，无环境轴，不等于物理 override 后的实时参数读回。
@@ -420,7 +441,7 @@ Root selector 返回单 link 信号，不保留 link 轴；集合 selector 即�
 
 `ActionCfg.actuators: ActuatorSelector | None` 默认为 `ActuatorSelector("robot")`，省略名称时选择 robot 实体全部 actuator；`None` 表示不保留执行器路由。配置不提供 `actuator_names`。Selector 使用 entity-local actuator 名，不是 target joint 名；框架保留未知、重复和跨 action 路由重叠校验。写入由 ActionCfg 的 `simbinding` property 显式声明，不从路由隐式生成。
 
-`JointPositionActionCfg` 在普通模式下的 `simbinding` 声明 `ctrl_range`（`self.actuators.range`，即 `ActuatorControlRangeQuery`）与显式 `ctrl`（`CtrlTargetsWrite`），不声明 joint limits、kp 或 force range。`use_default_offset=True` 时额外声明 `default_position=ActuatorJointPositionQuery(selection=cfg.actuators, key_pose="default")`；False 时不声明姿态依赖。effort-normalized 模式额外声明 `self.actuators.default_kp` 与 `self.actuators.force_range`。模型结果按选中 actuator 顺序排列，default_position、kp 为 `(A,)`，范围为 `(A,2)`。
+`JointPositionActionCfg` 在普通模式下的 `simbinding` 声明 `ctrl_range`（`self.actuators.default_range`，即 `ActuatorControlRangeQuery`）与显式 `ctrl`（`CtrlTargetsWrite`），不声明 joint limits、kp 或 force range。`use_default_offset=True` 时额外声明 `default_position=ActuatorJointPositionQuery(selection=cfg.actuators, key_pose="default")`；False 时不声明姿态依赖。effort-normalized 模式额外声明 `self.actuators.default_kp` 与 `self.actuators.default_force_range`。模型结果按选中 actuator 顺序排列，default_position、kp 为 `(A,)`，范围为 `(A,2)`。
 
 `action_space()` 根据控制范围、偏移和缩放构建策略动作空间，`__call__()` 返回 `JointPositionActionTerm`。`use_default_offset=True` 时借用 `model["default_position"]`，忽略标量 `offset`；False 时按 `model["ctrl_range"]` 的执行器行数、dtype 和 device 将 `offset: float = 0.0` 广播为 `(A,)`，不读取 default key pose。
 `JointPositionActionTerm` 显式保存名义控制范围与供 deploy 读取的 `action_offsets`、`action_scales`。`process(actions)` 计算 `actions * action_scales + action_offsets`，按 actuator 控制范围而非 joint limits 裁剪，写入 `self.sim["ctrl"]`。
@@ -438,11 +459,11 @@ ActionManager 仅持有有序 engine 名 tuple 路由。
 不经同义 Input 包装，不隐藏依赖，也不自动补编译。
 `ActuatorJointPositionQuery` 必须在编译前直接声明，按选择顺序编译命名姿态 `(A,)`。
 缺少关节目标或 pose 明确报错，不从未声明的 body pose 隐式派生。
-`ActuatorControlRangeQuery` 只读取原始名义控制范围，`ctrl_range=None` 时返回 `(-inf, inf)`，不校验 POSITION 类型或要求范围已定义。位置 action 在两种模式下都直接绑定 `self.actuators.range`，不额外声明类型或范围校验依赖，也不新增结构元数据 Input。
+`ActuatorControlRangeQuery` 只读取原始名义控制范围，`ctrl_range=None` 时返回 `(-inf, inf)`，不校验 POSITION 类型或要求范围已定义。位置 action 在两种模式下都直接绑定 `self.actuators.default_range`，不额外声明类型或范围校验依赖，也不新增结构元数据 Input。
 缩放及其必要物理校验由 action 负责：action_scale 必须有限且为正；普通模式填充 action_scale，不读取 gains 或 force limits；effort-normalized 模式使用 `action_scale * max(abs(force_range)) / kp`，要求有限 force range 及正 effort limit，零 kp 对应零 scale。Input 只返回原始名义模型属性，不承担动作策略推导；控制范围的构建期键为 `model["ctrl_range"]`。
 
 需要关节限位的 reward/reset 直接声明 `JointPositionLimitsQuery(selection=joints)`
-或 `joints.position_limits`，绑定单个 `(J, 2)` `position_limits` Tensor。数值函数通过
+或 `joints.default_position_limits`，绑定单个 `(J, 2)` `position_limits` Tensor。数值函数通过
 `position_limits[:, 0]` / `position_limits[:, 1]` 读取下限 / 上限，不使用分离的上下限 Query，
 不依赖动作项或其 `sim` 映射。
 G1 walk deploy 仍要求解析后的 action offset 等于 `RobotSpec.default_joint_position`，artifact schema 不增加任意 offset 字段。

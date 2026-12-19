@@ -52,7 +52,7 @@ _SIM_DATA_QUERIES = {
 }
 
 
-_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).range
+_ACTUATOR_CONTROL_RANGE_QUERY = ActuatorSelector(entity=None).default_range
 _DOF_POSITION_LIMITS_QUERY = DofPositionLimitsQuery()
 _TURN_GEOM_SPECS_QUERY = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("cap1", "target_geom")))
 
