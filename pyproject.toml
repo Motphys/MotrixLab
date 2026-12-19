@@ -88,8 +88,8 @@ environments = ["sys_platform == 'darwin'", "sys_platform != 'darwin'"]
 package = false
 prerelease = "if-necessary-or-explicit"
 constraint-dependencies = [
-    "motrixsim-core===1.0.1.dev143439+nightly",
-    "motrixsim-gpu===1.0.1.dev143439+nightly",
+    "motrixsim-core===1.0.1.dev147054+nightly",
+    "motrixsim-gpu===1.0.1.dev147054+nightly",
 ]
 # The forwarding extras are mutually exclusive. uv also collects motrix-rl's
 # member-local conflicts when resolving this workspace.

@@ -33,7 +33,7 @@ bindings used for training-panel GPU metrics), Hydra/OmegaConf,
 SKRL, RSL-RL, PyTorch/JAX, ONNX Runtime, TensorBoard, and the Unitree SDK2
 Python package. Their licenses are not replaced by the MotrixLab license.
 MotrixSim is provided by `motrixsim-core`, pinned to
-`1.0.1.dev143439+nightly` in the workspace dependency lock.
+`1.0.1.dev147054+nightly` in the workspace dependency lock.
 The release process should generate a dependency license report from the final
 lock file (for example with `pip-licenses`) and attach it to each release.
 
