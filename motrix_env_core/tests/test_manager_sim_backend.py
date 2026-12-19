@@ -123,11 +123,12 @@ class _FakeWriteProgram(WriteProgram):
         if self._reset:
             self._backend.dof_pos[ids] = torch.tensor([0.5, -0.5], dtype=torch.float32)
             self._backend.dof_vel[ids] = 0.0
-            for name, buffer in self._buffers.items():
-                if name in self._joint_position_writes or name.endswith("_position"):
-                    self._backend.dof_pos[ids] = buffer[ids]
-                elif name.endswith("_velocity"):
-                    self._backend.dof_vel[ids] = buffer[ids]
+        for name, buffer in self._buffers.items():
+            if name in self._joint_position_writes or (self._reset and name.endswith("_position")):
+                self._backend.dof_pos[ids] = buffer[ids]
+            elif self._reset and name.endswith("_velocity"):
+                self._backend.dof_vel[ids] = buffer[ids]
+        if self._reset:
             self._backend.reset_calls.append((ids.clone(), self._backend.dof_pos[ids].clone()))
             self._backend.ctrl_targets[ids] = 0.0
         for name, route in self._velocity_routes.items():
@@ -234,7 +235,7 @@ class _FakeBackend(SimBackend):
     def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
-    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _compile_writes(self, writes, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 
@@ -800,6 +801,43 @@ def test_functional_reset_event_kwargs_reach_resolver_and_runtime(
     expected[1] = before[1] * 2.0 + shift
     torch.testing.assert_close(env.sim.dof_pos, expected)
     assert len(env.sim.reset_calls) == 2
+
+
+def test_startup_runs_once_on_full_batch_before_initial_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    samples = []
+
+    def sample(ctx: ManagerContext, env_ids: torch.Tensor, *, position: torch.Tensor) -> None:
+        samples.append(position[env_ids].clone())
+
+    def seed_position(ctx: ManagerContext, env_ids: torch.Tensor, *, position: torch.Tensor) -> None:
+        position.copy_(env_ids[:, None] + 10)
+
+    position = BodyJointPositionQuery(selection=BodySelector("robot"))
+    cfg = _FakeManagerCfg(
+        events={
+            "seed_position": FuncEventCfg(
+                mode="startup",
+                func=seed_position,
+                params={"position": JointPositionWrite(selection=JointSelector("robot"))},
+            ),
+            "startup_sample": FuncEventCfg(mode="startup", func=sample, params={"position": position}),
+            "reset_sample": FuncEventCfg(mode="reset", func=sample, params={"position": position}),
+        }
+    )
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    assert not samples
+    initial = torch.arange(6, dtype=torch.float32).reshape(3, 2)
+    env.sim.dof_pos.copy_(initial)
+    env.initialize()
+    startup_snapshot, reset_snapshot = samples
+    torch.testing.assert_close(startup_snapshot, initial)
+    torch.testing.assert_close(reset_snapshot, torch.tensor([[10.0, 10.0], [11.0, 11.0], [12.0, 12.0]]))
+    torch.testing.assert_close(env.sim.dof_pos, torch.tensor([[0.5, -0.5]]).expand_as(initial))
+    env.reset(torch.tensor([2]), sim_reset_ids=torch.tensor([0]))
+    env.initialize()
+    assert len(samples) == 4  # One startup and three resets, including both initializations.
+    assert env.sim.write_count == 1
 
 
 @pytest.mark.parametrize("compiled", [False, True])

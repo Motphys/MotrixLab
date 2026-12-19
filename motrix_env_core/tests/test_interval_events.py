@@ -83,7 +83,12 @@ class _Backend(SimBackend):
         raise AssertionError("Interval events must not compile simulator reads")
 
     def compile_writes(
-        self, writes: Mapping[str, SimWrite], *, reset: bool = False, forward_kinematics: bool = True
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool = False,
+        reset_overrides: bool = True,
+        forward_kinematics: bool = True,
     ) -> WriteProgram:
         assert not reset, "An interval write must not reset the simulator"
         compiler = Mock(spec=SimWriteCompiler)
@@ -122,7 +127,7 @@ def _functional_velocity(
 
 
 @pytest.mark.parametrize("params", [{"scale": 2.0}, {"bias": 5.0, "increment": 4.0, "scale": 2.0}])
-@pytest.mark.parametrize("mode", ["interval", "step"])
+@pytest.mark.parametrize("mode", ["interval", "step", "startup"])
 def test_functional_event_defaults_and_keyword_only_params_reach_backend(params: dict[str, float], mode: str) -> None:
     manager, backend, ctx = _manager(
         {
@@ -146,6 +151,9 @@ def test_functional_event_defaults_and_keyword_only_params_reach_backend(params:
         assert backend.writes == []
         manager.apply_interval(ctx, 0.5)
         ids = torch.tensor([1, 3])
+    elif mode == "startup":
+        manager.apply_startup(ctx, sim_states={})
+        ids = torch.arange(4)
     else:
         program, buffers = _compile_step_writes(manager, backend)
         manager.bind_step_buffers(buffers)
@@ -206,7 +214,7 @@ def test_functional_event_validates_keyword_values_at_manager_boundary() -> None
         _manager({"invalid": cfg})
 
 
-@pytest.mark.parametrize("mode", ["interval", "step", "reset"])
+@pytest.mark.parametrize("mode", ["interval", "step", "reset", "startup"])
 def test_event_query_arguments_require_tensor_annotation(mode: str) -> None:
     cfg = FuncEventCfg(
         func=_functional_velocity,
@@ -271,7 +279,7 @@ def _build_context(num_envs: int) -> BuildContext:
 
 def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager, _Backend, ManagerContext]:
     backend = _Backend(num_envs)
-    manager = EventManager(cfgs, _build_context(num_envs), backend)
+    manager = EventManager(cfgs, _build_context(num_envs))
     ctx = ManagerContext(
         env_id=torch.arange(num_envs),
         actions={},
@@ -287,7 +295,7 @@ def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager
         reward=torch.zeros(num_envs),
         rand=RandomSource(),
     )
-    manager.bind_calls({}, {})
+    manager.bind_calls({}, {}, sim=backend)
     return manager, backend, ctx
 
 
@@ -355,8 +363,8 @@ def test_velocity_kick_uses_backend_device_not_default_device(use_tensor: bool) 
         interval_range_s=(0.125, 0.125),
     )
     with torch.device(backend.velocity.device):
-        manager = EventManager({"push": cfg}, _build_context(4), backend)
-    manager.bind_calls({}, {})
+        manager = EventManager({"push": cfg}, _build_context(4))
+    manager.bind_calls({}, {}, sim=backend)
     _, _, ctx = _manager({})
     before = backend.velocity.clone()
     manager.reset(torch.arange(4, device="cuda"))
@@ -426,9 +434,8 @@ def test_interval_dispatch_uses_context_supplied_for_each_call() -> None:
             )
         },
         _build_context(4),
-        backend,
     )
-    manager.bind_calls({query: "velocity"}, {})
+    manager.bind_calls({query: "velocity"}, {}, sim=backend)
     _, _, ctx = _manager({})
     manager.reset(torch.arange(4))
     backend.velocity.zero_()

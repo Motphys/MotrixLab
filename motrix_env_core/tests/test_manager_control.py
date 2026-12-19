@@ -37,7 +37,12 @@ class NativeState:
         self.executions = 0
 
     def compile_writes(
-        self, writes: Mapping[str, SimWrite], *, reset: bool = False, forward_kinematics: bool = True
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool = False,
+        reset_overrides: bool = True,
+        forward_kinematics: bool = True,
     ) -> WriteProgram:
         return NativeWrites(self, writes, reset)
 

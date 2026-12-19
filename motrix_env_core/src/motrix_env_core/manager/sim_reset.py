@@ -76,7 +76,8 @@ class ResetManager:
                     raise ValueError(f"Duplicate simulator reset write key {key!r}.")
                 flat_writes[key] = write
         self._controls = controls
-        self.program = sim.compile_writes(flat_writes, reset=True)
+        # Reset motion state; events explicitly replace any per-world physical parameters.
+        self.program = sim.compile_writes(flat_writes, reset=True, reset_overrides=False)
         self.buffers = tuple(
             self.program.buffer(f"{term_name}.{output_name}")
             for term_name, term_writes in self.writes.items()

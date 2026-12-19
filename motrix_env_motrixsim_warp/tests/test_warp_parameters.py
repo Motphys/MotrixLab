@@ -75,6 +75,10 @@ def test_warp_override_readbacks_match_cpu_for_selected_worlds(tmp_path):
             torch.testing.assert_close(reader[key][2], writer.buffer(key)[2])
             torch.testing.assert_close(reader[key][:2], initial[key][:2])
         outputs.append(samples)
+        backend.compile_writes({}, reset=True, reset_overrides=False).execute(ids)
+        reader.execute(ids)
+        for key in writes:
+            torch.testing.assert_close(reader[key].cpu(), samples[key])
         backend.compile_writes({}, reset=True).execute(ids)
         reader.execute(ids)
         for key in writes:

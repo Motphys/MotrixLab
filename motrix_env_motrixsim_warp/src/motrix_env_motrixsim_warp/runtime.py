@@ -85,9 +85,13 @@ class MotrixSimWarpBackend(SimBackend):
         with self.physics_stream(), self.device:
             return WarpReadCompiler(self).compile(queries)
 
-    def _compile_writes(self, writes: Mapping[str, SimWrite], *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _compile_writes(
+        self, writes: Mapping[str, SimWrite], *, reset: bool, reset_overrides: bool, forward_kinematics: bool
+    ) -> WriteProgram:
         with self.physics_stream(), self.device:
-            return WarpWriteCompiler(self).compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+            return WarpWriteCompiler(self).compile(
+                writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
+            )
 
     @property
     def num_dof_pos(self) -> int:

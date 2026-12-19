@@ -125,6 +125,9 @@ class MotrixSimBackend(SimBackend):
         writes: Mapping[str, SimWrite],
         *,
         reset: bool,
+        reset_overrides: bool,
         forward_kinematics: bool,
     ) -> WriteProgram:
-        return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+        return self._write_compiler.compile(
+            writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
+        )

@@ -48,7 +48,7 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
     def _begin_compile(self) -> None:
         self._pending = []
 
-    def _build_program(self, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _build_program(self, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         native_fields: dict[str, mtx_write.WriteSource] = {}
         ctrl_owners: dict[int, str] = {}
         claimed_pos: dict[int, str] = {}
@@ -70,9 +70,9 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             # Reset (restore defaults, then apply the writes) and the FK pass
             # are baked into the native plan at compile time.
             refresh = forward_kinematics and (reset or refresh_kinematics)
-            native_program = self._model.compile_write(native_fields, reset=reset, forward_kinematic=refresh).allocate(
-                self._data
-            )
+            native_program = self._model.compile_write(
+                native_fields, reset=reset, reset_overrides=reset_overrides, forward_kinematic=refresh
+            ).allocate(self._data)
             for name in native_fields:
                 values = torch.from_numpy(native_program[name])
                 # Native setters still address a singleton target list. Expose

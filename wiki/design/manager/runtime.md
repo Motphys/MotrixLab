@@ -161,12 +161,12 @@ Term-owned `metric()` fields report state owned by commands. Independent metric 
 ### Interval events（pre-physics）
 
 `ManagerBasedEnvCfg.events` 支持 `dict[str, EventCfg]` 或继承 `ManagerEventsCfg` 的 typed config group，
-归一化保留声明顺序。任务通过 `events` 统一声明 simulator reset、step 和 interval 行为，
+归一化保留声明顺序。任务通过 `events` 统一声明 startup、simulator reset、step 和 interval 行为，
 不另设 `sim_reset` 配置组。`ResetTerm` 仅是 runtime lowering 的内部 descriptor，不是用户配置接口。
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
 在每个控制步对全部环境触发；`mode="reset"` 在初始化、显式/自动回合重置以及 sim-only
-reset 时对选中行触发。step/reset 不使用 `interval_range_s`。所有模式都允许仅更新任务状态而不声明 simulator write；只有声明了写入的事件才提交相应 simulator write。reset 生命周期本身仍执行环境的 simulator reset。自定义配置构造
+reset 时对选中行触发。`mode="startup"` 在实例首次初始化时全批执行一次，只有 interval 使用 `interval_range_s`。所有模式都允许仅更新任务状态而不声明 simulator write；只有声明了写入的事件才提交相应 simulator write。reset 生命周期本身仍执行环境的 simulator reset。自定义配置构造
 `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`；函数式配置在 `params` 中声明依赖。
 写入仅从完整参数树统一收集一次，reset 事件的 mode 为 `"reset"`。
 调度模式以 `EventCfg.mode` 为准，由 manager
@@ -177,7 +177,18 @@ reset 时对选中行触发。step/reset 不使用 `interval_range_s`。所有�
 `ManagerContext` 由环境的 resolved program 持有，每次通过
 `EventManager.apply_interval(ctx, dt, sim_states=map)` 显式传入；事件管理器不保存构造或执行 context。
 step 模式事件由 pre-physics fused kernel 驱动（见下节），context 同样来自 resolved program。
-所有 Event mode（reset、step、interval）均禁止在参数树中声明 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；
+Startup 在首次读取仿真快照后、首次 command reset 前按声明顺序 eager 执行，写入全批输出。
+所有 startup 事件共用阶段开始时的仿真读取快照。事件之间不刷新快照，因此后续事件不能通过 Sim Read 读到前序事件刚写入的值。
+需要共享中间结果时，可通过 `SharedData` 传递，或将相关计算合并到同一事件中。
+若有仿真写入，阶段结束后统一刷新快照，供首次 reset 读取。
+
+再次 initialize、回合和 sim-only reset 不重跑 startup。reset 先将选中环境的 DOF 状态和执行器控制恢复到后端默认值，再应用声明的写入。
+初始关节姿态应由 reset 事件设置。mocap 物体的位置和旋转不会自动恢复；要恢复完整位姿，需显式写入两者。
+
+Manager 的 reset 保留当前物理参数 override，不回放 startup，也不自动撤销 interval/step 修改。需要恢复名义值或重新采样时，由 reset 事件显式写入；若要恢复被覆盖的启动样本，任务需自行保存基线。
+直接调用 `SimBackend.compile_writes(..., reset=True)` 编译的写程序默认在执行时清除 override。`reset=False`（默认）时不执行重置，`reset_overrides` 不生效。
+
+所有 Event mode 均禁止在参数树中声明 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；
 执行器 controls 仅由 ActionTerm 声明和填写。
 
 Observation、reward、termination、event 配置由框架直接调用 `cfg(ctx)` 创建数值 term，不经过
@@ -202,7 +213,7 @@ reward 与 walk state reset 均在 `params["heightfield"]` 中直接声明同一
 不合成父级世界变换或支持任意旋转 height field，见[地形高度数据](./terrain-data.md)。
 
 无需自定义配置 factory 时，可使用
-`FuncEventCfg(func=event, params={...}, mode="reset")`；也支持 step/interval 模式。
+`FuncEventCfg(func=event, params={...}, mode="reset")`；也支持 startup/step/interval 模式。
 函数签名为 `event(ctx, env_ids, **params)`，前两个运行期参数由框架提供，不可在 `params` 中覆写。
 命名参数、keyword-only 参数及省略的默认值均在构造 runtime term 时绑定。参数支持标量、标量
 tuple、tensor、kernel-data dataclass 与嵌套字符串 key Mapping；Input、Query 与仅 event 允许的
@@ -252,7 +263,7 @@ reset 事件按 `events` 声明顺序执行。reset 事件不接收 `episode_res
 
 事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `ResetManager`；
 command reset hooks 与全部 reset 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
-由 `ResetManager` 直接通过 `SimBackend.compile_writes(..., reset=True)` 编译原生 plan，
+由 `ResetManager` 直接通过 `SimBackend.compile_writes(..., reset=True, reset_overrides=False)` 编译原生 plan，
 统一 scatter 紧凑输出后只提交一次后端 reset。执行后 `controls.reset(ids)` 只读取 actual controls，
 回填内部 requested/applied/history 并重采样所选行 lag，不推进控制时钟，绝不再次 native 提交。
 若未来其他合法来源提供显式 reset controls，必须与状态写入放在同一个原生 reset plan 中；

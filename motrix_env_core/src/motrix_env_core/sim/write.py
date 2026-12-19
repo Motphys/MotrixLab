@@ -442,6 +442,7 @@ class SimWriteCompiler(abc.ABC):
         writes: Mapping[str, SimWrite],
         *,
         reset: bool = False,
+        reset_overrides: bool = True,
         forward_kinematics: bool = True,
     ) -> WriteProgram:
         """Compile a named write set with fixed execution semantics.
@@ -450,8 +451,9 @@ class SimWriteCompiler(abc.ABC):
         assembles the program from the recorded ops.
 
         With ``reset=True``, each execution restores the selected rows' DOF
-        state, actuator controls and physical parameter overrides to backend
-        defaults before applying the writes. Kinematic (mocap) bodies retain
+        state and actuator controls to backend defaults before applying the writes.
+        Reset also clears physical parameter overrides according to backend
+        semantics unless ``reset_overrides=False``. Kinematic (mocap) bodies retain
         their current position and rotation unless explicitly written. To
         restore the initial pose, write both position and rotation.
 
@@ -461,13 +463,13 @@ class SimWriteCompiler(abc.ABC):
         self._begin_compile()
         for name, write in writes.items():
             write.compile_with(self, name)
-        return self._build_program(reset=reset, forward_kinematics=forward_kinematics)
+        return self._build_program(reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics)
 
     def _begin_compile(self) -> None:
         """Reset per-compile accumulation before dispatch; default no-op."""
 
     @abc.abstractmethod
-    def _build_program(self, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _build_program(self, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         """Assemble the program from the ops recorded during dispatch."""
 
     @abc.abstractmethod

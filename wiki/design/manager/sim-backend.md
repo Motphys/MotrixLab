@@ -6,7 +6,7 @@
 `SceneCfg` 编译为自己的模型和批量状态；前端只通过模型 query compiler、读程序、写程序、`step`、可选渲染和地形采样访问仿真，
 不接触具体 simulator 类型。
 
-Manager runtime 与任务配置见 [Manager Runtime](./runtime.md) 和 [编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)。reset write 的声明式设计见 [Reset Write Program 设计](../reset-program.md)。
+Manager runtime 与任务配置见 [Manager Runtime](./runtime.md) 和 [编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)。
 
 ## 1. 边界
 
@@ -45,7 +45,7 @@ class SimBackend(abc.ABC):
 
     def compile_reads(self, queries) -> ReadProgram: ...
 
-    def compile_writes(self, writes, *, reset=False, forward_kinematics=True) -> WriteProgram: ...
+    def compile_writes(self, writes, *, reset=False, reset_overrides=True, forward_kinematics=True) -> WriteProgram: ...
 
     def step(self, substeps: int) -> None: ...
 
@@ -83,7 +83,7 @@ backend 的内部 model/data/layout 不属于公共接口。需要 simulator 数
 - `step(substeps)` 只推进 physics。时间属于 control/training loop，reset 不通过 step 推进物理。
 - `create_renderer` 和 `sample_terrain_height` 是可选 backend capability；不支持时必须显式报错。
 
-Reset 使用 `compile_writes(writes, reset=True)` 生成的 reset-mode `WriteProgram`，不再要求 frontend 构造 scene-global canonical DOF rows。backend 私有 layout、default restore、局部状态应用和派生运动学刷新都属于该 program；完整设计见 [Reset Write Program](../reset-program.md)。
+Reset 使用 `compile_writes(writes, reset=True)` 生成的 reset-mode `WriteProgram`。`reset_overrides` 只在 reset 时有效：默认按后端规则清除物理参数覆盖值，Manager 传 `False` 保留当前参数，再应用声明的写入。backend 私有 layout、运动状态恢复、局部状态应用和派生运动学刷新都属于该 program。
 
 ### 数值编译与原生 I/O 的边界
 

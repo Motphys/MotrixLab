@@ -71,6 +71,7 @@ class MuJoCoSimBackend(SimBackend):
         writes: Mapping[str, SimWrite],
         *,
         reset: bool,
+        reset_overrides: bool,
         forward_kinematics: bool,
     ) -> WriteProgram:
         raise NotImplementedError(self._GAP)
