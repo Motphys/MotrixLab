@@ -320,6 +320,9 @@ class _SwapObsBuffer:
         self.index = 1 - self.index
 
 
+ObservationRows = dict[str, tuple[torch.Tensor, ...]]
+
+
 class ObservationManager:
     """Own static groups, observation buffers, and episode-local history.
 
@@ -355,6 +358,7 @@ class ObservationManager:
         observe_kernel: Callable[[EnvObs], None],
         *,
         publish_kernel: Callable[[EnvObs, torch.Tensor], None],
+        observe_rows_kernel: Callable[[torch.Tensor], ObservationRows] | None = None,
     ) -> None:
         """Bind raw evaluation and history publication kernels.
 
@@ -362,6 +366,7 @@ class ObservationManager:
         """
         self._observe_kernel = observe_kernel
         self._publish_kernel = publish_kernel
+        self._observe_rows_kernel = observe_rows_kernel
 
     def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
         """Return the static tensor-only publication body for this group."""
@@ -411,23 +416,29 @@ class ObservationManager:
         """Invalidate only episode-reset histories, not simulator-only resets."""
         self._history_reset.index_fill_(0, env_ids, True)
 
+    def _observe_rows(self, env_ids: torch.Tensor) -> ObservationRows:
+        # Dense selections reuse the static full-batch graph and avoid
+        # gathering each input. The count needs no device readback.
+        if self._observe_rows_kernel is not None and 0 < env_ids.numel() <= self.num_envs // 4:
+            return self._observe_rows_kernel(env_ids)
+        self._observe_kernel(self._scratch)
+        return {
+            name: self._scratch[name][env_ids].split([term.size for term in group.terms], dim=1)
+            for name, group in self.groups.items()
+        }
+
     def publish_reset(self, env_ids: torch.Tensor) -> None:
         """Repeat-fill explicit episode-reset lanes, leaving other rows untouched."""
-        reset = env_ids
-        self._observe_kernel(self._scratch)
-        frame = self._scratch
+        frames = self._observe_rows(env_ids)
         output = self._stack_buffer.current
         for name, group in self.groups.items():
             parts = []
-            offset = 0
-            for term in group.terms:
-                values = frame[name][reset, offset : offset + term.size]
-                offset += term.size
+            for term, values in zip(group.terms, frames[name], strict=True):
                 window = repeat_observation(values, max(1, term.history_length))
                 if term.history_length > 1:
-                    self._history[name, term.name][reset] = window
+                    self._history[name, term.name][env_ids] = window
                 parts.append(self._term_output(term, window))
-            output[name][reset] = torch.cat(parts, dim=-1)
+            output[name][env_ids] = torch.cat(parts, dim=-1)
         self._history_reset.index_fill_(0, env_ids, False)
 
     @staticmethod
@@ -440,14 +451,11 @@ class ObservationManager:
 
     def preview(self, env_ids: torch.Tensor) -> FinalObs:
         """Append the current endpoint to owned windows without committing history."""
-        self._observe_kernel(self._scratch)
+        frames = self._observe_rows(env_ids)
         stacked = {}
         for name, group in self.groups.items():
             parts = []
-            offset = 0
-            for term in group.terms:
-                values = self._scratch[name][env_ids, offset : offset + term.size]
-                offset += term.size
+            for term, values in zip(group.terms, frames[name], strict=True):
                 window = (
                     append_observation(self._history[name, term.name][env_ids], values)
                     if term.history_length > 1

@@ -4,7 +4,7 @@
 """Velocity-command and gait-phase command term."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -135,6 +135,18 @@ class WalkCommand(CommandTerm):
     # Batch-level curriculum gauge (0-d scalar metric) written by the reset
     # kernel; reward terms read the tensor directly.
     penalty_scale: torch.Tensor = metric(name="penalty_scale", scalar=True)
+
+    def slice_rows(self: "WalkCommand", env_ids: torch.Tensor) -> "WalkCommand":
+        return replace(
+            self,
+            command=self.command[env_ids],
+            sim={key: value[env_ids] for key, value in self.sim.items()},
+            phase_offset=self.phase_offset[env_ids],
+            sin_cos=self.sin_cos[env_ids],
+            phase=self.phase[env_ids],
+            phase_step=self.phase_step[env_ids],
+            steps=self.steps[env_ids],
+        )
 
     def update(self: "WalkCommand", ctx: ManagerContext) -> None:
         _phase(

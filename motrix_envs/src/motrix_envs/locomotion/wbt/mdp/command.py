@@ -3,7 +3,7 @@
 
 """Command terms for manager-based whole-body tracking."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from omegaconf import MISSING
@@ -90,6 +90,17 @@ class WbtMotionCommand(CommandTerm):
     # indices in place through these tensors.
     steps: torch.Tensor = metric(name="motion_step", dtype=torch.float32)
     clip_ended: torch.Tensor = metric()
+
+    def slice_rows(self: "WbtMotionCommand", env_ids: torch.Tensor) -> "WbtMotionCommand":
+        return replace(
+            self,
+            command=self.command[env_ids],
+            sim={key: value[env_ids] for key, value in self.sim.items()},
+            target_body_position_relative=self.target_body_position_relative[env_ids],
+            target_body_orientation_relative=self.target_body_orientation_relative[env_ids],
+            steps=self.steps[env_ids],
+            clip_ended=self.clip_ended[env_ids],
+        )
 
     # -- Kernel hooks ----------------------------------------------------------
     # These hooks receive a batched context (all tensors whole-batch) and run

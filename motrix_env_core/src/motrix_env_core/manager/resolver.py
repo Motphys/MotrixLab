@@ -29,6 +29,7 @@ from motrix_env_core.manager.actions import ActionTermLayout
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.kernel_data import (
     is_kernel_data,
+    iter_leaves,
 )
 from motrix_env_core.manager.metrics import MetricTerm
 from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
@@ -143,8 +144,13 @@ class PreparedArg(abc.ABC):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
         """Return the numerical argument without retaining execution mappings."""
+
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        """Return whether this argument contains an untagged tensor whose leading dim equals ``num_envs``."""
+        return False
 
 
 @dataclass(frozen=True)
@@ -152,13 +158,28 @@ class ConstantArg(PreparedArg):
     """Literal term argument passed through unchanged (strings, tensors...)."""
 
     value: Any
+    shared: bool = False
 
     def resolve(
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
         return self.value
+
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        if self.shared:
+            return False
+        value = self.value
+        if isinstance(value, (torch.Tensor, np.ndarray)):
+            return value.ndim > 0 and value.shape[0] == num_envs
+        if is_kernel_data(value):
+            return any(
+                isinstance(leaf, (torch.Tensor, np.ndarray)) and leaf.ndim > 0 and leaf.shape[0] == num_envs
+                for _, _, leaf in iter_leaves(value)
+            )
+        return False
 
 
 @dataclass(frozen=True)
@@ -171,10 +192,12 @@ class SimArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if sim_states is None:
             raise ValueError(f"Manager query input {self.key!r} requires explicit sim_states.")
-        return sim_states[self.key]
+        value = sim_states[self.key]
+        return value if env_ids is None else value[env_ids]
 
 
 @dataclass(frozen=True)
@@ -187,6 +210,7 @@ class WriteArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if sim_writes is None:
             raise ValueError(f"Manager write output {self.key!r} requires explicit sim_writes.")
@@ -203,8 +227,12 @@ class MapArg(PreparedArg):
         self,
         sim_states: Mapping[str, torch.Tensor] | None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        return {key: child.resolve(sim_states, sim_writes) for key, child in self.items}
+        return {key: child.resolve(sim_states, sim_writes, env_ids) for key, child in self.items}
+
+    def has_ambiguous_tensor(self, num_envs: int) -> bool:
+        return any(child.has_ambiguous_tensor(num_envs) for _, child in self.items)
 
 
 @dataclass(frozen=True)
@@ -248,9 +276,10 @@ class FunctionCall:
         *runtime_args: Any,
         sim_states: Mapping[str, torch.Tensor] | None = None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
-        args = tuple(arg.resolve(sim_states, sim_writes) for arg in self.args)
-        kwargs = {name: arg.resolve(sim_states, sim_writes) for name, arg in self.kwargs.items()}
+        args = tuple(arg.resolve(sim_states, sim_writes, env_ids) for arg in self.args)
+        kwargs = {name: arg.resolve(sim_states, sim_writes, env_ids) for name, arg in self.kwargs.items()}
         return self.function(*runtime_args, *args, **kwargs)
 
 
@@ -264,8 +293,9 @@ class TermCall(FunctionCall):
         *outputs: torch.Tensor | Mapping[str, torch.Tensor],
         sim_states: Mapping[str, torch.Tensor] | None = None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
+        env_ids: torch.Tensor | None = None,
     ) -> Any:
-        return super().invoke(ctx, *outputs, sim_states=sim_states, sim_writes=sim_writes)
+        return super().invoke(ctx, *outputs, sim_states=sim_states, sim_writes=sim_writes, env_ids=env_ids)
 
 
 @dataclass(frozen=True)
@@ -636,7 +666,8 @@ class ManagerTermResolver:
             if value not in self._sim_model_params:
                 raise ValueError(f"Manager model input {value!r} has no compiled binding")
             return ConstantArg(
-                validate_model_declaration_value(self._sim_model_params[value], context="Manager model declaration")
+                validate_model_declaration_value(self._sim_model_params[value], context="Manager model declaration"),
+                shared=True,
             )
         if is_kernel_data(value):
             return ConstantArg(value)

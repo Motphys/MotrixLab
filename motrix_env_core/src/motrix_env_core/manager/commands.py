@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 
 import torch
 
@@ -12,7 +12,7 @@ import motrix_env_core.manager.context as context
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.kernel_data import validate_kernel_data
-from motrix_env_core.manager.metrics import collect_metrics, materialize_metrics
+from motrix_env_core.manager.metrics import _field_metric, collect_metrics, materialize_metrics
 from motrix_env_core.sim.read import SimDataQuery
 
 
@@ -40,6 +40,28 @@ class CommandTerm(abc.ABC):
 
     command: torch.Tensor
     sim: dict[str, torch.Tensor] = field(default_factory=dict, kw_only=True, repr=False, compare=False)
+
+    def slice_rows(self, env_ids: torch.Tensor) -> CommandTerm:
+        """Return a read-only row-aligned view for sparse observation evaluation.
+
+        The default implementation slices ``command``, ``sim``, and non-scalar
+        ``metric()`` fields. Subclasses with additional per-environment tensor
+        fields should override this method explicitly so shared tensors are
+        never guessed by shape.
+        """
+        updates: dict[str, torch.Tensor] = {}
+        for item in fields(self):
+            if item.name in ("command", "sim"):
+                continue
+            declared = _field_metric(item)
+            if declared is not None and not declared.scalar:
+                updates[item.name] = getattr(self, item.name)[env_ids]
+        return replace(
+            self,
+            command=self.command[env_ids],
+            sim={key: value[env_ids] for key, value in self.sim.items()},
+            **updates,
+        )
 
     @abc.abstractmethod
     def update(self, ctx: context.ManagerContext) -> None:
