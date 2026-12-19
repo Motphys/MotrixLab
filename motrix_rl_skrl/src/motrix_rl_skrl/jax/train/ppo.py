@@ -88,7 +88,7 @@ class PPO(BasePPO):
             next_observations=next_observations,
             next_states=next_states,
             terminated=terminated,
-            truncated=truncated,
+            truncated=truncated & ~terminated,
             infos=infos,
             timestep=timestep,
             timesteps=timesteps,

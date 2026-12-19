@@ -31,7 +31,7 @@ from motrix_env_core.manager import (
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -378,6 +378,7 @@ def make_humanoid_walk_cfg(
             "alive": FuncRewardCfg(func=alive_reward, weight=10.0),
         },
         terminations={
+            "time_out": FuncTerminationCfg(func=time_out, time_out=True),
             "colliding": FuncTerminationCfg(
                 func=colliding_termination,
                 params={
@@ -385,6 +386,6 @@ def make_humanoid_walk_cfg(
                         selection=GeomPairSelector(pairs=tuple((name, ground_geom) for name in termination_geoms))
                     )
                 },
-            )
+            ),
         },
     )

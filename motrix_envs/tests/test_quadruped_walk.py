@@ -43,6 +43,9 @@ def walk_context() -> tuple[ManagerContext, QuadrupedWalkCommand, FootState]:
         dt=0.02,
         sim_reset_requested=torch.zeros(4, 1, dtype=torch.bool),
         terminated=torch.zeros(4, dtype=torch.bool),
+        truncated=torch.zeros(4, dtype=torch.bool),
+        episode_steps=torch.zeros(4, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=torch.zeros(4),
     )

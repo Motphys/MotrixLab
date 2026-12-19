@@ -95,7 +95,26 @@ class _CounterEnv(ArrayEnv):
         raise NotImplementedError("The counter environment has no simulator or renderer")
 
 
-class _FinalCounterEnv(_CounterEnv):
+def test_array_env_does_not_impose_a_step_limit() -> None:
+    env = _CounterEnv()
+    env.initialize()
+    env.state.episode_steps.fill_(2)
+    state = _step(env)
+    assert not env.has_truncation
+    assert not state.truncated.any()
+    assert state.episode_steps.tolist() == [3] * 4
+
+
+class _TruncatingCounterEnv(_CounterEnv):
+    @property
+    def has_truncation(self) -> bool:
+        return True
+
+    def _update_truncate(self) -> None:
+        self._truncated.copy_(self._episode_steps >= 3)
+
+
+class _FinalCounterEnv(_TruncatingCounterEnv):
     def __init__(self, *, with_value: bool = False):
         super().__init__(with_value=with_value)
         self.capture_rows: list[torch.Tensor] = []
@@ -456,7 +475,7 @@ def test_capture_request_can_toggle_without_stale_final_obs_or_mutating_owned_sn
 
 
 def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
-    env = _CounterEnv()
+    env = _TruncatingCounterEnv()
     env.initialize()
     env.state.episode_steps[2] = 2
     env.counters[2] = 10.0

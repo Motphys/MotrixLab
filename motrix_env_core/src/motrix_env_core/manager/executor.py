@@ -183,7 +183,7 @@ class TorchManagerExecutor:
             ("evaluate", id(buffers), id(reward_weights)),
             lambda: self._build_compiled_evaluate(reward_weights, buffers),
         )
-        kernel(evaluation_outputs.reward, evaluation_outputs.terminated)
+        kernel(*evaluation_outputs)
 
     def observe(self, outputs: EnvObs) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
@@ -199,7 +199,7 @@ class TorchManagerExecutor:
         self,
         reward_weights: torch.Tensor,
         buffers: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-    ) -> Callable[[torch.Tensor, torch.Tensor], None]:
+    ) -> Callable[[torch.Tensor, torch.Tensor, torch.Tensor], None]:
         ctx = self.ctx
         sim_states = self.sim_states
         weights = reward_weights
@@ -214,17 +214,21 @@ class TorchManagerExecutor:
         metric_plan = self.metrics
         metrics_manager = self._metrics_manager
 
-        def kernel(reward_view: torch.Tensor, terminated_view: torch.Tensor) -> None:
+        def kernel(reward_view: torch.Tensor, terminated_view: torch.Tensor, truncated_view: torch.Tensor) -> None:
             for hook in update_hooks:
                 hook.invoke(ctx)
-            terminated = None
+            terminated = torch.zeros_like(terminated_view)
+            truncated = torch.zeros_like(truncated_view)
             for term in termination_plan:
                 mask = term.invoke(ctx, sim_states=sim_states).to(torch.bool)
                 termination_masks[:, term.index] = mask
-                terminated = mask if terminated is None else terminated | mask
-            # Write the union back before rewards run: reward terms read the
-            # current transition's ctx.terminated through the shared buffer.
-            terminated_view.copy_(terminated if terminated is not None else torch.zeros_like(terminated_view))
+                if term.time_out:
+                    truncated.logical_or_(mask)
+                else:
+                    terminated.logical_or_(mask)
+            # Publish both unions together so no condition sees a partial result.
+            terminated_view.copy_(terminated)
+            truncated_view.copy_(truncated)
             total = None
             for term in reward_plan:
                 value = term.invoke(ctx, sim_states=sim_states).to(torch.float32)

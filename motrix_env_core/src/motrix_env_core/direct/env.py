@@ -76,6 +76,24 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         self._obs: EnvObs | None = None
         self._reward_terms: dict[str, torch.Tensor] = {}
 
+    @property
+    def has_truncation(self) -> bool:
+        """Whether collectors should reserve storage for possible truncations.
+
+        Override when truncation is not governed by the default step limit.
+        Use the step result, not this capability, for individual transitions.
+        """
+        return bool(self._max_episode_steps())
+
+    def _max_episode_steps(self) -> int | None:
+        return self._cfg.max_episode_steps
+
+    def _update_truncate(self) -> None:
+        """Mark rows that reached the configured episode limit."""
+        max_episode_steps = self._max_episode_steps()
+        if max_episode_steps:
+            self._truncated[:] = self._episode_steps >= max_episode_steps
+
     def _init_owned_state(self) -> None:
         self._obs_buffers = (self._zeros_obs(self.observation_spec), self._zeros_obs(self.observation_spec))
         self._obs_index = 0

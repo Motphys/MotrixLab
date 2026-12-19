@@ -322,14 +322,13 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         ``state.episode_metrics`` after their last reset and record it once.
         """
 
-    def _max_episode_steps(self) -> int | None:
-        return self._cfg.max_episode_steps
+    @property
+    def has_truncation(self) -> bool:
+        """Override if the frontend can truncate, so collectors can reserve final observation storage."""
+        return False
 
     def _update_truncate(self) -> None:
-        """Mark rows that reached the configured episode limit."""
-        max_episode_steps = self._max_episode_steps()
-        if max_episode_steps:
-            self._truncated[:] = self._episode_steps >= max_episode_steps
+        """Optional frontend hook after engine errors and step counting, before auto-reset."""
 
     @abc.abstractmethod
     def create_renderer(self, config: RenderConfig) -> SimRenderer:

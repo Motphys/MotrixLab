@@ -118,14 +118,17 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     renderer.close.assert_called_once_with()
 
 
-def test_async_probe_reads_initialized_observation_spec(monkeypatch):
+@pytest.mark.parametrize("has_truncation", [True, False])
+def test_async_probe_reads_initialized_observation_spec(monkeypatch, has_truncation: bool) -> None:
     from motrix_rl_builtin.fastsac.async_impl import train
 
     env = _make_env()
     renderer = Mock()
     wrapped = _wrap_env(monkeypatch, env, renderer)
     monkeypatch.setattr(train, "build_env", Mock(return_value=wrapped))
+    env.has_truncation = has_truncation
     metadata = train._probe_metadata(Mock(sim_device="cpu"), seed=7)
+    assert metadata.final_obs_enabled is has_truncation
     assert metadata.observation_spec.policy.space.shape == (_OBS_DIM,)
     np.testing.assert_array_equal(metadata.action_space.low, (-2.0, -1.0))
     renderer.close.assert_called_once_with()

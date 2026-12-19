@@ -132,8 +132,8 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 3. backend 通过 `backend.step(sim_substeps)` 推进物理；process 每控制步一次，不是每 physics substep 回调；
 4. read program 刷新 simulator snapshot；
 5. Torch 执行器按 `command.update → termination → reward → metrics.compute → command.advance` 求值；
-   reward 可读 `ctx.terminated` 本转移终止，各数值项接收整批输入；
-6. `ArrayEnv` 更新回合记账与 truncation，按需捕获 final observation，再处理 done/sim-only reset；
+   reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
+6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，按需捕获 final observation，再处理 done/sim-only reset；
 7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
 
 ### Independent metrics
@@ -322,7 +322,24 @@ reset 只处理指定的原始 `env_ids`：
 - backend reset program 只写目标 rows；
 - read program 只刷新目标 rows；
 - reset 路径按原始 environment id gather lane 状态，不把 reset batch row 当作环境 id；
-- `ArrayEnv` 继续负责 auto-reset、episode steps 和 truncation 语义。
+- `ArrayEnv` 负责 episode steps、截断行的 final observation 和 auto-reset。
+
+### 终止与截断
+
+`TerminationTermCfg.time_out` 默认为 `False`。执行器将普通条件按行取并集写入 `ctx.terminated`，
+将 `time_out=True` 的条件按行取并集写入 `ctx.truncated`。两个信号独立，同一行可以同时触发；
+任一信号触发都会结束回合。`state.metrics` 按配置名保留每个条件本步的原始掩码。
+
+Manager 任务需要步数上限时，从 `motrix_env_core.manager.terminations` 导入 `FuncTerminationCfg` 和 `time_out`，
+在 `terminations` 中显式声明 `"time_out": FuncTerminationCfg(func=time_out, time_out=True)`。
+仅设置 `max_episode_seconds` 不会自动截断。`ctx.max_episode_steps` 在构建时由配置换算，0 表示无上限；
+求值时 `ctx.episode_steps` 是本次转移前已完成的步数，因此达到上限的当步就会截断。
+参考轨迹结束等条件可另设 `time_out=True` 的独立项。`ArrayEnv` 只负责回合计数和重置，不强制步数上限。
+
+`ArrayEnv.has_truncation` 仅供采集器在构建时规划截断观测的存储和传输。基类默认返回 `False`，
+`DirectEnv` 检查步数上限，
+`ManagerEnv` 检查已构建的 term 是否包含 `time_out=True`；自定义截断来源的环境应同步覆写该属性。
+实际转移是否需要截断补值由 `state.truncated & ~state.terminated` 判断。
 
 ### Command reset（单一 `reset` kernel hook）
 

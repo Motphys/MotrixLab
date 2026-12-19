@@ -22,7 +22,7 @@ from motrix_env_core.manager import (
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
@@ -258,6 +258,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
         },
         terminations={
+            "time_out": FuncTerminationCfg(func=time_out, time_out=True),
             "bad_base_z": FuncTerminationCfg(
                 func=bad_base_z_termination,
                 params={"robot_base_pos": root.position, "threshold": 0.22},

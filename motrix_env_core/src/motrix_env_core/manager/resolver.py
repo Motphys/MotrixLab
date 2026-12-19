@@ -287,6 +287,7 @@ class TerminationTermCall(TermCall):
     """One termination term call with its resolver-assigned buffer column."""
 
     index: int
+    time_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -500,6 +501,7 @@ class ManagerTermResolver:
         return TerminationTermCall(
             function=term.dispatch,
             args=self._resolve_dispatch_args("termination", name, term),
+            time_out=term.time_out,
             index=index,
             kwargs={
                 name: self._resolve_term_arg(value, path=parameter_path("params", name))

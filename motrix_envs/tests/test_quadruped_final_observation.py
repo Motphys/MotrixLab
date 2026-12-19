@@ -24,7 +24,7 @@ def test_final_observation_is_compact_owned_and_captures_raw_actions(
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True))
     cfg = registry.make_env_config("go2-walk-flat")
     cfg.max_episode_seconds = 2 * cfg.ctrl_dt
-    cfg.terminations = {}
+    cfg.terminations = {"time_out": cfg.terminations["time_out"]}
     groups = {}
     for name, group in cfg.observations.items():
         terms = {key: replace(term, noise=term.noise if noise else None) for key, term in group.terms.items()}

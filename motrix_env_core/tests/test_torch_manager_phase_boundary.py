@@ -76,7 +76,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
     current = torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0, -1.0]])
     following = torch.tensor([[0.0, 1.0, 0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 0.0, -1.0], [0.0, 1.0, 0.0, 0.0, 1.0]])
     command = _FrameCommand(command=current.clone(), diagnostics=diagnostics)
-    outputs = EvaluationOutputs(reward=torch.zeros(3), terminated=torch.zeros(3, dtype=torch.bool))
+    outputs = EvaluationOutputs(
+        reward=torch.zeros(3), terminated=torch.zeros(3, dtype=torch.bool), truncated=torch.zeros(3, dtype=torch.bool)
+    )
     ctx = ManagerContext(
         env_id=torch.arange(3),
         actions={},
@@ -85,6 +87,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         dt=0.25,
         sim_reset_requested=torch.zeros(3, dtype=torch.bool),
         terminated=outputs.terminated,
+        truncated=outputs.truncated,
+        episode_steps=torch.zeros(3, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=outputs.reward,
     )
@@ -108,7 +113,10 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
             RewardTermCall(_scalar_reward, (), 1),
             RewardTermCall(_termination_reward, (), 2),
         ),
-        terminations=(TerminationTermCall(_quaternion_mask, (), 0), TerminationTermCall(_scalar_mask, (), 1)),
+        terminations=(
+            TerminationTermCall(_quaternion_mask, (), 0),
+            TerminationTermCall(_scalar_mask, (), 1, time_out=True),
+        ),
         command_advances=(CommandAdvanceHook("frame", _FrameCommand.advance),),
         observations={},
     )
@@ -124,10 +132,10 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
     expected_frames = (
         (
             following,
-            [[1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0]],
+            [[1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, -1.0, 0.0]],
             [[False, False], [True, False], [False, True]],
         ),
-        (current, [[0.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0, 1.0, 1.0]], [[True, True], [False, True], [True, False]]),
+        (current, [[0.0, -1.0, 1.0], [1.0, -1.0, 0.0], [0.0, 1.0, 1.0]], [[True, True], [False, True], [True, False]]),
     )
     for next_frame, raw_values, mask_values in expected_frames:
         before = command.command.clone()
@@ -140,7 +148,8 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         torch.testing.assert_close(buffers[1], weighted)
         torch.testing.assert_close(outputs.reward, weighted.sum(dim=1))
         torch.testing.assert_close(buffers[2], masks)
-        torch.testing.assert_close(outputs.terminated, masks.any(dim=1))
+        torch.testing.assert_close(outputs.terminated, masks[:, 0])
+        torch.testing.assert_close(outputs.truncated, masks[:, 1])
         torch.testing.assert_close(command.command, next_frame)
         if diagnostics:
             torch.testing.assert_close(ctx.metrics["quaternion"], before[:, :4].square().sum(dim=1))

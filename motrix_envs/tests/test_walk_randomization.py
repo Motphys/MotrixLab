@@ -83,6 +83,9 @@ def test_randomization_uses_nominal_and_compact_rows_without_accumulation() -> N
         dt=0.02,
         sim_reset_requested=torch.zeros(8, dtype=torch.bool),
         terminated=torch.zeros(8, dtype=torch.bool),
+        truncated=torch.zeros(8, dtype=torch.bool),
+        episode_steps=torch.zeros(8, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=torch.zeros(8),
     )
@@ -132,6 +135,9 @@ def test_spawn_uses_highest_nine_point_height_on_compact_rows(rough: bool) -> No
         dt=0.02,
         sim_reset_requested=torch.zeros(8, dtype=torch.bool),
         terminated=torch.zeros(8, dtype=torch.bool),
+        truncated=torch.zeros(8, dtype=torch.bool),
+        episode_steps=torch.zeros(8, dtype=torch.int64),
+        max_episode_steps=0,
         rand=RandomSource(),
         reward=torch.zeros(8),
     )

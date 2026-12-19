@@ -429,8 +429,8 @@ class _ProbeEnv:
     env = SimpleNamespace(
         observation_spec=observation_spec,
         action_space=gym.spaces.Box(-1.0, 1.0, (1,)),
+        has_truncation=False,
     )
-    max_episode_steps = None
 
     def reset(self) -> tuple[torch.Tensor, torch.Tensor]:
         return torch.zeros(1, 2), torch.zeros(1, 3)

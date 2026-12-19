@@ -55,6 +55,11 @@ class ManagerContext:
     # Reset hooks run after the full evaluate and read the final value,
     # backing episode-boundary statistics.
     terminated: torch.Tensor
+    # Independent timeout union, published alongside terminated before rewards.
+    truncated: torch.Tensor
+    # Completed steps before evaluation; ArrayEnv increments after the transition.
+    episode_steps: torch.Tensor
+    max_episode_steps: int  # Zero disables the standard time_out term.
     # Stateless capability, not tensor kernel data. All consumers on a device
     # share Torch's default stream; separate contexts do not imply RNG isolation.
     rand: RandomSource

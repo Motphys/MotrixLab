@@ -29,7 +29,7 @@ from motrix_env_core.manager import (
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
 from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -172,9 +172,10 @@ def make_navigation_rewards_cfg() -> dict[str, FuncRewardCfg]:
 def make_navigation_terminations_cfg(
     robot_geoms: GeomSelector,
 ) -> dict[str, FuncTerminationCfg]:
-    """Terminate on selected robot-ground collisions or excessive root tilt."""
+    """Truncate at the step limit and terminate on selected collisions or excessive root tilt."""
     root = RootLinkSelector(entity=robot_geoms.entity)
     return {
+        "time_out": FuncTerminationCfg(func=time_out, time_out=True),
         "colliding": FuncTerminationCfg(
             func=colliding_termination,
             params={

@@ -12,9 +12,16 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
+
+
+def time_out(ctx: ManagerContext) -> torch.Tensor:
+    """Flag the transition reaching the episode limit, before ArrayEnv increments its clock."""
+    if not ctx.max_episode_steps:
+        return torch.zeros_like(ctx.episode_steps, dtype=torch.bool)
+    return ctx.episode_steps >= ctx.max_episode_steps - 1
 
 
 @dataclass(slots=True, init=False)
@@ -22,14 +29,17 @@ class TerminationTerm(BaseTerm):
     """Termination dispatch invocation with manager-allocated metric names."""
 
     metric_names: tuple[str, ...]
+    time_out: bool
 
     def __init__(
         self,
         dispatch: Callable[..., torch.Tensor],
         *args: Any,
         metric_names: tuple[str, ...] = (),
+        time_out: bool = False,
         kwargs: dict[str, Any] | None = None,
     ) -> None:
+        self.time_out = time_out
         self.metric_names = tuple(metric_names)
         BaseTerm.__init__(self, dispatch, *args, kwargs=kwargs)
 
@@ -44,6 +54,9 @@ class TerminationTerm(BaseTerm):
 @configclass(kw_only=True)
 class TerminationTermCfg(abc.ABC):
     """Configuration that creates one environment-local termination term."""
+
+    time_out: bool = False
+    """Route this condition to truncated rather than terminated."""
 
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
@@ -107,6 +120,7 @@ class TerminationManager:
                 created.dispatch,
                 *canonical_args,
                 metric_names=created.metric_names,
+                time_out=term_cfg.time_out,
                 kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager term termination.{name}"),
             )
 
