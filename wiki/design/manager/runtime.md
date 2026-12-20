@@ -131,7 +131,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 2. `physics_step()` 在启用延迟时推进一次 control history，将 step 状态写入与 applied controls 合并提交；
 3. backend 通过 `backend.step(sim_substeps)` 推进物理；process 每控制步一次，不是每 physics substep 回调；
 4. read program 刷新 simulator snapshot；
-5. Torch 执行器按 `command.update → termination → reward → metrics.compute → command.advance` 求值；
+5. Torch 执行器按 `post_physics 事件 → command.update → termination → reward → metrics.compute → command.advance` 求值；
    reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
 6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，按需捕获 final observation，再处理 done/sim-only reset；
 7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
@@ -164,17 +164,23 @@ Term-owned `metric()` fields report state owned by commands. Independent metric 
 归一化保留声明顺序。任务通过 `events` 统一声明事件，不另设重置配置组。
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
-在每个控制步对全部环境触发；`mode="startup"` 在实例首次初始化时全批执行一次。
+在物理推进前、`mode="post_physics"` 在物理推进并刷新快照后，每控制步各全批执行一次；`mode="startup"` 在实例首次初始化时全批执行一次。
 `episode_reset` 和 `sim_reset` 分别按回合重置行和仿真重置行触发，见下文。只有 interval 使用 `interval_range_s`。
-所有模式都允许仅更新任务状态；`episode_reset` 禁止声明仿真写入。重置流程本身仍执行 simulator reset。自定义配置构造
+所有模式都允许仅更新任务状态；`episode_reset` 和 `post_physics` 禁止声明 `SimWrite`。重置流程本身仍执行 simulator reset。自定义配置构造
 `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`；函数式配置在 `params` 中声明依赖。
 调度模式以 `EventCfg.mode` 为准，由 manager 绑定到运行期 descriptor。
 不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
-持有 dispatch、完整 args/kwargs 参数树和触发模式；所有事件均在参数树中显式声明 Write，
+持有 dispatch、完整 args/kwargs 参数树和触发模式；有仿真写入的事件在参数树中显式声明 Write，
 不保存第二套写声明。框架统一收集写入并复用编译计划。
 `ManagerContext` 由环境的 resolved program 持有，每次通过
 `EventManager.apply_interval(ctx, dt, sim_states=map)` 显式传入；事件管理器不保存构造或执行 context。
 step 模式事件由 pre-physics fused kernel 驱动（见下节），context 同样来自 resolved program。
+
+`FuncEventCfg(mode="post_physics", func=event, params={...})` 沿用 `event(ctx, env_ids, **params)`，
+`env_ids` 为全批 `ctx.env_id`。框架按声明绑定输入，Query 读取本步物理推进后刷新的快照。
+这些事件在现有 evaluate kernel 开头按声明顺序执行，可原地更新 `ctx.shared` 中由该事件负责的张量，
+供同一步的 `CommandTerm.update` 和后续数值项读取。初始化、重置和额外观测均不触发这些事件。
+
 Startup 在首次读取仿真快照后、首次 command reset 前按声明顺序 eager 执行，写入全批输出。
 所有 startup 事件共用阶段开始时的仿真读取快照。事件之间不刷新快照，因此后续事件不能通过 Sim Read 读到前序事件刚写入的值。
 需要共享中间结果时，可通过 `SharedData` 传递，或将相关计算合并到同一事件中。
@@ -367,8 +373,7 @@ reset kernel 对 episode-reset lanes 与 mid-episode sim-reset lanes 的并集�
   False 表示仅 sim reset、当前回合继续；它不等于 `terminated`，也不必然表示上一回合已经结束。
 
 `ManagerContext` 始终保持全批 N 行，不承载 reset 选择字段；`ctx.terminated` 是
-本 transition 的全批 termination 并集：evaluate kernel 的阶段序为
-command update hooks → **terminations → rewards** → command advance hooks，
+本 transition 的全批 termination 并集：evaluate kernel 中，
 终止并集在 reward 求值前写回，reward term 因此读到本转移的终止；
 command update hooks 先于 terminations 执行；普通 `step()` 在进入这些 hook 前
 已将共享终止缓冲区清零为 `False`，因此不能从中读取上一转移的并集。

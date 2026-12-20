@@ -445,10 +445,17 @@ Here `feet_pos` retains the two-link axis. The function compares the squared hor
 distance between the ball center and the feet midpoint with `threshold ** 2`, and
 publishes that squared distance as `ball_feet_distance`.
 
-## Reset events (events)
+## Event terms (events)
 
 **What they do**: choose when each event runs in `events`. Events within each mode run in declaration order.
 
+- `mode="step"` runs after action processing and before physics advances on each control step.
+- `mode="post_physics"` runs once per control step after physics advances and simulator data refreshes.
+  It runs in the evaluate kernel before `CommandTerm.update(ctx)`. Bind inputs through `params`
+  in `FuncEventCfg`. The callback `func(ctx, env_ids, **params)` receives all environment row IDs in
+  `env_ids`. It can use the latest snapshot to update tensors in `ctx.shared` in place for commands
+  and rewards to read on the same step, but cannot declare `SimWrite`. Initialization, resets, and
+  extra observation calls do not trigger this event.
 - `mode="episode_reset"` runs only for rows starting a new episode (initialization, explicit or automatic
   episode resets). It skips simulator-only resets and runs before managers and command terms reset.
   The event can read the pre-reset step counts (`ctx.episode_steps[env_ids]`) and bound inputs, and update
@@ -457,7 +464,7 @@ publishes that squared distance as `ball_feet_distance`.
   Use it to set initial poses, velocities, or joint angles. Command reset hooks and these events share one
   compiled reset kernel. A single write program submits all simulator writes to the backend in one call.
 
-The two event modes compile separately. Use batched Tensor operations in callbacks and avoid `.item()`
+The two reset modes compile separately. Use batched Tensor operations in callbacks and avoid `.item()`
 and Python branches that depend on Tensor values. Without `episode_reset` events, the framework stages
 metrics directly without compiling an extra episode reset kernel.
 
@@ -542,9 +549,7 @@ binding; declare Writes in its args/kwargs rather than a separate write mapping.
 
 The example uses a `ManagerEventsCfg` typed group. A plain dictionary is also supported,
 for example `cfg.events = {"body_position": EventsCfg().body_position}`.
-The same `events` group accepts `mode="step"` events on every control step and
-`mode="interval"` events with `interval_range_s=(low, high)` (finite bounds satisfying
-`0 < low <= high`); neither reset mode uses that interval setting.
+Only `mode="interval"` events use `interval_range_s=(low, high)` (finite bounds satisfying `0 < low <= high`).
 All `sim_reset` write routes must be disjoint: declaration order does not allow one event to
 overwrite another event's route. Every event mode prohibits `CtrlTargetsWrite` (including nested arguments and function defaults);
 only ActionTerm provides controls. Every event mode accepts Query-valued parameters that

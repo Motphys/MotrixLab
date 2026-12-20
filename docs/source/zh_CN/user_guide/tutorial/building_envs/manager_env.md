@@ -393,10 +393,16 @@ ball_escaped = FuncTerminationCfg(
 其中 `feet_pos` 保留双脚的 link 轴；函数将球心与双脚中点的水平距离平方同
 `threshold ** 2` 比较，并通过 `ball_feet_distance` 持续发布该距离平方。
 
-## 重置事件（events）
+## 事件（events）
 
-**做什么**：根据任务需要，在 `events` 中选择重置时机。每种模式内的事件按声明顺序执行。
+**做什么**：在 `events` 中用 `mode` 选择触发时机。同一模式的事件按声明顺序执行。
 
+- `mode="step"` 在每个控制步处理动作后、推进物理前执行。
+- `mode="post_physics"` 每个控制步执行一次。物理推进并刷新仿真数据后，evaluate kernel
+  先执行这些事件，再调用 `CommandTerm.update(ctx)`。用 `FuncEventCfg` 的 `params` 绑定输入，回调
+  `func(ctx, env_ids, **params)` 的 `env_ids` 包含全部环境行号。可根据最新快照原地更新
+  `ctx.shared` 中的张量，供本步命令和奖励读取，但不能声明 `SimWrite`。
+  初始化、重置和额外计算观测都不会触发该事件。
 - `mode="episode_reset"` 只处理开始新回合的行（初始化、显式或自动回合重置），跳过仅重置仿真的行。
   事件在各 Manager 和命令项重置前执行，可读取清零前的 `ctx.episode_steps[env_ids]` 和绑定的输入，
   更新任务共享状态，但不能声明仿真写入（`SimWrite`）。
@@ -404,7 +410,7 @@ ball_escaped = FuncTerminationCfg(
   用它写入初始位姿、速度或关节角等。命令重置钩子和这些事件共用一个编译后的重置 kernel，
   所有仿真写入通过同一个写入程序一次提交给后端。
 
-两类事件分阶段编译。回调应使用批量 Tensor 运算，避免 `.item()` 和依赖 Tensor 数值的 Python 分支。
+两类重置事件分阶段编译。回调应使用批量 Tensor 运算，避免 `.item()` 和依赖 Tensor 数值的 Python 分支。
 没有 `episode_reset` 事件时，框架直接结算回合指标，不额外编译回合重置阶段。
 
 **按回合更新难度**：将下面的 `shared` 和 `events` 条目加入环境配置。`DifficultyCfg` 为每个环境分配一个难度值。
@@ -482,9 +488,7 @@ class EventsCfg(ManagerEventsCfg):
 
 上例使用 `ManagerEventsCfg` typed group，也支持普通字典，例如
 `cfg.events = {"body_position": EventsCfg().body_position}`。
-同一 `events` 组还接受每控制步触发的 `mode="step"` 事件，以及设置
-`interval_range_s=(low, high)` 的 `mode="interval"` 事件（边界有限且满足
-`0 < low <= high`）；两种重置事件都不使用该间隔设置。
+只有 `mode="interval"` 事件使用 `interval_range_s=(low, high)`（边界有限且满足 `0 < low <= high`）。
 所有 `sim_reset` 写路由必须互不重叠，声明顺序不允许后一个事件覆盖前一个事件的路由。
 所有 event mode 均禁止 `CtrlTargetsWrite`（包括嵌套参数与函数默认值），controls 仅由 ActionTerm 提供。
 所有 event mode 均可通过 Query 参数读取最近一次 refresh 的全批快照，事件执行不额外 refresh。

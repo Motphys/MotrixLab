@@ -12,17 +12,19 @@
 <rect x="280" y="86" width="220" height="22" rx="6" fill="#eaf2fe" stroke="#4c8bf5"/><text x="290" y="101" class="chip" fill="#1b4e91">commit writes &#183; sim.step(substeps)</text>
 
 <rect x="540" y="42" width="220" height="36" rx="8" fill="#eaf2fe" stroke="#4c8bf5"/><text x="650" y="65" text-anchor="middle" class="stage" fill="#24292f">compute_transition</text>
-<rect x="540" y="86" width="220" height="36" rx="6" fill="#e8f7ed" stroke="#3fb950"/><text x="550" y="101" class="chip" fill="#1e6b34">evaluate kernel</text>
-<text x="550" y="115" class="sub" fill="#1e6b34">update &#8594; termination &#8594; reward &#8594; advance</text>
+<rect x="540" y="86" width="220" height="22" rx="6" fill="#eaf2fe" stroke="#4c8bf5"/><text x="550" y="101" class="chip" fill="#1b4e91">refresh simulator data</text>
+<rect x="540" y="114" width="220" height="50" rx="6" fill="#e8f7ed" stroke="#3fb950"/><text x="550" y="129" class="chip" fill="#1e6b34">evaluate kernel</text>
+<text x="550" y="143" class="sub" fill="#1e6b34">post_physics events &#8594; command update</text>
+<text x="550" y="157" class="sub" fill="#1e6b34">&#8594; termination &#8594; reward &#8594; advance</text>
 </g>
 <g stroke="#7a828c" stroke-width="1.4" fill="#7a828c">
 <path d="M240 60h33M273 56l7 4-7 4z"/><path d="M500 60h33M533 56l7 4-7 4z"/>
 <path d="M126 80h8l-4 6zM126 108h8l-4 6zM386 80h8l-4 6z"/>
-<path d="M646 80h8l-4 6z"/>
+<path d="M646 80h8l-4 6zM646 108h8l-4 6z"/>
 </g>
 
 <!-- Centered reset selection -->
-<path d="M650 122V184H507" fill="none" stroke="#7a828c" stroke-width="1.4"/><path d="M507 180l-7 4 7 4z" fill="#7a828c"/>
+<path d="M650 164V184H507" fill="none" stroke="#7a828c" stroke-width="1.4"/><path d="M507 180l-7 4 7 4z" fill="#7a828c"/>
 <rect x="280" y="164" width="220" height="38" rx="8" fill="#eaf2fe" stroke="#4c8bf5" stroke-width="1.3"/>
 <text x="390" y="182" text-anchor="middle" class="stage" fill="#24292f">select reset rows</text>
 <text x="390" y="197" text-anchor="middle" class="sub" fill="#1b4e91">done = terminated | truncated</text>

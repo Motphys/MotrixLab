@@ -44,8 +44,8 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
 
 ## 执行器行为
 
-- evaluate 按固定语句顺序调度：command `update` → terminations（masks、OR）→
-  rewards（raw、`weighted = raw * weight * dt`、Σ）→
+- evaluate 按固定语句顺序调度：`post_physics` 事件（按声明顺序）→ command `update` → terminations（masks、OR）→
+  rewards（raw、`weighted = raw * weight * dt`、Σ）→ metrics →
   command `advance`（rewards/terminations 读 pre-advance command state）；
   observe 按 group/term 顺序写 obs 切片；reset = command `reset`
   （compact）→ sim-reset terms 写 compact 行。
