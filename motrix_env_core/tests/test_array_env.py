@@ -98,6 +98,30 @@ class _CounterEnv(ArrayEnv):
         raise NotImplementedError("The counter environment has no simulator or renderer")
 
 
+def test_control_clock_survives_resets_and_reset_reads_completed_lengths() -> None:
+    lengths = []
+
+    class ClockEnv(_CounterEnv):
+        def reset(self, env_ids: torch.Tensor) -> None:
+            lengths.append(self.state.episode_steps[env_ids])
+            super().reset(env_ids)
+
+    env = ClockEnv()
+    clock = env.common_steps
+    torch.testing.assert_close(clock, torch.zeros((), dtype=torch.long, device=env.device))
+    _step(env)
+    env.next_terminated[1] = True
+    state = _step(env)
+    assert lengths[-1].tolist() == [2]
+    assert state.episode_steps.tolist() == [2, 0, 2, 2]
+    state = env.initialize()
+    assert lengths[-1].tolist() == [2, 0, 2, 2]
+    assert not state.episode_steps.any()
+    assert clock == 2
+    _step(env)
+    assert clock == 3
+
+
 def test_array_env_does_not_impose_a_step_limit() -> None:
     env = _CounterEnv()
     env.initialize()

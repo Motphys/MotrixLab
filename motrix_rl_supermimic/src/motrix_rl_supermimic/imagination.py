@@ -252,6 +252,7 @@ class ImaginationContextFactory:
             truncated=torch.zeros(n, dtype=torch.bool, device=device),
             sim_failed=torch.zeros(n, dtype=torch.bool, device=device),
             episode_steps=torch.zeros(n, dtype=torch.int64, device=device),
+            common_steps=torch.zeros((), dtype=torch.int64, device=device),
             max_episode_steps=0,
             # The standalone context has no reward total to mirror; the
             # imagined reward is returned by the task heads, not written

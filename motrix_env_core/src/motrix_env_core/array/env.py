@@ -175,6 +175,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self.engine_error_mask = torch.zeros(num_envs, dtype=torch.bool)
         self._truncated = torch.zeros(num_envs, dtype=torch.bool)
         self._episode_steps = torch.zeros(num_envs, dtype=torch.long)
+        self._common_steps = self._episode_steps.new_zeros(())
         self._initialized = False
         self._final_obs: FinalObs | None = None
         self._metrics: dict[str, float | torch.Tensor] = {}
@@ -206,6 +207,15 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
     def device(self) -> torch.device:
         return self._episode_steps.device
 
+    @property
+    def common_steps(self) -> torch.Tensor:
+        """Completed control steps since construction, as a borrowed read-only int64 scalar.
+
+        Advances once after transition evaluation, regardless of batch size or
+        physics substeps. Resets and repeated initialization preserve the count.
+        """
+        return self._common_steps
+
     def device_context(self) -> AbstractContextManager[object]:
         """Run initialization, rollout, reset and renderer cleanup on the simulation device."""
         return execution_device_context(self.device)
@@ -232,9 +242,9 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self.engine_error_mask.zero_()
         self._final_obs = None
         self._truncated.zero_()
-        self._episode_steps.zero_()
         self._init_owned_state()
         self.reset(torch.arange(self._num_envs))
+        self._episode_steps.zero_()
         self._finalize_initial_state()
         state = self.state
         with self.perf.scope("observation"):
@@ -281,6 +291,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
             self.reset(env_ids)
+            self._episode_steps.index_fill_(0, env_ids, 0)
 
     def _prepare_episode_reset(self, env_ids: torch.Tensor, capture_final_obs: bool) -> None:
         """Snapshot truncated rows before resetting any episode state."""
@@ -293,8 +304,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         # On GPU, apply the mask directly rather than synchronizing with the host.
         if not self.engine_error_mask.is_cpu or self.engine_error_mask.any():
             self._clear_failed_rewards()
-        with self.perf.scope("select_done"):
-            self._episode_steps.index_fill_(0, env_ids, 0)
 
     @abc.abstractmethod
     def _clear_failed_rewards(self) -> None:
@@ -308,7 +317,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         simulation device and run reset inside the environment device scope.
         Subclasses address their simulator's rows themselves. Observation
         generation is deferred until :meth:`compute_observation`, after reset
-        writes have completed.
+        writes have completed. During initialization and auto-reset, episode
+        steps remain readable until reset returns, then clear before observation.
         """
 
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs | None:
@@ -461,7 +471,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         with self.perf.scope("transition"):
             self.compute_transition(state)
         state.terminated.logical_or_(self.engine_error_mask)
-        self._episode_steps += 1
+        self._episode_steps.add_(1)
+        self._common_steps.add_(1)
         self._update_truncate()
         with self.perf.scope("reset"):
             self._reset_done_envs(capture_final_obs=capture_final_obs)
