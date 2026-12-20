@@ -7,6 +7,8 @@ environments:
 - environment registry and registration decorators;
 - backend-independent scene configuration and the simulator boundary (`motrix_env_core.sim`);
 - Torch-tensor environment frontends and lifecycle management, with backend-neutral rendering interfaces;
+- Manager action terms that borrow the live `ManagerContext` in `process(ctx, actions)` before physics
+  advances; see the [Manager runtime contract](../wiki/design/manager/runtime.md);
 - framework-level math and reward utilities;
 - opt-in Manager reset randomization for joint, actuator, inertia and contact parameters,
   including physically realizable inertia sampling; see the

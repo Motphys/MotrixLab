@@ -89,7 +89,7 @@ class ConstructedCommand(CommandTerm):
 class _InputAction(ActionTerm):
     gain: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         pass
 
 
@@ -203,7 +203,7 @@ def test_build_action_rejects_host_data_before_publication() -> None:
     class InvalidAction(ActionTerm):
         label: str
 
-        def process(self, actions: torch.Tensor) -> None:
+        def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
             pass
 
     class InvalidCfg(ActionCfg):

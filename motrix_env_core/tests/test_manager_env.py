@@ -17,6 +17,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import torch
+from test_manager_numerical import _context
 
 from motrix_env_core.base import EnvCfg  # noqa: E402
 from motrix_env_core.config import configclass
@@ -60,7 +61,7 @@ class _TestActionTerm(ActionTerm):
     source: torch.Tensor
     reset_flags: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.source.copy_(actions)
 
     def reset(self, env_ids: torch.Tensor) -> None:
@@ -578,7 +579,7 @@ def test_action_factories_create_independent_terms() -> None:
     first = build_action(cfg, ctx, model={}, name="first", space=space)
     second = build_action(cfg, ctx, model={}, name="second", space=space)
     assert first is not second
-    first.process(torch.ones(2, 1))
+    first.process(_context(ctx.num_envs), torch.ones(2, 1))
     torch.testing.assert_close(second.source, torch.zeros(2, 1))
     assert first.raw_history.action_queue.data_ptr() != second.raw_history.action_queue.data_ptr()
 
@@ -789,7 +790,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
         slice(3, 4),
     ]
 
-    env._action_manager.process_actions(torch.tensor([0.25, 0.75])[:, None])
+    env._action_manager.process_actions(env._manager_context, torch.tensor([0.25, 0.75])[:, None])
     env.compute_transition(state)
     # Exercise dispatch independently of the cached normal-publication lifecycle.
     env._manager_kernels.observe_kernel(state.obs)
@@ -847,7 +848,7 @@ def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
     assert isinstance(action, ActionTerm)
-    env._action_manager.process_actions(torch.tensor([1.0, 2.0])[:, None])
+    env._action_manager.process_actions(env._manager_context, torch.tensor([1.0, 2.0])[:, None])
     derived = _counter_command(env).double
     derived.fill_(-1.0)
 
@@ -1210,7 +1211,7 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
     assert isinstance(action, ActionTerm)
-    env._action_manager.process_actions(torch.tensor([0.25, 0.5, 0.75])[:, None])
+    env._action_manager.process_actions(env._manager_context, torch.tensor([0.25, 0.5, 0.75])[:, None])
     state.terminated[:] = torch.tensor([False, True, False])
     env._refresh_sim_reads()
     env._reset_done_envs()

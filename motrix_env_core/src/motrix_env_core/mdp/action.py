@@ -12,7 +12,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.mdp.action_space import joint_position_action_space_from_ctrl_ranges
 from motrix_env_core.sim.model import ActuatorJointPositionQuery, SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
@@ -25,7 +25,7 @@ class JointPositionActionTerm(ActionTerm):
     action_scales: torch.Tensor
     ctrl_range: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         targets = actions * self.action_scales + self.action_offsets
         self.sim["ctrl"].copy_(torch.clamp(targets, min=self.ctrl_range[:, 0], max=self.ctrl_range[:, 1]))
 

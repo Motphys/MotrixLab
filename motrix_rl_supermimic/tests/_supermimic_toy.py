@@ -221,7 +221,7 @@ class _ToyBackend(SimBackend):
 
 @dataclass(frozen=True)
 class _VelocityAction(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions)
 
 

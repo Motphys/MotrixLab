@@ -56,7 +56,7 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
 - 随机算子编译：没有 `@torch.compiler.disable` 边界。Torch 2.7 数值实验已验证
   该入口可由 `fullgraph=True` trace，但不据此承诺整个 ManagerEnv fullgraph 编译成功，
   也不把微基准当作整环境吞吐或 CUDA graph capture 兼容性的证明。
-- 常驻 context：evaluate/observe/reset 共用 `ManagerContext`，observe 不替换随机流。
+- 常驻 context：prephysics/evaluate/observe/reset 共用 `ManagerContext`，observe 不替换随机流。
   simulator-backed tensor 视图由 read program 原地重写 arena 保持有效，term 实例
   与标量字段即宿主对象本身（无转译层，guard 落在对象 identity 上）。终态 preview
   消费共享默认流，可改变后续正常观测噪声及 command/reset 抽样。
@@ -116,7 +116,7 @@ CommandTerm 不携带声明，kernel-data 不识别 sim 专用 metadata；共享
 True 表示回合级重置（含初始化与显式重开），False 表示仅 sim reset、当前回合继续；
 它不等于 `terminated`，也不必然表示上一回合已经结束。
 `ManagerContext` 不保存 reset 选择字段。
-`ActionManager.process_actions()` 在 prephysics kernel 内记录原始策略动作并调用 `term.process(actions)`；
+`ActionManager.process_actions(ctx, actions)` 在 prephysics kernel 内逐项记录原始策略动作并调用 `term.process(ctx, actions)`；
 回合重置时 `ActionManager.reset()` 先清空选中行的历史，再调用 `term.reset(env_ids)`。
 
 Query 参数由 resolver 准备为 read key 引用，执行器独立持有 simulator 输入映射并调用

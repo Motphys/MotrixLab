@@ -164,7 +164,7 @@ class TorchManagerExecutor:
         event_manager = self._event_manager
 
         def compute(actions: torch.Tensor) -> None:
-            action_manager.process_actions(actions)
+            action_manager.process_actions(ctx, actions)
             event_manager.apply_step(ctx, sim_states=sim_states)
 
         if self.compile_enabled:

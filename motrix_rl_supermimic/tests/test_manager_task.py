@@ -145,7 +145,7 @@ class _OneDofActionCfg(ActionCfg):
 
 @dataclass(frozen=True)
 class _OneDofAction(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         raise AssertionError("Imagined rollouts must not process physical actions")
 
 

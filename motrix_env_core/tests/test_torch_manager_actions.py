@@ -10,6 +10,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import torch
+from test_manager_numerical import _context
 
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
@@ -19,7 +20,7 @@ from motrix_env_core.manager.actions import (
     ActionTerm,
     collect_action_simbindings,
 )
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import (
@@ -57,7 +58,7 @@ def _process(manager: ActionManager, actions: torch.Tensor) -> torch.Tensor:
     if "ctrl" not in term.sim:
         term.sim["ctrl"] = torch.empty_like(actions)
     original = actions.clone()
-    manager.process_actions(actions)
+    manager.process_actions(_context(actions.shape[0]), actions)
     torch.testing.assert_close(actions, original)
     return term.sim["ctrl"]
 
@@ -260,7 +261,7 @@ def test_effort_scaling_and_action_space_are_finalized_once_from_nominal_inputs(
 
 @dataclass(frozen=True)
 class _RouteActionTerm(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions * 2.0)
 
 
@@ -329,7 +330,7 @@ def test_action_selector_routes_local_names_and_action_slices(action_route_conte
     actions = torch.tensor([[0.1, 0.2, 0.3], [-0.4, -0.5, -0.6]])
     for name, term in manager.terms.items():
         term.sim["ctrl"] = buffers[name]
-    manager.process_actions(actions)
+    manager.process_actions(_context(action_route_context.num_envs), actions)
     torch.testing.assert_close(buffers["selected"], actions[:, :2] * 2)
     torch.testing.assert_close(buffers["exact"], actions[:, 2:] * 2)
     torch.testing.assert_close(manager.terms["selected"].current(), actions[:, :2])
@@ -348,10 +349,11 @@ def test_action_history_windows_are_independent(action_route_context: BuildConte
     robot.sim["ctrl"] = torch.empty(2, 2)
     ankle.sim["ctrl"] = torch.empty(2, 1)
     actions = torch.arange(1, 25, dtype=torch.float32).reshape(4, 2, 3)
-    manager.process_actions(actions[0])
+    ctx = _context(action_route_context.num_envs)
+    manager.process_actions(ctx, actions[0])
     torch.testing.assert_close(ankle.history(2), torch.zeros(2, 1))
     for step in actions[1:]:
-        manager.process_actions(step)
+        manager.process_actions(ctx, step)
     torch.testing.assert_close(robot.previous(), actions[-2, :, :2])
     torch.testing.assert_close(ankle.history(2), actions[-3, :, 2:])
     for offset in (-1, 2):
@@ -412,9 +414,10 @@ def _check_process(width: int, compiled: bool) -> None:
     term = manager.terms["position"]
     state = term.raw_history
     term.sim["ctrl"] = torch.empty(term.current().shape)
+    ctx = _context(term.current().shape[0])
 
     def control(actions: torch.Tensor) -> torch.Tensor:
-        manager.process_actions(actions)
+        manager.process_actions(ctx, actions)
         return term.history(width - 1)
 
     process = torch.compile(control, backend="inductor", fullgraph=True) if compiled else control

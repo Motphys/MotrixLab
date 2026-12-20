@@ -243,7 +243,7 @@ class _FakeBackend(SimBackend):
 
 @dataclass(frozen=True)
 class _CtrlActionTerm(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions * 2.0)
 
 
@@ -394,7 +394,7 @@ def test_action_config_snapshot_precedes_compile_and_runtime_construction(
     class GainAction(ActionTerm):
         gain: torch.Tensor
 
-        def process(self, actions: torch.Tensor) -> None:
+        def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
             self.sim["ctrl"].copy_(actions * self.gain)
 
     class SnapshotActionCfg(_CtrlActionCfg):
@@ -448,7 +448,7 @@ def test_action_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest
 
     @dataclass(frozen=True)
     class PositionAction(ActionTerm):
-        def process(self, actions: torch.Tensor) -> None:
+        def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
             seen.append(self.sim)
             self.sim["ctrl"].copy_(actions * 2 + self.sim["position"][:, 1:2])
 
@@ -482,6 +482,33 @@ def test_action_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest
     assert built[0].sim["position"] is env._sim_reads.view(
         env._term_query_keys[BodyJointPositionQuery(selection=BodySelector("robot"))]
     )
+
+
+def test_compiled_action_reads_live_steps_after_partial_reset(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")),
+    )
+
+    def process(self: _CtrlActionTerm, ctx: ManagerContext, actions: torch.Tensor) -> None:
+        assert torch.compiler.is_compiling()
+        self.sim["ctrl"].copy_(actions + ctx.episode_steps[:, None] + ctx.common_steps)
+
+    monkeypatch.setattr(_CtrlActionTerm, "process", process)
+    env = _make_env(num_envs=2)
+    env.initialize()
+    actions = torch.full((2, 1), 0.25)
+    env.step(actions)
+    torch.testing.assert_close(env.sim.ctrl_targets[:, 1], torch.tensor([0.25, 0.25]))
+    env.reset(torch.tensor([1]))
+    env.step(actions)
+    torch.testing.assert_close(env.sim.ctrl_targets[:, 1], torch.tensor([2.25, 1.25]))
 
 
 def test_config_backend_selection_and_explicit_override() -> None:
@@ -1425,7 +1452,7 @@ def test_post_physics_rejects_nested_simulator_writes() -> None:
 
 
 def test_functional_step_events_keep_identical_nested_paths_independent(monkeypatch: pytest.MonkeyPatch) -> None:
-    def process_without_controls(self, actions: torch.Tensor) -> None:
+    def process_without_controls(self: _CtrlActionTerm, ctx: ManagerContext, actions: torch.Tensor) -> None:
         pass
 
     monkeypatch.setattr(_CtrlActionTerm, "process", process_without_controls)

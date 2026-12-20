@@ -448,7 +448,7 @@ Root selector 返回单 link 信号，不保留 link 轴；集合 selector 即�
 `JointPositionActionCfg` 在普通模式下的 `simbinding` 声明 `ctrl_range`（`self.actuators.default_range`，即 `ActuatorControlRangeQuery`）与显式 `ctrl`（`CtrlTargetsWrite`），不声明 joint limits、kp 或 force range。`use_default_offset=True` 时额外声明 `default_position=ActuatorJointPositionQuery(selection=cfg.actuators, key_pose="default")`；False 时不声明姿态依赖。effort-normalized 模式额外声明 `self.actuators.default_kp` 与 `self.actuators.default_force_range`。模型结果按选中 actuator 顺序排列，default_position、kp 为 `(A,)`，范围为 `(A,2)`。
 
 `action_space()` 根据控制范围、偏移和缩放构建策略动作空间，`__call__()` 返回 `JointPositionActionTerm`。`use_default_offset=True` 时借用 `model["default_position"]`，忽略标量 `offset`；False 时按 `model["ctrl_range"]` 的执行器行数、dtype 和 device 将 `offset: float = 0.0` 广播为 `(A,)`，不读取 default key pose。
-`JointPositionActionTerm` 显式保存名义控制范围与供 deploy 读取的 `action_offsets`、`action_scales`。`process(actions)` 计算 `actions * action_scales + action_offsets`，按 actuator 控制范围而非 joint limits 裁剪，写入 `self.sim["ctrl"]`。
+`JointPositionActionTerm` 显式保存名义控制范围与供 deploy 读取的 `action_offsets`、`action_scales`。`process(ctx, actions)` 计算 `actions * action_scales + action_offsets`，按 actuator 控制范围而非 joint limits 裁剪，写入 `self.sim["ctrl"]`。
 `ActuatorJointPositionQuery` 按所选 actuator target joint 编译请求的命名姿态；目标必须是单自由度关节。
 默认模式缺少目标或指定 pose 时带参数路径报错。只编译请求的姿态事实；
 命名 `"default"` offset 不使用初始状态 Query，为 reset 选择其他 `init_key_pose` 不改变该 offset。

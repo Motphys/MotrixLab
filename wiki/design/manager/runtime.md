@@ -293,7 +293,7 @@ control manager 不提供通用 `compile_writes`，也不编译 interval/reset p
 `events[<term name>].<local key>`。合并后的 key 必须全局唯一，
 重复时在编译前报错。interval 事件使用独立 program，不受此全局唯一约束。
 环境将 program-owned 全批输出 views 绑定到各 ActionTerm 的 `self.sim`；
-`ActionManager.process_actions(actions)` 按项切片，先记录各项的原始动作，再调用 `term.process(actions)` 填写声明的 `self.sim` Write views。
+`ActionManager.process_actions(ctx, actions)` 逐项处理：先将该项的原始动作切片写入历史，再调用 `term.process(ctx, actions)` 填写声明的 `self.sim` Write views。
 环境通过 `EventManager.bind_step_buffers(...)` 一次性绑定 program-owned step 输出；EventManager 借用该映射，
 执行时调用 `apply_step(ctx, sim_states=map)`，不再逐步传递或重新绑定 buffer。
 step 事件的 dispatch 使用 `ctx.env_id` 作为全批环境索引，直接写传入的 buffer
@@ -302,7 +302,7 @@ reset 对 step 事件不做任何事，调度本身不消耗事件随机数，di
 
 执行点在 `apply_action` 生命周期阶段（`_post_action` hook 之前）：动作 shape 校验通过后，
 先执行到期 interval events，各自通过独立 write program 提交，再运行 Torch executor 的
-prephysics kernel，将 `ActionManager.process_actions(actions)`（环推指针张量化，无 host 标量同步）
+prephysics kernel，将 `ActionManager.process_actions(ctx, actions)`（环推指针张量化，无 host 标量同步）
 → `EventManager.apply_step`（按声明顺序逐事件 dispatch）合入**一个**
 `torch.compile(dynamic=False)` 图，只填输出 buffer，不提交 simulator 写入。
 interval 写入不隐式 refresh；action 与 step 事件的 Query 仍读取最近 refresh 的快照，
@@ -447,12 +447,14 @@ class ActionTerm(ABC):
     def history(self, offset: int) -> torch.Tensor: ...
 
     @abstractmethod
-    def process(self, actions: torch.Tensor) -> None: ...
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None: ...
     def reset(self, env_ids: torch.Tensor) -> None: ...
 
 
 class ManagerContext:
     env_id: torch.Tensor
+    episode_steps: torch.Tensor
+    common_steps: torch.Tensor
     shared: Mapping[str, torch.Tensor | SharedData]
     actions: Mapping[str, ActionTerm]
     commands: Mapping[str, CommandTerm]
@@ -531,7 +533,9 @@ per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `
 
 `ctx.actions[name]` 与 `env.action_terms[name]` 指向同一个 `ActionTerm`。数值消费者可以读取项上的加工结果和原始动作历史，不调用其他项的生命周期方法。`ActionManager` 与 SuperMimic 的无仿真器任务构建共用 `build_action`，由框架按动作维度和 `history_length` 分配并绑定 `ActionHistory`，工厂不传入历史。历史中的 `action_queue` 为 `(N, H, A)`，`action_ptr` 为所有环境行共享的游标。
 
-- `ActionManager.process_actions()` 在物理推进前每控制步推进一次该项的游标并记录原始动作，再调用必需的 `process(actions)`。借用的策略动作切片和历史只读。每个输出必须在 `simbinding` 中声明 `SimWrite`，回调原地填写 `self.sim[key]` 并返回 `None`，不从返回值或路由推断输出。Query 读取最近刷新快照，不隐式刷新。
+- `ActionManager.process_actions(ctx, actions)` 在物理推进前每控制步推进一次该项的游标并记录原始动作，再调用 `term.process(ctx, actions)`。此时 `self.current()` 已是本步原始动作，但不能假设其他动作项已完成本步处理。
+- `ctx` 是回调期间借用的实时 `ManagerContext`，不保存在动作项中。`ctx.episode_steps` 和 `ctx.common_steps` 分别表示各行当前回合和整个环境实例此前已完成的控制步数，不含本步。
+- 借用的策略动作切片和历史只读。每个输出必须在 `simbinding` 中声明 `SimWrite`，回调原地填写 `self.sim[key]` 并返回 `None`，不从返回值或路由推断输出。Query 读取最近刷新快照，不隐式刷新。
 - `H = ActionCfg.history_length` 包含当前帧，必须为不小于 2 的整数，默认 2。`history(offset)` 按控制步回看，整数偏移满足 `0 <= offset < H`；0 和 1 分别对应 `current()` 和 `previous()`。未填满的有效历史槽返回零。
 - 回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用可选的 `term.reset(env_ids)` 重置加工状态；共享游标和其他行不变。仅重置仿真时不重置动作项或原始历史。
 

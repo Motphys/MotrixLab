@@ -128,7 +128,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite
@@ -138,7 +138,7 @@ from motrix_env_core.sim.write import SimWrite
 class ClippedControl(ActionTerm):
     bounds: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         targets = actions.clamp(min=self.bounds[:, 0], max=self.bounds[:, 1])
         self.sim["ctrl"].copy_(targets)
 
@@ -167,17 +167,22 @@ Manager 先调用 `action_space()` 并校验返回的 `Box`，再调用 `__call_
 只将运行时需要的模型值或派生量保存为动作项字段，不要保存整个映射或动作空间。
 
 动作项是 `@dataclass(frozen=True)`。`self.sim` 只含实时 Query 和 Write，不含 `bounds` 这样的模型值。
-Query 读取最近一次刷新的全批只读快照。必须实现 `process(actions: torch.Tensor) -> None`，
-将借用的动作切片视为只读，原地填写声明的 Write，不替换映射条目。框架不从返回值或执行器路由推断输出。
+Query 读取最近一次刷新的全批只读快照。实现 `process(ctx, actions)` 时，将借用的动作切片视为只读，
+原地填写声明的 Write，不替换映射条目。框架不从返回值或执行器路由推断输出。
 有滤波等加工状态时，在项上保存对应 Tensor，可实现 `reset(env_ids: torch.Tensor) -> None` 重置选中行。
+
+`ctx` 是回调期间借用的实时上下文，不要保存在动作项上。动作处理发生在物理推进前，
+此时 `ctx.episode_steps` 表示各环境在当前回合已完成的控制步数，`ctx.common_steps` 表示整个环境实例
+累计完成的控制步数，两者都不包含本步。
 
 **读取原始动作**：`ctx.actions[name]` 就是 `env.action_terms[name]` 中的动作项。观测和奖励可读取其加工结果，
 也可用 `current()`、`previous()`、`history(offset)` 读取未经加工的策略动作。`ActionCfg.history_length`
 包含当前帧，默认 2，最小为 2。例如设为 3 后，`history(2)` 返回两个控制步前的动作；
 偏移必须是满足 `0 <= offset < history_length` 的整数，尚未填满的有效历史槽返回零。
 
-`ActionManager.process_actions()` 先记录原始动作，
-再调用 `process()`。回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用项的 `reset()`；
+`ActionManager.process_actions(ctx, actions)` 逐项记录该项的原始动作，再调用该项的 `process(ctx, actions)`。
+不要假设 `ctx.actions` 中的其他项已处理完本步动作。
+回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用项的 `reset()`；
 共享游标与其他行不变。仅重置仿真时，不清空动作历史，也不重置动作项。
 
 每个控制步在 `apply_action` 完成动作 shape 校验后，先执行到期的 interval 事件，

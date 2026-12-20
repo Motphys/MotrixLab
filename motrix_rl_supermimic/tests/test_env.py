@@ -233,7 +233,7 @@ def test_transition_dispatch_captures_before_command_mutation(dynamo_eager: None
 
 @dataclass(frozen=True)
 class _AuxiliaryAction(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         pass
 
 
