@@ -273,14 +273,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             term_query_keys=self._term_query_keys,
             model_values=self._resolved_sim_model_params,
         )
-        if self._event_manager is not None:
-            self._event_manager.bind_calls(self._term_query_keys, self._resolved_sim_model_params, sim=self.sim)
-        sim_reset_terms = self._event_manager.sim_reset_terms() if self._event_manager is not None else {}
+        self._event_manager.bind_calls(self._term_query_keys, self._resolved_sim_model_params, sim=self.sim)
+        sim_reset_terms = self._event_manager.sim_reset_terms()
         self._reset_program = self._program_resolver.resolve_reset_program(
             context=self._manager_context,
-            episode_reset_calls=tuple(self._event_manager.episode_reset_calls)
-            if self._event_manager is not None
-            else (),
+            episode_reset_calls=tuple(self._event_manager.episode_reset_calls),
             sim_reset_terms=sim_reset_terms,
         )
         self._reset_manager = ResetManager(
@@ -295,7 +292,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _allocate_manager_state(self) -> None:
         self._resolved_sim_model_params: dict[SimModelDeclaration, Any] = {}
         self._metrics_manager = MetricsManager(self.num_envs)
-        self._event_manager: EventManager | None = None
         self._prephysics_writes: WriteProgram | None = None
         self._action_buffers: dict[str, torch.Tensor] = {}
         self._manager_kernels: ManagerKernels | None = None
@@ -328,8 +324,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             sim_model_params=sim_model_params,
         )
         manager_context = self._build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
-        event_cfgs = cfg.event_cfgs()
-        self._event_manager = EventManager(event_cfgs, manager_context) if event_cfgs else None
+        self._event_manager = EventManager(cfg.event_cfgs(), manager_context)
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self._metrics_manager.build_terms(cfg.metric_cfgs(), manager_context)
@@ -354,30 +349,24 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         }
         merged: dict[str, SimWrite] = dict(action_writes)
         event_keys: dict[str, dict[str, str]] = {}
-        if self._event_manager is not None:
-            for event_name, writes in self._event_manager.step_write_declarations().items():
-                event_keys[event_name] = {}
-                for key, write in writes.items():
-                    compiled_key = f"events[{event_name!r}].{key}"
-                    if compiled_key in merged:
-                        raise ValueError(
-                            f"Duplicate pre-physics write key {key!r} declared by step event {event_name!r}."
-                        )
-                    merged[compiled_key] = write
-                    event_keys[event_name][key] = compiled_key
+        for event_name, writes in self._event_manager.step_write_declarations().items():
+            event_keys[event_name] = {}
+            for key, write in writes.items():
+                compiled_key = f"events[{event_name!r}].{key}"
+                if compiled_key in merged:
+                    raise ValueError(f"Duplicate pre-physics write key {key!r} declared by step event {event_name!r}.")
+                merged[compiled_key] = write
+                event_keys[event_name][key] = compiled_key
         self._prephysics_writes = self._actuator_controls.bind_prephysics_writes(merged) if merged else None
         if self._prephysics_writes is None:
             return
         self._action_buffers = {name: self._prephysics_writes.buffer(name) for name in action_writes}
-        if self._event_manager is not None:
-            self._event_manager.bind_step_buffers(
-                {
-                    event_name: {
-                        key: self._prephysics_writes.buffer(compiled_key) for key, compiled_key in keys.items()
-                    }
-                    for event_name, keys in event_keys.items()
-                }
-            )
+        self._event_manager.bind_step_buffers(
+            {
+                event_name: {key: self._prephysics_writes.buffer(compiled_key) for key, compiled_key in keys.items()}
+                for event_name, keys in event_keys.items()
+            }
+        )
 
     def _additional_simulator_inputs(self) -> tuple[SimDataQuery, ...]:
         """Declare subclass-owned reads; the framework assigns diagnostic keys."""
@@ -406,11 +395,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         command_inputs = (
             (f"command.{name}", (), declarations) for name, declarations in self._command_manager.simbindings.items()
         )
-        event_inputs = (
-            ()
-            if self._event_manager is None
-            else ((f"event.{name}", term.args, term.kwargs) for name, term in self._event_manager.terms.items())
-        )
+        event_inputs = ((f"event.{name}", term.args, term.kwargs) for name, term in self._event_manager.terms.items())
         action_inputs = (
             (f"action.{name}", (), declarations) for name, declarations in self._action_simbindings.items()
         )
@@ -555,9 +540,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             logger.info("Manager env %r startup begin: num_envs=%d", env_name, self.num_envs)
             # Startup events and initial reset hooks need a valid simulator snapshot.
             self._refresh_sim_reads()
-            if self._event_manager is not None and self._event_manager.apply_startup(
-                self._manager_context, sim_states=self._reset_program.sim_states
-            ):
+            if self._event_manager.apply_startup(self._manager_context, sim_states=self._reset_program.sim_states):
                 # Refresh once after all startup writes so reset hooks see the updated values.
                 self._refresh_sim_reads()
         self._reward_manager.total_reward.zero_()
@@ -624,14 +607,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             # step events need the resolved context and fire from the kernel.
             self._action_manager.process_actions(actions)
         else:
-            if self._event_manager is not None:
-                with self.perf.scope("interval_events"):
-                    assert self._compiled_manager_program is not None
-                    self._event_manager.apply_interval(
-                        self._compiled_manager_program.context,
-                        self._cfg.ctrl_dt,
-                        sim_states=self._compiled_manager_program.sim_states,
-                    )
+            with self.perf.scope("interval_events"):
+                assert self._compiled_manager_program is not None
+                self._event_manager.apply_interval(
+                    self._compiled_manager_program.context,
+                    self._cfg.ctrl_dt,
+                    sim_states=self._compiled_manager_program.sim_states,
+                )
             self._manager_kernels.prephysics_kernel(actions)
         self._post_action(actions, state)
 
@@ -773,8 +755,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         internal auto-reset flow."""
         if env_ids.numel():
             self._reset_manager.reset_episode(env_ids)
-            if self._event_manager is not None:
-                self._event_manager.reset(env_ids)
+            self._event_manager.reset(env_ids)
             # The first formal reset precedes observation allocation. New
             # storage starts with every history marked for repeat-fill.
             if self._observations_ready:

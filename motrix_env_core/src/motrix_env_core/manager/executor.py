@@ -102,7 +102,7 @@ class TorchManagerExecutor:
         *,
         reward_weights: torch.Tensor,
         action_manager: ActionManager,
-        event_manager: EventManager | None,
+        event_manager: EventManager,
         observation_manager: ObservationManager,
         metrics_manager: MetricsManager | None = None,
         compile: bool = True,
@@ -165,8 +165,7 @@ class TorchManagerExecutor:
 
         def compute(actions: torch.Tensor) -> None:
             action_manager.process_actions(actions)
-            if event_manager is not None:
-                event_manager.apply_step(ctx, sim_states=sim_states)
+            event_manager.apply_step(ctx, sim_states=sim_states)
 
         if self.compile_enabled:
             compute = torch.compile(compute, dynamic=False, options=compile_options())
@@ -207,7 +206,7 @@ class TorchManagerExecutor:
         weighted_terms = buffers[1]
         termination_masks = buffers[2]
         dt = ctx.dt
-        post_physics_calls = tuple(self._event_manager.post_physics_calls) if self._event_manager is not None else ()
+        post_physics_calls = tuple(self._event_manager.post_physics_calls)
         update_hooks = self.command_updates
         advance_hooks = self.command_advances
         reward_plan = self.rewards
