@@ -146,7 +146,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.write import SimWrite
@@ -156,7 +156,7 @@ from motrix_env_core.sim.write import SimWrite
 class ClippedControl(ActionTerm):
     bounds: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         targets = actions.clamp(min=self.bounds[:, 0], max=self.bounds[:, 1])
         self.sim["ctrl"].copy_(targets)
 
@@ -187,10 +187,15 @@ Store only model values or derived quantities needed at runtime on the term, not
 
 Define the term as a `@dataclass(frozen=True)`. Its `self.sim` contains only live Queries and Writes,
 not model values such as `bounds`. Queries read the latest refreshed, read-only full-batch snapshot.
-Implement `process(actions: torch.Tensor) -> None`. Treat the borrowed action slice as read-only and
+In `process(ctx, actions)`, treat the borrowed action slice as read-only and
 fill declared Writes in place without replacing mapping entries. The framework does not infer outputs
 from return values or actuator routes. For processing state such as a filter, store the Tensors on the
 term and optionally implement `reset(env_ids: torch.Tensor) -> None` to reset selected rows.
+
+`ctx` is the live context borrowed for the callback. Do not store it on the term. Action processing runs
+before physics advances, so `ctx.episode_steps` counts completed control steps in each environment's current
+episode and `ctx.common_steps` counts completed control steps for the environment instance as a whole.
+Neither counter includes the current step.
 
 **Reading raw actions**: `ctx.actions[name]` is the same term as `env.action_terms[name]`. Observations
 and rewards can read its processed results or call `current()`, `previous()`, and `history(offset)` for
@@ -198,7 +203,9 @@ raw policy actions. `ActionCfg.history_length` includes the current frame and de
 For example, set it to 3 to read the action from two control steps ago with `history(2)`. Offsets must
 be integers satisfying `0 <= offset < history_length`. Valid slots not yet filled return zeros.
 
-`ActionManager.process_actions()` records the raw action before calling `process()`. On episode reset,
+For each term, `ActionManager.process_actions(ctx, actions)` records that term's raw action before calling
+its `process(ctx, actions)`. Do not assume other terms in `ctx.actions` have processed this step's actions.
+On episode reset,
 `ActionManager.reset()` clears the selected history rows before calling the term's `reset()`, leaving
 the shared cursor and other rows unchanged. A simulator-only reset preserves history and skips the action reset.
 

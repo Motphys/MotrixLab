@@ -28,7 +28,7 @@ class ResidualAction(ActionTerm):
     offset: torch.Tensor
     output: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.output.copy_(actions + self.offset)
 
     def reset(self, env_ids: torch.Tensor) -> None:
@@ -86,7 +86,7 @@ def test_compiled_context_reads_live_processed_and_raw_actions() -> None:
     runtime = replace(_context(), actions=manager.terms)
 
     def step(actions: torch.Tensor, context: ManagerContext) -> tuple[torch.Tensor, torch.Tensor]:
-        manager.process_actions(actions)
+        manager.process_actions(context, actions)
         term = context.actions["residual"]
         return term.output.clone(), term.current()
 

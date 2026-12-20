@@ -605,7 +605,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if self._manager_kernels is None:
             # Pre-initialize callers exercise action-term processing only;
             # step events need the resolved context and fire from the kernel.
-            self._action_manager.process_actions(actions)
+            self._action_manager.process_actions(self._manager_context, actions)
         else:
             with self.perf.scope("interval_events"):
                 assert self._compiled_manager_program is not None

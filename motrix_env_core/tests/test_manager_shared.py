@@ -40,7 +40,7 @@ class _ControlAction(ActionTerm):
     bias: torch.Tensor
     target: torch.Tensor
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.target.copy_(actions - self.bias)
 
 

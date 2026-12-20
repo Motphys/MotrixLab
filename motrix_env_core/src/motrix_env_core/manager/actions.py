@@ -13,7 +13,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModelDeclaration
@@ -93,8 +93,12 @@ class ActionTerm(abc.ABC):
         return self.raw_history.history(offset)
 
     @abc.abstractmethod
-    def process(self, actions: torch.Tensor) -> None:
-        """Fill declared writes from borrowed read-only actions after the history push."""
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
+        """Fill declared writes from borrowed read-only actions before physics.
+
+        The live context counts previously completed control steps. This term's
+        history includes the current action; later terms have not run yet.
+        """
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Reset action-specific state after the manager clears selected history rows."""
@@ -232,12 +236,12 @@ class ActionManager:
             routes[term_name] = names
         return routes
 
-    def process_actions(self, actions: torch.Tensor) -> None:
+    def process_actions(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         """Advance raw action history and process callbacks once per policy step."""
         for name, term in self.terms.items():
             inputs = actions[:, self.slices[name]]
             term.raw_history._push(inputs)
-            term.process(inputs)
+            term.process(ctx, inputs)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         for term in self.terms.values():

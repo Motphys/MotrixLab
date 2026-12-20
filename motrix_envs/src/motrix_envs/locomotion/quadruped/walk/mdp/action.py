@@ -12,7 +12,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
-from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.mdp.action_space import asymmetric_residual_action_space
 from motrix_env_core.sim.model import ActuatorJointPositionQuery, SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
@@ -24,7 +24,7 @@ class QuadrupedPositionAction(ActionTerm):
     default_position: torch.Tensor
     action_scale: float
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(self.default_position + self.action_scale * actions)
 
 

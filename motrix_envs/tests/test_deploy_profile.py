@@ -145,7 +145,7 @@ def test_go2_deployment_rejects_unsupported_fallen_termination(monkeypatch: pyte
 
 @dataclass(frozen=True)
 class _OtherAction(ActionTerm):
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         self.sim["ctrl"].copy_(actions)
 
 

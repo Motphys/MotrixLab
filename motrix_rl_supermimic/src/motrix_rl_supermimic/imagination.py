@@ -91,7 +91,7 @@ class _ImaginedAction(ActionTerm):
 
     raw_history: ActionHistory = field(init=True, kw_only=True)
 
-    def process(self, actions: torch.Tensor) -> None:
+    def process(self, ctx: ManagerContext, actions: torch.Tensor) -> None:
         raise RuntimeError("Imagination only supports reading raw action history, not processing actions.")
 
 
