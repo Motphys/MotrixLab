@@ -278,7 +278,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
     events: dict[str, FuncEventCfg] = {
         "bootstrap_foot_history": FuncEventCfg(mode="step", func=bootstrap_foot_history),
         "reset_state": FuncEventCfg(
-            mode="reset",
+            mode="sim_reset",
             func=reset_walk_state,
             params={
                 "initial_position": torch.tensor((0.0, 0.0, 0.33)),
@@ -304,7 +304,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
             },
         ),
         "randomize_kp": FuncEventCfg(
-            mode="reset",
+            mode="sim_reset",
             func=randomize_parameter,
             params={
                 "nominal": _ACTUATORS.default_kp,
@@ -313,7 +313,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
             },
         ),
         "randomize_damping": FuncEventCfg(
-            mode="reset",
+            mode="sim_reset",
             func=randomize_parameter,
             params={
                 "nominal": _ACTUATORS.default_damping,

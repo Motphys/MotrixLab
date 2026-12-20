@@ -703,7 +703,7 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
 
     @configclass
     class PositionResetCfg(EventCfg):
-        mode: str = "reset"
+        mode: str = "sim_reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
@@ -711,7 +711,7 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
                 {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
                 10.0,
                 BodyJointPositionQuery(selection=BodySelector("robot")),
-                mode="reset",
+                mode="sim_reset",
             )
 
     @configclass
@@ -776,7 +776,7 @@ def test_functional_reset_event_kwargs_reach_resolver_and_runtime(
                     "dof_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
                     "writes": {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
                 },
-                mode="reset",
+                mode="sim_reset",
             )
         }
     )
@@ -822,7 +822,7 @@ def test_startup_runs_once_on_full_batch_before_initial_reset(monkeypatch: pytes
                 params={"position": JointPositionWrite(selection=JointSelector("robot"))},
             ),
             "startup_sample": FuncEventCfg(mode="startup", func=sample, params={"position": position}),
-            "reset_sample": FuncEventCfg(mode="reset", func=sample, params={"position": position}),
+            "reset_sample": FuncEventCfg(mode="sim_reset", func=sample, params={"position": position}),
         }
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -883,7 +883,7 @@ def test_reset_events_share_reset_program_and_lifecycle(
 
     @configclass
     class PositionResetCfg(EventCfg):
-        mode: str = "reset"
+        mode: str = "sim_reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
@@ -891,12 +891,12 @@ def test_reset_events_share_reset_program_and_lifecycle(
                 {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
                 progress,
                 BodyJointPositionQuery(selection=BodySelector("robot")),
-                mode="reset",
+                mode="sim_reset",
             )
 
     @configclass(kw_only=True)
     class VelocityResetEventCfg(EventCfg):
-        mode: str = "reset"
+        mode: str = "sim_reset"
         joint: str = "left"
         digit: float = 2.0
 
@@ -906,7 +906,7 @@ def test_reset_events_share_reset_program_and_lifecycle(
                 {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=(self.joint,)))},
                 progress,
                 self.digit,
-                mode="reset",
+                mode="sim_reset",
             )
 
     cfg = _FakeManagerCfg(
@@ -972,13 +972,13 @@ def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatc
 
     @configclass
     class VelocityResetCfg(EventCfg):
-        mode: str = "reset"
+        mode: str = "sim_reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
                 reset_velocity,
                 {"velocity": JointVelocityWrite(selection=JointSelector(entity=None, names=("left",)))},
-                mode="reset",
+                mode="sim_reset",
             )
 
     compile_writes = _FakeWriteCompiler.compile
@@ -1000,7 +1000,7 @@ def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatc
 
     monkeypatch.setattr(_FakeWriteCompiler, "compile", reject_duplicate_routes)
     cfg = _FakeManagerCfg(
-        events={"control": VelocityResetCfg(), "noise": _NoiseEventCfg(mode="reset")},
+        events={"control": VelocityResetCfg(), "noise": _NoiseEventCfg(mode="sim_reset")},
     )
     with pytest.raises(ValueError, match="backend duplicate reset route"):
         ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -1011,8 +1011,8 @@ def test_reset_event_route_conflicts_are_validated_by_backend_compile(monkeypatc
 def test_reset_event_names_preserve_independent_write_namespaces() -> None:
     cfg = _FakeManagerCfg(
         events={
-            "first": _NoiseEventCfg(mode="reset"),
-            "first.noise": _VelocityEventCfg(mode="reset"),
+            "first": _NoiseEventCfg(mode="sim_reset"),
+            "first.noise": _VelocityEventCfg(mode="sim_reset"),
         },
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
@@ -1058,14 +1058,14 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
 
     @configclass(kw_only=True)
     class DynamicResetCfg(EventCfg):
-        mode: str = "reset"
+        mode: str = "sim_reset"
 
         def __call__(self, ctx: BuildContext) -> EventTerm:
             return EventTerm(
                 reset_selected,
                 {"joint_position": JointPositionWrite(selection=JointSelector("robot"))},
                 state,
-                mode="reset",
+                mode="sim_reset",
             )
 
     @configclass

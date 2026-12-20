@@ -222,7 +222,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
     return {
         "body_pos": FuncEventCfg(
             func=reset_body_pos,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "writes": {"position": body.write.position},
                 "noise": torch.tensor((0.05, 0.05, 0.01), dtype=torch.float32),
@@ -230,7 +230,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
         ),
         "body_rot": FuncEventCfg(
             func=reset_body_rot,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "writes": {"rotation": body.write.quaternion},
                 "noise": torch.tensor((0.1, 0.1, 0.2), dtype=torch.float32),
@@ -238,7 +238,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
         ),
         "body_lin_vel": FuncEventCfg(
             func=reset_body_lin_vel,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "writes": {"linear_velocity": body.write.linear_velocity},
                 "noise": torch.tensor((0.5, 0.5, 0.2), dtype=torch.float32),
@@ -246,7 +246,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
         ),
         "body_rot_vel": FuncEventCfg(
             func=reset_body_rot_vel,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "writes": {"angular_velocity": body.write.angular_velocity},
                 "noise": torch.tensor((0.52, 0.52, 0.78), dtype=torch.float32),
@@ -254,7 +254,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
         ),
         "body_dof_pos": FuncEventCfg(
             func=reset_body_dof_pos,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "writes": {"position": joints.write.position, "velocity": joints.write.velocity},
                 "noise": 0.1,

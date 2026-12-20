@@ -33,7 +33,7 @@ def get_sim_backend_type(name: str) -> type[SimBackend]: ...
 
 Warp 包的 `runtime.py` 管理场景、流和物理步，并为每次读写编译建立设备和物理流作用域。`compiler.py` 构建 GPU 模型，`sim_data.py` 和 `write_compiler.py` 分别将声明绑定为独立的设备读写程序。CPU 和 Warp 复用 `motrix_env_motrixsim_common` 的主机侧场景、模型解析和渲染实现。
 
-任务与前端层保持统一的声明式接口（`SimDataQuery`、`ModelQuery`、`SimWrite`、`EventTerm(mode="reset")` 及 `DirectEnv` 生命周期钩子），底层物理后端按设备内存形态采用各自的原生执行模型：
+任务与前端层保持统一的声明式接口（`SimDataQuery`、`ModelQuery`、`SimWrite`、`EventTerm(mode="sim_reset")` 及 `DirectEnv` 生命周期钩子），底层物理后端按设备内存形态采用各自的原生执行模型：
 
 | 维度 | CPU 后端（`MotrixSimBackend`） | Warp 后端（`MotrixSimWarpBackend`） |
 | :--- | :--- | :--- |
@@ -56,7 +56,7 @@ MotrixSim CPU 和 Warp 的写程序在 `reset=True` 时保留未显式写入的 
 
 手动调用 Direct 环境的 `reset(env_ids)` 时，在环境设备作用域内传入仿真设备上的一维 `torch.int64` 行号张量。
 
-- 声明层继续使用 `SimWrite` 与 `ResetTerm` 描述写入目标。
+- 声明层继续使用 `SimWrite` 与 `SimResetTerm` 描述写入目标。
 - Manager 将复位项的紧凑输出写入对应环境行，调用 `execute(env_ids)` 提交。Warp 后端在内部按需构造世界掩码。
 - 后端持有模型、批量数据和物理流，读写编译器解析任务声明并绑定执行程序。按行重置由 Warp 写程序完成：写回所选世界的 DOF 位置、速度和控制值，再刷新整批运动学。与 CPU 写程序一致，reset 恢复所选行已启用的参数覆盖默认值，再应用写程序中声明的覆盖。
 - reset 写程序按行写回 DOF 位置、清零速度和控制量；标量清零使用 `index_fill_` / `zero_`，因为 `tensor[ids] = 0.0` 会把标量经主机上传并同步设备。

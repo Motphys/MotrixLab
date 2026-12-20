@@ -13,14 +13,15 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import (
     ManagerTermResolver,
     ResolvedResetProgram,
     ResolvedSimReset,
     SimResetTermCall,
 )
-from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.read import LinkLinearVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -85,7 +86,7 @@ def cheap_compile(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     )
 
 
-@pytest.mark.parametrize("mode", ["step", "interval", "reset"])
+@pytest.mark.parametrize("mode", ["step", "interval", "sim_reset"])
 def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, cheap_compile: None) -> None:
     query = LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names="base"))
     write = BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("base",)))
@@ -117,10 +118,10 @@ def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, ch
         manager.reset(ids)
         manager.apply_interval(ctx, 1.0, sim_states=inputs)
     else:
-        reset_terms = manager.reset_terms()
+        sim_reset_terms = manager.sim_reset_terms()
         # Reset calls belong to the reset program, not the event manager.
         # Resolve the declarations while leaving compaction/scattering to ResetManager.
-        term = reset_terms["event"]
+        term = sim_reset_terms["event"]
         resolver = ManagerTermResolver({query: "velocity"})
         call = SimResetTermCall(
             term.dispatch,
@@ -131,11 +132,14 @@ def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, ch
             context=ctx,
             sim_states=inputs,
             command_updates=(),
+            episode_reset_calls=(),
             command_reset_hooks=(),
             sim_reset_terms=(ResolvedSimReset(call, "event", 0, 1),),
         )
-        reset = ResetManager(reset_terms, backend, program)
-        reset.reset(ids, torch.ones(2, dtype=torch.bool))
+        reset = ResetManager(
+            sim_reset_terms, backend, program, reset_metrics=MetricsManager(program.context.env_id.numel()).reset
+        )
+        reset.reset_sim(ids, torch.ones(2, dtype=torch.bool))
         first_expected = torch.full_like(state, -1.0)
         first_expected[ids] = inputs["velocity"][ids] + 2.0
         torch.testing.assert_close(state, first_expected)
@@ -143,7 +147,7 @@ def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, ch
         # views and distinguish the full-N snapshot from K-row write buffers.
         inputs["velocity"].add_(10.0)
         ids = torch.tensor([2, 0, 3])
-        reset.reset(ids, torch.ones(3, dtype=torch.bool))
+        reset.reset_sim(ids, torch.ones(3, dtype=torch.bool))
         first_expected[ids] = inputs["velocity"][ids] + 2.0
         torch.testing.assert_close(state, first_expected)
         assert cfg.params["outputs"]["root"]["velocity"] is write
@@ -161,7 +165,7 @@ def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, ch
     [
         ("step", "functional"),
         ("interval", "functional-default"),
-        ("reset", "custom-positional"),
+        ("sim_reset", "custom-positional"),
         ("step", "custom-keyword"),
     ],
 )
@@ -252,7 +256,7 @@ def test_custom_event_parameter_tree_supplies_write_plan_and_bindings() -> None:
     torch.testing.assert_close(outputs["args[0]['velocity']"], torch.full((4, 1, 3), 5.0))
 
 
-@pytest.mark.parametrize("mode", ["step", "interval", "reset"])
+@pytest.mark.parametrize("mode", ["step", "interval", "episode_reset", "sim_reset"])
 def test_event_dispatch_accepts_context_and_ids_only(mode: str) -> None:
     from motrix_env_core.manager.resolver import TermCall
 

@@ -102,7 +102,7 @@ Query 选择与 SimModelDeclaration 仅扩展输入绑定，不改变上游的�
 nominal/model-only 值不塞入实时读取集合，继续使用 ModelQuery 与构建期固定参数。
 
 声明不包含 backend 对象、状态ful getter 或运行期名称解析。消费者不得原地修改借用
-Tensor。事件允许 Query 参数并复用数值项的声明、解析与 Tensor 绑定；step/interval/reset
+Tensor。事件允许 Query 参数并复用数值项的声明、解析与 Tensor 绑定；所有模式的
 事件读取相应阶段最近一次 refresh 的快照，不因事件执行隐式刷新。所有 EventTerm 的前两个
 运行期参数为 `(ctx, env_ids)`，输出只由完整 args/kwargs 参数树中的 SimWrite 叶子声明并绑定；
 函数式事件由 `params` 组装该树。`writes` 与 `sim_writes` 是普通参数名，不触发第三参数注入。
@@ -391,15 +391,15 @@ Write 的 `compile_with` 在 compiler 持有的 `entity_map` 上解析选择，t
 相同或重叠目标不合并为共享输出，冲突由 backend 编译期检查。参数写入和 reset 的失效通知
 仍由公共 `compile_writes` 包装，不改变 effective-parameter 刷新语义。
 
-普通 reset 可用 `FuncEventCfg(func=..., mode="reset", params={...})` 直接绑定 Tensor Input
+仿真重置可用 `FuncEventCfg(func=..., mode="sim_reset", params={...})` 直接绑定 Tensor Input
 与这些写入声明，不需要为了取得关节名、默认关节位置或初始基座姿态再写一层 `model_inputs()`
 工厂。`params` 的嵌套字符串 key Mapping 可同时包含 Input、Query 和 Write 叶子，例如
 `{"defaults": {"position": body.default_position}, "writes": {"position": BodyPositionWrite(selection=body)}}`。
 函数使用 `(ctx, env_ids, *, defaults: Mapping[str, torch.Tensor], writes: Mapping[str, torch.Tensor])`，
 没有固定第三个写入参数；参数名 `writes` 或 `sim_writes` 都无特殊注入行为。
 自定义 EventCfg 返回的 EventTerm 也按完整 args/kwargs 参数树统一收集写入一次。
-Query 绑定全批 N 行快照，reset Write 绑定紧凑 K 行 buffer；仅 event
-允许 Write 叶子，其他函数式 term 的 Map 只接受输入和静态值。省略参数的默认值也在构建期绑定，
+Query 绑定全批 N 行快照，`sim_reset` 的 Write 绑定紧凑 K 行 buffer；`episode_reset`
+和非事件函数式 term 的 Map 只接受输入和静态值。省略参数的默认值也在构建期绑定，
 嵌套参数中直接声明的 ModelQuery 在模型编译前收集；写入依赖由 SimWrite 声明表达，无需额外依赖 decorator。
 普通配置工厂仅根据 robot 配置与静态开关组装声明，不接收模型注入。
 

@@ -23,7 +23,7 @@ def make_g129dof_wbt_dance1_subject1_cfg() -> WbtEnvCfg:
 ```
 
 `make_g1_wbt_cfg` 返回完整的 `WbtEnvCfg`，包含 G1 场景、跟踪身体、参考身体、动作、观测、奖励、
-终止和重置事件。新 motion 使用同一机器人和跟踪语义时，只需传入新的 `motion_files`，无需复制 `ManagerEnv`。
+终止和 `sim_reset` 事件。新 motion 使用同一机器人和跟踪语义时，只需传入新的 `motion_files`，无需复制 `ManagerEnv`。
 
 ## 2. 准备并 Replay Motion
 
@@ -60,7 +60,7 @@ python scripts/motion/replay.py \
 | `rewards` | 各奖励项的 `weight` 与 `params`：误差核宽度、soft joint range 和接触选择等 |
 | `terminations` | 参考高度/朝向、关键 body 高度的误差阈值与 body 选择 |
 | `observations["policy"].terms` | 各 Actor 观察项的 `noise`；组的 `enable_corruption` 控制是否启用 |
-| `events` | 各重置事件的 `params["noise"]` |
+| `events` | 初始状态扰动由相应 `sim_reset` 事件的 `params["noise"]` 控制 |
 | `commands["motion"].sampling_mode` | motion 起始帧采样策略，`"adaptive"` 使用失败帧采样课程 |
 
 物理 actuator force limit 属于 RobotCfg/MJCF，不在 WBT config 中重复定义。开启

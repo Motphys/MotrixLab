@@ -136,7 +136,7 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
     cfg.events = {
         "position": FuncEventCfg(
             func=write_position,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "position": PositionInput(),
                 "output": JointVelocityWrite(selection=JointSelector(entity=None, names=("left",))),

@@ -58,7 +58,9 @@ def test_precompile_collects_action_and_functional_dependencies(source: str) -> 
     cfg = ManagerBasedEnvCfg(
         commands={"deferred": DeferredCommandCfg()},
         actions={"typed": _InputActionCfg()} if source in ("action", "all") else {},
-        events={"functional": FuncEventCfg(func=event, mode="reset", params={"data": {"values": ActuatorKpQuery()}})}
+        events={
+            "functional": FuncEventCfg(func=event, mode="sim_reset", params={"data": {"values": ActuatorKpQuery()}})
+        }
         if source in ("event", "all")
         else {},
         rewards={"functional": FuncRewardCfg(func=dispatch, weight=1.0, params={"data": ActuatorKpQuery()})}

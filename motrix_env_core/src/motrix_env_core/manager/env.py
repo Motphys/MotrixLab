@@ -40,9 +40,9 @@ from motrix_env_core.manager.observations import (
     create_observation_groups,
 )
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
+from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTermCfg
 from motrix_env_core.manager.shared import SharedDataCfg, build_shared_data
-from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.manager.terminations import (
     ManagerTerminationsCfg,
     TerminationManager,
@@ -275,11 +275,21 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         if self._event_manager is not None:
             self._event_manager.bind_calls(self._term_query_keys, self._resolved_sim_model_params, sim=self.sim)
-        reset_terms = self._event_manager.reset_terms() if self._event_manager is not None else {}
+        sim_reset_terms = self._event_manager.sim_reset_terms() if self._event_manager is not None else {}
         self._reset_program = self._program_resolver.resolve_reset_program(
-            context=self._manager_context, reset_terms=reset_terms
+            context=self._manager_context,
+            episode_reset_calls=tuple(self._event_manager.episode_reset_calls)
+            if self._event_manager is not None
+            else (),
+            sim_reset_terms=sim_reset_terms,
         )
-        self._reset_manager = ResetManager(reset_terms, self.sim, self._reset_program, controls=self._actuator_controls)
+        self._reset_manager = ResetManager(
+            sim_reset_terms,
+            self.sim,
+            self._reset_program,
+            reset_metrics=self._metrics_manager.reset,
+            controls=self._actuator_controls,
+        )
         self._observations_ready = False
 
     def _allocate_manager_state(self) -> None:
@@ -705,8 +715,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         ``env_ids`` and ``sim_reset_ids`` are integer torch tensors (the
         manager frontend's public currency).
 
-        Episode lanes (``env_ids``) run the host lifecycle resets (action
-        resets); sim-reset lanes (``ctx.sim_reset_requested`` set
+        Episode lanes (``env_ids``) run episode_reset events before manager
+        resets; sim-reset lanes (``ctx.sim_reset_requested`` set
         mid-transition) skip them — with no lane terminating, they would not
         change any state. Both sets join one reset-kernel run: command
         ``reset`` hooks (with ``episode_reset`` marking episode lanes)
@@ -762,7 +772,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         """Torch-control-plane reset shared by the public wrapper and the
         internal auto-reset flow."""
         if env_ids.numel():
-            self._metrics_manager.reset(env_ids)
+            self._reset_manager.reset_episode(env_ids)
             if self._event_manager is not None:
                 self._event_manager.reset(env_ids)
             # The first formal reset precedes observation allocation. New
@@ -798,7 +808,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             for buffer in self._action_buffers.values():
                 buffer.index_fill_(0, env_ids, 0.0)
         with self.perf.scope("apply_sim_reset"):
-            self._reset_manager.reset(env_ids, episode_reset)
+            self._reset_manager.reset_sim(env_ids, episode_reset)
         with self.perf.scope("reset_read_inputs"):
             self._sim_reads.execute(env_ids)
 

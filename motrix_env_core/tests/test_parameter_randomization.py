@@ -53,7 +53,7 @@ def _prepare(config: FuncEventCfg, value: torch.Tensor) -> TermCall:
 def _inertia_config(name: str) -> FuncEventCfg:
     links = LinkSelector(names=(name,))
     return FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_link_inertia,
         params={
             "output": links.write.inertia,
@@ -91,7 +91,7 @@ def test_joint_sampling_uses_nominal_without_cumulative_drift(parameter: str) ->
     nominal = torch.tensor([0.1, 0.4])
     selection = JointSelector(names=("a", "b"))
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={
             "output": getattr(selection.write, parameter),
@@ -117,7 +117,7 @@ def test_single_link_collection_retains_target_axis_and_shared_scale(parameter: 
     write = selection.write.mass if parameter == "mass" else selection.write.center_of_mass
     query = LinkMassQuery(selection=selection) if parameter == "mass" else LinkCenterOfMassQuery(selection=selection)
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={"output": write, "nominal": query, "ranges": (0.5, 1.5)},
     )
@@ -146,7 +146,7 @@ def test_parameter_offset_broadcasts_bounds_and_restarts_from_readonly_nominal(
 ) -> None:
     selection = LinkSelector(names=names)
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter_offset,
         params={
             "nominal": LinkCenterOfMassQuery(selection=selection),
@@ -186,7 +186,7 @@ def test_force_range_scaling_preserves_asymmetric_ratio_and_order() -> None:
     nominal = torch.tensor([[-10.0, 5.0], [-4.0, 12.0]])
     selection = ActuatorSelector(names=("a", "b"))
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={"output": selection.write.force_range, "nominal": selection.default_force_range, "ranges": (0.3, 1.2)},
     )
@@ -201,7 +201,7 @@ def test_force_range_scaling_preserves_asymmetric_ratio_and_order() -> None:
 
 def test_impedance_sampling_preserves_all_component_constraints() -> None:
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_contact_impedance,
         params={
             "output": GeomSelector(names=("floor",)).write.contact_impedance,
@@ -235,7 +235,7 @@ def test_inertia_term_zero_perturbation_preserves_nominal() -> None:
 def test_absolute_joint_range_can_randomize_zero_nominal(parameter: str) -> None:
     selection = JointSelector(names=("a", "b"))
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={
             "output": getattr(selection.write, parameter),
@@ -271,7 +271,7 @@ def test_inertia_dispatch_uses_current_readonly_nominal() -> None:
 def test_randomization_dispatch_traces_as_full_graph() -> None:
     selection = ActuatorSelector(names=("a",))
     config = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={"output": selection.write.force_range, "nominal": selection.default_force_range, "ranges": (0.5, 1.0)},
     )

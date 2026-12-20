@@ -2,7 +2,7 @@
 
 ## 摘要
 
-Humanoid walk 的状态重置与动力学随机化是独立的 reset events。每个数值函数只绑定自己消费的模型事实、静态采样范围和输出；模型解析与 compact reset 写入由 [Manager runtime](runtime.md) 统一负责。
+Humanoid walk 的状态重置与动力学随机化是独立的 `sim_reset` 事件。每个数值函数只绑定自己消费的模型事实、静态采样范围和输出；模型解析与 compact reset 写入由 [Manager runtime](runtime.md) 统一负责。
 
 ## 配置与事件边界
 

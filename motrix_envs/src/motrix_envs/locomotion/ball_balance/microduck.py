@@ -278,7 +278,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
         events={
             "body_pos": FuncEventCfg(
                 func=reset_body_pos,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "position": body.write.position,
                     "spawn": torch.tensor((0.0, 0.0, _ROBOT_BASE_SPAWN_Z), dtype=torch.float32),
@@ -288,7 +288,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "body_rot": FuncEventCfg(
                 func=reset_body_rot,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "rotation": body.write.quaternion,
                     "noise_amplitude": torch.tensor((0.05, 0.05, 0.05), dtype=torch.float32),
@@ -297,7 +297,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "body_lin_vel": FuncEventCfg(
                 func=reset_body_lin_vel,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "linear_velocity": body.write.linear_velocity,
                     "noise_amplitude": torch.tensor((0.1, 0.1, 0.05), dtype=torch.float32),
@@ -306,7 +306,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "body_rot_vel": FuncEventCfg(
                 func=reset_body_rot_vel,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "angular_velocity": body.write.angular_velocity,
                     "noise_amplitude": torch.tensor((0.2, 0.2, 0.2), dtype=torch.float32),
@@ -315,7 +315,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "body_dof_pos": FuncEventCfg(
                 func=reset_body_dof_pos,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "writes": {"position": joints.write.position, "velocity": joints.write.velocity},
                     "default_pos": reference,
@@ -326,7 +326,7 @@ def make_ball_balance_cfg(robot: HumanoidRobotCfg) -> MicroduckBallBalanceEnvCfg
             ),
             "ball": FuncEventCfg(
                 func=_reset_ball,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "position": ball_body.write.position,
                     "linear_velocity": ball_body.write.linear_velocity,

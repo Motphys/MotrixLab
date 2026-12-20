@@ -260,7 +260,7 @@ def make_navigation_cfg(
         events={
             "robot_state": FuncEventCfg(
                 func=reset_navigation_state,
-                mode="reset",
+                mode="sim_reset",
                 params={
                     "defaults": {
                         "default_joint_angles": JointSelector(entity="robot").default_position,

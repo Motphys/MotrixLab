@@ -15,7 +15,7 @@ values. The MotrixSim implementation requires the pinned nightly runtime.
 ## Manager reset terms
 
 `motrix_env_core.mdp.randomization` provides numerical sampling functions for
-explicit `FuncEventCfg(func=..., params=..., mode="reset")` declarations. Add them
+explicit `FuncEventCfg(func=..., params=..., mode="sim_reset")` declarations. Add them
 to `cfg.events`; no built-in task enables them by default. The existing reset program resets selected simulator rows and
 then applies the sampled values. Terms sample on initialization, episode reset
 and sim-only reset alike. Values persist between simulator resets, not across
@@ -68,7 +68,7 @@ links = LinkSelector("robot", names=("pelvis",))
 joints = JointSelector("robot", names=("left_hip_pitch_joint",))
 terms = cfg.event_cfgs()  # Preserve the task's existing events.
 terms["inertia"] = FuncEventCfg(
-    mode="reset",
+    mode="sim_reset",
     func=randomize_link_inertia,
     params={
         "output": links.write.inertia,
@@ -78,7 +78,7 @@ terms["inertia"] = FuncEventCfg(
     },
 )
 terms["joint_damping"] = FuncEventCfg(
-    mode="reset",
+    mode="sim_reset",
     func=randomize_parameter,
     params={
         "output": joints.write.damping,

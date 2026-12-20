@@ -29,7 +29,7 @@ ArrayEnv lifecycle
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
 - term dispatch 只接收固定的 `ManagerContext` 视图和 flat tensor/scalar leaves（整批张量）。
 
-`ManagerKernels` 汇集 prephysics、evaluate、observe 和观测发布入口及运行期 reward weights；reset 由 ResetManager 独立执行。
+`ManagerKernels` 汇集 prephysics、evaluate、observe 和观测发布入口及运行期 reward weights；回合和仿真重置的数值阶段由 `ResetManager` 分别执行。
 `TorchManagerExecutor.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
 它不同于 resolver 输出的 `ResolvedManagerProgram`，后者描述已解析的 context、布局与 term 调度。
 
@@ -88,7 +88,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 | 编码器零偏 `(N, J)` | 校准配置工厂，按任务约定的关节顺序采样 | 无 | Action、Observation |
 | 启动时抽取的物理参数 | 随机化配置工厂 | 无 | Reset Event 按 `env_ids` 读取并写入仿真 |
 
-`shared` 保存的是当前值，不是每步快照。结构、字段引用和 Tensor 布局在发布后固定；frozen 只约束字段赋值，不保护 Tensor 内容。默认只读。若任务需要更新某字段，必须指定唯一写入者和既有执行阶段，原地更新，其他 term 只读。框架不推导依赖顺序、不增加调度点、不自动清零或重采样。Episode reset 和 sim-only reset 默认均保留数据；若要在回合开始时重采样，由既有 reset 逻辑区分重置原因，只写相应的原始环境行，且必须先于首次消费。启动随机化不需要额外 reset 回调。
+`shared` 保存的是当前值，不是每步快照。结构、字段引用和 Tensor 布局在发布后固定；frozen 只约束字段赋值，不保护 Tensor 内容。默认只读。若任务需要更新某字段，必须指定唯一写入者和既有执行阶段，原地更新，其他 term 只读。框架不推导依赖顺序、不增加调度点、不自动清零或重采样。Episode reset 和 sim-only reset 默认均保留数据；若要在回合开始时重采样，可由 `episode_reset` 事件在首次消费前原地更新相应的原始环境行。启动随机化不需要额外 reset 回调。
 
 **范围与验收**
 
@@ -100,7 +100,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### 初始化
 
-`ResetManager` 独立持有 command reset hooks、sim-reset calls、编译 kernel 缓存、持久写入 buffers 和 backend reset program；一次 `reset(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
+`ResetManager` 统一持有两个独立的编译入口、持久写入 buffers 和 backend reset program。`reset_episode(episode_ids)` 执行回合事件和指标归约，`reset_sim(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
 
 观测布局不参与状态 reset 的依赖链。构造只准备 terms、与观测宽度无关的 context、command hooks 和 sim-reset calls；首次 `initialize()` 完成正式初始状态 reset、刷新 simulator reads 并更新 command 派生数据，再真实调用原始观测函数推导 `(N, D)`。布局建立后分配输出与 history、装配完整数值执行路径并发布首帧。不增加额外 reset。再次 `initialize()` 仍执行正常 reset，但复用观测规格、buffers 和 kernel。
 
@@ -158,20 +158,18 @@ Third-party backends that already track total returns and lengths use shared env
 
 Term-owned `metric()` fields report state owned by commands. Independent metric functions can read action and command state without duplicating its ownership. Nonfinite samples are not silently replaced with zero: task diagnostics must explicitly define their own validity handling.
 
-### Interval events（pre-physics）
+### 事件模式与参数绑定
 
 `ManagerBasedEnvCfg.events` 支持 `dict[str, EventCfg]` 或继承 `ManagerEventsCfg` 的 typed config group，
-归一化保留声明顺序。任务通过 `events` 统一声明 startup、simulator reset、step 和 interval 行为，
-不另设 `sim_reset` 配置组。`ResetTerm` 仅是 runtime lowering 的内部 descriptor，不是用户配置接口。
+归一化保留声明顺序。任务通过 `events` 统一声明事件，不另设重置配置组。
 每个配置通过 `mode` 选择触发方式：`mode="interval"`（默认）指定严格为正且有限的
 `interval_range_s=(low, high)`，按独立采样的每环境 deadline 触发；`mode="step"`
-在每个控制步对全部环境触发；`mode="reset"` 在初始化、显式/自动回合重置以及 sim-only
-reset 时对选中行触发。`mode="startup"` 在实例首次初始化时全批执行一次，只有 interval 使用 `interval_range_s`。所有模式都允许仅更新任务状态而不声明 simulator write；只有声明了写入的事件才提交相应 simulator write。reset 生命周期本身仍执行环境的 simulator reset。自定义配置构造
+在每个控制步对全部环境触发；`mode="startup"` 在实例首次初始化时全批执行一次。
+`episode_reset` 和 `sim_reset` 分别按回合重置行和仿真重置行触发，见下文。只有 interval 使用 `interval_range_s`。
+所有模式都允许仅更新任务状态；`episode_reset` 禁止声明仿真写入。重置流程本身仍执行 simulator reset。自定义配置构造
 `EventTerm(dispatch, *args, kwargs={...}, mode=self.mode)`；函数式配置在 `params` 中声明依赖。
-写入仅从完整参数树统一收集一次，reset 事件的 mode 为 `"reset"`。
-调度模式以 `EventCfg.mode` 为准，由 manager
-绑定到运行期 descriptor。interval/step 不参与 evaluate/observe/reset 数值调度；reset 事件
-复用现有 reset 数值调度。不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
+调度模式以 `EventCfg.mode` 为准，由 manager 绑定到运行期 descriptor。
+不使用 Numba 或 `@dispatch`。`EventTerm` 是普通 descriptor，通过普通构造赋值
 持有 dispatch、完整 args/kwargs 参数树和触发模式；所有事件均在参数树中显式声明 Write，
 不保存第二套写声明。框架统一收集写入并复用编译计划。
 `ManagerContext` 由环境的 resolved program 持有，每次通过
@@ -183,9 +181,9 @@ Startup 在首次读取仿真快照后、首次 command reset 前按声明顺序
 若有仿真写入，阶段结束后统一刷新快照，供首次 reset 读取。
 
 再次 initialize、回合和 sim-only reset 不重跑 startup。reset 先将选中环境的 DOF 状态和执行器控制恢复到后端默认值，再应用声明的写入。
-初始关节姿态应由 reset 事件设置。mocap 物体的位置和旋转不会自动恢复；要恢复完整位姿，需显式写入两者。
+初始关节姿态应由 `sim_reset` 事件设置。mocap 物体的位置和旋转不会自动恢复；要恢复完整位姿，需显式写入两者。
 
-Manager 的 reset 保留当前物理参数 override，不回放 startup，也不自动撤销 interval/step 修改。需要恢复名义值或重新采样时，由 reset 事件显式写入；若要恢复被覆盖的启动样本，任务需自行保存基线。
+Manager 的 reset 保留当前物理参数 override，不回放 startup，也不自动撤销 interval/step 修改。需要恢复名义值或重新采样时，由 `sim_reset` 事件显式写入；若要恢复被覆盖的启动样本，任务需自行保存基线。
 直接调用 `SimBackend.compile_writes(..., reset=True)` 编译的写程序默认在执行时清除 override。`reset=False`（默认）时不执行重置，`reset_overrides` 不生效。
 
 所有 Event mode 均禁止在参数树中声明 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；
@@ -213,15 +211,15 @@ reward 与 walk state reset 均在 `params["heightfield"]` 中直接声明同一
 不合成父级世界变换或支持任意旋转 height field，见[地形高度数据](./terrain-data.md)。
 
 无需自定义配置 factory 时，可使用
-`FuncEventCfg(func=event, params={...}, mode="reset")`；也支持 startup/step/interval 模式。
+`FuncEventCfg(func=event, params={...}, mode="sim_reset")`；也支持其他事件模式。
 函数签名为 `event(ctx, env_ids, **params)`，前两个运行期参数由框架提供，不可在 `params` 中覆写。
 命名参数、keyword-only 参数及省略的默认值均在构造 runtime term 时绑定。参数支持标量、标量
 tuple、tensor、kernel-data dataclass 与嵌套字符串 key Mapping；Input、Query 与仅 event 允许的
 SimWrite 叶子由框架绑定。Mapping 参数需按值类型注解，如 `Mapping[str, torch.Tensor]`；更深层
-Mapping 同样逐层注解。Query 绑定最近 refresh 的全批 N 行快照，reset/interval Write 叶子绑定紧凑
+Mapping 同样逐层注解。Query 绑定最近 refresh 的全批 N 行快照，`sim_reset`/interval Write 叶子绑定紧凑
 K 行输出，step Write 叶子为全批 N 行。事件不额外 refresh，也不把执行用的输入／输出路由映射
 整体透传给数值函数；函数只接收其参数树指定的叶子。
-执行阶段直接调用原函数，reset/step 不增加独立 dispatch
+执行阶段直接调用原函数，`sim_reset`/step 不增加独立 dispatch
 wrapper 或后端提交，继续参与原有融合 kernel。
 
 ```text
@@ -253,16 +251,23 @@ runtime 按原始行号 scatter 到 backend-owned write buffers，再执行选�
 sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由训练入口播种，
 环境构造不重设进程 seed。关闭 events 不消耗事件随机数。
 
-### Reset events（fused reset kernel）
+### 回合重置与仿真重置事件
 
-reset 事件统一使用前两个运行期参数 `(ctx, env_ids)`，通过显式参数树绑定输入和输出；
-`ctx` 为完整 N 行，`env_ids` 为 K 个原始行号，
-Write 叶子为按 ids 顺序排列的紧凑 K 行输出。执行顺序为 command reset hooks → reset events；
-reset 事件按 `events` 声明顺序执行。reset 事件不接收 `episode_reset`，
-对回合级和仅 simulator 重置均执行，也不改变 interval deadline 的重采样规则。
+两种事件的前两个运行期参数均为 `(ctx, env_ids)`，不接收 command hook 的 `episode_reset` 掩码。
+`ctx` 和绑定的 Query 保持全批 N 行，`env_ids` 给出本阶段选中的原始行号。各阶段内按 `events` 声明顺序执行。
 
-事件在构造时由 runtime lowering 转换为内部 `ResetTerm`，并入 `ResetManager`；
-command reset hooks 与全部 reset 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
+1. `mode="episode_reset"` 仅在初始化、显式或自动回合重置时执行，排除仅重置仿真的行。
+   它先于各 Manager 的重置和 command reset hooks，可读取清零前的 `ctx.episode_steps[env_ids]` 与绑定输入，
+   原地更新共享状态供后续阶段使用，不得声明 `SimWrite`。
+2. `mode="sim_reset"` 在 command reset hooks 之后执行，覆盖所有重置行，包括仅重置仿真的行。
+   仿真写入按 `env_ids` 顺序绑定紧凑 K 行输出，K 为本次仿真重置行数。
+
+配置了 `episode_reset` 时，所有回合事件与随后的回合指标归约、清零共用一个 `torch.compile(dynamic=True)` 函数，
+只接收回合行号，不依赖合并后的仿真重置批次大小。未配置时直接执行指标重置，不构建额外编译图。
+Interval 时钟重采样、观测历史失效标记和动作重置保持在两个编译阶段之间，由宿主按顺序执行。
+
+`sim_reset` 事件在构造时由 runtime lowering 转换为内部 `SimResetTerm`，并入 `ResetManager`；
+command reset hooks 与全部 `sim_reset` 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
 由 `ResetManager` 直接通过 `SimBackend.compile_writes(..., reset=True, reset_overrides=False)` 编译原生 plan，
 统一 scatter 紧凑输出后只提交一次后端 reset。执行后 `controls.reset(ids)` 只读取 actual controls，
 回填内部 requested/applied/history 并重采样所选行 lag，不推进控制时钟，绝不再次 native 提交。
@@ -505,15 +510,15 @@ Term 仅保存 kw-only `sim: dict[str, torch.Tensor]` 绑定结果。metrics 物
 read program 编译后向其中填入全批稳定视图，共享读取去重不变；`sim` 是普通 kernel-data 字段，绑定后 key 固定。
 kernel-data 对所有字段统一校验，不提供 sim 声明专用 metadata 或跳过规则。
 `update(self, ctx)` 只通过 `self.sim` 读取查询；`advance`/`reset` 也不增加查询参数。
-Command 在模型编译后由 cfg 直接构造完整 runtime，绑定仅支持实时 Query；紧凑 reset 写入由 reset events 声明。
+Command 在模型编译后由 cfg 直接构造完整 runtime，绑定仅支持实时 Query；紧凑 reset 写入由 `sim_reset` 事件声明。
 `ManagerContext` 不含 simulator 数据映射。resolver 把 Query 参数准备为 read key 引用；
 执行器调用 `TermCall.invoke(ctx, ..., sim_states=map, sim_writes=map)` 时独立传入执行读写映射，
 仅显式参数树绑定出的值到达数值 dispatch，内部路由映射本身不自动传入用户函数。
 `advance(self, ctx)` 在 evaluate 末尾推进整批状态，
-`reset(self, ctx, env_ids, episode_reset)` 在 reset 路径开头、reset 事件之前按原始行号重采样状态。
+`reset(self, ctx, env_ids, episode_reset)` 在 `episode_reset` 事件之后、`sim_reset` 事件之前按原始行号重采样状态。
 lane 在 `advance` 中置 `ctx.sim_reset_requested`（Manager 常驻 buffer，每次 physics step 前清零）
 即可请求 sim-only reset：该 lane 与当步的 episode reset 合并进**同一次** reset 运行
-（command `reset` 重采样 → reset 事件重写仿真状态 → 按行重读 kernel inputs），但不会
+（command `reset` 重采样 → `sim_reset` 事件重写仿真状态 → 按行重读 kernel inputs），但不会
 触发 episode bookkeeping（`episode_steps`、truncation）或 action reset，也不清 action history。
 WBT 在 motion clip wrap 时使用该机制。sim-reset dispatch 通过 `env_ids` 从全批 context/query 输入 gather，
 直接填参数树中紧凑 `(K, *write_shape)` 的 Write 叶子；第 j 个写入行对应 `env_ids[j]`，不能再按原始行号索引写入缓冲。

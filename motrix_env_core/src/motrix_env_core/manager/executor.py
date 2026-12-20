@@ -8,7 +8,7 @@ plan, layout, the live :class:`ManagerContext` host instance, and per-term
 typed call records) and executes the manager term schedule — command
 ``update`` hooks, terminations, rewards, metrics, command ``advance`` hooks for
 evaluate; per-group observation terms for observe — with one batched
-tensor call per term. ResetManager owns command reset hooks and simulator
+tensor call per term. ResetManager owns episode events, command reset hooks and simulator
 reset terms. The pre-physics stage fuses action-term processing and step-event
 dispatch into one compiled graph; the environment submits the merged writes
 at the physics-step boundary.

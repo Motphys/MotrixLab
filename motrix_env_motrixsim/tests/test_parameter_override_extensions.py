@@ -14,14 +14,15 @@ from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventManager, FuncEventCfg
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import (
     ManagerTermResolver,
     ResolvedResetProgram,
     ResolvedSimReset,
     SimResetTermCall,
 )
-from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.mdp.randomization import (
     randomize_contact_impedance,
     randomize_link_inertia,
@@ -216,7 +217,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
         impedance = nominal["impedance"][0]
         configs = {
             "armature": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_parameter,
                 params={
                     "output": write.JointArmatureWrite(selection=JointSelector(entity=None, names=joints)),
@@ -225,7 +226,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "damping": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_parameter,
                 params={
                     "output": write.JointDampingWrite(selection=JointSelector(entity=None, names=joints)),
@@ -234,7 +235,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "friction": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_parameter,
                 params={
                     "output": write.JointFrictionLossWrite(selection=JointSelector(entity=None, names=joints)),
@@ -243,7 +244,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "force": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_parameter,
                 params={
                     "output": write.ActuatorForceRangeWrite(
@@ -254,7 +255,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "inertia": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_link_inertia,
                 params={
                     "output": write.LinkInertiaWrite(selection=LinkSelector(entity=None, names=links)),
@@ -264,7 +265,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "response": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_parameter,
                 params={
                     "output": write.GeomContactResponseWrite(selection=GeomSelector(entity=None, names=geoms)),
@@ -273,7 +274,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 },
             ),
             "impedance": FuncEventCfg(
-                mode="reset",
+                mode="sim_reset",
                 func=randomize_contact_impedance,
                 params={
                     "output": write.GeomContactImpedanceWrite(selection=GeomSelector(entity=None, names=geoms)),
@@ -301,7 +302,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
             declaration: declaration.resolve(metadata, context="parameter reset") for declaration in declarations
         }
         events.bind_calls({}, sim_model_params, sim=backend)
-        terms = events.reset_terms()
+        terms = events.sim_reset_terms()
         resolver = ManagerTermResolver(sim_model_params=sim_model_params)
         resolved = []
         output_offset = 0
@@ -317,12 +318,19 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
             resolved.append(ResolvedSimReset(call, f"sim_reset_{name}_writes", output_offset, len(term.writes)))
             output_offset += len(term.writes)
         program = ResolvedResetProgram(
-            context=ctx, sim_states={}, command_updates=(), command_reset_hooks=(), sim_reset_terms=tuple(resolved)
+            context=ctx,
+            sim_states={},
+            command_updates=(),
+            episode_reset_calls=(),
+            command_reset_hooks=(),
+            sim_reset_terms=tuple(resolved),
         )
-        return ResetManager(terms, backend, program, compile=False)
+        return ResetManager(
+            terms, backend, program, compile=False, reset_metrics=MetricsManager(program.context.env_id.numel()).reset
+        )
 
     initial = reset_manager(1.5)
-    initial.reset(torch.arange(3), torch.ones(3, dtype=torch.bool))
+    initial.reset_sim(torch.arange(3), torch.ones(3, dtype=torch.bool))
     reads.execute()
     before = {key: reads[key].clone() for key in reads.keys}
     for key in ("armature", "damping", "friction", "force", "response"):
@@ -334,7 +342,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
     # Both episode and sim-only reset must randomize selected rows, without
     # changing the other world's overrides or compounding the previous scale.
     for episode_reset in (torch.ones(2, dtype=torch.bool), torch.zeros(2, dtype=torch.bool)):
-        selected.reset(ids, episode_reset)
+        selected.reset_sim(ids, episode_reset)
         reads.execute()
         for key in reads.keys:
             torch.testing.assert_close(reads[key][1], before[key][1])

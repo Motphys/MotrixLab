@@ -324,7 +324,7 @@ class _ToyTerminationCfg(TerminationTermCfg):
 
 @configclass
 class _ToyResetCfg(EventCfg):
-    mode: str = "reset"
+    mode: str = "sim_reset"
 
     def __call__(self, ctx: BuildContext) -> EventTerm:
         def reset(ctx: ManagerContext, env_ids: torch.Tensor, position: torch.Tensor, velocity: torch.Tensor) -> None:

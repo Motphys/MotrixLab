@@ -45,8 +45,11 @@ from motrix_env_core.manager import (  # noqa: E402
 )
 from motrix_env_core.manager.actions import build_action
 from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.manager.events import FuncEventCfg
+from motrix_env_core.manager.metrics import FuncMetricCfg
 from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
 from motrix_env_core.manager.resolver import ObservationTermCall, resolve_observation_calls
+from motrix_env_core.manager.shared import SharedDataCfg
 from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.observations import add_uniform_noise
 from motrix_env_core.sim.selection.actuator import ActuatorSelector  # noqa: E402
@@ -892,6 +895,24 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
         ),
     )
 
+    @configclass
+    class SnapshotCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.full((ctx.num_envs,), -99.0)
+
+    def record_episode(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        assert torch.compiler.is_compiling() == compiled
+        ctx.shared["length"][env_ids] = ctx.episode_steps[env_ids].float()
+
+    def record_action(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["action"][env_ids] = ctx.actions["test"].current()[env_ids, 0]
+
+    def step_number(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.episode_steps.float() + 1
+
+    def record_sim(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["command"][env_ids] = ctx.commands["counter"].command[env_ids, 0]
+
     @dataclass(frozen=True)
     class EpisodeCommand(_CounterCommand):
         def update(self, ctx: ManagerContext) -> None:
@@ -904,7 +925,9 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
         def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
             first = torch.ones(env_ids.numel())
             self.command[env_ids, 0] = torch.where(episode_reset, -first, -2.0 * first)
-            self.double[env_ids, 0] = ctx.episode_steps[env_ids].float()
+            self.double[env_ids, 0] = torch.where(
+                episode_reset, ctx.shared["length"][env_ids], ctx.episode_steps[env_ids].float()
+            )
             self.reward_sum[env_ids, 0] = ctx.common_steps.float()
 
     @configclass
@@ -916,9 +939,22 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
                 reward_sum=torch.zeros(ctx.num_envs, 1),
             )
 
-    cfg = _ManagerEnvCfg(commands={"counter": EpisodeCommandCfg()})
+    cfg = _ManagerEnvCfg(
+        commands={"counter": EpisodeCommandCfg()},
+        metrics={"step_number": FuncMetricCfg(func=step_number, reduce="mean")},
+        shared={name: SnapshotCfg() for name in ("length", "action", "command")},
+        events={
+            "command": FuncEventCfg(mode="sim_reset", func=record_sim),
+            "episode": FuncEventCfg(mode="episode_reset", func=record_episode),
+            "action": FuncEventCfg(mode="episode_reset", func=record_action),
+        },
+    )
     env = ManagerEnv(cfg, num_envs=4)
     env.initialize()
+    shared = env._manager_context.shared
+    assert shared["length"].tolist() == [0, 0, 0, 0]
+    assert shared["command"].tolist() == [-1, -1, -1, -1]
+    shared["command"].zero_()
     command = env.command_terms["counter"].command
     command[:, 0] = torch.tensor([10.0, 20.0, 30.0, 40.0])
     env.state.episode_steps[:] = torch.tensor([3, 4, 5, 6])
@@ -928,6 +964,8 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
         env.reset(episode_ids, sim_reset_ids=sim_ids)
     torch.testing.assert_close(command[:, 0], torch.tensor([-1.0, 20.0, -2.0, -1.0]))
     torch.testing.assert_close(env.state.episode_steps, torch.tensor([0, 4, 5, 0]))
+    assert shared["length"].tolist() == [3, 0, 0, 6]
+    assert shared["command"].tolist() == [-1, 0, -2, -1]
     assert env.command_terms["counter"].double[:, 0].tolist() == [3, 0, 5, 6]
 
     # A second pass reuses the schedule, but must not retain its previous mask.
@@ -943,15 +981,26 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     with torch.device("meta"), env.device_context():
         env._reset_done_envs()
     torch.testing.assert_close(command[:, 0], torch.tensor([-2.0, -1.0, -2.0, -2.0]))
+    assert shared["length"].tolist() == [3, 4, 5, 6]
+    assert shared["command"].tolist() == [-2, -1, -2, -2]
 
     env.physics_step = lambda: None
     env.step(torch.zeros(4, 1))
+    shared["command"].zero_()
     state = env.step(torch.tensor([[0.0], [0.9], [0.0], [0.0]]))
+    assert shared["length"].tolist() == [3, 2, 5, 6]
+    assert shared["action"][1].item() == pytest.approx(0.9)
+    assert shared["command"].tolist() == [0, -1, 0, 0]
     assert command[:, 0].tolist() == [1, -1, 1, 1]
     assert env.command_terms["counter"].double[1, 0] == 2
     assert env.command_terms["counter"].reward_sum[1, 0] == 2
     assert state.episode_steps.tolist() == [2, 0, 2, 2]
+    ended = state.episode_metrics["step_number"]
+    assert ended.total.tolist() == [0, 1.5, 0, 0]
+    assert ended.count.tolist() == [0, 1, 0, 0]
     env.initialize()
+    assert ended.total.tolist() == [1.5, 0, 1.5, 1.5]
+    assert ended.count.tolist() == [1, 0, 1, 1]
     assert env.command_terms["counter"].double[:, 0].tolist() == [2, 0, 2, 2]
     assert env.common_steps == 2
 

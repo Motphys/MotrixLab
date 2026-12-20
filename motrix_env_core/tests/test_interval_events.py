@@ -14,6 +14,7 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.events import root_velocity_kick
 from motrix_env_core.sim.backend import SimBackend
@@ -214,7 +215,7 @@ def test_functional_event_validates_keyword_values_at_manager_boundary() -> None
         _manager({"invalid": cfg})
 
 
-@pytest.mark.parametrize("mode", ["interval", "step", "reset", "startup"])
+@pytest.mark.parametrize("mode", ["interval", "step", "sim_reset", "startup"])
 def test_event_query_arguments_require_tensor_annotation(mode: str) -> None:
     cfg = FuncEventCfg(
         func=_functional_velocity,
@@ -255,9 +256,15 @@ class _AddVelocityCfg(EventCfg):
         )
 
 
-def test_functional_event_rejects_invalid_event_mode_at_construction() -> None:
+@pytest.mark.parametrize("mode", ["invalid", "reset"])
+def test_functional_event_rejects_invalid_event_mode_at_construction(mode: str) -> None:
     with pytest.raises(ValueError, match="Event mode"):
-        FuncEventCfg(func=_functional_velocity, params={"scale": 2.0}, mode="invalid", interval_range_s=(1.0, 2.0))
+        FuncEventCfg(func=_functional_velocity, params={"scale": 2.0}, mode=mode, interval_range_s=(1.0, 2.0))
+
+
+def test_episode_reset_rejects_simulator_writes() -> None:
+    with pytest.raises(ValueError, match="episode_reset"):
+        _manager({"velocity": _AddVelocityCfg(mode="episode_reset")})
 
 
 def _build_context(num_envs: int) -> BuildContext:
@@ -331,17 +338,23 @@ def test_state_only_interval_event_schedules_selected_rows_without_backend_write
 
 @pytest.mark.parametrize("compile_reset", [False, True])
 def test_state_only_reset_event_runs_for_compact_selected_rows(compile_reset: bool) -> None:
+    from motrix_env_core.manager.reset import ResetManager
     from motrix_env_core.manager.resolver import ManagerProgramResolver
-    from motrix_env_core.manager.sim_reset import ResetManager
 
-    manager, backend, ctx = _manager({"mark": FuncEventCfg(func=_mark_step, mode="reset")})
+    manager, backend, ctx = _manager({"mark": FuncEventCfg(func=_mark_step, mode="sim_reset")})
     # The reset lifecycle still resets backend rows; it needs no event write buffers.
     backend.compile_writes = lambda writes, **kwargs: _WriteProgram(backend, writes)
-    terms = manager.reset_terms()
+    terms = manager.sim_reset_terms()
     resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
-    program = resolver.resolve_reset_program(context=ctx, reset_terms=terms)
-    reset = ResetManager(terms, backend, program, compile=compile_reset)
-    reset.reset(torch.tensor([3, 1]), torch.tensor([True, False]))
+    program = resolver.resolve_reset_program(context=ctx, episode_reset_calls=(), sim_reset_terms=terms)
+    reset = ResetManager(
+        terms,
+        backend,
+        program,
+        compile=compile_reset,
+        reset_metrics=MetricsManager(program.context.env_id.numel()).reset,
+    )
+    reset.reset_sim(torch.tensor([3, 1]), torch.tensor([True, False]))
     torch.testing.assert_close(ctx.reward, torch.tensor([0.0, 1.0, 0.0, 1.0]))
 
 
@@ -640,10 +653,10 @@ def test_reset_event_has_no_interval_program_or_step_execution() -> None:
         _add_velocity,
         {"velocity": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("base",)))},
         2.0,
-        mode="reset",
+        mode="sim_reset",
     )
-    assert term.mode == "reset"
-    manager, backend, ctx = _manager({"reset_velocity": _AddVelocityCfg(mode="reset")})
+    assert term.mode == "sim_reset"
+    manager, backend, ctx = _manager({"reset_velocity": _AddVelocityCfg(mode="sim_reset")})
     initial = backend.velocity.clone()
     before = torch.get_rng_state().clone()
     manager.reset(torch.tensor([3, 1]))

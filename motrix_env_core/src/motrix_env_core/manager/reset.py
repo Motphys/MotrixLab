@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Manager-owned simulator reset writes, terms, and output buffers."""
+"""Independent episode and simulator reset schedules over the same live context."""
 
 from __future__ import annotations
 
@@ -18,13 +18,13 @@ from motrix_env_core.perf import active_perf_scope
 from motrix_env_core.sim.write import SimWrite
 
 if TYPE_CHECKING:
-    from motrix_env_core.manager.resolver import ResolvedResetProgram
+    from motrix_env_core.manager.resolver import ResolvedResetProgram, TermCall
     from motrix_env_core.sim.backend import SimBackend
 
 
 @dataclass(slots=True, init=False)
-class ResetTerm(BaseTerm):
-    """Internal reset dispatch lowered from a validated reset-mode EventTerm."""
+class SimResetTerm(BaseTerm):
+    """Internal reset dispatch lowered from a validated sim_reset EventTerm."""
 
     writes: dict[str, SimWrite]
 
@@ -45,7 +45,7 @@ class ResetTerm(BaseTerm):
 
 
 class ResetManager:
-    """Own reset calls, backend writes, buffers, and their compiled schedule.
+    """Own both reset kernels and the simulator write program.
 
     Construction only needs the shape-independent reset program, before any
     observation layout exists. Reset hooks and terms operate on compact selected
@@ -54,11 +54,12 @@ class ResetManager:
 
     def __init__(
         self,
-        terms: dict[str, ResetTerm],
+        terms: dict[str, SimResetTerm],
         sim: SimBackend,
         reset_program: ResolvedResetProgram,
         compile: bool = True,
         *,
+        reset_metrics: Callable[[torch.Tensor], None],
         controls: ActuatorControlManager | None = None,
     ) -> None:
         self.terms = terms
@@ -83,10 +84,40 @@ class ResetManager:
             for term_name, term_writes in self.writes.items()
             for output_name in term_writes
         )
-        self._reset_kernel: Callable[[torch.Tensor, torch.Tensor], None] | None = None
         apply_default_thread_cap(self.ctx.env_id.numel())
+        self._episode_reset_kernel = self._build_episode_reset_kernel(reset_program.episode_reset_calls, reset_metrics)
+        self._sim_reset_kernel: Callable[[torch.Tensor, torch.Tensor], None] | None = None
 
-    def reset(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+    def _build_episode_reset_kernel(
+        self, calls: tuple[TermCall, ...], reset_metrics: Callable[[torch.Tensor], None]
+    ) -> Callable[[torch.Tensor], None]:
+        if not calls:
+            return reset_metrics
+        ctx = self.ctx
+        sim_states = self.sim_states
+
+        def kernel(ids: torch.Tensor) -> None:
+            for call in calls:
+                call.invoke(ctx, ids, sim_states=sim_states)
+            reset_metrics(ids)
+
+        if not self.compile_enabled:
+            return kernel
+        compiled = torch.compile(kernel, dynamic=True, options=compile_options())
+
+        def run(ids: torch.Tensor) -> None:
+            # Keep Dynamo metadata off caller-owned reset IDs.
+            ids = ids.detach()
+            torch._dynamo.maybe_mark_dynamic(ids, 0)
+            compiled(ids)
+
+        return run
+
+    def reset_episode(self, env_ids: torch.Tensor) -> None:
+        """Run episode events and stage completed metrics before host lifecycle resets."""
+        self._episode_reset_kernel(env_ids)
+
+    def reset_sim(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
         """Run command resets, compact outputs, scatter, then backend reset.
 
         Failed hooks or terms do not execute the backend and may leave scratch
@@ -96,15 +127,15 @@ class ResetManager:
         ids = env_ids.detach().to(device=self.ctx.env_id.device, dtype=torch.int64).contiguous()
         with active_perf_scope("reset_kernel"):
             if self.command_reset_hooks or self.sim_reset_terms:
-                if self._reset_kernel is None:
-                    self._reset_kernel = self._build_compiled_reset()
-                self._reset_kernel(ids, episode_reset)
+                if self._sim_reset_kernel is None:
+                    self._sim_reset_kernel = self._build_sim_reset_kernel()
+                self._sim_reset_kernel(ids, episode_reset)
         with active_perf_scope("backend_apply"):
             self.program.execute(env_ids)
         if self._controls is not None:
             self._controls.reset(env_ids)
 
-    def _build_compiled_reset(self) -> Callable[[torch.Tensor, torch.Tensor], None]:
+    def _build_sim_reset_kernel(self) -> Callable[[torch.Tensor, torch.Tensor], None]:
         """Compile the reset schedule as a dynamic gather-compact graph.
 
         The kernel receives the reset lanes' ids (``env_ids``, dynamic
@@ -163,4 +194,4 @@ class ResetManager:
         return wrapper
 
 
-__all__ = ["ResetTerm", "ResetManager"]
+__all__ = ["SimResetTerm", "ResetManager"]

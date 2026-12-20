@@ -27,9 +27,9 @@ Executor 通过 manager 的行为接口融合 action processing、step events �
 `apply_action` 完成动作 shape 校验后，先执行到期 interval events，再运行 fused action + step 数值计算；
 该 fused kernel 只填输出 buffer。`physics_step` 合并提交 step 状态与 applied controls，再推进物理。
 interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 refresh 的快照。
-所有 Event mode（reset、step、interval）均禁止 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；controls 仅由 ActionTerm 提供。
+所有 Event mode 均禁止 `CtrlTargetsWrite`，包括嵌套参数与函数默认值；controls 仅由 ActionTerm 提供。
 
-Reset 调度仅由 `ResolvedResetProgram` 和 `ResetManager` 持有；普通 `ResolvedManagerProgram`
+回合和仿真重置的数值调度由 `ResolvedResetProgram` 和 `ResetManager` 持有；普通 `ResolvedManagerProgram`
 仅包含 step 求值和观测调用，不重复解析或保存 reset hooks/calls。
 
 
@@ -67,7 +67,7 @@ Reset 调度仅由 `ResolvedResetProgram` 和 `ResetManager` 持有；普通 `Re
   Torch 的零/单行处理仍可能触发特化，不保证所有 K 共享一次编译）。command `reset` 钩子直接在常驻实例上按 ids
   gather/scatter；sim-reset terms 直接填 `(K, *write_shape)` staging（无
   `stage[ids]` 二次 gather）。term 直接写 backend write buffer 的前 K 行视图，不另外分配
-  staging storage，也不复制一次 compact 前缀。`ResetManager.reset` 仍先克隆有效前缀，
+  staging storage，也不复制一次 compact 前缀。`ResetManager.reset_sim` 在 scatter 前克隆有效前缀，
   再 scatter 到原始 `env_ids`，避免乱序行号的源/目标重叠。write buffer 是串行 reset 调用的
   可覆盖 scratch；term 必须完整写入声明输出，异常时不执行 backend，但不提供状态事务回滚。
   reset term 可直接为本 pass 的 compact 行抽样；随机流会推进，但非选中行的
@@ -99,7 +99,7 @@ Reset 调度仅由 `ResolvedResetProgram` 和 `ResetManager` 持有；普通 `Re
 - observation：返回 `(N, D)` 张量，不接收 `out`；框架先复制结果，再处理 noise/clip/scale
 - reset event：前两个运行期参数为 `(ctx: ManagerContext, env_ids: torch.Tensor)`，其余输入和输出
   从完整 args/kwargs 参数树显式绑定；ctx 与 query 参数保持全批 N 行，`env_ids` 为 K 个原始行号，读取时显式 gather；
-  Write 叶子为 compact `(K, *write_shape)` 张量，第 j 行对应 `env_ids[j]`，不得二次按原始行号 gather；
+  `episode_reset` 禁止声明 Write；`sim_reset` 的 Write 叶子为 compact `(K, *write_shape)` 张量，第 j 行对应 `env_ids[j]`，不得二次按原始行号 gather；
   `writes` 或 `sim_writes` 可为普通 Mapping 参数名，不自动注入第三参数。绑定后的映射是 key 固定的
   普通 `dict`，dispatch 原地写入 tensor，不修改映射结构
 

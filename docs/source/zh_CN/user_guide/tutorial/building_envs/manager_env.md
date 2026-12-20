@@ -83,12 +83,12 @@ Manager 前端的公开接口统一使用 torch：`step(actions)` 接收浮点�
 蓝色是框架——编排各阶段的宿主与其自身的数据通路：
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-light.svg
-:alt: ManagerEnv 单个控制步流水线，包含 done 行分支：apply_action → physics_step → compute_transition → 截断判定 → done? 将 done 行送入 auto-reset 微流程、存活行送往 compute_observation
+:alt: ManagerEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-dark.svg
-:alt: ManagerEnv 单个控制步流水线，包含 done 行分支：apply_action → physics_step → compute_transition → 截断判定 → done? 将 done 行送入 auto-reset 微流程、存活行送往 compute_observation
+:alt: ManagerEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
 :class: only-dark
 ```
 
@@ -218,7 +218,7 @@ keyframe controls 与 activation state，保留关节位置和速度。
 `ActuatorCfg.delay_min_lag/delay_max_lag` 是包含两端的非负整数 **control step** 范围。
 每个 actuator 声明为独立组，RefActuatorCfg 可引用一组 imported actuator，组间目标不得重叠；不要求 actuator 绑定 joint，也不根据 actuator 类型解释 controls。
 每个环境在 reset 时为每组独立采样 lag，组内共享，固定至下一次 reset。
-执行器 controls 仅由 ActionTerm 声明和填写；所有 Event mode（reset、step、interval）均禁止 `CtrlTargetsWrite`。
+执行器 controls 仅由 ActionTerm 声明和填写；所有事件模式均禁止 `CtrlTargetsWrite`。
 Manager 在 action 请求计算后、物理推进前推进一次 history；全部 physics substeps 使用同一 applied target。
 延迟不影响 raw action history、反馈或增益。DirectEnv 对非零延迟配置明确报不支持；直接 backend 写入仍立即生效。
 
@@ -395,13 +395,52 @@ ball_escaped = FuncTerminationCfg(
 
 ## 重置事件（events）
 
-**做什么**：初始化、显式或自动回合重置、命令项请求的 sim-only reset 时，重置事件改写
-选中环境行的仿真器状态——初始位姿、速度、关节角等。先执行 command reset hooks，
-再按 `events` 声明顺序执行 reset 事件；它们共用一个 compiled reset kernel 和一个 reset
-write program，只向 backend 提交一次 reset。
+**做什么**：根据任务需要，在 `events` 中选择重置时机。每种模式内的事件按声明顺序执行。
 
-**如何定义**：用 `FuncEventCfg(func=..., mode="reset", params={...})` 绑定普通函数。
-模型常量、实时查询和写入目标都在 `params` 中显式声明，可放在嵌套字符串 key Mapping 中：
+- `mode="episode_reset"` 只处理开始新回合的行（初始化、显式或自动回合重置），跳过仅重置仿真的行。
+  事件在各 Manager 和命令项重置前执行，可读取清零前的 `ctx.episode_steps[env_ids]` 和绑定的输入，
+  更新任务共享状态，但不能声明仿真写入（`SimWrite`）。
+- `mode="sim_reset"` 在命令项的 `reset` 钩子之后执行，处理所有重置行，包括仅重置仿真的行。
+  用它写入初始位姿、速度或关节角等。命令重置钩子和这些事件共用一个编译后的重置 kernel，
+  所有仿真写入通过同一个写入程序一次提交给后端。
+
+两类事件分阶段编译。回调应使用批量 Tensor 运算，避免 `.item()` 和依赖 Tensor 数值的 Python 分支。
+没有 `episode_reset` 事件时，框架直接结算回合指标，不额外编译回合重置阶段。
+
+**按回合更新难度**：将下面的 `shared` 和 `events` 条目加入环境配置。`DifficultyCfg` 为每个环境分配一个难度值。
+首次初始化时步数为零，难度为 0；此后用上一回合的步数更新难度，示例中达到 500 步时取 1。
+命令项可以在随后的 `reset` 中读取 `ctx.shared["difficulty"]`。仅重置仿真不会改变难度。
+
+```python
+import torch
+
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import FuncEventCfg
+from motrix_env_core.manager.shared import SharedDataCfg
+
+
+@configclass
+class DifficultyCfg(SharedDataCfg):
+    def __call__(self, ctx: BuildContext) -> torch.Tensor:
+        return torch.zeros(ctx.num_envs)
+
+
+def update_difficulty(ctx: ManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
+    steps = ctx.episode_steps[env_ids].float()
+    ctx.shared["difficulty"][env_ids] = (steps / target_steps).clamp(0.0, 1.0)
+
+
+shared = {"difficulty": DifficultyCfg()}
+events = {
+    "difficulty": FuncEventCfg(
+        mode="episode_reset", func=update_difficulty, params={"target_steps": 500}
+    )
+}
+```
+
+**重置仿真状态**：下面的 `sim_reset` 事件恢复默认位置。
+在 `params` 中显式声明模型常量、实时查询和写入目标，可使用字符串键的嵌套 Mapping：
 
 ```python
 from collections.abc import Mapping
@@ -423,7 +462,7 @@ body = BodySelector("robot")
 class EventsCfg(ManagerEventsCfg):
     body_position: FuncEventCfg = FuncEventCfg(
         func=reset_body_position,
-        mode="reset",
+        mode="sim_reset",
         params={
             "default_position": body.default_position,
             "writes": {"position": body.write.position},
@@ -432,7 +471,7 @@ class EventsCfg(ManagerEventsCfg):
 ```
 
 `ctx` 与 Query 参数保持全批 N 行；`env_ids` 是选中的 K 个原始环境行号，读取全批输入时按它 gather。
-reset Write 叶子是紧凑 K 行，第 j 行对应 `env_ids[j]`，不要再按 `env_ids` 索引。
+`sim_reset` 的 Write 叶子是紧凑 K 行，第 j 行对应 `env_ids[j]`，不要再按 `env_ids` 索引。
 上例写入形状为 `(K, 3)`；无环境轴的默认位置 `(3,)` 广播到选中行。
 `writes` 与 `sim_writes` 都是普通参数名，不会自动注入映射，也不要求位于第三参数。
 输入与输出均须显式声明；Mapping key 固定，只原地写入输出 Tensor。
@@ -445,18 +484,18 @@ reset Write 叶子是紧凑 K 行，第 j 行对应 `env_ids[j]`，不要再按 
 `cfg.events = {"body_position": EventsCfg().body_position}`。
 同一 `events` 组还接受每控制步触发的 `mode="step"` 事件，以及设置
 `interval_range_s=(low, high)` 的 `mode="interval"` 事件（边界有限且满足
-`0 < low <= high`）；reset 事件不使用该间隔设置。
-所有 reset 写路由必须互不重叠，声明顺序不允许后一个事件覆盖前一个事件的路由。
+`0 < low <= high`）；两种重置事件都不使用该间隔设置。
+所有 `sim_reset` 写路由必须互不重叠，声明顺序不允许后一个事件覆盖前一个事件的路由。
 所有 event mode 均禁止 `CtrlTargetsWrite`（包括嵌套参数与函数默认值），controls 仅由 ActionTerm 提供。
 所有 event mode 均可通过 Query 参数读取最近一次 refresh 的全批快照，事件执行不额外 refresh。
-reset dispatch 读取 reset 前快照；共享 write program 提交后才刷新读取。
+同一次重置中的事件读取重置前的仿真快照，看不到其他事件尚未提交的仿真写入。
 
 简单内置 reset 与物理随机化用普通 `make_*_cfg(...)` 工厂返回 `FuncEventCfg`。
 关节 reset 显式声明同序的参考位置、一个 `position_limits` Tensor 与位置/速度 Write，不从 action 取得限位。
 关节 scale、执行器力范围和 contact response 随机化直接绑定对应 `ModelQuery`（继承
-`SimModelDeclaration`），使用模型编译时取得的名义值，而非实时 effective 参数读回；不增加名义值的重复预检。
+`SimModelDeclaration`），使用模型编译时取得的名义值，而非实时 effective 参数读回。
 `SimModelDeclaration` 只读模型事实，不修改模型或名义 Tensor；随机化专用的派生数据由组件自己持有。
-惯量直接使用 `FuncEventCfg(func=randomize_link_inertia, params=...)`，在 `params` 中绑定
+重置时随机化惯量使用 `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`，在 `params` 中绑定
 `nominal=links.default_inertia`、`output=links.write.inertia` 以及 `log_range` / `shear_range`。
 每次事件触发时，函数从只读名义惯量转换 second moment、校验物理有效性和采样范围，再采样并填充 Write；不缓存派生值，也不使用初始化钩子。
 其他随机化的采样范围与 contact impedance 跨分量物理约束仍在工厂中校验。
