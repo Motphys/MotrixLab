@@ -123,6 +123,10 @@ kernel-data 不识别 sim 专用 metadata。共享读取与指标物化、绑定
 采用相同的三分量约定。两者按选择顺序返回 float32 Tensor，不含环境轴；str 目标为 `(7,)` / `(3,)`，
 tuple 目标为 `(G, 7)` / `(G, 3)`。需要平面等其他几何类型的结构信息时使用 `GeomSpecsQuery`。
 
+`selector.size`（`sim.read.GeomSizeQuery`）读取每个环境实际生效的基本几何体尺寸，未覆盖时为名义值。
+str 目标返回 `(N, 3)`，tuple 目标按选择顺序返回 `(N, G, 3)`，未使用的分量为零。
+与其他物理参数一样，写入或重置后在下一次 refresh 更新快照，不修改 `default_size`。
+
 局部 pose 与尺寸是独立覆盖通道，可在同一 WriteProgram 合并；二者均不自动改变质量、COM 或惯量。
 任务需要尺寸与惯性联动时，必须显式写入各通道并保持一致。MotrixSim 后端映射到
 `GeomPoseOverride`，沿用参数覆盖的 reset 持久化契约，执行后按程序的 FK 设置刷新派生几何状态。

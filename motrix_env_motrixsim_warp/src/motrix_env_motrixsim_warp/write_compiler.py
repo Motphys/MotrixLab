@@ -16,7 +16,7 @@ import warp as wp
 
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.write import SimWriteCompiler, WriteProgram
-from motrix_env_motrixsim_common.model import named_body, named_geom, named_joint
+from motrix_env_motrixsim_common.model import geom_size_dimensions, named_body, named_geom, named_joint
 
 if TYPE_CHECKING:
     from motrix_env_motrixsim_warp.runtime import MotrixSimWarpBackend
@@ -236,12 +236,7 @@ class WarpWriteCompiler(SimWriteCompiler):
         widths = []
         for geom_name in targets:
             geom = named_geom(self._model, geom_name)
-            if geom.shape == mtx.Shape.Ellipsoid:
-                raise NotImplementedError(f"Warp geom size override does not support ellipsoid {geom_name!r}.")
-            width = _geom_size_dimensions(geom.shape)
-            if not width:
-                raise ValueError(f"GeomSizeWrite {name!r} requires resizable primitives, got geom {geom_name!r}.")
-            widths.append(width)
+            widths.append(geom_size_dimensions(geom, allow_ellipsoid=False))
             columns.append(self._backend.model.get_geom_index(geom_name))
         values = self._buffer(name, (len(targets), 3), scalar=isinstance(geoms, str))
         self._channels.append(
@@ -304,16 +299,6 @@ class WarpWriteCompiler(SimWriteCompiler):
             if named_body(self._model, target).mocap is None:
                 raise ValueError(f"Kinematic body write target {target!r} in {name!r} is not a mocap body.")
         return targets
-
-
-def _geom_size_dimensions(shape: mtx.Shape) -> int:
-    if shape == mtx.Shape.Sphere:
-        return 1
-    if shape in (mtx.Shape.Capsule, mtx.Shape.Cylinder):
-        return 2
-    if shape == mtx.Shape.Cuboid:
-        return 3
-    return 0
 
 
 @wp.func

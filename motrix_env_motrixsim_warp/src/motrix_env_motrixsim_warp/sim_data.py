@@ -15,7 +15,7 @@ from torch.utils._triton import has_triton
 
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.read import ReadProgram, ReadRef, SimDataQuery, SimDataQueryCompiler
-from motrix_env_motrixsim_common.model import named_body, named_joint, named_link
+from motrix_env_motrixsim_common.model import geom_size_dimensions, named_body, named_geom, named_joint, named_link
 
 if TYPE_CHECKING:
     from motrixsim import gpu
@@ -187,6 +187,17 @@ class WarpReadCompiler(SimDataQueryCompiler):
 
     def compile_site_quaternion(self, sites: tuple[str, ...]) -> ReadRef:
         return self._object_read(sites, lambda name: self._pose("site", name)[:, 3:7])
+
+    def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        names = (geoms,) if isinstance(geoms, str) else geoms
+        columns = []
+        for name in names:
+            geom_size_dimensions(named_geom(self._model, name), allow_ellipsoid=False)
+            columns.append(self.backend.model.get_geom_index(name))
+        sizes = self.backend.geom_size
+        if isinstance(geoms, str):
+            return self._view_field(sizes[:, columns[0]])
+        return self._columns(columns, sizes)
 
     def compile_geom_position(self, geoms: str | tuple[str, ...]) -> ReadRef:
         return self._object_read(geoms, lambda name: self._pose("geom", name)[:, :3])

@@ -371,6 +371,14 @@ class ActuatorDampingQuery(ActuatorQuery, OverrideParameterQuery):
 
 
 @dataclass(frozen=True, kw_only=True)
+class GeomSizeQuery(GeomQuery, OverrideParameterQuery):
+    """Effective primitive sizes in GeomSizeWrite order, shape ``(N, 3)`` or ``(N, G, 3)``."""
+
+    def compile_targets(self, compiler: SimDataQueryCompiler, targets: str | tuple[str, ...]) -> ReadRef:
+        return compiler.compile_geom_size(targets)
+
+
+@dataclass(frozen=True, kw_only=True)
 class GeomFrictionQuery(GeomQuery, OverrideParameterQuery):
     """Effective sliding, torsional and rolling friction, shape ``(N, 3)`` or ``(N, G, 3)``.
 
@@ -601,6 +609,10 @@ class SimDataQueryCompiler(abc.ABC):
     def compile_actuator_damping(self, actuators: tuple[str, ...]) -> ReadRef:
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support ActuatorDampingQuery")
+
+    def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        """Compile effective primitive dimensions in declared target order."""
+        raise NotImplementedError(f"{type(self).__name__} does not support GeomSizeQuery")
 
     def compile_geom_friction(self, geoms: str | tuple[str, ...]) -> ReadRef:
         """Compile effective physical parameters in declared target order."""

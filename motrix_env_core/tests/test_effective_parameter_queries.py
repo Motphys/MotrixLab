@@ -29,6 +29,7 @@ from motrix_env_core.sim.selection.link import LinkSelector
         (LinkSelector, "center_of_mass", read.LinkCenterOfMassQuery, "compile_link_center_of_mass"),
         (LinkSelector, "inertia", read.LinkInertiaQuery, "compile_link_inertia"),
         (GeomSelector, "friction", read.GeomFrictionQuery, "compile_geom_friction"),
+        (GeomSelector, "size", read.GeomSizeQuery, "compile_geom_size"),
         (GeomSelector, "contact_response", read.GeomContactResponseQuery, "compile_geom_contact_response"),
         (GeomSelector, "contact_impedance", read.GeomContactImpedanceQuery, "compile_geom_contact_impedance"),
     ],
