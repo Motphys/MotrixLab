@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass, fields
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import torch
 
@@ -112,19 +112,22 @@ def canonicalize_term_kwargs(
     return _canonicalize_parameter(kwargs, context=f"{context} params", allow_sim_writes=allow_sim_writes)
 
 
+_Dispatch = TypeVar("_Dispatch")
+
+
 @dataclass(slots=True, init=False)
-class BaseTerm:
+class BaseTerm(Generic[_Dispatch]):
     """Host-side dispatch arguments, fixed by convention after construction.
 
     Descriptors remain mutable for normal initialization; managers and resolvers
     treat their fields and keyword mappings as read-only once built.
     """
 
-    dispatch: Callable[..., Any]
+    dispatch: _Dispatch
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
 
-    def __init__(self, dispatch: Callable[..., Any], *args: Any, kwargs: dict[str, Any] | None = None) -> None:
+    def __init__(self, dispatch: _Dispatch, *args: Any, kwargs: dict[str, Any] | None = None) -> None:
         self.dispatch = dispatch
         self.args = args
         self.kwargs = {} if kwargs is None else dict(kwargs)

@@ -67,7 +67,7 @@ class ObservationTermCfg(abc.ABC):
 
 
 @dataclass(slots=True, init=False)
-class ObsTerm(BaseTerm):
+class ObsTerm(BaseTerm[Callable[..., torch.Tensor]]):
     """Pure batched Tensor-returning observation dispatch.
 
     Returned tensors may be borrowed views: the executor copies them before

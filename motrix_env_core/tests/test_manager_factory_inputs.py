@@ -238,9 +238,7 @@ def test_reward_manager_construction_preserves_functional_model_input() -> None:
         {"injected": FuncRewardCfg(func=dispatch, weight=1.0, params={"values": declaration})}, ctx
     )
     assert terms["injected"].kwargs["values"] is declaration
-    call = ManagerTermResolver(sim_model_params={declaration: expected}).resolve_reward(
-        "injected", 0, terms["injected"]
-    )
+    call = ManagerTermResolver(sim_model_params={declaration: expected}).resolve_reward("injected", terms["injected"])
     assert call.kwargs["values"].value is expected
 
 
@@ -326,7 +324,7 @@ def test_numerical_model_input_accepts_concrete_kernel_carrier() -> None:
         return data.values
 
     call = ManagerTermResolver(sim_model_params={declaration: carrier}).resolve_reward(
-        "test", 0, RewardTerm(dispatch, declaration)
+        "test", RewardTerm(dispatch, declaration)
     )
     assert call.args[0].value is carrier
 
@@ -340,7 +338,7 @@ def test_numerical_model_input_rejects_non_kernel_values(value: Any) -> None:
 
     with pytest.raises(TypeError, match="Tensor or kernel-data"):
         ManagerTermResolver(sim_model_params={declaration: value}).resolve_reward(
-            "test", 0, RewardTerm(dispatch, declaration)
+            "test", RewardTerm(dispatch, declaration)
         )
 
 
@@ -352,5 +350,5 @@ def test_numerical_model_carrier_does_not_accept_any_annotation() -> None:
 
     with pytest.raises(TypeError, match="concrete annotation KernelCarrier"):
         ManagerTermResolver(sim_model_params={declaration: KernelCarrier(torch.ones(2))}).resolve_reward(
-            "test", 0, RewardTerm(dispatch, declaration)
+            "test", RewardTerm(dispatch, declaration)
         )

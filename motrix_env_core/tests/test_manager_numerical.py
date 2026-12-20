@@ -54,7 +54,7 @@ def _soft_termination(ctx: ManagerContext, position: torch.Tensor) -> torch.Tens
 def test_resolved_terms_rebind_query_inputs_and_observation_batch_to_each_context(compiled: bool) -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     resolver = ManagerTermResolver({query: "position"})
-    reward = resolver.resolve_reward("energy", 0, RewardTerm(_reward, query, 3.0))
+    reward = resolver.resolve_reward("energy", RewardTerm(_reward, query, 3.0))
     observation = resolver.resolve_observation("policy", "position", ObsTerm(_observation, query))
     invoke_reward = torch.compile(reward.invoke, backend="eager", fullgraph=True) if compiled else reward.invoke
     invoke_observation = (
@@ -107,7 +107,7 @@ def test_resolved_function_uses_explicit_inputs_without_context_or_resolution_ti
 def test_standalone_soft_termination_preserves_probabilities_and_gradients() -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     call = ManagerTermResolver({query: "position"}).resolve_termination(
-        "failure", 0, TerminationTerm(_soft_termination, query)
+        "failure", TerminationTerm(_soft_termination, query)
     )
     position = torch.tensor([[0.0], [0.0]], requires_grad=True)
     probability = call.invoke(_context(2), sim_states={"position": position})
@@ -120,7 +120,7 @@ def test_standalone_soft_termination_preserves_probabilities_and_gradients() -> 
 def test_term_resolver_rejects_an_undeclared_query() -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     with pytest.raises(ValueError, match="no declared input binding"):
-        ManagerTermResolver().resolve_reward("energy", 0, RewardTerm(_reward, query, 3.0))
+        ManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, query, 3.0))
 
 
 def test_term_resolver_rejects_missing_context_annotation() -> None:
@@ -128,7 +128,7 @@ def test_term_resolver_rejects_missing_context_annotation() -> None:
         return torch.ones(1)
 
     with pytest.raises(TypeError, match="annotate its first parameter as ManagerContext"):
-        ManagerTermResolver().resolve_termination("failure", 0, TerminationTerm(untyped))
+        ManagerTermResolver().resolve_termination("failure", TerminationTerm(untyped))
 
 
 def test_term_resolver_rejects_wrong_observation_output_annotation() -> None:
@@ -141,7 +141,7 @@ def test_term_resolver_rejects_wrong_observation_output_annotation() -> None:
 
 def test_term_resolver_rejects_missing_dispatch_argument() -> None:
     with pytest.raises(TypeError, match="positional args"):
-        ManagerTermResolver().resolve_reward("energy", 0, RewardTerm(_reward, 3.0))
+        ManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, 3.0))
 
 
 @pytest.mark.parametrize("compiled", [False, True])

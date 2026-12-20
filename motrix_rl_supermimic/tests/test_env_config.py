@@ -4,7 +4,7 @@
 """MBRL configs select resolved Manager numerical terms without physics."""
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 import torch
@@ -23,7 +23,7 @@ from motrix_env_core.manager.observations import (
     ObsTerm,
     UniformNoiseCfg,
 )
-from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
+from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.sim.read import DofPositionQuery, JointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
 
@@ -308,6 +308,31 @@ def test_imagined_program_assembles_existing_multiple_observation_and_reward_ter
     expected_gradient = torch.zeros_like(state)
     expected_gradient[:, 0] = -5 * cfg.ctrl_dt
     torch.testing.assert_close(torch.autograd.grad(actual_reward.sum(), state)[0], expected_gradient)
+
+
+def test_imagined_task_reports_all_stateful_rewards_at_build() -> None:
+    @dataclass(frozen=True)
+    class Counter(RewardRuntime):
+        count: torch.Tensor
+
+        def update(self, ctx: ManagerContext) -> None:
+            self.count.add_(1)
+
+        def compute(self, ctx: ManagerContext) -> torch.Tensor:
+            return self.count
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+            self.count[env_ids] = 0
+
+    @configclass(kw_only=True)
+    class CounterCfg(RewardTermCfg):
+        def __call__(self, ctx: BuildContext) -> RewardTerm:
+            return RewardTerm(Counter(torch.zeros(ctx.num_envs)))
+
+    cfg = make_cfg()
+    cfg.rewards.update(first=CounterCfg(weight=1.0), second=CounterCfg(weight=1.0))
+    with pytest.raises(ValueError, match="stateful reward terms: first, second$"):
+        ImaginedTask(cfg.for_imagined(), "cpu")
 
 
 def query_reward(ctx: ManagerContext, predicted: torch.Tensor) -> torch.Tensor:

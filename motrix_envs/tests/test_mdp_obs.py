@@ -180,7 +180,7 @@ def test_dof_limit_reward_aligns_model_limits_with_reordered_joint_positions() -
     }
     model = SimModel(entity_map=env.model.entity_map, query_values=inputs)
     inputs = {declaration: declaration.resolve(model, context="reward limits") for declaration in inputs}
-    call = ManagerTermResolver({position_query: "position"}, sim_model_params=inputs).resolve_reward("limits", 0, term)
+    call = ManagerTermResolver({position_query: "position"}, sim_model_params=inputs).resolve_reward("limits", term)
 
     # Limits have different widths/centres, so mixing model and query order
     # changes the penalty. Rows exercise no violation, a soft violation, and cap.

@@ -210,7 +210,7 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
     env.initialize()
     term = cfg.reward_cfgs()["pose"](env._build_context())
     call = ManagerTermResolver(env._term_query_keys, sim_model_params=env._resolved_sim_model_params).resolve_reward(
-        "pose", 0, term
+        "pose", term
     )
     defaults = term.kwargs["default_joint_angles"].resolve(env._model, context="test pose")
     joint_names = term.kwargs["joint_pos"].selection.resolve(env._model.entity_map, context="test pose")

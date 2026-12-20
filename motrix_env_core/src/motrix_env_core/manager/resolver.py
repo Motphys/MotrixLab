@@ -33,7 +33,7 @@ from motrix_env_core.manager.kernel_data import (
 from motrix_env_core.manager.metrics import MetricTerm
 from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
 from motrix_env_core.manager.parameter_tree import parameter_path
-from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
+from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.terminations import TerminationTerm
 from motrix_env_core.manager.terms import (
     canonicalize_term_args,
@@ -269,13 +269,6 @@ class TermCall(FunctionCall):
 
 
 @dataclass(frozen=True)
-class RewardTermCall(TermCall):
-    """One reward term call with its resolver-assigned buffer column."""
-
-    index: int
-
-
-@dataclass(frozen=True)
 class MetricTermCall(TermCall):
     """One independently configured metric sampled before command advance."""
 
@@ -284,9 +277,8 @@ class MetricTermCall(TermCall):
 
 @dataclass(frozen=True)
 class TerminationTermCall(TermCall):
-    """One termination term call with its resolver-assigned buffer column."""
+    """One condition contributing to the termination or timeout union."""
 
-    index: int
     time_out: bool = False
 
 
@@ -380,11 +372,12 @@ class ResolvedManagerProgram:
     """Resolved execution metadata for one manager environment.
 
     The phase sequences encode the execution contract structurally: evaluate
-    runs command updates, then terminations, then rewards and independent metrics, then command
+    runs post-physics events, command updates, terminations, reward updates,
+    rewards and independent metrics, then command
     advances (declaration order within each phase); observe iterates the
     per-group observation calls. Reset execution belongs to
     ``ResolvedResetProgram`` and ``ResetManager``. Reward and termination
-    indices match ``ManagerLayout.rewards``/``terminations`` ordering.
+    calls follow ``ManagerLayout.rewards``/``terminations`` column order.
 
     ``context`` is the live :class:`ManagerContext` host instance handed to
     every term; its tensors and mapping entries alias the environment's
@@ -395,11 +388,12 @@ class ResolvedManagerProgram:
     context: ManagerContext
     sim_states: Mapping[str, torch.Tensor]
     command_updates: tuple[CommandUpdateHook, ...]
-    rewards: tuple[RewardTermCall, ...]
+    rewards: tuple[TermCall, ...]
     terminations: tuple[TerminationTermCall, ...]
     command_advances: tuple[CommandAdvanceHook, ...]
     observations: dict[str, tuple[ObservationTermCall, ...]]
     metrics: tuple[MetricTermCall, ...] = ()
+    reward_updates: tuple[TermCall, ...] = ()
 
 
 __all__ = [
@@ -425,7 +419,6 @@ __all__ = [
     "ResolvedResetProgram",
     "ResolvedSimReset",
     "TermCall",
-    "RewardTermCall",
     "ScalarTermLayout",
     "SimArg",
     "SimStateLayout",
@@ -458,7 +451,7 @@ class ManagerTermResolver:
         *,
         postprocessing: ObservationPostprocessing = ObservationPostprocessing(),
     ) -> ObservationTermCall:
-        args = self._resolve_dispatch_args("observation", f"{group}.{name}", term)
+        args = self._resolve_dispatch_args("observation", f"{group}.{name}", term.dispatch, term)
         if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
             raise TypeError(f"Manager observation {group}.{name} must annotate its return as torch.Tensor.")
         return ObservationTermCall(
@@ -473,19 +466,23 @@ class ManagerTermResolver:
             postprocessing=postprocessing,
         )
 
-    def resolve_reward(self, name: str, index: int, term: RewardTerm) -> RewardTermCall:
-        return RewardTermCall(
-            function=term.dispatch,
-            args=self._resolve_dispatch_args("reward", name, term),
-            index=index,
-            kwargs={
-                name: self._resolve_term_arg(value, path=parameter_path("params", name))
-                for name, value in term.kwargs.items()
-            },
-        )
+    def resolve_reward_dispatch(self, name: str, term: RewardTerm) -> TermCall:
+        """Bind declared inputs once, to either a plain reward or a runtime update."""
+        function = term.dispatch.update if isinstance(term.dispatch, RewardRuntime) else term.dispatch
+        args = self._resolve_dispatch_args("reward", name, function, term)
+        kwargs = {
+            key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in term.kwargs.items()
+        }
+        return TermCall(function, args, kwargs=kwargs)
+
+    def resolve_reward(self, name: str, term: RewardTerm) -> TermCall:
+        """Resolve scoring only; the manager schedules state updates separately."""
+        if isinstance(term.dispatch, RewardRuntime):
+            return TermCall(term.dispatch.compute, ())
+        return self.resolve_reward_dispatch(name, term)
 
     def resolve_metric(self, name: str, term: MetricTerm) -> MetricTermCall:
-        args = self._resolve_dispatch_args("metric", name, term)
+        args = self._resolve_dispatch_args("metric", name, term.dispatch, term)
         if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
             raise TypeError(f"Manager metric {name} must annotate its return as torch.Tensor.")
         return MetricTermCall(
@@ -498,12 +495,11 @@ class ManagerTermResolver:
             },
         )
 
-    def resolve_termination(self, name: str, index: int, term: TerminationTerm) -> TerminationTermCall:
+    def resolve_termination(self, name: str, term: TerminationTerm) -> TerminationTermCall:
         return TerminationTermCall(
             function=term.dispatch,
-            args=self._resolve_dispatch_args("termination", name, term),
+            args=self._resolve_dispatch_args("termination", name, term.dispatch, term),
             time_out=term.time_out,
-            index=index,
             kwargs={
                 name: self._resolve_term_arg(value, path=parameter_path("params", name))
                 for name, value in term.kwargs.items()
@@ -511,9 +507,12 @@ class ManagerTermResolver:
         )
 
     def _resolve_dispatch_args(
-        self, group: str, name: str, term: RewardTerm | TerminationTerm | ObsTerm | MetricTerm
+        self,
+        group: str,
+        name: str,
+        function: Callable[..., Any],
+        term: RewardTerm | TerminationTerm | ObsTerm | MetricTerm,
     ) -> tuple[PreparedArg, ...]:
-        function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
         if (
             not parameters
@@ -687,12 +686,18 @@ class ManagerProgramResolver:
         context: ManagerContext,
         episode_reset_calls: tuple[TermCall, ...],
         sim_reset_terms: dict[str, SimResetTerm],
+        reward_terms: Mapping[str, RewardTerm],
     ) -> ResolvedResetProgram:
+        reward_resets = tuple(
+            TermCall(term.dispatch.reset, ())
+            for term in reward_terms.values()
+            if isinstance(term.dispatch, RewardRuntime)
+        )
         return ResolvedResetProgram(
             context=context,
             sim_states=self._readviews,
             command_updates=self._resolve_command_updates(context),
-            episode_reset_calls=episode_reset_calls,
+            episode_reset_calls=episode_reset_calls + reward_resets,
             command_reset_hooks=self._resolve_command_resets(context),
             sim_reset_terms=self._resolve_sim_resets(sim_reset_terms),
         )
@@ -713,7 +718,7 @@ class ManagerProgramResolver:
         command_updates = self._resolve_command_updates(context)
         command_advances = self._resolve_command_advances(context)
         observation_terms, observation_layout = self._build_observation_layouts(observation_groups)
-        reward_calls, reward_layout, _ = self._resolve_rewards(reward_cfgs, reward_terms)
+        reward_updates, reward_calls, reward_layout = self._resolve_rewards(reward_cfgs, reward_terms)
         termination_calls, termination_layout = self._resolve_terminations(termination_terms)
         metric_calls = tuple(
             self._term_resolver.resolve_metric(name, term) for name, term in (metric_terms or {}).items()
@@ -747,6 +752,7 @@ class ManagerProgramResolver:
             + len(command_advances)
             + sum(len(terms) for terms in observation_terms.values())
             + len(reward_calls)
+            + len(reward_updates)
             + len(termination_calls)
             + len(metric_calls)
         )
@@ -760,6 +766,7 @@ class ManagerProgramResolver:
             context=context,
             sim_states=self._readviews,
             command_updates=command_updates,
+            reward_updates=reward_updates,
             rewards=reward_calls,
             terminations=termination_calls,
             command_advances=command_advances,
@@ -926,20 +933,22 @@ class ManagerProgramResolver:
         self,
         reward_cfgs: Mapping[str, RewardTermCfg],
         reward_terms: dict[str, RewardTerm],
-    ) -> tuple[tuple[RewardTermCall, ...], tuple[ScalarTermLayout, ...], tuple[float, ...]]:
+    ) -> tuple[tuple[TermCall, ...], tuple[TermCall, ...], tuple[ScalarTermLayout, ...]]:
         # Contract: indices follow the reward_terms declaration order, which
         # is also the column order of RewardManager's per-term buffers.
+        updates = []
         terms = []
         layout = []
-        weights = []
         for index, (name, term) in enumerate(reward_terms.items()):
-            terms.append(self._term_resolver.resolve_reward(name, index, term))
+            if isinstance(term.dispatch, RewardRuntime):
+                updates.append(self._term_resolver.resolve_reward_dispatch(name, term))
+            terms.append(self._term_resolver.resolve_reward(name, term))
             layout.append(ScalarTermLayout(name, index))
             try:
-                weights.append(float(reward_cfgs[name].weight))
+                float(reward_cfgs[name].weight)
             except (TypeError, ValueError) as error:
                 raise TypeError(f"Manager reward term reward.{name} weight must be float-compatible.") from error
-        return tuple(terms), tuple(layout), tuple(weights)
+        return tuple(updates), tuple(terms), tuple(layout)
 
     def _resolve_terminations(
         self,
@@ -950,7 +959,7 @@ class ManagerProgramResolver:
         terms = []
         layout = []
         for index, (name, term) in enumerate(termination_terms.items()):
-            terms.append(self._term_resolver.resolve_termination(name, index, term))
+            terms.append(self._term_resolver.resolve_termination(name, term))
             layout.append(ScalarTermLayout(name, index))
         return tuple(terms), tuple(layout)
 

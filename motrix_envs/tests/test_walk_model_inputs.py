@@ -124,7 +124,7 @@ def test_feet_phase_reward_declares_terrain_without_reset_dependencies() -> None
         {reward.params["sole_l"]: "left", reward.params["sole_r"]: "right"},
         sim_model_params={reward.params["heightfield"]: grid},
     )
-    resolver.resolve_reward("feet_phase", 0, term)
+    resolver.resolve_reward("feet_phase", term)
 
 
 @pytest.mark.parametrize("num_envs", [1, 3])

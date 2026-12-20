@@ -84,7 +84,7 @@ def test_selected_fields_compile_order_and_borrow_original_declaration(
             return nominal
 
         call = ManagerTermResolver(sim_model_params={query: value}).resolve_reward(
-            "nominal", 0, RewardTerm(dispatch, query)
+            "nominal", RewardTerm(dispatch, query)
         )
         assert call.args[0].value is value
     with pytest.raises(KeyError, match="missing.*not declared"):

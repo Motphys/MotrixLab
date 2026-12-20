@@ -25,7 +25,7 @@ def time_out(ctx: ManagerContext) -> torch.Tensor:
 
 
 @dataclass(slots=True, init=False)
-class TerminationTerm(BaseTerm):
+class TerminationTerm(BaseTerm[Callable[..., torch.Tensor]]):
     """Termination dispatch invocation with manager-allocated metric names."""
 
     metric_names: tuple[str, ...]
@@ -96,9 +96,7 @@ class TerminationManager:
         self.terminated = torch.zeros(context.num_envs, dtype=torch.bool)
         self.metrics: dict[str, torch.Tensor] = {}
         self._initialize(cfg, context)
-        # Per-term columns follow declaration order; the manager program
-        # resolver assigns ``term.index`` by the same order (contract, not
-        # coincidence), keeping kernel column writes aligned with views.
+        # The evaluate kernel and published metric views use declaration order.
         self.term_masks = torch.empty((context.num_envs, len(self._terms)), dtype=torch.bool)
 
     def _initialize(self, cfg: dict[str, TerminationTermCfg], context: BuildContext) -> None:

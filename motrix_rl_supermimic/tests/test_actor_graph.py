@@ -110,7 +110,7 @@ def test_actor_loss_uses_configured_reward_term_and_preserves_action_gradients()
     def reward(ctx: ManagerContext) -> torch.Tensor:
         return ctx.actions["velocity"].current().sum(-1) + 3
 
-    task.heads.reward_call = ManagerTermResolver().resolve_reward("configured", 0, RewardTerm(reward))
+    task.heads.reward_call = ManagerTermResolver().resolve_reward("configured", RewardTerm(reward))
     module = ActorLoss(pi, models, task, cfg)
     state = torch.zeros(3, task.world_state.size)
     frame = torch.zeros(3, dtype=torch.long)

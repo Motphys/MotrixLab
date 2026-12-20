@@ -152,7 +152,7 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
     event_call = reset_event.call
     assert event_call.kwargs["position"].value is expected
     term = env._reward_manager.terms["position"]
-    call = ManagerTermResolver(sim_model_params=env._resolved_sim_model_params).resolve_reward("position", 0, term)
+    call = ManagerTermResolver(sim_model_params=env._resolved_sim_model_params).resolve_reward("position", term)
     assert call.invoke(_context(env.num_envs)) is expected
 
 
@@ -261,14 +261,14 @@ def test_resolver_uses_query_tensor_and_matches_original_tensor_term(
     values = torch.tensor([[1.0, 2.0], [-3.0, 4.0]])
     resolver = ManagerTermResolver({declaration: "values"})
     term = RewardTerm(_energy, kwargs={"values": declaration}) if keyword else RewardTerm(_energy, declaration)
-    call = resolver.resolve_reward("energy", 0, term)
+    call = resolver.resolve_reward("energy", term)
     argument = call.kwargs["values"] if keyword else call.args[0]
     assert isinstance(argument, SimArg)
     assert argument.key == "values"
-    baseline = ManagerTermResolver().resolve_reward("energy", 0, RewardTerm(_energy, values))
+    baseline = ManagerTermResolver().resolve_reward("energy", RewardTerm(_energy, values))
     context = _context(values.shape[0])
     sim_states = {"values": values}
-    identity = resolver.resolve_reward("identity", 0, RewardTerm(_identity, declaration))
+    identity = resolver.resolve_reward("identity", RewardTerm(_identity, declaration))
     assert identity.invoke(context, sim_states=sim_states) is values
 
     torch.testing.assert_close(call.invoke(context, sim_states=sim_states), torch.tensor([5.0, 25.0]))
@@ -287,7 +287,7 @@ def test_resolver_uses_query_tensor_and_matches_original_tensor_term(
 def test_resolver_rejects_query_without_compiled_binding() -> None:
     with pytest.raises(ValueError):
         ManagerTermResolver().resolve_reward(
-            "energy", 0, RewardTerm(_energy, JointPositionQuery(selection=JointSelector()))
+            "energy", RewardTerm(_energy, JointPositionQuery(selection=JointSelector()))
         )
 
 
@@ -305,7 +305,7 @@ def test_resolver_rejects_mismatched_query_annotation(
 
     term = RewardTerm(wrong_type, kwargs={"values": declaration}) if keyword else RewardTerm(wrong_type, declaration)
     with pytest.raises(TypeError, match="reward.bad.values.*Tensor"):
-        resolver.resolve_reward("bad", 0, term)
+        resolver.resolve_reward("bad", term)
 
 
 @pytest.mark.parametrize(
@@ -347,7 +347,7 @@ def test_resolver_model_input_is_shared_constant_not_state_query(model: SimModel
     assert canonicalize_term_kwargs({"values": declaration}, context="default_position")["values"] is declaration
     resolver = ManagerTermResolver(sim_model_params={declaration: values})
     term = RewardTerm(_identity, kwargs={"values": declaration}) if keyword else RewardTerm(_identity, declaration)
-    call = resolver.resolve_reward("default_position", 0, term)
+    call = resolver.resolve_reward("default_position", term)
     argument = call.kwargs["values"] if keyword else call.args[0]
     assert isinstance(argument, ConstantArg)
     assert argument.value is values
@@ -364,12 +364,12 @@ def test_fullgraph_inductor_bound_input_matches_query_after_inplace_refresh(mode
     values = torch.arange(6, dtype=torch.float32).reshape(2, 3)
     declaration = JointPositionQuery(selection=JointSelector())
     input_call = ManagerTermResolver({declaration: "values"}).resolve_reward(
-        "input_energy", 0, RewardTerm(_energy, kwargs={"values": declaration})
+        "input_energy", RewardTerm(_energy, kwargs={"values": declaration})
     )
     query = JointPositionQuery(
         selection=JointSelector(entity=None, names=tuple(model.entity_map.entities["robot"].joints.values()))
     )
-    query_call = ManagerTermResolver({query: "values"}).resolve_reward("query_energy", 0, RewardTerm(_energy, query))
+    query_call = ManagerTermResolver({query: "values"}).resolve_reward("query_energy", RewardTerm(_energy, query))
     context = _context(values.shape[0])
     sim_states = {"values": values}
     graphs: list[torch.fx.GraphModule] = []
@@ -443,7 +443,7 @@ def test_joint_values_bind_as_shared_constant_tensor(model: SimModel) -> None:
     declaration = JointValuesBinding(selection=JointSelector(names=("left_knee",)), values={"left_knee": 2.5})
     values = declaration.resolve(model, context="weights")
     resolver = ManagerTermResolver(sim_model_params={declaration: values})
-    call = resolver.resolve_reward("constant", 0, RewardTerm(_identity, declaration))
+    call = resolver.resolve_reward("constant", RewardTerm(_identity, declaration))
     assert isinstance(call.args[0], ConstantArg)
     for count in (2, 4):
         assert call.invoke(_context(count)) is values

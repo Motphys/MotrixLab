@@ -23,8 +23,8 @@ from motrix_env_core.manager.resolver import (
     CommandUpdateHook,
     ManagerLayout,
     ResolvedManagerProgram,
-    RewardTermCall,
     ScalarTermLayout,
+    TermCall,
     TerminationTermCall,
 )
 
@@ -118,13 +118,13 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         context=ctx,
         command_updates=(CommandUpdateHook("frame", _FrameCommand.update),),
         rewards=(
-            RewardTermCall(_quaternion_reward, (), 0),
-            RewardTermCall(_scalar_reward, (), 1),
-            RewardTermCall(_termination_reward, (), 2),
+            TermCall(_quaternion_reward, ()),
+            TermCall(_scalar_reward, ()),
+            TermCall(_termination_reward, ()),
         ),
         terminations=(
-            TerminationTermCall(_quaternion_mask, (), 0),
-            TerminationTermCall(_scalar_mask, (), 1, time_out=True),
+            TerminationTermCall(_quaternion_mask, ()),
+            TerminationTermCall(_scalar_mask, (), time_out=True),
         ),
         command_advances=(CommandAdvanceHook("frame", _FrameCommand.advance),),
         observations={},
@@ -139,7 +139,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         observation_manager=Mock(spec=ObservationManager),
         compile=compile,
     )
-    buffers = (torch.empty(3, 3), torch.empty(3, 3), torch.empty(3, 2, dtype=torch.bool))
+    weighted = torch.empty(3, 3)
+    masks = torch.empty(3, 2, dtype=torch.bool)
+    buffers = (weighted, masks)
     expected_frames = (
         (
             following,
@@ -153,18 +155,16 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         before = command.command.clone()
         runtime.evaluate(runtime.reward_weights, buffers, outputs)
 
-        raw = torch.tensor(raw_values)
-        weighted = raw * torch.tensor([2.0, 0.5, 3.0]) * 0.25
-        masks = torch.tensor(mask_values)
-        torch.testing.assert_close(buffers[0], raw)
-        torch.testing.assert_close(buffers[1], weighted)
-        expected_reward = weighted.sum(dim=1).masked_fill(failed, 0.0)
+        expected_weighted = torch.tensor(raw_values) * torch.tensor([2.0, 0.5, 3.0]) * 0.25
+        expected_masks = torch.tensor(mask_values)
+        torch.testing.assert_close(weighted, expected_weighted)
+        expected_reward = expected_weighted.sum(dim=1).masked_fill(failed, 0.0)
         torch.testing.assert_close(outputs.reward, expected_reward)
         torch.testing.assert_close(ctx.metrics["advance_reward"], expected_reward)
         failed[1] = True
-        torch.testing.assert_close(buffers[2], masks)
-        torch.testing.assert_close(outputs.terminated, masks[:, 0])
-        torch.testing.assert_close(outputs.truncated, masks[:, 1])
+        torch.testing.assert_close(masks, expected_masks)
+        torch.testing.assert_close(outputs.terminated, expected_masks[:, 0])
+        torch.testing.assert_close(outputs.truncated, expected_masks[:, 1])
         torch.testing.assert_close(command.command, next_frame)
         if diagnostics:
             torch.testing.assert_close(ctx.metrics["quaternion"], before[:, :4].square().sum(dim=1))

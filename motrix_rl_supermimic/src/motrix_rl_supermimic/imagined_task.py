@@ -33,11 +33,11 @@ from motrix_env_core.manager.observations import assemble_observation_terms, cre
 from motrix_env_core.manager.resolver import (
     ManagerTermResolver,
     ObservationTermCall,
-    RewardTermCall,
+    TermCall,
     TerminationTermCall,
     resolve_observation_calls,
 )
-from motrix_env_core.manager.rewards import create_reward_terms
+from motrix_env_core.manager.rewards import RewardRuntime, create_reward_terms
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
@@ -67,7 +67,7 @@ class ObservationHeadCall:
 
 @dataclass(frozen=True)
 class RewardHeadCall:
-    calls: tuple[tuple[RewardTermCall, float], ...]
+    calls: tuple[tuple[TermCall, float], ...]
 
     def invoke(self, ctx: ManagerContext, *, sim_states: Mapping[str, torch.Tensor]) -> torch.Tensor:
         total = ctx.env_id.new_zeros(ctx.env_id.shape, dtype=torch.float32)
@@ -273,11 +273,13 @@ class ImaginedTask:
                 calls = tuple((entry.call, entry.size) for entry in group.terms)
                 return ObservationHeadCall(calls, group.size)
 
-            rewards = create_reward_terms(cfg.reward_cfgs(), context)
             reward_cfgs = cfg.reward_cfgs()
+            rewards = create_reward_terms(reward_cfgs, context)
+            stateful = [name for name, term in rewards.items() if isinstance(term.dispatch, RewardRuntime)]
+            if stateful:
+                raise ValueError(f"ImaginedTask does not support stateful reward terms: {', '.join(stateful)}")
             calls = tuple(
-                (resolver.resolve_reward(name, index, term), reward_cfgs[name].weight)
-                for index, (name, term) in enumerate(rewards.items())
+                (resolver.resolve_reward(name, term), reward_cfgs[name].weight) for name, term in rewards.items()
             )
 
             self.heads = TaskHeads(
@@ -285,7 +287,7 @@ class ImaginedTask:
                 value_call=observation("value"),
                 goal_call=observation("goal"),
                 reward_call=RewardHeadCall(calls),
-                soft_call=resolver.resolve_termination("soft", 0, cfg.soft_termination(context)),
+                soft_call=resolver.resolve_termination("soft", cfg.soft_termination(context)),
                 observation_spec=observation_spec,
                 action_space=action_space,
                 goal_frames=cfg.goal_frames,

@@ -162,7 +162,7 @@ def collect_metrics(
 
 
 @dataclass(slots=True, init=False)
-class MetricTerm(BaseTerm):
+class MetricTerm(BaseTerm[Callable[..., torch.Tensor]]):
     """Pure per-step metric dispatch and its static canonicalized arguments."""
 
 

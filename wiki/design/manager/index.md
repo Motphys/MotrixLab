@@ -9,7 +9,7 @@
 ### 核心设计
 
 - [Manager Runtime 设计](./runtime.md)
-  ManagerEnv 的运行时边界、配置到 term 的构造链路、step/reset 生命周期、term 协议和执行/性能约束。
+  ManagerEnv 的运行时边界、配置到 term 的构造链路、step/reset 生命周期、[有状态奖励](./runtime.md#有状态奖励)等 term 协议和执行/性能约束。
 
 ### Simulator 集成
 

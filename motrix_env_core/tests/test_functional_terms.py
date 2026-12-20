@@ -84,14 +84,14 @@ def test_named_and_keyword_only_params_bind_before_execution(kind: str, compiled
         manager = RewardManager({"score": cfg}, context, context.num_envs)
         term = manager.terms["score"]
         assert isinstance(term, RewardTerm)
-        call = ManagerTermResolver().resolve_reward("score", 0, term)
+        call = ManagerTermResolver().resolve_reward("score", term)
     else:
         cfg = FuncTerminationCfg(func=_named_params, params={"scale": 4.0, "gain": 2.0})
         assert isinstance(cfg, TerminationTermCfg)
         manager = TerminationManager({"score": cfg}, context)
         term = manager.terms["score"]
         assert isinstance(term, TerminationTerm)
-        call = ManagerTermResolver().resolve_termination("score", 0, term)
+        call = ManagerTermResolver().resolve_termination("score", term)
     assert term.dispatch is _named_params
     assert term.args == ()
     assert term.kwargs == {"scale": 4.0, "bias": 1.0, "gain": 2.0}
@@ -110,7 +110,7 @@ def test_params_default_is_independent_and_function_defaults_are_materialized() 
     term = second(_build_context())
     assert term.args == ()
     assert term.kwargs == {"scale": 2.0, "offset": 1.0}
-    call = ManagerTermResolver().resolve_reward("defaults", 0, term)
+    call = ManagerTermResolver().resolve_reward("defaults", term)
     torch.testing.assert_close(call.invoke(_context()), torch.tensor([1.0, 3.0]))
 
 
@@ -179,7 +179,7 @@ def test_existing_static_argument_kinds_are_accepted_without_name_based_injectio
         },
     )
     term = cfg(_build_context())
-    call = ManagerTermResolver().resolve_reward("static", 0, term)
+    call = ManagerTermResolver().resolve_reward("static", term)
     torch.testing.assert_close(call.invoke(_context()), torch.tensor([4.0, 5.0]))
 
 
@@ -192,7 +192,7 @@ def test_keyword_query_rebinds_context_and_inputs_for_both_scalar_kinds(compiled
     assert reward.kwargs["values"] == query
     assert termination.kwargs["values"] == query
     resolver = ManagerTermResolver({query: "position"})
-    calls = [resolver.resolve_reward("score", 0, reward), resolver.resolve_termination("limit", 0, termination)]
+    calls = [resolver.resolve_reward("score", reward), resolver.resolve_termination("limit", termination)]
     for call in calls:
         invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
         context = _context()
@@ -211,9 +211,9 @@ def test_native_keyword_arguments_are_bound_by_name_not_mapping_order(kind: str,
     resolver = ManagerTermResolver({query: "position"})
     kwargs = {"threshold": 2.0, "values": query}
     if kind == "reward":
-        call = resolver.resolve_reward("score", 0, RewardTerm(_query, kwargs=kwargs))
+        call = resolver.resolve_reward("score", RewardTerm(_query, kwargs=kwargs))
     else:
-        call = resolver.resolve_termination("limit", 0, TerminationTerm(_query, kwargs=kwargs))
+        call = resolver.resolve_termination("limit", TerminationTerm(_query, kwargs=kwargs))
     invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
     torch.testing.assert_close(
         invoke(_context(), sim_states={"position": torch.tensor([[1.0], [3.0]])}), torch.tensor([False, True])
@@ -320,11 +320,11 @@ def test_resolver_validates_function_annotations(kind: str, function, params, er
         if kind == "reward":
             cfg = FuncRewardCfg(func=function, params=params, weight=1.0)
             term = RewardManager({"broken": cfg}, context, context.num_envs).terms["broken"]
-            resolver.resolve_reward("broken", 0, term)
+            resolver.resolve_reward("broken", term)
         else:
             cfg = FuncTerminationCfg(func=function, params=params)
             term = TerminationManager({"broken": cfg}, context).terms["broken"]
-            resolver.resolve_termination("broken", 0, term)
+            resolver.resolve_termination("broken", term)
 
 
 @configclass
@@ -361,9 +361,9 @@ def test_functional_and_class_configs_mix_and_same_termination_type_can_repeat()
     assert tuple(termination.terms) == ("function", "another_function", "class", "another_class")
     assert set(termination.metrics) == {"first", "second"}
     resolver = ManagerTermResolver()
-    for index, (name, term) in enumerate(reward.terms.items()):
+    for name, term in reward.terms.items():
         expected = torch.tensor([1.0, 3.0]) if name == "function" else torch.tensor([0.0, 3.0])
-        torch.testing.assert_close(resolver.resolve_reward(name, index, term).invoke(_context()), expected)
+        torch.testing.assert_close(resolver.resolve_reward(name, term).invoke(_context()), expected)
 
 
 def _metric_limit(context: ManagerContext, threshold: float) -> torch.Tensor:
@@ -378,7 +378,7 @@ def test_functional_termination_registers_and_writes_metrics() -> None:
     )
     context = _context()
     context.metrics = manager.metrics
-    call = ManagerTermResolver().resolve_termination("limit", 0, manager.terms["limit"])
+    call = ManagerTermResolver().resolve_termination("limit", manager.terms["limit"])
     torch.testing.assert_close(call.invoke(context), torch.tensor([False, True]))
     torch.testing.assert_close(manager.metrics["position"], torch.tensor([[0.0], [1.0]]))
 
