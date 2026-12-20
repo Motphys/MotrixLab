@@ -380,7 +380,7 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
     sim = Mock(spec=SimBackend)
     sim.compile_writes.return_value = Mock(spec=WriteProgram)
-    manager = EventManager(cfg.event_cfgs(), ctx, sim)
+    manager = EventManager(cfg.event_cfgs(), ctx)
     program = ResolvedResetProgram(
         context=_context(), sim_states={}, command_updates=(), command_reset_hooks=(), sim_reset_terms=()
     )
@@ -388,7 +388,7 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     assert reset.terms == {}
     assert reset.writes == {}
     assert reset.buffers == ()
-    sim.compile_writes.assert_called_once_with({}, reset=True)
+    sim.compile_writes.assert_called_once_with({}, reset=True, reset_overrides=False)
     ids = torch.tensor([1])
     episode_reset = torch.ones(1, dtype=torch.bool)
     reset.reset(ids, episode_reset)

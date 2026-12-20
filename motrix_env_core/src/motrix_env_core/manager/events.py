@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Torch events dispatched on intervals, control steps, or simulator resets."""
+"""Torch events dispatched at startup, intervals, control steps, or simulator resets."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import inspect
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, get_type_hints
+from typing import TYPE_CHECKING, Any, Literal, get_args, get_type_hints
 
 import torch
 
@@ -29,18 +29,26 @@ from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
 if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import TermCall
 
-EventMode = Literal["interval", "step", "reset"]
+EventMode = Literal["interval", "step", "reset", "startup"]
+
+
+def _validate_mode(mode: EventMode) -> None:
+    if mode not in get_args(EventMode):
+        raise ValueError(f"Event mode must be one of {get_args(EventMode)}, got {mode!r}.")
 
 
 @configclass(kw_only=True)
 class EventCfg(abc.ABC):
-    """Construct an interval, step, or reset event.
+    """Construct a scheduled event.
 
     ``mode="interval"`` samples independently per-lane delays in
     ``interval_range_s``; ``mode="step"`` fires every control step for all
     environments. ``mode="reset"`` fires for selected rows on every simulator
     reset, including initialization, episode resets, and simulator-only resets.
-    Step and reset modes do not use ``interval_range_s``.
+    ``mode="startup"`` runs once for the full batch before the first reset.
+    Only interval mode uses ``interval_range_s``. Manager resets restore DOF state
+    and actuator controls but preserve physical parameter overrides and mocap
+    poses unless reset events explicitly overwrite them.
 
     Events in every mode may write state or parameters, but never actuator
     controls. Actuator control requests belong exclusively to ActionTerm.
@@ -50,8 +58,7 @@ class EventCfg(abc.ABC):
     interval_range_s: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
-        if self.mode not in ("interval", "step", "reset"):
-            raise ValueError(f"Event mode must be 'interval', 'step', or 'reset', got {self.mode!r}.")
+        _validate_mode(self.mode)
         if self.mode == "interval":
             if self.interval_range_s is None:
                 raise ValueError("Event interval_range_s is required when mode is 'interval'.")
@@ -87,7 +94,7 @@ class FuncEventCfg(EventCfg):
 
 @configclass
 class ManagerEventsCfg:
-    """Typed declaration group for interval, step, and reset events."""
+    """Typed declaration group for scheduled events."""
 
     def to_dict(self) -> dict[str, EventCfg]:
         return manager_group_to_dict(self, ManagerEventsCfg, EventCfg, label="event")
@@ -99,7 +106,8 @@ class EventTerm:
 
     Dispatch is ``(ctx: ManagerContext, env_ids: torch.Tensor, *args, **kwargs)``.
     Simulator reads and writes are declared in the parameter tree and bound to
-    tensors before dispatch. Interval outputs are
+    tensors before dispatch. Startup dispatch runs eagerly with full-batch
+    outputs before the first reset. Interval outputs are
     separate compact K-row scratch tensors aligned with ``env_ids``; step
     outputs are the merged program's full-batch buffers (K=N). Fully populate
     each output in place without changing the mapping structure. Interval
@@ -127,8 +135,7 @@ class EventTerm:
     ) -> None:
         if not inspect.isfunction(dispatch):
             raise TypeError(f"Event dispatch must be a Python function, got {type(dispatch).__name__}.")
-        if mode not in ("interval", "step", "reset"):
-            raise ValueError(f"Event mode must be 'interval', 'step', or 'reset', got {mode!r}.")
+        _validate_mode(mode)
         self.dispatch = dispatch
         self.args = args
         self.kwargs = {} if kwargs is None else dict(kwargs)
@@ -238,14 +245,14 @@ class EventManager:
         self,
         cfgs: dict[str, EventCfg],
         build_context: BuildContext,
-        sim: SimBackend,
     ) -> None:
         self.terms: dict[str, EventTerm] = {}
         self._write_declarations: dict[str, dict[str, SimWrite]] = {}
         self._interval_events: dict[str, _IntervalEvent] = {}
+        self._startup_calls: list[tuple[TermCall, WriteProgram | None, dict[str, torch.Tensor]]] = []
         self._step_calls: dict[str, TermCall] = {}
         self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
-        self._pending_intervals: dict[str, tuple[tuple[float, float], WriteProgram | None]] = {}
+        self._interval_ranges: dict[str, tuple[float, float]] = {}
         self._num_envs = build_context.num_envs
         self._elapsed = 0.0
         for name, cfg in cfgs.items():
@@ -272,15 +279,16 @@ class EventManager:
             self.terms[name] = term
             self._write_declarations[name] = writes
             if term.mode == "interval":
-                program = sim.compile_writes(writes, reset=False) if writes else None
-                self._pending_intervals[name] = (tuple(cfg.interval_range_s), program)
+                self._interval_ranges[name] = tuple(cfg.interval_range_s)
 
     def bind_calls(
         self,
         query_keys: Mapping[SimDataQuery, str],
         sim_model_params: Mapping[SimModelDeclaration, Any],
+        *,
+        sim: SimBackend,
     ) -> None:
-        """Resolve all event inputs after the shared simulator read plan exists."""
+        """Bind event inputs and compile independent startup and interval writes."""
         from motrix_env_core.manager.resolver import ManagerTermResolver, TermCall
 
         resolver = ManagerTermResolver(query_keys, sim_model_params=sim_model_params)
@@ -311,12 +319,12 @@ class EventManager:
             if term.mode == "step":
                 self._step_calls[name] = call
                 continue
-            interval_range, write_program = self._pending_intervals[name]
-            buffers = (
-                {key: write_program.buffer(key) for key in self._write_declarations[name]}
-                if write_program is not None
-                else {}
-            )
+            writes = self._write_declarations[name]
+            write_program = sim.compile_writes(writes, reset=False) if writes else None
+            buffers = {key: write_program.buffer(key) for key in writes} if write_program is not None else {}
+            if term.mode == "startup":
+                self._startup_calls.append((call, write_program, buffers))
+                continue
             # Write-backed clocks follow backend storage; state-only clocks use
             # the assembly default device, like task-owned command tensors.
             deadlines = torch.full(
@@ -327,13 +335,23 @@ class EventManager:
             )
             self._interval_events[name] = _IntervalEvent(
                 call=call,
-                interval_range_s=interval_range,
+                interval_range_s=self._interval_ranges.pop(name),
                 write_program=write_program,
                 buffers=buffers,
                 scratch={key: torch.empty_like(buffer) for key, buffer in buffers.items()},
                 deadlines=deadlines,
             )
-        self._pending_intervals.clear()
+
+    def apply_startup(self, ctx: ManagerContext, *, sim_states: Mapping[str, torch.Tensor]) -> bool:
+        """Consume startup calls in declaration order and report whether reads need refreshing."""
+        wrote = False
+        for call, program, outputs in self._startup_calls:
+            call.invoke(ctx, ctx.env_id, sim_states=sim_states, sim_writes=outputs)
+            if program is not None:
+                program.execute()
+                wrote = True
+        self._startup_calls.clear()
+        return wrote
 
     def reset_terms(self) -> dict[str, ResetTerm]:
         """Lower reset events into the shared simulator-reset schedule."""

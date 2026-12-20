@@ -238,6 +238,26 @@ def test_reset_refreshes_effective_parameters_for_selected_rows(backend, reset_f
         torch.testing.assert_close(reads[key][1], changed[key][1])
 
 
+def test_state_only_reset_preserves_native_parameter_overrides(backend: MotrixSimBackend) -> None:
+    link = LinkSelector(entity=None, names=("first",))
+    joint = JointSelector(entity=None, names=("j1",))
+    writes = backend.compile_writes({"mass": LinkMassWrite(selection=link), "q": JointPositionWrite(selection=joint)})
+    writes.buffer("mass")[:, 0] = torch.tensor([3.0, 4.0, 5.0])
+    writes.buffer("q").fill_(0.5)
+    writes.execute()
+
+    backend.compile_writes({}, reset=True, reset_overrides=False).execute(torch.tensor([2, 0]))
+    live = compile_read_program(
+        backend._model,
+        backend._data,
+        {"mass": LinkMassQuery(selection=link), "q": JointPositionQuery(selection=joint)},
+        entity_map=backend.entity_map,
+    )
+    live.execute()
+    torch.testing.assert_close(live["mass"].flatten(), torch.tensor([3.0, 4.0, 5.0]))
+    torch.testing.assert_close(live["q"].flatten(), torch.tensor([0.0, 0.5, 0.0]))
+
+
 def test_native_rejections_and_outliers_use_actual_readbacks(backend) -> None:
     reads = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
     reads.execute()

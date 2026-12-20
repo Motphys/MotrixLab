@@ -77,8 +77,8 @@ class _DispatchCompiler(SimWriteCompiler):
     def _begin_compile(self) -> None:
         self.dispatched = []
 
-    def _build_program(self, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
-        del reset, forward_kinematics
+    def _build_program(self, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
+        del reset, reset_overrides, forward_kinematics
         return self.program
 
     def compile_joint_position(self, name, write) -> None:
@@ -268,8 +268,10 @@ class _Backend(SimBackend):
     def _compile_model(self, queries) -> SimModel:
         return self._model_compiler.compile(self._scene, queries)
 
-    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
-        return self.compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+    def _compile_writes(self, writes, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
+        return self.compiler.compile(
+            writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
+        )
 
     def _compile_reads(self, queries: dict[str, SimDataQuery]) -> ReadProgram:
         raise NotImplementedError

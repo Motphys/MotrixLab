@@ -271,14 +271,19 @@ class SimBackend(abc.ABC):
         writes: Mapping[str, SimWrite],
         *,
         reset: bool = False,
+        reset_overrides: bool = True,
         forward_kinematics: bool = True,
     ) -> WriteProgram:
         """Lower named write declarations into one executable write program.
 
         Typed write dispatch resolves against the backend-owned scene entity map.
+        With ``reset=True``, set ``reset_overrides=False`` to preserve existing
+        physical parameter overrides before applying the declared writes.
         Core attaches parameter invalidation for reset and physical parameter mutations.
         """
-        program = self._compile_writes(writes, reset=reset, forward_kinematics=forward_kinematics)
+        program = self._compile_writes(
+            writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
+        )
         invalidates = reset or any(isinstance(write, ParameterOverrideWrite) for write in writes.values())
         if not invalidates or self._effective_parameters is None:
             return program
@@ -289,6 +294,7 @@ class SimBackend(abc.ABC):
         writes: Mapping[str, SimWrite],
         *,
         reset: bool,
+        reset_overrides: bool,
         forward_kinematics: bool,
     ) -> WriteProgram:
         """Compile original write declarations; callers use compile_writes for invalidation."""

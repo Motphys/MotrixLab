@@ -273,7 +273,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             model_values=self._resolved_sim_model_params,
         )
         if self._event_manager is not None:
-            self._event_manager.bind_calls(self._term_query_keys, self._resolved_sim_model_params)
+            self._event_manager.bind_calls(self._term_query_keys, self._resolved_sim_model_params, sim=self.sim)
         reset_terms = self._event_manager.reset_terms() if self._event_manager is not None else {}
         self._reset_program = self._program_resolver.resolve_reset_program(
             context=self._manager_context, reset_terms=reset_terms
@@ -318,7 +318,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         manager_context = self._build_context(actions=self._action_manager.terms, commands=self._command_manager.terms)
         event_cfgs = cfg.event_cfgs()
-        self._event_manager = EventManager(event_cfgs, manager_context, self.sim) if event_cfgs else None
+        self._event_manager = EventManager(event_cfgs, manager_context) if event_cfgs else None
         self._compile_prephysics_writes()
         self._reward_manager = RewardManager(cfg.reward_cfgs(), manager_context, self.num_envs)
         self._metrics_manager.build_terms(cfg.metric_cfgs(), manager_context)
@@ -542,8 +542,13 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         env_name = type(self).__name__
         if not self._observations_ready:
             logger.info("Manager env %r startup begin: num_envs=%d", env_name, self.num_envs)
-            # Reset hooks may read the simulator arena before overwriting rows.
+            # Startup events and initial reset hooks need a valid simulator snapshot.
             self._refresh_sim_reads()
+            if self._event_manager is not None and self._event_manager.apply_startup(
+                self._manager_context, sim_states=self._reset_program.sim_states
+            ):
+                # Refresh once after all startup writes so reset hooks see the updated values.
+                self._refresh_sim_reads()
         self._reward_manager.total_reward.zero_()
         self._reward_manager.term_rewards.zero_()
         self._reward_manager.weighted_term_rewards.zero_()

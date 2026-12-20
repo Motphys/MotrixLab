@@ -165,7 +165,7 @@ class _FakeBackend(SimBackend):
     def _compile_reads(self, queries) -> ReadProgram:
         return _FakeReadProgram(self, queries)
 
-    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _compile_writes(self, writes, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
 

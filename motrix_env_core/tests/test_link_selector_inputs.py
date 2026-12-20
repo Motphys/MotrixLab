@@ -125,7 +125,7 @@ class _Backend(SimBackend):
     def _compile_model(self, queries) -> SimModel:
         return self._model_compiler.compile(self._scene, queries)
 
-    def _compile_writes(self, writes, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _compile_writes(self, writes, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         return self._write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
 
     def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:

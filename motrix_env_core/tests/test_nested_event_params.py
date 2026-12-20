@@ -98,9 +98,9 @@ def test_nested_event_reads_full_snapshot_and_writes_selected_rows(mode: str, ch
     state = torch.full((4, 1, 3), -1.0)
     backend = Mock(spec=SimBackend)
     backend.compile_writes.side_effect = lambda writes, **kwargs: _Program(writes, state)
-    manager = EventManager({"event": cfg}, build, backend)
+    manager = EventManager({"event": cfg}, build)
     inputs = {"velocity": torch.arange(12, dtype=torch.float32).reshape(4, 1, 3)}
-    manager.bind_calls({query: "velocity"}, {})
+    manager.bind_calls({query: "velocity"}, {}, sim=backend)
     ctx = _context()
     ids = torch.tensor([3, 1])
     if mode == "step":
@@ -190,14 +190,11 @@ def test_event_rejects_control_target_writes_before_backend_compilation(mode: st
     )
     if style == "functional-default":
         cfg = FuncEventCfg(func=default_control, mode=mode, interval_range_s=(1.0, 1.0))
-    backend = Mock(spec=SimBackend)
     with pytest.raises(ValueError, match="actuator controls.*ActionTerm"):
         EventManager(
             {"control": cfg},
             BuildContext(EnvCfg(), actions={}, commands={}, num_envs=4, seed=0),
-            backend,
         )
-    backend.compile_writes.assert_not_called()
 
 
 def _native_event(ctx: ManagerContext, env_ids: torch.Tensor, value: float, *, velocity: torch.Tensor) -> None:
@@ -216,8 +213,8 @@ class _NativeEventCfg(EventCfg):
 
 def test_custom_event_binds_independent_keyword_write_parameter() -> None:
     build = BuildContext(EnvCfg(), actions={}, commands={}, num_envs=4, seed=0)
-    manager = EventManager({"native": _NativeEventCfg(mode="step")}, build, Mock(spec=SimBackend))
-    manager.bind_calls({}, {})
+    manager = EventManager({"native": _NativeEventCfg(mode="step")}, build)
+    manager.bind_calls({}, {}, sim=Mock(spec=SimBackend))
     outputs = {"params['velocity']": torch.empty(4, 1, 3)}
     manager.bind_step_buffers({"native": outputs})
     manager.apply_step(_context(), sim_states={})
@@ -243,11 +240,11 @@ class _ParameterEventCfg(EventCfg):
 
 def test_custom_event_parameter_tree_supplies_write_plan_and_bindings() -> None:
     build = BuildContext(EnvCfg(), actions={}, commands={}, num_envs=4, seed=0)
-    manager = EventManager({"native": _ParameterEventCfg(mode="step")}, build, Mock(spec=SimBackend))
+    manager = EventManager({"native": _ParameterEventCfg(mode="step")}, build)
     assert manager.step_write_declarations() == {
         "native": {"args[0]['velocity']": BodyLinearVelocityWrite(selection=BodySelector(entity=None, names=("base",)))}
     }
-    manager.bind_calls({}, {})
+    manager.bind_calls({}, {}, sim=Mock(spec=SimBackend))
     outputs = {"args[0]['velocity']": torch.empty(4, 1, 3)}
     manager.bind_step_buffers({"native": outputs})
     manager.apply_step(_context(), sim_states={})
@@ -294,7 +291,6 @@ def test_nested_query_annotation_error_identifies_leaf_path() -> None:
     manager = EventManager(
         {"invalid": cfg},
         BuildContext(EnvCfg(), actions={}, commands={}, num_envs=4, seed=0),
-        Mock(spec=SimBackend),
     )
     with pytest.raises(TypeError, match="signals.*velocity.*Tensor"):
-        manager.bind_calls({query: "velocity"}, {})
+        manager.bind_calls({query: "velocity"}, {}, sim=Mock(spec=SimBackend))

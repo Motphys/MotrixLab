@@ -41,13 +41,14 @@ class WarpWriteCompiler(SimWriteCompiler):
         self._mocap_fields: dict[str, list[_MocapField]] = {}
         self._empty_columns = wp.empty(0, dtype=wp.int32)
 
-    def _build_program(self, *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _build_program(self, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
         return _WarpWriteProgram(
             self._backend,
             self._buffers,
             self._channels,
             self._mocap_fields,
             reset=reset,
+            reset_overrides=reset_overrides,
             refresh=forward_kinematics and (reset or self._refresh_kinematics),
         )
 
@@ -447,10 +448,12 @@ class _WarpWriteProgram(WriteProgram):
         mocap_fields: dict[str, list[_MocapField]],
         *,
         reset: bool,
+        reset_overrides: bool,
         refresh: bool,
     ) -> None:
         self._backend = backend
         self._reset = reset
+        self._reset_overrides = reset_overrides
         self._refresh = refresh
         self._buffers = buffers
         self._channels = channels
@@ -475,7 +478,8 @@ class _WarpWriteProgram(WriteProgram):
 
         with backend.physics_stream():
             if self._reset:
-                backend.reset_parameters(ids)
+                if self._reset_overrides:
+                    backend.reset_parameters(ids)
                 if ids is None:
                     backend.position.copy_(backend._initial_position)
                     backend.velocity.zero_()

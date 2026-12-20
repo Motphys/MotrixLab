@@ -295,11 +295,11 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
         }
         metadata = backend.compile_model(queries.values())
         build = BuildContext(cfg=EnvCfg(), actions={}, commands={}, model=metadata, num_envs=3, seed=7)
-        events = EventManager(configs, build, backend)
+        events = EventManager(configs, build)
         sim_model_params = {
             declaration: declaration.resolve(metadata, context="parameter reset") for declaration in declarations
         }
-        events.bind_calls({}, sim_model_params)
+        events.bind_calls({}, sim_model_params, sim=backend)
         terms = events.reset_terms()
         resolver = ManagerTermResolver(sim_model_params=sim_model_params)
         resolved = []

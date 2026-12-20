@@ -167,6 +167,7 @@ def test_backend_passes_original_write_declarations(model: SimModel) -> None:
     backend._compile_writes.assert_called_once_with(
         writes,
         reset=False,
+        reset_overrides=True,
         forward_kinematics=False,
     )
     assert all(write.selection is not None for write in writes.values())

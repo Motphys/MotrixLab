@@ -208,7 +208,9 @@ class _ToyBackend(SimBackend):
     def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
         return _ToyReads(self, queries)
 
-    def _compile_writes(self, writes: Mapping[str, SimWrite], *, reset: bool, forward_kinematics: bool) -> WriteProgram:
+    def _compile_writes(
+        self, writes: Mapping[str, SimWrite], *, reset: bool, reset_overrides: bool, forward_kinematics: bool
+    ) -> WriteProgram:
         return _ToyWrites(self, writes, reset)
 
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
