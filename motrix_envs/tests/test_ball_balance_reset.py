@@ -16,7 +16,9 @@ from motrix_robots.microduck import Microduck
 
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.reset import ResetManager, SimResetTerm
 from motrix_env_core.manager.resolver import (
     ConstantArg,
     ResolvedResetProgram,
@@ -24,7 +26,6 @@ from motrix_env_core.manager.resolver import (
     SimResetTermCall,
     WriteArg,
 )
-from motrix_env_core.manager.sim_reset import ResetManager, ResetTerm
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import JointPositionLimitsQuery, SimModel
@@ -245,7 +246,7 @@ def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(
     buffer = torch.full((_NUM_ENVS, 4), -99.0)
     backend_program.buffer.return_value = buffer
     sim.compile_writes.return_value = backend_program
-    term = ResetTerm(
+    term = SimResetTerm(
         reset_body_rot, writes={"rotation": JointQuaternionWrite(selection=JointSelector(entity=None, names=("body",)))}
     )
     call = SimResetTermCall(reset_body_rot, (WriteArg("rotation"), ConstantArg(AMP), ConstantArg(1.0)))
@@ -253,10 +254,13 @@ def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(
         context=_ctx(),
         sim_states={},
         command_updates=(),
+        episode_reset_calls=(),
         command_reset_hooks=(),
         sim_reset_terms=(ResolvedSimReset(call, "rotation_writes", 0, 1),),
     )
-    manager = ResetManager({"rotation": term}, sim, program)
+    manager = ResetManager(
+        {"rotation": term}, sim, program, reset_metrics=MetricsManager(program.context.env_id.numel()).reset
+    )
     reference_ctx = _ctx()
     default_before = torch.get_rng_state().clone()
     for ids in (torch.arange(4), torch.tensor([1, 3]), torch.tensor([2]), torch.tensor([0, 1, 3])):
@@ -267,7 +271,7 @@ def test_compiled_compact_reset_keeps_fixed_quaternion_width_across_batch_sizes(
         reset_body_rot(reference_ctx, ids, writes["rotation"], AMP, 1.0)
         expected_after = torch.get_rng_state().clone()
         torch.set_rng_state(draw_state)
-        manager.reset(ids, torch.ones(count, dtype=torch.bool))
+        manager.reset_sim(ids, torch.ones(count, dtype=torch.bool))
         # Independent compact scratch commits only selected original rows.
         expected = before.clone()
         expected[ids] = writes["rotation"]

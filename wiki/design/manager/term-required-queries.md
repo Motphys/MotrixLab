@@ -82,8 +82,8 @@ key 共享物理读取；这不构成 Manager 环境级集中声明 API。用户
 绑定的整批 Tensor（`(N, ...)`）；`ManagerContext` 不提供 simulator 数据映射。
 view 的 shape/stride 进入 layout fingerprint，输入布局变化须重新解析。
 
-所有 event mode 读取最近 refresh 快照，不额外 refresh。reset Query 输入仍为全批 N 行，
-Write 输出为与 env_ids 对齐的紧凑 K 行；不读取尚未提交的事件输出。
+所有 event mode 读取最近 refresh 快照，不额外 refresh。两种重置事件的 Query 输入均为全批 N 行，
+不读取尚未提交的事件输出。`episode_reset` 禁止声明 Write，`sim_reset` 的 Write 输出为与 `env_ids` 对齐的紧凑 K 行。
 
 ## 4. 模型依赖边界
 
@@ -112,4 +112,4 @@ Input/Selector resolve。环境持有唯一的已解析输入表供 Action 和�
 - 相等原始声明共享读取；具体有序目标等价的物理共享由 backend compiler 管理，不需要环境级登记。
 - 所有 Manager read key 均由框架生成，消费者不依赖其字符串或顺序。
 - 模型依赖由编译前可见的类型化声明收集，不提前调用数值工厂探测。
-- 事件读取最近 refresh 快照，reset 的全批输入与紧凑写入语义不变。
+- 事件读取最近 refresh 快照，`sim_reset` 使用全批输入与紧凑写入。

@@ -47,7 +47,7 @@ from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.write import SimWrite
 
 if TYPE_CHECKING:
-    from motrix_env_core.manager.sim_reset import ResetTerm
+    from motrix_env_core.manager.reset import SimResetTerm
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +370,7 @@ class ResolvedResetProgram:
     context: ManagerContext
     sim_states: Mapping[str, torch.Tensor]
     command_updates: tuple[CommandUpdateHook, ...]
+    episode_reset_calls: tuple[TermCall, ...]
     command_reset_hooks: tuple[CommandResetHook, ...]
     sim_reset_terms: tuple[ResolvedSimReset, ...]
 
@@ -681,14 +682,19 @@ class ManagerProgramResolver:
         self._term_resolver = ManagerTermResolver(term_query_keys, sim_model_params=model_values)
 
     def resolve_reset_program(
-        self, *, context: ManagerContext, reset_terms: dict[str, ResetTerm]
+        self,
+        *,
+        context: ManagerContext,
+        episode_reset_calls: tuple[TermCall, ...],
+        sim_reset_terms: dict[str, SimResetTerm],
     ) -> ResolvedResetProgram:
         return ResolvedResetProgram(
             context=context,
             sim_states=self._readviews,
             command_updates=self._resolve_command_updates(context),
+            episode_reset_calls=episode_reset_calls,
             command_reset_hooks=self._resolve_command_resets(context),
-            sim_reset_terms=self._resolve_resets(reset_terms),
+            sim_reset_terms=self._resolve_sim_resets(sim_reset_terms),
         )
 
     def build(
@@ -763,20 +769,20 @@ class ManagerProgramResolver:
 
     # -- resets -------------------------------------------------------------
 
-    def _resolve_resets(self, terms: dict[str, ResetTerm]) -> tuple[ResolvedSimReset, ...]:
+    def _resolve_sim_resets(self, terms: dict[str, SimResetTerm]) -> tuple[ResolvedSimReset, ...]:
         resolved = []
         output_offset = 0
         for index, (name, term) in enumerate(terms.items()):
             writes = term.writes
             outputs = tuple(writes)
-            resolved.append(self._resolve_reset(name, term, index, output_offset, outputs, writes))
+            resolved.append(self._resolve_sim_reset(name, term, index, output_offset, outputs, writes))
             output_offset += len(outputs)
         return tuple(resolved)
 
-    def _resolve_reset(
+    def _resolve_sim_reset(
         self,
         name: str,
-        term: ResetTerm,
+        term: SimResetTerm,
         term_index: int,
         output_offset: int,
         fields: tuple[str, ...],

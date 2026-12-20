@@ -112,14 +112,14 @@ def _reset_write(ctx: ManagerContext, env_ids: torch.Tensor, *, data: Mapping[st
 
 
 def test_functional_reset_resolver_binds_nested_write_without_native_third_parameter() -> None:
+    from motrix_env_core.manager.reset import SimResetTerm
     from motrix_env_core.manager.resolver import ManagerProgramResolver
-    from motrix_env_core.manager.sim_reset import ResetTerm
 
     write = JointPositionWrite(selection=JointSelector("robot"))
     key = "params['data']['target']"
-    term = ResetTerm(_reset_write, writes={key: write}, kwargs={"data": {"target": write}})
+    term = SimResetTerm(_reset_write, writes={key: write}, kwargs={"data": {"target": write}})
     resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
-    reset = resolver._resolve_resets({"set": term})[0]
+    reset = resolver._resolve_sim_resets({"set": term})[0]
     outputs = {key: torch.zeros(2, 1)}
     reset.call.invoke(None, torch.tensor([3, 7]), sim_writes=outputs)
     torch.testing.assert_close(outputs[key], torch.tensor([[3.0], [7.0]]))

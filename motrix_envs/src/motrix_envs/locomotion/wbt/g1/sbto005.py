@@ -174,7 +174,7 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     torso = LinkSelector(names=(_TORSO_LINK,))
     cfg.events["carry_dynamics"] = FuncEventCfg(
         func=randomize_carry_dynamics,
-        mode="reset",
+        mode="sim_reset",
         params={
             "sim_writes": {
                 "friction": floor.write.friction,
@@ -191,7 +191,7 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     )
     cfg.events["link_inertia"] = FuncEventCfg(
         func=randomize_link_inertia,
-        mode="reset",
+        mode="sim_reset",
         params={
             "output": carry_links.write.inertia,
             "nominal": carry_links.default_inertia,

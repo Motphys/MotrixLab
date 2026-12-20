@@ -147,7 +147,7 @@ def _make_cfg() -> QuadrupedWalkCfg:
     cfg.rewards["swing_feet_z"].params["target_foot_height"] = 0.05
     base = LinkSelector(names="base")
     cfg.events["randomize_mass"] = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_walk_base_mass,
         params={
             "nominal": base.default_mass,

@@ -17,6 +17,7 @@ from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCom
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -25,9 +26,9 @@ from motrix_env_core.manager.observations import (
     assemble_observation_terms,
     create_observation_groups,
 )
+from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import ResolvedResetProgram, resolve_observation_calls
 from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.sim_reset import ResetManager
 from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
 from motrix_env_core.mdp.randomization import randomize_parameter
 from motrix_env_core.sim.backend import SimBackend
@@ -40,7 +41,7 @@ def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
     forward_selection = JointSelector(names=("left", "right"))
     reverse_selection = JointSelector(names=("right", "left"))
     forward = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={
             "output": forward_selection.write.damping,
@@ -49,7 +50,7 @@ def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
         },
     )
     reverse = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={
             "output": reverse_selection.write.damping,
@@ -58,7 +59,7 @@ def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
         },
     )
     absolute = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_parameter,
         params={
             "output": forward_selection.write.damping,
@@ -164,9 +165,9 @@ class _Policy(ManagerObservationGroupCfg):
 
 @configclass
 class _Events(ManagerEventsCfg):
-    first: EventCfg = _EventCfg(mode="reset")
+    first: EventCfg = _EventCfg(mode="sim_reset")
     disabled: EventCfg | None = None
-    last: EventCfg | None = _EventCfg(mode="reset")
+    last: EventCfg | None = _EventCfg(mode="sim_reset")
 
 
 _GROUP_CASES = [
@@ -382,16 +383,27 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
     sim.compile_writes.return_value = Mock(spec=WriteProgram)
     manager = EventManager(cfg.event_cfgs(), ctx)
     program = ResolvedResetProgram(
-        context=_context(), sim_states={}, command_updates=(), command_reset_hooks=(), sim_reset_terms=()
+        context=_context(),
+        sim_states={},
+        command_updates=(),
+        episode_reset_calls=(),
+        command_reset_hooks=(),
+        sim_reset_terms=(),
     )
-    reset = ResetManager(manager.reset_terms(), sim, program, compile=False)
+    reset = ResetManager(
+        manager.sim_reset_terms(),
+        sim,
+        program,
+        compile=False,
+        reset_metrics=MetricsManager(program.context.env_id.numel()).reset,
+    )
     assert reset.terms == {}
     assert reset.writes == {}
     assert reset.buffers == ()
     sim.compile_writes.assert_called_once_with({}, reset=True, reset_overrides=False)
     ids = torch.tensor([1])
     episode_reset = torch.ones(1, dtype=torch.bool)
-    reset.reset(ids, episode_reset)
+    reset.reset_sim(ids, episode_reset)
     reset.program.execute.assert_called_once_with(ids)
 
 

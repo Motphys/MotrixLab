@@ -121,13 +121,13 @@ Refreshed foot state seeds difference history before the first physics step, pre
 | --- | --- | --- | --- |
 | Velocity command | Uniform per-axis `lower`/`upper`; optional hard-case replacement, then standing sampling | Reset; optional timed `resampling_seconds_range` | Translation, turning, and standing targets |
 | Initial x/y | `[-spawn_xy_range, spawn_xy_range)`; add highest of nine nearby terrain samples to z | Reset, only if `spawn_xy_range>0` | Terrain coverage without ground penetration |
-| Initial pose/velocity | Optional random joint-pose multiplier and symmetric noise; symmetric joint/base velocity noise | Reset, with enabled reset events | Initial-state diversity |
+| Initial pose/velocity | Optional random joint-pose multiplier and symmetric noise; symmetric joint/base velocity noise | When enabled `sim_reset` events run | Initial-state diversity |
 | Observation noise | `U(-1,1) * amplitude`, then observation scaling | Each publication, independently per policy/value group | Sensor-error robustness |
 | Physical parameters | Optional kp, damping, ground sliding friction, base mass, and COM | Reset, only explicitly enabled terms | Dynamics diversity |
-| Actuator-target delay | Zero by default; custom groups may declare integer lag ranges | Reset, as declared by robot actuator groups, independent of enabled reset events | Control latency |
+| Actuator-target delay | Zero by default; custom groups may declare integer lag ranges | Reset, as declared by robot actuator groups, independent of `sim_reset` events | Control latency |
 | Horizontal push | Overwrite world XY velocity with symmetric uniform samples and set z velocity to zero; not an additive impulse | Standard Manager pre-physics interval event | Disturbance recovery |
 
-Reset perturbation ranges belong to the reset event parameters. Choose joint-angle multipliers and velocity amplitudes
+Reset perturbation ranges belong to the `sim_reset` event parameters. Choose joint-angle multipliers and velocity amplitudes
 that provide initial-state diversity without routinely creating penetrations or unrecoverable poses for the selected model.
 Physical randomization uses explicitly enabled events; a listed capability does not imply it is enabled.
 With nonzero spawn range, terrain-aware placement adds the highest sampled footprint height to the configured initial z.

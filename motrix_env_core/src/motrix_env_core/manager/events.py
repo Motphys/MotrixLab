@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Torch events dispatched at startup, intervals, control steps, or simulator resets."""
+"""Torch events dispatched at startup, intervals, control steps, or episode and simulator resets."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves, parameter_path
-from motrix_env_core.manager.sim_reset import ResetTerm
+from motrix_env_core.manager.reset import SimResetTerm
 from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import SimModelDeclaration
@@ -29,10 +29,12 @@ from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
 if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import TermCall
 
-EventMode = Literal["interval", "step", "reset", "startup"]
+EventMode = Literal["interval", "step", "episode_reset", "sim_reset", "startup"]
 
 
 def _validate_mode(mode: EventMode) -> None:
+    if mode == "reset":
+        raise ValueError("Event mode 'reset' was renamed to 'sim_reset'; use 'episode_reset' for episode-only updates.")
     if mode not in get_args(EventMode):
         raise ValueError(f"Event mode must be one of {get_args(EventMode)}, got {mode!r}.")
 
@@ -43,14 +45,17 @@ class EventCfg(abc.ABC):
 
     ``mode="interval"`` samples independently per-lane delays in
     ``interval_range_s``; ``mode="step"`` fires every control step for all
-    environments. ``mode="reset"`` fires for selected rows on every simulator
-    reset, including initialization, episode resets, and simulator-only resets.
+    environments. ``mode="episode_reset"`` updates task state at initialization
+    and explicit or automatic episode resets, before managers reset. It sees
+    the completed episode lengths and must not declare simulator writes.
+    ``mode="sim_reset"`` fires after command resets for all of those rows
+    plus any simulator-only reset rows.
     ``mode="startup"`` runs once for the full batch before the first reset.
     Only interval mode uses ``interval_range_s``. Manager resets restore DOF state
     and actuator controls but preserve physical parameter overrides and mocap
-    poses unless reset events explicitly overwrite them.
+    poses unless simulator reset events explicitly overwrite them.
 
-    Events in every mode may write state or parameters, but never actuator
+    Except for episode resets, events may write simulator state or parameters, but never actuator
     controls. Actuator control requests belong exclusively to ActionTerm.
     """
 
@@ -112,8 +117,10 @@ class EventTerm:
     outputs are the merged program's full-batch buffers (K=N). Fully populate
     each output in place without changing the mapping structure. Interval
     dispatch runs eagerly; step dispatch joins the compiled pre-physics kernel.
-    Reset outputs are compact K-row views aligned with the original ``env_ids``;
-    ``ctx`` remains full-batch. Reset events run after command reset hooks in
+    Episode reset events share a compiled schedule with metric reduction on
+    episode rows, before the other managers reset.
+    Simulator reset outputs are compact K-row views aligned with the original ``env_ids``;
+    ``ctx`` remains full-batch. Simulator reset events run after command reset hooks in
     the same compiled reset kernel and write program, in declaration order.
     Their routes must not overlap other reset writes. All dispatches read the
     explicit simulator read snapshot, not intermediate simulator write outputs.
@@ -236,8 +243,8 @@ class EventManager:
     their write declarations with the action ctrl writes into one pre-physics
     write program and binds its full-batch output buffers once through
     :meth:`bind_step_buffers`. :meth:`apply_step` fills those borrowed buffers
-    for all environments before the single merged write execution. ``mode="reset"`` events also hold no clock;
-    :meth:`reset_terms` lowers them into the environment's shared reset program.
+    for all environments before the single merged write execution. ``mode="sim_reset"`` events also hold no clock;
+    :meth:`sim_reset_terms` lowers them into the environment's shared reset program.
     The :meth:`reset` method only resamples interval clocks, not reset events.
     """
 
@@ -250,6 +257,7 @@ class EventManager:
         self._write_declarations: dict[str, dict[str, SimWrite]] = {}
         self._interval_events: dict[str, _IntervalEvent] = {}
         self._startup_calls: list[tuple[TermCall, WriteProgram | None, dict[str, torch.Tensor]]] = []
+        self.episode_reset_calls: list[TermCall] = []
         self._step_calls: dict[str, TermCall] = {}
         self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
         self._interval_ranges: dict[str, tuple[float, float]] = {}
@@ -274,6 +282,8 @@ class EventManager:
             )
             _validate_dispatch(name, term)
             writes = term.write_declarations()
+            if term.mode == "episode_reset" and writes:
+                raise ValueError(f"Manager event {name!r}: episode_reset cannot write simulator state; use sim_reset.")
             if any(isinstance(write, CtrlTargetsWrite) for write in writes.values()):
                 raise ValueError(f"Manager event {name!r} must not write actuator controls; use an ActionTerm.")
             self.terms[name] = term
@@ -305,8 +315,8 @@ class EventManager:
                 )
 
         for name, term in self.terms.items():
-            if term.mode == "reset":
-                # ResetManager resolves and owns calls in the shared reset program.
+            if term.mode == "sim_reset":
+                # The reset program resolver binds simulator reset calls.
                 continue
             call = TermCall(
                 term.dispatch,
@@ -318,6 +328,9 @@ class EventManager:
             )
             if term.mode == "step":
                 self._step_calls[name] = call
+                continue
+            if term.mode == "episode_reset":
+                self.episode_reset_calls.append(call)
                 continue
             writes = self._write_declarations[name]
             write_program = sim.compile_writes(writes, reset=False) if writes else None
@@ -353,17 +366,17 @@ class EventManager:
         self._startup_calls.clear()
         return wrote
 
-    def reset_terms(self) -> dict[str, ResetTerm]:
-        """Lower reset events into the shared simulator-reset schedule."""
+    def sim_reset_terms(self) -> dict[str, SimResetTerm]:
+        """Lower sim_reset events into the shared simulator-reset schedule."""
         return {
-            name: ResetTerm(
+            name: SimResetTerm(
                 term.dispatch,
                 *term.args,
                 writes=self._write_declarations[name],
                 kwargs=term.kwargs,
             )
             for name, term in self.terms.items()
-            if term.mode == "reset"
+            if term.mode == "sim_reset"
         }
 
     def step_write_declarations(self) -> dict[str, dict[str, SimWrite]]:

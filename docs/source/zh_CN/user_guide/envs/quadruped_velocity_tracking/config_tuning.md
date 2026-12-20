@@ -109,7 +109,7 @@ cfg.rewards["similar_to_default"].weight = -0.03
 
 ## 6. 随机化、地形与回放
 
-随机化通过 `cfg.events` 中的真实 reset / interval 项声明；命令、出生位置和观察噪声各自独立。
+随机化通过 `cfg.events` 中的 `sim_reset` 和 `interval` 事件声明；命令、出生位置和观察噪声各自独立。
 kp/damping 按名义值乘比例，基座质量为 `nominal * scale + offset`；COM 加对称逐轴偏移。
 摩擦只替换地面滑动分量，保留扭转/滚动分量；摩擦事件的 `params["high_traction_sampling"]=True` 使用 `sqrt(U)`
 偏向高摩擦。逐渐扩大范围，并分别验证物理有效性与策略鲁棒性，不应仅因配置可构造就声称训练有效。
@@ -129,5 +129,5 @@ Go2 部署导出同一阈值（默认 `0.5`）。导出要求使用标准 `falle
 `cfg.for_play()` 替换实际声明：关闭命令重采样与 hard-case、初始状态/物理随机化和 push，并清零执行器延迟；
 出生位置采样仍保留。`cfg.for_play()` 去掉所有组的观察噪声，不修改原训练配置。
 回放按精确名称移除任务拥有的 `"randomize_kp"`、`"randomize_damping"`、`"randomize_mass"` 和 `"push"` 事件，允许这些事件已经被删除。
-重置事件固定为 `"reset_state"`，速度命令固定为 `"velocity"`。其他自定义事件不受名称前缀影响，保持不变；如需自定义回放行为，应显式定义。
+回放还会更新名为 `"reset_state"` 的 `sim_reset` 事件和名为 `"velocity"` 的速度命令。其他自定义事件不受名称前缀影响，保持不变；如需自定义回放行为，应显式定义。
 这不改变部署 artifact 中的观察和动作编码契约。

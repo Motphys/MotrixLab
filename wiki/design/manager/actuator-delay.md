@@ -55,7 +55,7 @@ feedback, gain overrides, or physical state. All-zero lag configurations use the
 - `manager.control.ActuatorControlManager` resolves configured selectors and uses
   `bind_prephysics_writes(merged)` only to bind the single merged Action-controls + step-state write plan
   and its requested-control buffers. It has no general `compile_writes` entry point.
-  Only ActionTerm declares and fills actuator controls. Every Event mode (reset, step, interval)
+  Only ActionTerm declares and fills actuator controls. Every Event mode
   prohibits `CtrlTargetsWrite`, including nested arguments and function defaults.
 - `EventManager` does not depend on the control manager: it compiles interval programs directly through
   native `SimBackend.compile_writes`. `ResetManager` likewise compiles its native reset write program directly.

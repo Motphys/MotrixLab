@@ -11,7 +11,9 @@ import torch
 
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.reset import ResetManager, SimResetTerm
 from motrix_env_core.manager.resolver import (
     CommandResetHook,
     ResolvedResetProgram,
@@ -20,7 +22,6 @@ from motrix_env_core.manager.resolver import (
     SimResetTermCall,
     WriteArg,
 )
-from motrix_env_core.manager.sim_reset import ResetManager, ResetTerm
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.write import JointPositionWrite, WriteProgram
@@ -73,7 +74,7 @@ def _make_manager(
     program.buffer.return_value = buffer
     backend = Mock(spec=SimBackend)
     backend.compile_writes.return_value = program
-    term = ResetTerm(
+    term = SimResetTerm(
         function,
         writes={"position": JointPositionWrite(selection=JointSelector(entity=None, names=("first", "second")))},
     )
@@ -81,12 +82,23 @@ def _make_manager(
         context=ctx,
         sim_states={"source": source},
         command_updates=(),
+        episode_reset_calls=(),
         command_reset_hooks=(CommandResetHook("goal", _Command.reset),) if command_hooks else (),
         sim_reset_terms=(
             ResolvedSimReset(SimResetTermCall(function, (SimArg("source"), WriteArg("position"))), "mapping", 0, 1),
         ),
     )
-    return ResetManager({"reset": term}, backend, resolved, compile=compile), program, source
+    return (
+        ResetManager(
+            {"reset": term},
+            backend,
+            resolved,
+            compile=compile,
+            reset_metrics=MetricsManager(resolved.context.env_id.numel()).reset,
+        ),
+        program,
+        source,
+    )
 
 
 @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
@@ -117,8 +129,8 @@ def test_fullgraph_reset_scatter_is_dynamic_and_matches_eager(
         ids = torch.tensor(selection, dtype=torch.int32)
         marks = torch.arange(len(selection)) % 2 == 0
         before = compiled.buffers[0].clone()
-        eager.reset(ids, marks)
-        compiled.reset(ids, marks)
+        eager.reset_sim(ids, marks)
+        compiled.reset_sim(ids, marks)
         torch.testing.assert_close(compiled.buffers[0], eager.buffers[0])
         untouched = torch.ones(before.shape[0], dtype=torch.bool)
         untouched[ids.long()] = False
@@ -137,8 +149,8 @@ def test_fullgraph_reset_scatter_is_dynamic_and_matches_eager(
     for selection in ([7], [1], [2, 0, 1]):
         ids = torch.tensor(selection, dtype=torch.int32)
         marks = torch.ones(len(selection), dtype=torch.bool)
-        eager.reset(ids, marks)
-        compiled.reset(ids, marks)
+        eager.reset_sim(ids, marks)
+        compiled.reset_sim(ids, marks)
         torch.testing.assert_close(compiled.buffers[0], eager.buffers[0])
     assert len(graphs) == 2
 
@@ -149,8 +161,8 @@ def test_compiled_small_full_batch_reset_allows_shape_specialization() -> None:
     for selection in ([0, 1], [1], [1, 0], [0]):
         ids = torch.tensor(selection)
         marks = torch.ones(len(selection), dtype=torch.bool)
-        eager.reset(ids, marks)
-        compiled.reset(ids, marks)
+        eager.reset_sim(ids, marks)
+        compiled.reset_sim(ids, marks)
         torch.testing.assert_close(compiled.buffers[0], eager.buffers[0])
         torch.testing.assert_close(compiled.buffers[0][ids], source[ids] + compiled.ctx.commands["goal"].command[ids])
 
@@ -163,7 +175,7 @@ def test_reset_failure_never_commits_partial_outputs(compile: bool) -> None:
 
     manager, program, _ = _make_manager(fail, compile=compile)
     with pytest.raises(RuntimeError, match="reset failed"):
-        manager.reset(torch.tensor([2, 0, 1]), torch.ones(3, dtype=torch.bool))
+        manager.reset_sim(torch.tensor([2, 0, 1]), torch.ones(3, dtype=torch.bool))
     program.execute.assert_not_called()
 
 
@@ -176,7 +188,7 @@ def test_reset_without_command_hooks_writes_only_selected_rows(compile: bool) ->
         ids = torch.tensor(selection)
         expected = buffer.clone()
         expected[ids] = source[ids]
-        manager.reset(ids, torch.zeros(ids.numel(), dtype=torch.bool))
+        manager.reset_sim(ids, torch.zeros(ids.numel(), dtype=torch.bool))
         torch.testing.assert_close(buffer, expected)
         torch.testing.assert_close(manager.ctx.commands["goal"].command, torch.zeros_like(source))
         assert program.execute.call_args.args[0] is ids
@@ -194,6 +206,6 @@ def test_eager_reset_preserves_random_draw_schedule_for_compact_rows() -> None:
     torch.manual_seed(123)
     for selection, values in zip(([2, 0, 1], [6], [3, 1, 0, 2]), expected, strict=True):
         ids = torch.tensor(selection)
-        manager.reset(ids, torch.zeros(len(selection), dtype=torch.bool))
+        manager.reset_sim(ids, torch.zeros(len(selection), dtype=torch.bool))
         torch.testing.assert_close(manager.buffers[0][ids], values)
     torch.testing.assert_close(torch.rand(2), expected_next)

@@ -77,7 +77,7 @@ def make_go1_walk_flat_cfg() -> QuadrupedWalkCfg:
     )
     base = LinkSelector(names="trunk")
     cfg.events["randomize_mass"] = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_walk_base_mass,
         params={
             "nominal": base.default_mass,

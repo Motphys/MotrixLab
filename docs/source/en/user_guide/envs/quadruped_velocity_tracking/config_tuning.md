@@ -114,7 +114,7 @@ stance, not the first randomized reset. They are neither extra base-config param
 
 ## 6. Randomization, terrain, and playback
 
-Randomization is declared by real reset / interval entries in `cfg.events`; commands, spawn positions, and observation noise are independent.
+Randomization is declared by `sim_reset` and `interval` events in `cfg.events`; commands, spawn positions, and observation noise are independent.
 kp/damping multiply nominal values; base mass is `nominal * scale + offset`; COM receives symmetric per-axis offsets.
 Friction replaces only ground sliding friction, retaining torsional/rolling components.
 Friction-event `params["high_traction_sampling"]=True` uses `sqrt(U)` to favor higher friction. Widen ranges gradually and verify
@@ -138,5 +138,5 @@ Go2 deployment exports that same threshold (default `0.5`). Export requires the 
 and push, and sets actuator delays to zero. Spawn-position sampling remains.
 `cfg.for_play()` removes observation noise from all groups without modifying the original training configuration.
 Playback removes the task-owned events `"randomize_kp"`, `"randomize_damping"`, `"randomize_mass"`, and `"push"` by exact name; events already removed are allowed.
-It updates the fixed `"reset_state"` event and `"velocity"` command. Other custom events remain unchanged, regardless of their name prefix; define any custom playback behavior explicitly.
+It updates the `sim_reset` event named `"reset_state"` and the `"velocity"` command. Other custom events remain unchanged, regardless of their name prefix; define any custom playback behavior explicitly.
 This does not alter observation/action encoding contracts in deployment artifacts.

@@ -66,7 +66,7 @@ def make_go2_walk_flat_cfg() -> QuadrupedWalkCfg:
     cfg.events["reset_state"].params["joint_pos_scale_range"] = (0.8, 1.2)
     base = LinkSelector(names="base")
     cfg.events["randomize_mass"] = FuncEventCfg(
-        mode="reset",
+        mode="sim_reset",
         func=randomize_walk_base_mass,
         params={
             "nominal": base.default_mass,

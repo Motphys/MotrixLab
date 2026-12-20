@@ -95,12 +95,12 @@ manager's host-side Python callbacks, and blue parts are the framework — the
 orchestrating stages and its own data plumbing:
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-light.svg
-:alt: ManagerEnv single control step pipeline with a done-row branch: apply_action → physics_step → compute_transition → truncation check → done? splits done rows into auto-reset microflow and alive rows toward compute_observation
+:alt: ManagerEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-dark.svg
-:alt: ManagerEnv single control step pipeline with a done-row branch: apply_action → physics_step → compute_transition → truncation check → done? splits done rows into auto-reset microflow and alive rows toward compute_observation
+:alt: ManagerEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
 :class: only-dark
 ```
 
@@ -245,7 +245,7 @@ preserving joint positions and velocities.
 `ActuatorCfg.delay_min_lag/delay_max_lag` specify an inclusive nonnegative range in **control steps**.
 Each actuator declaration defines one group; RefActuatorCfg can reference several imported actuators. Groups must not overlap. Actuators need not target joints: the delay layer does not interpret control values by actuator type.
 Each environment samples a lag independently per group at reset, shared within the group until the next reset.
-Only ActionTerm declares and fills actuator controls; every Event mode (reset, step, interval) prohibits `CtrlTargetsWrite`.
+Only ActionTerm declares and fills actuator controls; every event mode prohibits `CtrlTargetsWrite`.
 Manager advances history once after computing action requests and before physics, holding one applied target across all physics substeps.
 Raw action history, feedback, and gains are not delayed. DirectEnv rejects nonzero delay settings; direct backend writes remain immediate.
 
@@ -447,15 +447,57 @@ publishes that squared distance as `ball_feet_distance`.
 
 ## Reset events (events)
 
-**What they do**: on initialization, explicit or automatic episode resets, and sim-only
-resets requested by a command term, reset events rewrite the simulator state of selected
-environment rows — initial poses, velocities, joint angles, ... Command reset hooks run
-first, then reset events run in `events` declaration order. They share one compiled reset
-kernel and one reset write program, with a single backend reset submission.
+**What they do**: choose when each event runs in `events`. Events within each mode run in declaration order.
 
-**How to define one**: bind a plain function with
-`FuncEventCfg(func=..., mode="reset", params={...})`. Declare model constants, live queries,
-and write targets explicitly in `params`, including nested string-keyed Mappings:
+- `mode="episode_reset"` runs only for rows starting a new episode (initialization, explicit or automatic
+  episode resets). It skips simulator-only resets and runs before managers and command terms reset.
+  The event can read the pre-reset step counts (`ctx.episode_steps[env_ids]`) and bound inputs, and update
+  shared task state. It cannot declare simulator writes (`SimWrite`).
+- `mode="sim_reset"` runs after command `reset` hooks for all reset rows, including simulator-only resets.
+  Use it to set initial poses, velocities, or joint angles. Command reset hooks and these events share one
+  compiled reset kernel. A single write program submits all simulator writes to the backend in one call.
+
+The two event modes compile separately. Use batched Tensor operations in callbacks and avoid `.item()`
+and Python branches that depend on Tensor values. Without `episode_reset` events, the framework stages
+metrics directly without compiling an extra episode reset kernel.
+
+**Update difficulty per episode**: add the following `shared` and `events` entries to the environment
+configuration. `DifficultyCfg` allocates one value per environment. Difficulty starts at 0 on first
+initialization and then scales with the previous episode length, reaching 1 at 500 steps in this example.
+Command terms can read `ctx.shared["difficulty"]` in their subsequent `reset` hooks. Simulator-only resets
+leave difficulty unchanged.
+
+```python
+import torch
+
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import FuncEventCfg
+from motrix_env_core.manager.shared import SharedDataCfg
+
+
+@configclass
+class DifficultyCfg(SharedDataCfg):
+    def __call__(self, ctx: BuildContext) -> torch.Tensor:
+        return torch.zeros(ctx.num_envs)
+
+
+def update_difficulty(ctx: ManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
+    steps = ctx.episode_steps[env_ids].float()
+    ctx.shared["difficulty"][env_ids] = (steps / target_steps).clamp(0.0, 1.0)
+
+
+shared = {"difficulty": DifficultyCfg()}
+events = {
+    "difficulty": FuncEventCfg(
+        mode="episode_reset", func=update_difficulty, params={"target_steps": 500}
+    )
+}
+```
+
+**Reset simulator state**: the `sim_reset` event below restores the default position.
+Declare model constants, live queries, and write targets explicitly in `params`,
+including nested string-keyed Mappings:
 
 ```python
 from collections.abc import Mapping
@@ -477,7 +519,7 @@ body = BodySelector("robot")
 class EventsCfg(ManagerEventsCfg):
     body_position: FuncEventCfg = FuncEventCfg(
         func=reset_body_position,
-        mode="reset",
+        mode="sim_reset",
         params={
             "default_position": body.default_position,
             "writes": {"position": body.write.position},
@@ -486,7 +528,7 @@ class EventsCfg(ManagerEventsCfg):
 ```
 
 `ctx` and Query arguments retain all N rows. `env_ids` contains the K selected original
-row indices; gather full-batch inputs with these indices. Reset Write leaves have compact
+row indices; gather full-batch inputs with these indices. `sim_reset` Write leaves have compact
 K rows: row j corresponds to `env_ids[j]`; do not index them by `env_ids` again.
 Here the output shape is `(K, 3)`, with the batch-free `(3,)` default position broadcast
 to selected rows. `writes` and `sim_writes` are ordinary parameter names: neither receives
@@ -502,22 +544,22 @@ The example uses a `ManagerEventsCfg` typed group. A plain dictionary is also su
 for example `cfg.events = {"body_position": EventsCfg().body_position}`.
 The same `events` group accepts `mode="step"` events on every control step and
 `mode="interval"` events with `interval_range_s=(low, high)` (finite bounds satisfying
-`0 < low <= high`); reset events do not use that interval setting.
-All reset write routes must be disjoint: declaration order does not allow one event to
+`0 < low <= high`); neither reset mode uses that interval setting.
+All `sim_reset` write routes must be disjoint: declaration order does not allow one event to
 overwrite another event's route. Every event mode prohibits `CtrlTargetsWrite` (including nested arguments and function defaults);
 only ActionTerm provides controls. Every event mode accepts Query-valued parameters that
 read the full-batch snapshot from the latest refresh; event execution adds no refresh.
-Reset dispatch reads the pre-reset snapshot; reads refresh after the shared write program is submitted.
+Events in the same reset read the pre-reset simulator snapshot, not pending simulator writes from other events.
 
 Simple built-in resets and physical randomization use ordinary `make_*_cfg(...)` factories returning
 `FuncEventCfg`. Joint resets explicitly declare aligned reference positions, one `position_limits`
 Tensor, and position/velocity Writes; they do not obtain limits from actions.
 Joint scale, actuator force range, and contact response randomization directly bind the
 corresponding `ModelQuery` (also a `SimModelDeclaration`), using nominal values obtained during model
-compilation rather than live effective-parameter readback, without additional nominal-value preflight.
+compilation rather than live effective-parameter readback.
 `SimModelDeclaration` only reads model facts; it does not modify the model or nominal Tensors.
 Each component owns its randomization-specific derived data.
-Inertia directly uses `FuncEventCfg(func=randomize_link_inertia, params=...)`, binding
+To randomize inertia at reset, use `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`, binding
 `nominal=links.default_inertia`, `output=links.write.inertia`, and `log_range` / `shear_range` in `params`.
 On every event trigger, the function converts read-only nominal inertia to second moments,
 validates physical consistency and sampling ranges, then samples and fills Writes.

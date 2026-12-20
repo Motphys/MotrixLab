@@ -24,7 +24,7 @@ def make_g129dof_wbt_dance1_subject1_cfg() -> WbtEnvCfg:
 ```
 
 `make_g1_wbt_cfg` returns a complete `WbtEnvCfg` with the G1 scene, tracked bodies, reference body, actions,
-observations, rewards, terminations, and reset events. For a new motion with the same robot and tracking semantics,
+observations, rewards, terminations, and `sim_reset` events. For a new motion with the same robot and tracking semantics,
 pass different `motion_files`; there is no need to copy `ManagerEnv`.
 
 ## 2. Prepare and replay the motion
@@ -63,7 +63,7 @@ limits; the task factory selects reference motions and tracking semantics and as
 | `rewards` | Each term’s `weight` and `params`: error-kernel widths, soft joint range, contact selection, and other settings |
 | `terminations` | Reference-height/orientation and key-body height-error thresholds and body selection |
 | `observations["policy"].terms` | Each Actor observation term’s `noise`; the group’s `enable_corruption` enables it |
-| `events` | Each reset event’s `params["noise"]` |
+| `events` | Initial-state perturbations controlled by `params["noise"]` on the corresponding `sim_reset` events |
 | `commands["motion"].sampling_mode` | Motion start-frame sampling strategy; `"adaptive"` uses the failure-frame curriculum |
 
 Physical actuator force limits belong to RobotCfg/MJCF and are not duplicated in WBT config. When

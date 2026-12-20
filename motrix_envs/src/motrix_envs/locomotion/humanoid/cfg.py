@@ -119,7 +119,7 @@ def make_walk_events_cfg(
     events = {
         "humanoid_state": FuncEventCfg(
             func=reset_walk_state,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "initial_position": base.default_position,
                 "initial_quaternion": base.default_quaternion,
@@ -143,7 +143,7 @@ def make_walk_events_cfg(
     if randomization.kp_scale_range[1] > randomization.kp_scale_range[0]:
         events["randomize_kp"] = FuncEventCfg(
             func=randomize_parameter,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": actuators.default_kp,
                 "ranges": randomization.kp_scale_range,
@@ -153,7 +153,7 @@ def make_walk_events_cfg(
     if randomization.damping_scale_range[1] > randomization.damping_scale_range[0]:
         events["randomize_damping"] = FuncEventCfg(
             func=randomize_parameter,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": actuators.default_damping,
                 "ranges": randomization.damping_scale_range,
@@ -166,7 +166,7 @@ def make_walk_events_cfg(
     ):
         events["randomize_friction"] = FuncEventCfg(
             func=randomize_walk_friction,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": GeomSelector(entity=None, names=ground_geom).default_friction,
                 "scale_range": randomization.sliding_friction_range,
@@ -177,7 +177,7 @@ def make_walk_events_cfg(
         nonbase = LinkSelector("robot", patterns=(f"(?!{re.escape(robot.base_link_name)}$).*",))
         events["randomize_link_mass"] = FuncEventCfg(
             func=randomize_parameter,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": nonbase.default_mass,
                 "ranges": randomization.link_mass_scale_range,
@@ -188,7 +188,7 @@ def make_walk_events_cfg(
     if randomization.base_mass_offset_range[1] > randomization.base_mass_offset_range[0]:
         events["randomize_base_mass"] = FuncEventCfg(
             func=randomize_walk_base_mass,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": base_link.default_mass,
                 "offset_range": randomization.base_mass_offset_range,
@@ -198,7 +198,7 @@ def make_walk_events_cfg(
     if any(width > 0.0 for width in randomization.base_com_offset_noise):
         events["randomize_base_com"] = FuncEventCfg(
             func=randomize_parameter_offset,
-            mode="reset",
+            mode="sim_reset",
             params={
                 "nominal": base_link.default_center_of_mass,
                 "amplitude": torch.tensor(randomization.base_com_offset_noise),
