@@ -263,6 +263,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             terminated=self._termination_manager.terminated,
             truncated=self._truncated,
             episode_steps=self._episode_steps,
+            common_steps=self.common_steps,
             max_episode_steps=self.cfg.max_episode_steps or 0,
             sim_failed=self.engine_error_mask,
             reward=self._reward_manager.total_reward,
@@ -729,7 +730,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                 sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
         self._final_obs = None
         self._reset_rows(env_ids, sim_reset_ids)
-        self._episode_steps.index_fill_(0, env_ids, 0)
 
     def _clear_failed_rewards(self) -> None:
         self._reward_manager.clear_failed_rewards(self.engine_error_mask)
@@ -775,12 +775,15 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         # resets (also initialization/explicit restarts), False for sim-only
         # resets that continue the episode. They do not encode termination.
         # Context remains whole-batch and never carries reset-pass scratch.
+        episode_ids = env_ids
         episode_reset = torch.ones_like(env_ids, dtype=torch.bool)
         if sim_reset_ids is not None and sim_reset_ids.numel():
             episode_reset = torch.cat([episode_reset, torch.zeros_like(sim_reset_ids, dtype=torch.bool)])
             env_ids = torch.cat([env_ids, sim_reset_ids])
         if env_ids.numel():
             self._reset_sim_rows(env_ids, episode_reset)
+        if episode_ids.numel():
+            self._episode_steps.index_fill_(0, episode_ids, 0)
 
     def _reset_sim_rows(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
         """Run the simulator-only stages of the reset pipeline for selected rows.

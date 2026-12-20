@@ -95,6 +95,7 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         truncated=outputs.truncated,
         sim_failed=torch.zeros(3, dtype=torch.bool),
         episode_steps=torch.zeros(3, dtype=torch.int64),
+        common_steps=torch.zeros((), dtype=torch.int64),
         max_episode_steps=0,
         rand=RandomSource(),
         reward=outputs.reward,

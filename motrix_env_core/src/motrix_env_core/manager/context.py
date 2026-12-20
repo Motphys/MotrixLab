@@ -60,8 +60,11 @@ class ManagerContext:
     # Borrowed, read-only per-row status from the latest physics step. It is
     # available before termination evaluation and remains valid through reset.
     sim_failed: torch.Tensor
-    # Completed steps before evaluation; ArrayEnv increments after the transition.
+    # Borrowed read-only counters, incremented together after transition evaluation.
+    # Reset hooks see the completed episode length before episode rows are cleared.
     episode_steps: torch.Tensor
+    # Scalar int64 count for this environment instance, never reset per episode.
+    common_steps: torch.Tensor
     max_episode_steps: int  # Zero disables the standard time_out term.
     # Stateless capability, not tensor kernel data. All consumers on a device
     # share Torch's default stream; separate contexts do not imply RNG isolation.

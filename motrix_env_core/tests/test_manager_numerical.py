@@ -32,6 +32,7 @@ def _context(count: int) -> ManagerContext:
         truncated=torch.zeros(count, dtype=torch.bool),
         sim_failed=torch.zeros(count, dtype=torch.bool),
         episode_steps=torch.zeros(count, dtype=torch.int64),
+        common_steps=torch.zeros((), dtype=torch.int64),
         max_episode_steps=0,
         reward=torch.zeros(count),
     )

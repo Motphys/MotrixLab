@@ -110,6 +110,7 @@ def _ctx(
         truncated=torch.zeros(num_envs, dtype=torch.bool),
         sim_failed=torch.zeros(num_envs, dtype=torch.bool),
         episode_steps=torch.zeros(num_envs, dtype=torch.int64),
+        common_steps=torch.zeros((), dtype=torch.int64),
         max_episode_steps=0,
         reward=torch.zeros(num_envs, dtype=torch.float32) if reward is None else reward,
     )

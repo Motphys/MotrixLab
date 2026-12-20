@@ -894,9 +894,18 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
 
     @dataclass(frozen=True)
     class EpisodeCommand(_CounterCommand):
+        def update(self, ctx: ManagerContext) -> None:
+            # Preserve the lengths recorded by reset through initialization.
+            pass
+
+        def advance(self, ctx: ManagerContext) -> None:
+            self.command[:, 0] = ctx.common_steps
+
         def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
             first = torch.ones(env_ids.numel())
             self.command[env_ids, 0] = torch.where(episode_reset, -first, -2.0 * first)
+            self.double[env_ids, 0] = ctx.episode_steps[env_ids].float()
+            self.reward_sum[env_ids, 0] = ctx.common_steps.float()
 
     @configclass
     class EpisodeCommandCfg(CommandCfg):
@@ -919,6 +928,7 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
         env.reset(episode_ids, sim_reset_ids=sim_ids)
     torch.testing.assert_close(command[:, 0], torch.tensor([-1.0, 20.0, -2.0, -1.0]))
     torch.testing.assert_close(env.state.episode_steps, torch.tensor([0, 4, 5, 0]))
+    assert env.command_terms["counter"].double[:, 0].tolist() == [3, 0, 5, 6]
 
     # A second pass reuses the schedule, but must not retain its previous mask.
     env.reset(torch.tensor([2]), sim_reset_ids=torch.tensor([0, 1]))
@@ -933,6 +943,17 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     with torch.device("meta"), env.device_context():
         env._reset_done_envs()
     torch.testing.assert_close(command[:, 0], torch.tensor([-2.0, -1.0, -2.0, -2.0]))
+
+    env.physics_step = lambda: None
+    env.step(torch.zeros(4, 1))
+    state = env.step(torch.tensor([[0.0], [0.9], [0.0], [0.0]]))
+    assert command[:, 0].tolist() == [1, -1, 1, 1]
+    assert env.command_terms["counter"].double[1, 0] == 2
+    assert env.command_terms["counter"].reward_sum[1, 0] == 2
+    assert state.episode_steps.tolist() == [2, 0, 2, 2]
+    env.initialize()
+    assert env.command_terms["counter"].double[:, 0].tolist() == [2, 0, 2, 2]
+    assert env.common_steps == 2
 
 
 def test_done_envs_reset_before_observation_and_preserve_transition_outputs() -> None:
