@@ -28,12 +28,14 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.metrics import FuncMetricCfg, metric
 from motrix_env_core.manager.observations import (
+    FuncObservationCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
     ObservationTermCfg,
     ObsTerm,
 )
 from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.shared import SharedDataCfg
 from motrix_env_core.manager.terminations import (
     FuncTerminationCfg,
     ManagerTerminationsCfg,
@@ -1319,6 +1321,81 @@ def test_step_event_shares_one_write_crossing_with_action_ctrl(
     np.testing.assert_allclose(backend.dof_vel[:, 0], 3.0)
 
 
+def test_post_physics_events_accumulate_fresh_reads_before_command_update(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=False) if kwargs.get("dynamic") is False else fn
+        ),
+    )
+
+    @configclass
+    class HistoryCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.zeros(ctx.num_envs, 2)
+
+    def sample(ctx: ManagerContext, env_ids: torch.Tensor, *, position: torch.Tensor) -> None:
+        assert torch.compiler.is_compiling()
+        assert env_ids.shape == ctx.env_id.shape
+        ctx.shared["history"].add_(position[env_ids])
+
+    def scale(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["history"][env_ids] *= 2
+
+    @dataclass(frozen=True)
+    class Snapshot(CommandTerm):
+        def update(self, ctx: ManagerContext) -> None:
+            self.command.copy_(ctx.shared["history"])
+
+        def advance(self, ctx: ManagerContext) -> None:
+            pass
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+            pass
+
+    @configclass
+    class SnapshotCfg(CommandCfg):
+        def __call__(self, ctx: BuildContext) -> CommandTerm:
+            return Snapshot(torch.zeros(ctx.num_envs, 2))
+
+    def history(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.shared["history"]
+
+    cfg = _FakeManagerCfg(
+        shared={"history": HistoryCfg()},
+        commands={"snapshot": SnapshotCfg()},
+        observations={"policy": {"history": FuncObservationCfg(func=history)}},
+        events={
+            "sample": FuncEventCfg(
+                mode="post_physics",
+                func=sample,
+                params={"position": BodyJointPositionQuery(selection=BodySelector("robot"))},
+            ),
+            "double": FuncEventCfg(mode="post_physics", func=scale),
+        },
+    )
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.sim.dof_pos.fill_(1.0)
+    env.initialize()
+    expected = torch.zeros(3, 2)
+    torch.testing.assert_close(env.state.obs.policy, expected)
+    env.sim.dof_pos.copy_(torch.arange(6).reshape(3, 2))
+    for _ in range(2):
+        state = env.step(torch.zeros(3, 1))
+        expected = 2 * (expected + env.sim.dof_pos)
+        torch.testing.assert_close(env.command_terms["snapshot"].command, expected)
+        torch.testing.assert_close(state.obs.policy, expected)
+        env.reset(torch.tensor([0]), sim_reset_ids=torch.tensor([1]))
+        env.compute_observation(env.state)
+        torch.testing.assert_close(env.state.obs.policy, expected)
+
+
 def _functional_velocity_event(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
@@ -1338,6 +1415,13 @@ def _functional_velocity_cfg(joint: str, value: float) -> FuncEventCfg:
             "value": value,
         },
     )
+
+
+def test_post_physics_rejects_nested_simulator_writes() -> None:
+    event = _functional_velocity_cfg("left", 2.0)
+    event.mode = "post_physics"
+    with pytest.raises(ValueError, match="post_physics"):
+        ManagerEnv(_FakeManagerCfg(events={"velocity": event}), backend="fake-manager")
 
 
 def test_functional_step_events_keep_identical_nested_paths_independent(monkeypatch: pytest.MonkeyPatch) -> None:

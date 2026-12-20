@@ -9,9 +9,11 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from motrix_env_core.base import EnvCfg
 from motrix_env_core.manager.actions import ActionManager
 from motrix_env_core.manager.commands import CommandTerm
-from motrix_env_core.manager.context import ManagerContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.events import EventManager
 from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.observations import ObservationManager
@@ -131,7 +133,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         program,
         reward_weights=torch.tensor([2.0, 0.5, 3.0]),
         action_manager=Mock(spec=ActionManager),
-        event_manager=None,
+        event_manager=EventManager(
+            {}, BuildContext(cfg=EnvCfg(), actions={}, commands=ctx.commands, num_envs=3, seed=0)
+        ),
         observation_manager=Mock(spec=ObservationManager),
         compile=compile,
     )

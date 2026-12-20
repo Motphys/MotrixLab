@@ -5,7 +5,7 @@
 
 The runtime consumes the metadata produced by the manager resolver (read
 plan, layout, the live :class:`ManagerContext` host instance, and per-term
-typed call records) and executes the manager term schedule — command
+typed call records) and executes the manager term schedule — post-physics events, command
 ``update`` hooks, terminations, rewards, metrics, command ``advance`` hooks for
 evaluate; per-group observation terms for observe — with one batched
 tensor call per term. ResetManager owns episode events, command reset hooks and simulator
@@ -102,7 +102,7 @@ class TorchManagerExecutor:
         *,
         reward_weights: torch.Tensor,
         action_manager: ActionManager,
-        event_manager: EventManager | None,
+        event_manager: EventManager,
         observation_manager: ObservationManager,
         metrics_manager: MetricsManager | None = None,
         compile: bool = True,
@@ -119,7 +119,7 @@ class TorchManagerExecutor:
         apply_default_thread_cap(self.ctx.env_id.numel())
 
         # Typed call sequences encode the execution contract structurally:
-        # evaluate follows the fixed phase order command update hooks ->
+        # evaluate follows the fixed phase order post-physics events -> command update hooks ->
         # terminations -> rewards -> metrics -> command advance hooks. Terminations write
         # the union back before rewards run, so reward terms read the current
         # transition's ctx.terminated; rewards and terminations both read
@@ -165,8 +165,7 @@ class TorchManagerExecutor:
 
         def compute(actions: torch.Tensor) -> None:
             action_manager.process_actions(actions)
-            if event_manager is not None:
-                event_manager.apply_step(ctx, sim_states=sim_states)
+            event_manager.apply_step(ctx, sim_states=sim_states)
 
         if self.compile_enabled:
             compute = torch.compile(compute, dynamic=False, options=compile_options())
@@ -207,6 +206,7 @@ class TorchManagerExecutor:
         weighted_terms = buffers[1]
         termination_masks = buffers[2]
         dt = ctx.dt
+        post_physics_calls = tuple(self._event_manager.post_physics_calls)
         update_hooks = self.command_updates
         advance_hooks = self.command_advances
         reward_plan = self.rewards
@@ -219,6 +219,8 @@ class TorchManagerExecutor:
             terminated_view: torch.Tensor,
             truncated_view: torch.Tensor,
         ) -> None:
+            for call in post_physics_calls:
+                call.invoke(ctx, ctx.env_id, sim_states=sim_states)
             for hook in update_hooks:
                 hook.invoke(ctx)
             terminated = torch.zeros_like(terminated_view)

@@ -29,7 +29,7 @@ from motrix_env_core.sim.write import CtrlTargetsWrite, SimWrite, WriteProgram
 if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import TermCall
 
-EventMode = Literal["interval", "step", "episode_reset", "sim_reset", "startup"]
+EventMode = Literal["interval", "step", "post_physics", "episode_reset", "sim_reset", "startup"]
 
 
 def _validate_mode(mode: EventMode) -> None:
@@ -44,8 +44,11 @@ class EventCfg(abc.ABC):
     """Construct a scheduled event.
 
     ``mode="interval"`` samples independently per-lane delays in
-    ``interval_range_s``; ``mode="step"`` fires every control step for all
-    environments. ``mode="episode_reset"`` updates task state at initialization
+    ``interval_range_s``; ``mode="step"`` fires before physics for all rows.
+    ``mode="post_physics"`` updates task state once per control step for all
+    rows after simulator reads refresh and before command updates. It does not
+    run during initialization, explicit resets or observation publication.
+    ``mode="episode_reset"`` updates task state at initialization
     and explicit or automatic episode resets, before managers reset. It sees
     the completed episode lengths and must not declare simulator writes.
     ``mode="sim_reset"`` fires after command resets for all of those rows
@@ -55,8 +58,8 @@ class EventCfg(abc.ABC):
     and actuator controls but preserve physical parameter overrides and mocap
     poses unless simulator reset events explicitly overwrite them.
 
-    Except for episode resets, events may write simulator state or parameters, but never actuator
-    controls. Actuator control requests belong exclusively to ActionTerm.
+    ``post_physics`` and ``episode_reset`` cannot declare simulator writes.
+    Actuator control requests belong exclusively to ActionTerm.
     """
 
     mode: EventMode = "interval"
@@ -117,6 +120,8 @@ class EventTerm:
     outputs are the merged program's full-batch buffers (K=N). Fully populate
     each output in place without changing the mapping structure. Interval
     dispatch runs eagerly; step dispatch joins the compiled pre-physics kernel.
+    Post-physics events run in declaration order at the start of the compiled
+    evaluate kernel with the full ``ctx.env_id`` and refreshed input snapshot.
     Episode reset events share a compiled schedule with metric reduction on
     episode rows, before the other managers reset.
     Simulator reset outputs are compact K-row views aligned with the original ``env_ids``;
@@ -258,6 +263,7 @@ class EventManager:
         self._interval_events: dict[str, _IntervalEvent] = {}
         self._startup_calls: list[tuple[TermCall, WriteProgram | None, dict[str, torch.Tensor]]] = []
         self.episode_reset_calls: list[TermCall] = []
+        self.post_physics_calls: list[TermCall] = []
         self._step_calls: dict[str, TermCall] = {}
         self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
         self._interval_ranges: dict[str, tuple[float, float]] = {}
@@ -282,8 +288,8 @@ class EventManager:
             )
             _validate_dispatch(name, term)
             writes = term.write_declarations()
-            if term.mode == "episode_reset" and writes:
-                raise ValueError(f"Manager event {name!r}: episode_reset cannot write simulator state; use sim_reset.")
+            if term.mode in ("episode_reset", "post_physics") and writes:
+                raise ValueError(f"Manager event {name!r}: {term.mode} cannot declare simulator writes.")
             if any(isinstance(write, CtrlTargetsWrite) for write in writes.values()):
                 raise ValueError(f"Manager event {name!r} must not write actuator controls; use an ActionTerm.")
             self.terms[name] = term
@@ -328,6 +334,9 @@ class EventManager:
             )
             if term.mode == "step":
                 self._step_calls[name] = call
+                continue
+            if term.mode == "post_physics":
+                self.post_physics_calls.append(call)
                 continue
             if term.mode == "episode_reset":
                 self.episode_reset_calls.append(call)
