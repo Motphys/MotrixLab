@@ -12,6 +12,7 @@ from motrixsim import write as mtx_write
 
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.write import SimWriteCompiler, WriteProgram
+from motrix_env_motrixsim_common.model import geom_size_dimensions
 
 
 @dataclass(frozen=True)
@@ -285,14 +286,7 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
     def compile_geom_size(self, name: str, geoms: str | tuple[str, ...]) -> None:
         selected_geoms = self._targets(name, geoms, "geom", _named_geom)
         for geom in selected_geoms:
-            if geom.shape not in (
-                mtx.Shape.Sphere,
-                mtx.Shape.Capsule,
-                mtx.Shape.Cylinder,
-                mtx.Shape.Cuboid,
-                mtx.Shape.Ellipsoid,
-            ):
-                raise ValueError(f"GeomSizeWrite {name!r} requires resizable primitives, got geom {geom.name!r}.")
+            geom_size_dimensions(geom)
         self._pending.append(
             (
                 name,

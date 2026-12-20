@@ -436,6 +436,19 @@ def named_geom(model: mtx.SceneModel, geom_name: str) -> mtx.Geom:
     return geom
 
 
+def geom_size_dimensions(geom: mtx.Geom, *, allow_ellipsoid: bool = True) -> int:
+    """Validate a size override target and return its number of active components."""
+    if geom.shape == mtx.Shape.Sphere:
+        return 1
+    if geom.shape in (mtx.Shape.Capsule, mtx.Shape.Cylinder):
+        return 2
+    if geom.shape == mtx.Shape.Ellipsoid and not allow_ellipsoid:
+        raise NotImplementedError(f"Warp geom size override does not support ellipsoid {geom.name!r}.")
+    if geom.shape in (mtx.Shape.Cuboid, mtx.Shape.Ellipsoid):
+        return 3
+    raise ValueError(f"Geom size requires resizable primitives, got geom {geom.name!r}.")
+
+
 def _local_name_map(names: tuple[str, ...], cfg: BodyCfg, *, entity: str) -> dict[str, str]:
     """Remove this attachment's exact decoration from its owned engine names."""
     prefix, suffix = cfg.prefix or "", cfg.suffix or ""

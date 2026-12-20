@@ -15,6 +15,7 @@ import torch
 from motrix_env_core.perf import active_perf_scope
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.read import ReadProgram, ReadRef, SimDataQuery, SimDataQueryCompiler
+from motrix_env_motrixsim_common.model import geom_size_dimensions
 
 FloatArray: TypeAlias = np.ndarray
 _NativeTargets: TypeAlias = tuple[str | int | bool | tuple[int, int], ...]
@@ -191,6 +192,15 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
                 (len(targets),),
             ),
         )
+
+    def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        names = self._validate_names((geoms,) if isinstance(geoms, str) else geoms, "geoms")
+        targets = tuple(self._get_geom(name) for name in names)
+        for geom in targets:
+            geom_size_dimensions(geom)
+        indices = tuple(geom.index for geom in targets)
+        shape = (3,) if isinstance(geoms, str) else (len(indices), 3)
+        return self._record_native(mtx.query.GeomSizeOverride(indices), indices, shape)
 
     def compile_geom_friction(self, geoms: str | tuple[str, ...]) -> ReadRef:
         names = self._validate_names((geoms,) if isinstance(geoms, str) else geoms, "geoms")

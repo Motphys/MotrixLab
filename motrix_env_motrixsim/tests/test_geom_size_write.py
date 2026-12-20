@@ -78,6 +78,33 @@ def test_size_scales_nominal_geometry_only_in_selected_environments(backend: Mot
     np.testing.assert_allclose(box.get_size_override(backend._data), expected)
 
 
+def test_effective_size_snapshot_tracks_selected_writes_and_resets(backend: MotrixSimBackend) -> None:
+    box = GeomSelector(entity=None, names="box")
+    pair = GeomSelector(entity=None, names=("finger", "box"), preserve_order=True)
+    reads = backend.compile_reads(
+        {"box": box.size, "pair": pair.size, "one": GeomSelector(entity=None, names=("box",)).size}
+    )
+    nominal = pair.default_size.resolve(backend.compile_model([pair.default_size]), context="size")
+    reads.execute()
+    expected = nominal.expand(3, -1, -1).clone()
+    torch.testing.assert_close(reads["pair"], expected)
+    writes = backend.compile_writes({"size": pair.write.size})
+    writes.buffer("size").copy_(nominal * 1.5)
+    writes.execute(torch.tensor([2, 0]))
+    torch.testing.assert_close(reads["pair"], expected)
+    reads.execute(torch.tensor([2]))
+    expected[2] *= 1.5
+    torch.testing.assert_close(reads["pair"], expected)
+    backend.compile_writes({}, reset=True, reset_overrides=False).execute(torch.tensor([0]))
+    backend.compile_writes({}, reset=True).execute(torch.tensor([2]))
+    reads.execute()
+    expected[0] *= 1.5
+    expected[2] = nominal
+    torch.testing.assert_close(reads["pair"], expected)
+    torch.testing.assert_close(reads["box"], expected[:, 1])
+    torch.testing.assert_close(reads["one"], expected[:, 1:])
+
+
 def test_size_changes_collision_detection(tmp_path: Path) -> None:
     scene_file = tmp_path / "collision.xml"
     scene_file.write_text("""<mujoco><worldbody>
@@ -99,6 +126,8 @@ def test_size_changes_collision_detection(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("names", [(), ("box", "box"), ("missing",), ("floor",)])
-def test_size_write_rejects_invalid_targets(backend: MotrixSimBackend, names: tuple[str, ...]) -> None:
+def test_size_reads_and_writes_reject_invalid_targets(backend: MotrixSimBackend, names: tuple[str, ...]) -> None:
     with pytest.raises((ValueError, KeyError)):
         backend.compile_writes({"size": GeomSizeWrite(selection=GeomSelector(entity=None, names=names))})
+    with pytest.raises((ValueError, KeyError)):
+        backend.compile_reads({"size": GeomSelector(entity=None, names=names).size})

@@ -128,6 +128,13 @@ class GeomSelector:
         return GeomContactImpedanceQuery(selection=self)
 
     @property
+    def size(self) -> read.GeomSizeQuery:
+        """Read effective per-world primitive sizes, including overrides."""
+        from motrix_env_core.sim import read
+
+        return read.GeomSizeQuery(selection=self)
+
+    @property
     def friction(self) -> read.GeomFrictionQuery:
         """Read effective per-world geom friction, including overrides."""
         from motrix_env_core.sim import read

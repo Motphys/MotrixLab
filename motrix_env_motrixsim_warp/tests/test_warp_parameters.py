@@ -102,8 +102,19 @@ def test_warp_geometry_override_updates_only_valid_selected_rows(tmp_path):
     writer.buffer("size").copy_(torch.tensor([[[0.2, 0.1, 0.1]], [[0.2, 0.1, 0.1]], [[float("nan"), 0.1, 0.1]]]))
     writer.execute(torch.tensor([2, 0]))
     backend.step(1)
-    reader = backend.compile_reads({"velocity": read.DofVelocityQuery()})
+    reader = backend.compile_reads(
+        {
+            "velocity": read.DofVelocityQuery(),
+            "box": GeomSelector(entity=None, names="box").size,
+            "pair": GeomSelector(entity=None, names=("box", "ball"), preserve_order=True).size,
+        }
+    )
     reader.execute()
+    expected = torch.full((3, 2, 3), 0.1)
+    expected[0, 0, 0] = 0.2
+    expected[:, 1, 1:] = 0
+    torch.testing.assert_close(reader["pair"].cpu(), expected)
+    torch.testing.assert_close(reader["box"].cpu(), expected[:, 0])
     assert reader["velocity"][0, 0].item() < 0
     torch.testing.assert_close(reader["velocity"][1:], torch.zeros_like(reader["velocity"][1:]))
 
@@ -143,3 +154,7 @@ def test_warp_geom_size_distinguishes_invalid_geometry_from_backend_limit(tmp_pa
         backend.compile_writes({"size": write.GeomSizeWrite(GeomSelector(entity=None, names=("floor",)))})
     with pytest.raises(NotImplementedError, match="ellipsoid"):
         backend.compile_writes({"size": write.GeomSizeWrite(GeomSelector(entity=None, names=("ellipsoid",)))})
+    with pytest.raises(ValueError, match="resizable primitives"):
+        backend.compile_reads({"size": GeomSelector(entity=None, names="floor").size})
+    with pytest.raises(NotImplementedError, match="ellipsoid"):
+        backend.compile_reads({"size": GeomSelector(entity=None, names="ellipsoid").size})
