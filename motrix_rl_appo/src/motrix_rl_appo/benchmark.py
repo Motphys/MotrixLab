@@ -117,7 +117,7 @@ def prepare(config: AppoCollectorConfig) -> PreparedCase:
             raise TypeError("APPO requires a vector Box action space")
         if env.num_envs != config.num_envs[0]:
             raise ValueError(f"Environment created {env.num_envs} rows, requested {config.num_envs[0]}")
-        env.initialize()
+        env.reset()
         dims = collector_metadata(env)
         with torch.device("cpu"):
             actor = build_actor(cfg.actor, dims.obs_dim, dims.action_dim).to(device).eval()

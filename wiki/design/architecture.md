@@ -75,16 +75,16 @@ MotrixLab 需要同时应对以下挑战：
 
 ### 3.2 环境定义与 RL 框架解耦
 
-环境定义层（`motrix_envs`）和 RL 集成层（`motrix_rl`）之间通过抽象基类 `ABEnv` 建立契约。环境只需暴露：
+环境定义层（`motrix_envs`）和 RL 集成层（`motrix_rl`）之间通过 `ArrayEnv` 的向量化接口交互：
 
-- `observation_space` / `action_space`
-- `step(actions) -> State`
-- `initialize() -> None` (the live state is exposed via `state`)
+- `observation_spec` / `action_space`
+- `step(actions) -> ArrayEnvState`：首次调用时若尚未初始化，先自动全量重置。
+- `reset(env_ids=None) -> ArrayEnvState`：首次显式初始化须调用 `env.reset()`；随后可按行重置。返回全批状态，只更新重置行的观测，不推进其他行的历史，保留 `common_steps`。
 
 RL 框架集成层通过 Wrapper 把这些通用接口适配到具体框架：
 
 ```
-ABEnv (motrix_envs)
+ArrayEnv (motrix_env_core)
   │
   └── DirectEnv ─→ SkrlTorchEnvWrap   ──→ SKRL Trainer
                ─→ RslrlEnvWrap ──→ RSLRL Trainer

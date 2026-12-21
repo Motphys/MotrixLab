@@ -34,7 +34,7 @@ def test_final_observation_is_compact_owned_and_captures_raw_actions(
         groups[name] = replace(group, terms=terms)
     cfg.observations = groups
     env = ManagerEnv(cfg, num_envs=3)
-    env.initialize()
+    env.reset()
     env.state.episode_steps.copy_(torch.tensor([1, 0, 1]))
     actions = torch.stack([torch.full(env.action_space.shape, value) for value in (0.1, 0.2, 0.3)])
     borrowed_actions = actions.clone()
@@ -59,7 +59,7 @@ def test_final_observation_is_compact_owned_and_captures_raw_actions(
         assert bool(torch.isfinite(rows).all())
     saved = {name: rows.clone() for name, rows in final.obs.groups.items()}
     env.step(torch.zeros_like(actions))
-    env.initialize()
+    env.reset()
     assert final.env_ids.tolist() == [0, 2]
     for name, rows in final.obs.groups.items():
         torch.testing.assert_close(rows, saved[name])

@@ -396,6 +396,14 @@ class PandaBlindInsertEnv(DirectEnv):
         history = append_observation(self._history[env_ids], frame)
         return FinalObs(env_ids, EnvObs({"policy": history.flatten(1), "value": value}))
 
+    def _publish_reset_observation(self, env_ids: torch.Tensor) -> None:
+        frame, value = self._observation_frames(env_ids)
+        self._history[env_ids] = frame[:, None, :]
+        self._history_needs_reset[env_ids] = False
+        obs = self.state.obs
+        obs.policy[env_ids] = self._history[env_ids].flatten(1)
+        obs["value"][env_ids] = value
+
     def compute_observation(self, state: ArrayEnvState) -> None:
         frame, value = self._observation_frames()
         self._history = append_observation(self._history, frame, self._history_needs_reset)

@@ -96,11 +96,6 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
             self._truncated[:] = self._episode_steps >= max_episode_steps
 
     @final
-    def reset(self, env_ids: torch.Tensor) -> None:
-        """Restart selected episodes without publishing observations or advancing the control clock."""
-        self._execute_reset(env_ids)
-
-    @final
     def _execute_reset(self, env_ids: torch.Tensor) -> None:
         self._reset_idx(env_ids)
         self._episode_steps.index_fill_(0, env_ids, 0)

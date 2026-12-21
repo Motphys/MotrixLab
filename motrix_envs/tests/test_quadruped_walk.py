@@ -435,7 +435,7 @@ def _native_dynamics(env: ManagerEnv) -> tuple[np.ndarray, ...]:
 @pytest.mark.integration
 def test_randomization_is_episode_constant_and_partial_reset_preserves_other_rows() -> None:
     env = registry.make("go2-walk-rough", num_envs=4, mode="train")
-    env.initialize()
+    env.reset()
     before = _native_dynamics(env)
     assert np.unique(before[0], axis=0).shape[0] > 1
     assert np.unique(before[3]).size > 1
@@ -458,14 +458,14 @@ def test_randomization_is_episode_constant_and_partial_reset_preserves_other_row
 )
 def test_walk_presets_roll_out_finite_manager_transitions(env_name: str) -> None:
     env = registry.make(env_name, num_envs=2, mode="train")
-    env.initialize()
+    env.reset()
     # A reset position is absolute, not a translation added to the asset's root pose.
     # Disable XY spawn here so the declared root position can be compared directly.
     params = dict(env.cfg.events["reset_state"].params)
     cfg = registry.make_env_config(env_name).for_play()
     cfg.events["reset_state"].params["spawn_xy_range"] = 0.0
     reset_env = ManagerEnv(cfg, num_envs=2)
-    reset_env.initialize()
+    reset_env.reset()
     probe = reset_env.sim.compile_reads({"position": RootLinkSelector().position})
     probe.execute()
     torch.testing.assert_close(probe["position"], params["initial_position"].expand(2, -1))
@@ -488,7 +488,7 @@ def test_go1_action_and_joint_observations_share_native_order(terrain: str) -> N
     joints = JointSelector(names=joint_names)
     cfg.events["reset_state"].params["spawn_xy_range"] = 0.0
     env = ManagerEnv(cfg, num_envs=1)
-    env.initialize()
+    env.reset()
     writes = env.sim.compile_writes({"q": joints.write.position, "dq": joints.write.velocity})
     q = torch.tensor([[0.01, 0.81, -1.81, 0.02, 0.82, -1.82, 0.03, 0.83, -1.83, 0.04, 0.84, -1.84]])
     dq = torch.arange(12, dtype=torch.float32).reshape(1, 12) * 0.1

@@ -145,15 +145,17 @@ class CartPoleEnv(DirectEnv):
 
 | 钩子                                 | 职责                                                                                    |
 | ------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `_reset_idx(env_ids)`                     | 为选中的环境写入重置状态（随机化初始姿态等）；观测交给后续的 `compute_observation` |
+| `_reset_idx(env_ids)`                     | 为选中的环境写入重置状态（随机化初始姿态等）；由框架调度观测发布 |
 | `apply_action(actions, state)`       | 将动作写入仿真（通常是 ctrl 目标）                                                       |
 | `compute_transition(state)`          | 执行读取程序并派生 `state.reward`、`state.terminated` 等；这是每步唯一的全量数据刷新点，**不得**写 `state.obs` |
 | `compute_observation(state)`         | 纯粹用已刷新的仿真数据拼装 `state.obs`，不再执行读取                                     |
 | `observation_spec` / `action_space` | 作为 property 定义，通常在 `__init__` 中预构造；观测使用 `ObservationSpec`，其中 `policy` 由 `ObservationGroupSpec` 描述 |
 
-自定义 Direct 环境如果覆写了 `reset`，请将该方法改名为 `_reset_idx`，调用方仍使用 `env.reset(env_ids)`。
-初始化、手动重置和自动重置时，钩子都可以读取 `self.state.episode_steps[env_ids]` 中的原回合长度。
-钩子返回后，框架只清零选中行的步数，保留 `common_steps`。手动重置不会发布新观测。
+自定义 Direct 环境如果覆写了 `reset`，请将该方法改名为 `_reset_idx`，不要在钩子里发布观测。
+钩子可以从 `self.state.episode_steps[env_ids]` 读取原回合长度。返回后，框架只清零选中行的步数。
+
+如果任务自行维护观测历史，还需覆写 `_publish_reset_observation(env_ids)`，在显式部分重置时
+只更新选中行的历史和观测，避免其他行多推进一帧。无状态的观测计算无需覆写此方法。
 
 语义约定：
 

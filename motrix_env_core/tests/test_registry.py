@@ -361,7 +361,7 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
             env = registry.make(env_name, num_envs=2, sim="fake-registry")
             assert torch.empty(0).device.type == "meta"
             with env.device_context():
-                env.initialize()
+                env.reset()
                 assert torch.empty(0).device == env.device
                 raise RuntimeError("rollout interrupted")
         assert torch.empty(0).device.type == "meta"

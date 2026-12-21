@@ -114,7 +114,7 @@ class RslrlEnvWrap(VecEnv):
             - extras: dict with episode information
         """
         with self._env.device_context():
-            state = self._env.initialize()
+            state = self._env.reset()
         self._state = state
 
         # Reset episode length buffer

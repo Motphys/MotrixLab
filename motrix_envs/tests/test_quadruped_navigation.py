@@ -38,7 +38,7 @@ def test_navigation_tilt_termination_distinguishes_upright_boundary_and_inverted
 )
 def test_navigation_presets_use_shared_manager_env(env_name, action_dim):
     env = registry.make(env_name, num_envs=2)
-    env.initialize()
+    env.reset()
 
     assert type(env) is ManagerEnv
     assert isinstance(env.cfg, QuadrupedNavigationEnvCfg)
@@ -56,7 +56,7 @@ def test_go2_joint_observation_matches_simulated_state(signal: str) -> None:
     from motrix_env_core.sim.selection.body import BodySelector
 
     env = registry.make("go2-navigation-flat", num_envs=2)
-    env.initialize()
+    env.reset()
     env.step(torch.full((2, 12), 0.25))
     body = BodySelector(entity="robot")
     if signal == "position":
@@ -79,7 +79,7 @@ def test_go2_joint_observation_matches_simulated_state(signal: str) -> None:
 
 def test_navigation_reset_samples_target_relative_to_spawn():
     env = registry.make("anymalc-navigation-flat", num_envs=4, mode="train")
-    env.initialize()
+    env.reset()
     env.reset(torch.arange(4))
 
     navigation = env.command_terms["navigation"]
@@ -97,7 +97,7 @@ def test_navigation_reset_samples_target_relative_to_spawn():
 @pytest.mark.parametrize("episode_ids", [[], [2, 0]])
 def test_navigation_sim_only_reset_preserves_episode_progress(episode_ids: list[int]) -> None:
     env = registry.make("go2-navigation-flat", num_envs=4, mode="train")
-    env.initialize()
+    env.reset()
     navigation = env.command_terms["navigation"]
     # Keep the target outside the sampling range to distinguish a new episode
     # from a continued episode without depending on a particular RNG sequence.
@@ -139,7 +139,7 @@ def test_navigation_sim_only_reset_preserves_episode_progress(episode_ids: list[
 
 def test_navigation_step_publishes_navigation_metrics():
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="train")
-    env.initialize()
+    env.reset()
     env.reset(torch.arange(2))
 
     state = env.step(torch.zeros((2, 12)))
@@ -151,7 +151,7 @@ def test_navigation_step_publishes_navigation_metrics():
 
 def test_navigation_heading_arrows_follow_robot_each_step():
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="play")
-    env.initialize()
+    env.reset()
     env.reset(torch.arange(2))
     # The step event runs pre-physics against the previous read snapshot.
     root_before = env._sim_reads[env._term_query_keys[RootLinkSelector(entity="robot").position]].clone()
@@ -189,7 +189,7 @@ def test_navigation_heading_arrows_follow_robot_each_step():
 
 def test_navigation_heading_arrows_align_when_reached():
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="play")
-    env.initialize()
+    env.reset()
     env.reset(torch.arange(2))
     navigation = env.command_terms["navigation"]
     # Force the reached state: commanded velocity is zero, so both arrows rest
@@ -214,7 +214,7 @@ def test_navigation_heading_arrows_are_play_only():
     # Training pays nothing for visualization; for_play adds heading arrows
     # alongside the same reset event, with their inputs declared by the event.
     env = registry.make("anymalc-navigation-flat", num_envs=2, mode="train")
-    env.initialize()
+    env.reset()
 
     assert set(env.cfg.event_cfgs()) == {"robot_state"}
     play_cfg = env.cfg.for_play()

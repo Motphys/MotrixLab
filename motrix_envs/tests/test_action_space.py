@@ -58,7 +58,7 @@ def test_quadruped_action_space_maps_to_actuator_control_limits(env_name: str, m
     control_ranges = action.actuators.default_range.resolve(model, context="action bounds")
     default = default_query.resolve(model, context="action default")
     reads = env.sim.compile_reads({"ctrl": action.actuators.ctrl})
-    env.initialize()
+    env.reset()
     env.step(torch.zeros((2, *env.action_space.shape), dtype=torch.float32))
     reads.execute()
     torch.testing.assert_close(reads["ctrl"], default.expand(2, -1), rtol=1e-7, atol=0)

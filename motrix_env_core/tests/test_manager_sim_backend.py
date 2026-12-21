@@ -359,7 +359,7 @@ def test_native_model_input_binds_constant_without_compile_queries(monkeypatch: 
     env = ManagerEnv(
         _FakeManagerCfg(rewards={"metadata": NativeRewardCfg(weight=1.0)}), num_envs=2, backend="fake-manager"
     )
-    env.initialize()
+    env.reset()
     state = env.step(torch.zeros(2, 1))
     torch.testing.assert_close(state.reward, torch.full((2,), 0.5 * env.cfg.ctrl_dt))
 
@@ -468,7 +468,7 @@ def test_action_query_and_write_share_bound_sim_and_instance(monkeypatch: pytest
 
     env = ManagerEnv(_FakeManagerCfg(actions={"ctrl": PositionCfg()}), num_envs=2, backend="fake-manager")
     assert built == [env.action_terms["ctrl"]]
-    env.initialize()
+    env.reset()
     seen.clear()
     before = env.sim.dof_pos[:, 1:2].clone()
     actions = torch.full((2, 1), 0.25)
@@ -502,7 +502,7 @@ def test_compiled_action_reads_live_steps_after_partial_reset(
 
     monkeypatch.setattr(_CtrlActionTerm, "process", process)
     env = _make_env(num_envs=2)
-    env.initialize()
+    env.reset()
     actions = torch.full((2, 1), 0.25)
     env.step(actions)
     torch.testing.assert_close(env.sim.ctrl_targets[:, 1], torch.tensor([0.25, 0.25]))
@@ -668,7 +668,7 @@ def test_reward_runtime_updates_before_scoring_and_resets_only_episode_rows(
         terminations={"selected": FuncTerminationCfg(func=_selected_metric_termination)},
     )
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
-    env.initialize()
+    env.reset()
     assert not calls
     actions = torch.zeros(4, 1)
     first = env.step(actions)
@@ -681,7 +681,7 @@ def test_reward_runtime_updates_before_scoring_and_resets_only_episode_rows(
 
     # Reusing the config must not clear the first environment's accumulator.
     other = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
-    other.initialize()
+    other.reset()
 
     # Rows 0 and 2 ended automatically. Both remaining simulators restart,
     # but only row 3 starts a new episode; row 1 keeps its first sample.
@@ -712,7 +712,7 @@ def test_manager_env_steps_on_fake_backend() -> None:
 def test_engine_error_terminates_and_resets_only_failed_rows(failed_reward: float, monkeypatch) -> None:
     env = _make_env()
     runtime = _FakeBackend.last
-    env.initialize()
+    env.reset()
     compute_transition = env.compute_transition
 
     def transition_with_failed_reward(state):
@@ -756,7 +756,7 @@ def test_engine_error_terminates_and_resets_only_failed_rows(failed_reward: floa
 
 def test_public_reset_restarts_only_episode_lane_counters() -> None:
     env = _make_env()
-    env.initialize()
+    env.reset()
     env._episode_steps.copy_(torch.tensor([5, 6, 7]))
     env.reset(torch.tensor([0]), sim_reset_ids=torch.tensor([1]))
     assert env._episode_steps.tolist() == [0, 6, 7]
@@ -766,7 +766,7 @@ def test_partial_reset_hands_canonical_rows_to_runtime_and_clears_ctrl() -> None
     env = _make_env()
     runtime = _FakeBackend.last
 
-    env.initialize()
+    env.reset()
     runtime.reset_calls.clear()
     env.step(torch.full((3, 1), 0.5, dtype=torch.float32))
     assert runtime.ctrl_targets[1, 1] == np.float32(1.0)
@@ -827,7 +827,7 @@ def test_reset_dispatch_gathers_explicit_ids_and_scatters_compact_outputs(
         position: PositionResetCfg = PositionResetCfg()
 
     env = ManagerEnv(_FakeManagerCfg(events=EventsCfg()), num_envs=4, backend="fake-manager")
-    env.initialize()
+    env.reset()
     before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
     env.sim.dof_pos.copy_(before)
     env._refresh_sim_reads()
@@ -889,7 +889,7 @@ def test_functional_reset_event_kwargs_reach_resolver_and_runtime(
         }
     )
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
-    env.initialize()
+    env.reset()
     before = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
     env.sim.dof_pos.copy_(before)
     env._refresh_sim_reads()
@@ -937,13 +937,13 @@ def test_startup_runs_once_on_full_batch_before_initial_reset(monkeypatch: pytes
     assert not samples
     initial = torch.arange(6, dtype=torch.float32).reshape(3, 2)
     env.sim.dof_pos.copy_(initial)
-    env.initialize()
+    env.reset()
     startup_snapshot, reset_snapshot = samples
     torch.testing.assert_close(startup_snapshot, initial)
     torch.testing.assert_close(reset_snapshot, torch.tensor([[10.0, 10.0], [11.0, 11.0], [12.0, 12.0]]))
     torch.testing.assert_close(env.sim.dof_pos, torch.tensor([[0.5, -0.5]]).expand_as(initial))
     env.reset(torch.tensor([2]), sim_reset_ids=torch.tensor([0]))
-    env.initialize()
+    env.reset()
     assert len(samples) == 4  # One startup and three resets, including both initializations.
     assert env.sim.write_count == 1
 
@@ -1027,7 +1027,7 @@ def test_reset_events_share_reset_program_and_lifecycle(
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
     backend = env.sim
     assert tuple(env._reset_manager.writes) == ("position", "first", "second")
-    env.initialize()
+    env.reset()
     assert len(backend.reset_calls) == 1
     torch.testing.assert_close(progress, torch.full((4,), 123.0))
     torch.testing.assert_close(backend.dof_vel[:, 0], torch.arange(4) + 12.0)
@@ -1124,7 +1124,7 @@ def test_reset_event_names_preserve_independent_write_namespaces() -> None:
         },
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
-    env.initialize()
+    env.reset()
     torch.testing.assert_close(env.sim.dof_vel, torch.full((3, 2), 3.0))
     assert len(env.sim.reset_calls) == 1
 
@@ -1182,7 +1182,7 @@ def test_reset_dynamic_rows_preserve_mapping_writes_and_frozen_state(request: py
 
     cfg = _FakeManagerCfg(events=DynamicEventsCfg())
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
-    env.initialize()
+    env.reset()
     runtime = _FakeBackend.last
     runtime.reset_calls.clear()
 
@@ -1253,7 +1253,7 @@ def test_interval_event_prephysics_visibility_and_reset_lifecycle(monkeypatch: p
         rewards={"position": _EventPositionRewardCfg(weight=1.0)},
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
-    env.initialize()
+    env.reset()
     backend = env.sim
     original_step = backend.step
 
@@ -1400,7 +1400,7 @@ def test_step_event_shares_one_write_crossing_with_action_ctrl(
     )
     cfg = _FakeManagerCfg(events={"noise": _NoiseEventCfg()})
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
-    env.initialize()
+    env.reset()
     backend = env.sim
     assert backend.ctrl_write_count == 0
 
@@ -1488,7 +1488,7 @@ def test_post_physics_events_accumulate_fresh_reads_before_command_update(
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
     env.sim.dof_pos.fill_(1.0)
-    env.initialize()
+    env.reset()
     expected = torch.zeros(3, 2)
     torch.testing.assert_close(env.state.obs.policy, expected)
     env.sim.dof_pos.copy_(torch.arange(6).reshape(3, 2))
@@ -1543,7 +1543,7 @@ def test_functional_step_events_keep_identical_nested_paths_independent(monkeypa
         },
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
-    env.initialize()
+    env.reset()
     env.step(torch.zeros(3, 1))
     torch.testing.assert_close(env.sim.dof_vel, torch.tensor([[2.0, 5.0]]).expand(3, -1))
     assert env.sim.write_count == 1
@@ -1676,7 +1676,7 @@ def test_metric_pipeline_binds_shared_queries_and_reads_frame_before_advance(
         },
     )
     env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
-    env.initialize()
+    env.reset()
     step_view = env.state.metrics["step/frame"]
     for frame in (0.0, 100.0):
         env.step(torch.zeros(3, 1))
@@ -1728,7 +1728,7 @@ def test_metric_auto_episode_reset_and_sim_only_reset_have_distinct_lifetimes() 
         terminations={"selected": FuncTerminationCfg(func=_selected_metric_termination)},
     )
     env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
-    env.initialize()
+    env.reset()
     assert set(env.state.metrics) == {"selected", "step/lane"}
     ended = env.state.episode_metrics["lane"]
     assert ended.count.tolist() == [0, 0, 0, 0]
@@ -1765,15 +1765,15 @@ def test_metric_reinitialize_finishes_current_episodes_and_reuses_output_buffers
         num_envs=2,
         backend="fake-manager",
     )
-    initial = env.initialize()
+    initial = env.reset()
     ended = initial.episode_metrics["lane"]
     assert ended.count.tolist() == [0, 0]
     env.step(torch.zeros(2, 1))
-    restarted = env.initialize()
+    restarted = env.reset()
     assert restarted.episode_metrics["lane"] is ended
     assert ended.total.tolist() == [1.0, 2.0]
     assert ended.count.tolist() == [1, 1]
-    env.initialize()
+    env.reset()
     assert ended.count.tolist() == [0, 0]
 
 

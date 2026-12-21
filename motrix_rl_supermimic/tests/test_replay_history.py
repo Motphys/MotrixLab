@@ -24,7 +24,7 @@ def test_transition_schema_matches_replay_storage() -> None:
 def test_first_post_reset_transition_repeats_new_episode_history(monkeypatch):
     register_toy()
     env = make_toy(num_envs=1)
-    env.initialize()
+    env.reset()
     replay = ReplayBuffer(
         8, 1, state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
     )

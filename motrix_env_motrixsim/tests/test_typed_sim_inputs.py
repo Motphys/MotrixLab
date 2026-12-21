@@ -107,7 +107,7 @@ def test_g1_manager_joint_queries_share_live_views_across_lifecycle() -> None:
         assert bool(torch.isfinite(position).all())
         assert bool(torch.isfinite(velocity).all())
 
-    initial = env.initialize()
+    initial = env.reset()
     assert_current_views()
     torch.testing.assert_close(initial.obs["typed_joints"], torch.cat((position, velocity), dim=1))
     initial_position = position.clone()
@@ -122,7 +122,7 @@ def test_g1_manager_joint_queries_share_live_views_across_lifecycle() -> None:
 
     before_position = position.clone()
     before_velocity = velocity.clone()
-    env.reset(torch.tensor([2, 0]))
+    state = env.reset(torch.tensor([2, 0]))
     assert_current_views()
     torch.testing.assert_close(position[1], before_position[1], rtol=0, atol=0)
     torch.testing.assert_close(velocity[1], before_velocity[1], rtol=0, atol=0)
@@ -130,10 +130,8 @@ def test_g1_manager_joint_queries_share_live_views_across_lifecycle() -> None:
         torch.equal(position[[2, 0]], before_position[[2, 0]])
         and torch.equal(velocity[[2, 0]], before_velocity[[2, 0]])
     )
-    env.compute_observation(env.state)
-    torch.testing.assert_close(env.state.obs["typed_joints"], torch.cat((position, velocity), dim=1))
+    torch.testing.assert_close(state.obs["typed_joints"], torch.cat((position, velocity), dim=1))
 
-    env.reset(torch.arange(3))
+    state = env.reset(torch.arange(3))
     assert_current_views()
-    env.compute_observation(env.state)
-    torch.testing.assert_close(env.state.obs["typed_joints"], torch.cat((position, velocity), dim=1))
+    torch.testing.assert_close(state.obs["typed_joints"], torch.cat((position, velocity), dim=1))

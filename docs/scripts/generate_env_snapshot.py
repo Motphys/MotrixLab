@@ -78,7 +78,7 @@ def generate_snapshot(
     with env.device_context():
         if not isinstance(env, ArrayEnv):
             raise TypeError(f"Snapshot rendering only supports ArrayEnv environments, got {type(env).__name__}")
-        env.initialize()
+        env.reset()
 
         return _save_snapshot(
             env,

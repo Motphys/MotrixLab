@@ -82,7 +82,7 @@ class NoisyHistoryEnv:
             torch.zeros(self.num_envs, dtype=torch.long),
         )
 
-    def initialize(self) -> ArrayEnvState:
+    def reset(self) -> ArrayEnvState:
         self.manager.publish_reset(torch.arange(self.num_envs))
         self.state = self._make_state(torch.zeros(self.num_envs, dtype=torch.bool))
         return self.state
@@ -105,7 +105,7 @@ def test_sampled_noisy_windows_survive_chunks_and_lane_resets(
     steps: int, history: int, value_history: int | None
 ) -> None:
     env = NoisyHistoryEnv(history, value_history)
-    env.initialize()
+    env.reset()
     actor = RecordingActor()
     collector = ChunkCollector(env, actor, RecordingCritic(), AppoCfg(rollout_steps=steps), torch.device("cpu"))
     dims = collector.dims
@@ -161,7 +161,7 @@ def test_stacked_timeout_uses_full_owned_pre_action_critic(caplog) -> None:
             )
 
     env = TimeoutEnv(5, 4)
-    env.initialize()
+    env.reset()
     cfg = AppoCfg(rollout_steps=1)
     cfg.algorithm.gamma = 0.5
     collector = ChunkCollector(env, RecordingActor(), RecordingCritic(), cfg, torch.device("cpu"))

@@ -49,12 +49,12 @@ class FakeEnv:
         self.value = self.obs + 10
         self.missing_final = missing_final
         self.actions: list[torch.Tensor] = []
-        self.initialize_calls = 0
+        self.reset_calls = 0
         self.metric_totals = torch.zeros(3, dtype=torch.float64)
         self.metric_counts = torch.zeros(3, dtype=torch.int64)
 
-    def initialize(self) -> ArrayEnvState:
-        self.initialize_calls += 1
+    def reset(self) -> ArrayEnvState:
+        self.reset_calls += 1
         self.state = self._make_state(torch.zeros(3, dtype=torch.bool), torch.zeros(3, dtype=torch.bool))
         return self.state
 
@@ -205,9 +205,9 @@ def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monke
 
 def test_collector_reuses_initialized_state_without_resampling_reset() -> None:
     env = FakeEnv()
-    initial = env.initialize()
+    initial = env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
-    assert env.initialize_calls == 1
+    assert env.reset_calls == 1
     assert collector.state is initial is env.state
     torch.testing.assert_close(collector.state.obs.policy, torch.tensor([[1.0], [2.0], [3.0]]))
 
@@ -264,7 +264,7 @@ def test_chunk_alignment_timeout_and_endpoint(device: str, execution: str) -> No
     cfg.algorithm.gamma = 0.5
     cfg.algorithm.execution = execution
     env = FakeEnv()
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device(device))
     chunk, returns, lengths, metrics, _ = collector.collect()
     assert metrics == CollectedMetrics(episodes={"test": MetricSummary(2.0, 2)})
@@ -294,7 +294,7 @@ def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks()
             return self._make_state(done, torch.zeros(3, dtype=torch.bool))
 
     env = DelayedEnv()
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
     _, returns, lengths, _, _ = collector.collect()
     assert returns == [] and lengths == []
@@ -307,7 +307,7 @@ def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks()
 def test_borrowed_carrier_reuse_only_after_publication() -> None:
     cfg = AppoCfg(rollout_steps=2)
     env = FakeEnv()
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
     ring = HostTransitionRing(chunk_schema(2, 1, 1, 1), 2, 3)
     first, *_ = collector.collect()
@@ -332,7 +332,7 @@ def test_timeout_without_final_obs_uses_owned_pre_action_value_and_warns_once(ca
     cfg = AppoCfg(rollout_steps=2)
     cfg.algorithm.gamma = 0.5
     env = FakeEnv(missing_final=True)
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), cfg, torch.device("cpu"))
     chunk, returns, _, _, _ = collector.collect()
     # Row2 is timeout-only: start values13,14, not overwritten next values14,15.
@@ -351,7 +351,7 @@ def test_partial_final_observations_remain_a_contract_error() -> None:
             return self._make_state(state.terminated, state.truncated, final)
 
     env = IncompleteFinalEnv()
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=1), torch.device("cpu"))
     with pytest.raises(RuntimeError, match="do not cover"):
         collector.collect()
@@ -370,7 +370,7 @@ def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks() -> None:
             return state
 
     env = RewardEnv()
-    env.initialize()
+    env.reset()
     collector = ChunkCollector(env, FakeActor(), FakeCritic(), AppoCfg(rollout_steps=2), torch.device("cpu"))
     chunk, returns, lengths, _, terms = collector.collect()
     assert terms == {"alive": 1.5}

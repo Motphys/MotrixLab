@@ -44,7 +44,7 @@ def _env(groups: dict[str, ManagerObservationGroupCfg]) -> ManagerEnv:
     # Reuse the existing physics-less action/command fixture, not a second backend.
     env = ManagerEnv(_ManagerEnvCfg(observations=groups, rewards={}, terminations={}), num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     return env
 
 
@@ -145,7 +145,6 @@ def test_groups_transform_independently_and_history_preview_partial_reset(cheap_
     held_preview = preview.obs.policy.clone()
     source[0].copy_(torch.tensor([3.0, -3.0]))
     env.reset(torch.tensor([0]))
-    env.reset_observation(env.state, env_ids=torch.tensor([0]))
     expected[0] = torch.tensor([-3.0, 3.0]).expand(3, -1)
     torch.testing.assert_close(env.state.obs.policy, expected)
     torch.testing.assert_close(preview.obs.policy, held_preview)
@@ -212,7 +211,7 @@ def test_action_config_executes_postprocessing(cheap_compile: None) -> None:
     )
     env = ManagerEnv(_ManagerEnvCfg(observations={"policy": {"action": term}}, rewards={}, terminations={}), num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     state = env.step(torch.tensor([[0.5], [-0.1]]))
     torch.testing.assert_close(state.obs.policy, torch.tensor([[-0.4], [0.2]]))
 

@@ -5,7 +5,7 @@
 
 Every basic Direct environment must follow the split:
 
-- ``reset(env_ids)`` only writes reset rows and returns None;
+- ``reset(env_ids)`` publishes the selected rows and returns the full state;
 - ``compute_transition`` executes the read program exactly once at the top and
   only fills reward / terminated / truncated / reward_terms / metrics — never obs;
 - ``compute_observation`` fully rebuilds obs from the cache left by the last
@@ -160,7 +160,7 @@ def test_joint_observations_preserve_declared_named_order(env_name: str) -> None
     from motrix_env_core.sim.write import JointPositionWrite, JointVelocityWrite
 
     env = registry.make(env_name, num_envs=2, headless=True)
-    env.initialize()
+    env.reset()
     if env_name == "dm-manipulator-bring-ball":
         names = ("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "finger", "fingertip", "thumb", "thumbtip")
     else:
@@ -194,7 +194,7 @@ def test_cabinet_drawer_channels_follow_joint_names(env_name: str) -> None:
     from motrix_env_core.sim.write import JointPositionWrite, JointVelocityWrite
 
     env = registry.make(env_name, num_envs=2, headless=True)
-    env.initialize()
+    env.reset()
     names = ("drawer_bottom_joint", "door_left_joint", "drawer_top_joint", "door_right_joint")
     positions = torch.tensor([[0.12, 0.24, 0.36, 0.48]]).expand(2, -1)
     velocities = torch.tensor([[0.15, 0.25, 0.35, 0.45]]).expand(2, -1)
@@ -229,14 +229,14 @@ def test_acrobot_reset_restarts_only_selected_episode_counters() -> None:
     assert env._step_count[0] == 0
     assert env._step_count[1] == before[1]
 
-    env.initialize()
+    env.reset()
     assert bool((env._step_count == 0).all())
     assert bool((env.state.episode_steps == 0).all())
     assert not bool(env.step(actions).terminated.any())
 
 
 @pytest.mark.parametrize("env_name", _BASIC_ENVS)
-def test_reset_only_writes_reset_state(env_name: str) -> None:
+def test_partial_reset_preserves_unselected_observations(env_name: str) -> None:
     num_envs = 2
     env = registry.make(env_name, num_envs=num_envs)
     rng = np.random.default_rng(3)
@@ -248,7 +248,5 @@ def test_reset_only_writes_reset_state(env_name: str) -> None:
 
     result = env.reset(env_ids)
 
-    assert result is None
-    # Reset writes simulator rows (and refreshes their cache) but must not
-    # touch the published observation batch.
-    torch.testing.assert_close(env.state.obs.policy, obs_before, rtol=0, atol=0)
+    assert result.episode_steps[0] == 0
+    torch.testing.assert_close(result.obs.policy[1], obs_before[1], rtol=0, atol=0)

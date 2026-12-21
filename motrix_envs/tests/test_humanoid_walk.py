@@ -81,7 +81,7 @@ def test_walk_command_resamples_and_resets_only_selected_rows():
 )
 def test_walk_presets_use_shared_manager_env(env_name, action_dim, policy_dim, value_dim):
     env = registry.make(env_name, num_envs=2)
-    env.initialize()
+    env.reset()
     state = env.state
 
     assert type(env) is ManagerEnv
@@ -207,7 +207,7 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
     weights = {name: float(index + 1) for index, name in enumerate(names)}
     cfg.reward_cfgs()["pose"].params["pose_weights"] = replace(weights_input, values=weights)
     env = ManagerEnv(cfg, num_envs=2, backend="motrixsim", headless=True)
-    env.initialize()
+    env.reset()
     term = cfg.reward_cfgs()["pose"](env._build_context())
     call = ManagerTermResolver(env._term_query_keys, sim_model_params=env._resolved_sim_model_params).resolve_reward(
         "pose", term
@@ -238,7 +238,7 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
 )
 def test_walk_reset_preserves_initial_pose_and_terrain_clearance(env_name):
     env = registry.make(env_name, num_envs=4)
-    env.initialize()
+    env.reset()
     params = env.cfg.event_cfgs()["humanoid_state"].params
     heightfield = params["heightfield"].resolve(env._model, context="test reset")
     initial_position = params["initial_position"].resolve(env._model, context="test reset")

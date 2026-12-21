@@ -110,7 +110,7 @@ def test_reinitialize_does_not_advance_phase_timer_or_curriculum() -> None:
     term, ctx = _build(_config(velocity=VelocityCommandCfg(resampling_seconds_range=(0.5, 0.5))))
     _step(term, ctx)
     term.reset(ctx, ctx.env_id, torch.ones(4, dtype=torch.bool))
-    term.update(ctx)  # Repeated ManagerEnv.initialize, without a step event.
+    term.update(ctx)  # Repeated ManagerEnv.reset, without a step event.
     assert torch.count_nonzero(term.feet_phase) == 0
     assert torch.count_nonzero(term.phase) == 0
     torch.testing.assert_close(term.remaining, torch.full((4,), 0.5))

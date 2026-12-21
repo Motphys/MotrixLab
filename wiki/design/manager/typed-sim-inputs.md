@@ -90,7 +90,7 @@ nominal stance 在构建期按同一选择排序，运行期不增加 gather；�
 5. 阶段 refresh 更新持久 read buffer，kernel 与直接 query 参数的执行路径相同。
 
 观测沿用 Manager 的原生 term 构造和首次初始化流程：构造时创建 term 并收集输入，
-首次 `initialize()` 正式 reset、command 更新后真实调用观测，确定布局和持久输出。
+首次 `reset()` 重置所有环境并更新 command 后，真实调用观测，确定布局和持久输出。
 Query 选择与 SimModelDeclaration 仅扩展输入绑定，不改变上游的后处理、history 或初始化时机。
 
 `ManagerContext` 不暴露仿真读取映射。运行期 read program 仍拥有唯一持久读取缓存；

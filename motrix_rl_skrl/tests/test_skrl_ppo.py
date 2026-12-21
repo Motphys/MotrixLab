@@ -268,7 +268,7 @@ def test_skrl_wrap_forwards_borrowed_episode_metrics_only_on_step(backend):
     )
     wrap = object.__new__(wrapper_type)
     wrap._env = SimpleNamespace(
-        initialize=lambda: state,
+        reset=lambda: state,
         step=lambda actions: state,
         device=torch.device("cpu"),
         device_context=lambda: torch.device("cpu"),

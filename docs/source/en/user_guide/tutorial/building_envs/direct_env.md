@@ -152,17 +152,20 @@ Hooks a subclass implements:
 
 | Hook                                        | Responsibility                                                                        |
 | ------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `_reset_idx(env_ids)`                            | Write reset state (randomized initial poses, ...) for the selected rows; observations are produced afterwards by `compute_observation` |
+| `_reset_idx(env_ids)`                            | Write reset state (randomized initial poses, ...) for the selected rows; the framework schedules observation publication |
 | `apply_action(actions, state)`              | Write the action into the simulator (usually ctrl targets)                             |
 | `compute_transition(state)`                 | Execute the read program and derive `state.reward`, `state.terminated`, ...; this is the only full data refresh of a step and must **not** write `state.obs` |
 | `compute_observation(state)`                | Assemble `state.obs` purely from already refreshed simulator data, without further reads |
 | `observation_spec` / `action_space`        | Defined as properties, usually pre-built in `__init__`; observations use `ObservationSpec` with `policy` described by `ObservationGroupSpec` |
 
 If your custom Direct environment overrides `reset`, rename that method to `_reset_idx`.
-Callers still use `env.reset(env_ids)`. During initialization, explicit reset, and auto-reset,
-the hook can read the previous episode lengths from `self.state.episode_steps[env_ids]`.
-After the hook returns, the framework clears only the selected rows' counters and preserves
-`common_steps`. An explicit reset does not publish new observations.
+Do not publish observations in this hook. It can read the previous episode lengths from
+`self.state.episode_steps[env_ids]`. The framework clears only the selected rows' counters
+once the hook returns.
+
+If your task maintains its own observation history, also override `_publish_reset_observation(env_ids)`
+to update only the selected rows' histories and observations on an explicit partial reset.
+This avoids advancing other rows by an extra frame. Stateless observation functions need no such override.
 
 Semantics:
 

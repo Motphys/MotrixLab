@@ -84,7 +84,7 @@ def build_g1_walk_profile(env_name: str) -> DeploymentProfile:
                 f"policy={action_joint_names}, robot={robot.joint_names}"
             )
 
-        env.initialize()
+        env.reset()
         action_shape = env.action_space.shape
         observation_shape = env.observation_spec.policy.space.shape
         expected_action_shape = (robot.joint_count,)

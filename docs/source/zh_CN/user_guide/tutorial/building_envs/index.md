@@ -15,7 +15,12 @@
 
 ## 生命周期总览
 
-两种工作流共享同一个向量化环境生命周期，`step(actions)` 的固定时序为：
+两种工作流共享同一个向量化环境生命周期。首次显式重置须用 `state = env.reset()` 重置全部环境；
+如果直接调用 `env.step(actions)`，框架会先自动完成首次全量重置。
+此后 `state = env.reset(env_ids)` 返回全批 `ArrayEnvState`，只为选中行发布新回合的首帧，
+不推进其他行的观测历史。重置不会改变全局控制步数 `env.common_steps`。
+
+`step(actions)` 的固定时序为：
 
 ```{image} /_static/images/tutorial/env-lifecycle-light.svg
 :alt: ArrayEnv 单个控制步流水线：apply_action → physics_step → compute_transition → 截断判定 → auto-reset → compute_observation

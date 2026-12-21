@@ -33,7 +33,7 @@ def validate_motrixsim_source_rollout(
     policy = OnnxPolicy(artifact.policy_path, artifact.manifest.policy.input, artifact.manifest.policy.output)
     env = env_spec.make(num_envs=1, seed=seed, headless=True)
     with env.device_context():
-        state = env.initialize()
+        state = env.reset()
         observation = np.asarray(state.obs.policy[0].cpu(), dtype=np.float32)
         reset_observation = observation.tolist()
         first_outputs: list[list[float]] = []

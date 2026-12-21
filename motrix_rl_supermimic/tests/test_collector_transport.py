@@ -99,11 +99,11 @@ def test_policy_bundle_and_transition_snapshots(
     cfg = ToyEnvCfg(goal_frames=2)
     cfg.observations["policy"].flatten_history_dim = flatten_history
     model_env = make_toy(num_envs=2, cfg=cfg)
-    model_env.initialize()
+    model_env.reset()
     policy_input_spec = model_env.observation_spec.policy
     manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager
-    env.initialize()
+    env.reset()
     agent = AgentCfg(hidden=16, z_dim=8, pi_ref_skip=False)
     schema = transition_schema(
         state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
@@ -170,14 +170,14 @@ def test_policy_bundle_and_transition_snapshots(
         return original_snapshot(result)
 
     monkeypatch.setattr(env, "snapshot_transition", snapshot_transition)
-    initializations = []
-    original_init = manager.initialize
+    full_resets = []
+    original_reset = manager.reset
 
-    def initialize():
-        initializations.append(True)
+    def reset() -> ArrayEnvState:
+        full_resets.append(True)
         # Extra environment/default-stream draws cannot perturb exploration.
         torch.rand(37)
-        result = original_init()
+        result = original_reset()
         manager._metrics_manager.metrics["norm_return"] = torch.tensor(0.75)
         manager._metrics_manager.metrics["not_ready"] = torch.tensor(float("nan"))
         manager._metrics_manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
@@ -191,7 +191,7 @@ def test_policy_bundle_and_transition_snapshots(
         )
         return result
 
-    monkeypatch.setattr(manager, "initialize", initialize)
+    monkeypatch.setattr(manager, "reset", reset)
     transported = []
     push_attempts = []
     original_step = manager.step
@@ -355,7 +355,7 @@ def test_policy_bundle_and_transition_snapshots(
         assert timings.reports[1].env_metrics == CollectedMetrics()
         assert all(report.completed_episodes.returns == () for report in timings.reports)
         assert all(report.completed_episodes.lengths == () for report in timings.reports)
-    assert initializations == [True]
+    assert full_resets == [True]
     assert len(actions) == 4
     assert len(push_attempts) == 5
     assert len(snapshots) == 4
@@ -390,7 +390,7 @@ def test_policy_bundle_and_transition_snapshots(
 def test_collector_run_propagates_failure_and_closes_owned_resources(monkeypatch) -> None:
     register_toy()
     env = make_toy(num_envs=1)
-    env.initialize()
+    env.reset()
     policy_input_spec = env.observation_spec.policy
     shared = WeightChannelShared(InferenceBundleSpec(modules=(ModuleSection("policy", 0),)))
     timings = _TimingQueue()
@@ -430,11 +430,11 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
     model_env = make_toy(num_envs=2, cfg=cfg)
-    model_env.initialize()
+    model_env.reset()
     policy_input_spec = model_env.observation_spec.policy
     manager = make_toy(num_envs=2, cfg=cfg.for_collection())
     env = manager
-    manager.initialize()
+    manager.reset()
     agent = AgentCfg(hidden=16, z_dim=8, pi_ref_skip=False)
     schema = transition_schema(
         state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=env.action_space.shape[0]
@@ -465,8 +465,8 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         {"obs_norm": NormStatsView(policy.obs_norm), "goal_norm": NormStatsView(policy.goal_norm)},
     )
     stop = Event()
-    pushes, reinits = [], []
-    original_init = manager.initialize
+    pushes, full_resets = [], []
+    original_reset = manager.reset
     original_sim_step = manager.sim.step
     failed = []
 
@@ -530,7 +530,7 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
         return producer
 
     monkeypatch.setattr(collector, "connect_producer", connect_producer)
-    monkeypatch.setattr(manager, "initialize", lambda: (reinits.append(True), original_init())[1])
+    monkeypatch.setattr(manager, "reset", lambda: (full_resets.append(True), original_reset())[1])
     monkeypatch.setattr(manager.sim, "step", sim_step)
     monkeypatch.setattr(registry.EnvBuildSpec, "make", lambda self, **kw: manager)
     timings = _TimingQueue()
@@ -578,4 +578,4 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     assert pushes[1]["ep_step"].tolist() == valid.to(torch.int32).tolist()
     assert env.state.episode_steps.tolist() == (valid.to(torch.int32) + 1).tolist()
     # Startup initializes once; the failed lane's ordinary auto-reset is enough.
-    assert len(reinits) == 1
+    assert len(full_resets) == 1
