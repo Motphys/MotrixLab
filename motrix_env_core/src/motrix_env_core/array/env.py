@@ -332,7 +332,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self.state
 
     def _publish_reset_observation(self, env_ids: torch.Tensor) -> None:
-        """Publish only reset rows. Stateful observations must also restrict history writes to these rows."""
+        """Stage the batch without advancing time, then publish only the reset rows."""
         state = self.state
         scratch = EnvObs({name: value.clone() for name, value in state.obs.groups.items()})
         self.compute_observation(state.replace(obs=scratch))

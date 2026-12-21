@@ -45,6 +45,13 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
 
     Concrete environments own their model/data query declarations and compile
     those programs in their own constructors.
+
+    Initialize sensor samples and history for selected rows in ``_reset_idx``.
+    Advance them once per control step in ``compute_transition``, before
+    terminal observations are captured. Neither hook writes ``state.obs``.
+    ``compute_observation`` may run again for the same control time, including
+    when only another row resets. Fill the supplied observation groups from
+    cached inputs without drawing randomness or mutating any other state.
     """
 
     def __init__(

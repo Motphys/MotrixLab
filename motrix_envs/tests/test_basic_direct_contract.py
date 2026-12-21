@@ -7,7 +7,7 @@ Every basic Direct environment must follow the split:
 
 - ``reset(env_ids)`` publishes the selected rows and returns the full state;
 - ``compute_transition`` executes the read program exactly once at the top and
-  only fills reward / terminated / truncated / reward_terms / metrics — never obs;
+  advances task state and fills transition outputs, never obs;
 - ``compute_observation`` fully rebuilds obs from the cache left by the last
   read-program execution — it must not execute reads itself and must not
   modify reward, termination, or reward_terms.
@@ -135,8 +135,13 @@ def test_compute_observation_reads_cache_without_executing(env_name: str) -> Non
     reward_terms_before = {key: value.clone() for key, value in state.reward_terms.items()}
 
     calls = _spy_execute(env)
-    env.compute_observation(state)
-    observed = state
+    # Selected resets may assemble the full batch again at the same control time.
+    scratch = EnvObs({name: torch.full_like(value, torch.nan) for name, value in state.obs.groups.items()})
+    observed = state.replace(obs=scratch)
+    rng_before = torch.get_rng_state()
+    env.compute_observation(observed)
+    assert torch.equal(torch.get_rng_state(), rng_before)
+    torch.testing.assert_close(observed.obs.groups, state.obs.groups, rtol=0, atol=0)
 
     # Observation must be served purely from cache.
     assert calls == []

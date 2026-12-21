@@ -147,17 +147,17 @@ class RM65OpenCabinetEnv(DirectEnv):
         num_envs = self.num_envs
         self._identity_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
         self._safe_axis = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float32)
-        # None until the first observation: the first finite-difference
-        # velocity is zero, matching a missing previous sample.
-        self._obs_prev_dof_pos_abs_raw: torch.Tensor | None = None
+        self._obs_prev_dof_pos_abs_raw = torch.empty(num_envs, self._action_dim, dtype=torch.float32)
+        self._measured_joint_pos = torch.empty_like(self._obs_prev_dof_pos_abs_raw)
+        self._measured_joint_vel = torch.empty_like(self._obs_prev_dof_pos_abs_raw)
         self._obs_handle_bias_pos = torch.zeros(num_envs, 3, dtype=torch.float32)
         self._obs_handle_bias_quat = self._identity_quat.repeat(num_envs, 1)
-        handle_dim = 7  # pos(3) + quat(4)
-        self._obs_handle_pose_last = torch.zeros(num_envs, handle_dim, dtype=torch.float32)
-        latency_steps = max(int(self._obs_noise_cfg.latency_steps), 0)
-        self._obs_handle_pose_buffer = (
-            torch.zeros(num_envs, latency_steps + 1, handle_dim, dtype=torch.float32) if latency_steps > 0 else None
-        )
+        # The newest slot also serves as the last sample for dropout. Only
+        # control steps advance the shared cursor; resets seed selected lanes.
+        cfg = self._obs_noise_cfg
+        latency = max(int(cfg.latency_steps), 0) if cfg.enabled and cfg.handle_pose_noise_enabled else 0
+        self._handle_samples = torch.empty(latency + 1, num_envs, 7, dtype=torch.float32)
+        self._handle_cursor = 0
 
         # Action pipeline state
         action_dim = self._action_dim
@@ -507,50 +507,43 @@ class RM65OpenCabinetEnv(DirectEnv):
 
         return None
 
-    def compute_observation(self, state: ArrayEnvState):
-        """Build the full observation batch from cached simulator data.
-
-        Reads only the cache left by the last read-program execution in the
-        transition or reset; never performs reads itself and never touches
-        reward, termination, or reward terms. Observation-only state (finite-difference
-        velocities, noise caches) lives in env-owned buffers.
-        """
-        episode_steps = state.episode_steps
-        num_envs = self.num_envs
-        obs_noise_cfg = self._obs_noise_cfg
-
-        # dof_pos: (num_envs, 7) range: [-1 ~ 1]
-        dof_pos = self.get_robot_joint_pos(slice(None))  # shape: (num_envs, 7)
-        dof_pos_rel_raw = self._get_robot_joint_pos_rel(dof_pos)[:, : self._action_dim]
-        dof_pos_rel = dof_pos_rel_raw.clone()
-        if obs_noise_cfg.enabled and obs_noise_cfg.joint_noise_enabled and obs_noise_cfg.joint_pos_std > 0.0:
-            dof_pos_rel = dof_pos_rel + torch.randn_like(dof_pos_rel) * obs_noise_cfg.joint_pos_std
-
-        dof_pos_abs = dof_pos_rel + self.robot_default_joint_pos[: self._action_dim]
-        dof_pos_abs_raw = dof_pos_rel_raw + self.robot_default_joint_pos[: self._action_dim]
-        dof_pos_scaled = 2.0 * (dof_pos_abs - self._obs_joint_pos_min_limit) / self._obs_joint_pos_range - 1.0
-        # relative vel: finite-difference from consecutive joint positions
-        # to reduce dependency on simulator/driver-specific velocity channels.
-        dt = max(float(self._cfg.ctrl_dt), 1e-6)
-        prev_dof_pos_abs_raw = self._obs_prev_dof_pos_abs_raw
-        if isinstance(prev_dof_pos_abs_raw, torch.Tensor) and prev_dof_pos_abs_raw.shape == dof_pos_abs_raw.shape:
-            dof_vel_rel = (dof_pos_abs_raw - prev_dof_pos_abs_raw) / dt
+    def _update_sensor_state(self, env_ids: torch.Tensor | None = None) -> None:
+        """Sample one control frame, or seed the selected episodes without advancing time."""
+        rows = slice(None) if env_ids is None else env_ids
+        cfg = self._obs_noise_cfg
+        joint_pos = self.sim_data["robot_joint_pos"][:, : self._action_dim][rows]
+        if env_ids is None:
+            dt = max(float(self._cfg.ctrl_dt), 1e-6)
+            torch.sub(joint_pos, self._obs_prev_dof_pos_abs_raw, out=self._measured_joint_vel)
+            self._measured_joint_vel.div_(dt)
         else:
-            dof_vel_rel = torch.zeros_like(dof_pos_abs_raw)
+            self._measured_joint_vel[env_ids] = 0.0
+        self._obs_prev_dof_pos_abs_raw[rows] = joint_pos
+        if cfg.enabled and cfg.joint_noise_enabled:
+            if cfg.joint_pos_std > 0.0:
+                joint_pos = joint_pos + torch.randn_like(joint_pos) * cfg.joint_pos_std
+            if cfg.joint_vel_std > 0.0:
+                self._measured_joint_vel[rows] += torch.randn_like(joint_pos) * cfg.joint_vel_std
+        self._measured_joint_pos[rows] = joint_pos
 
-        reset_mask = episode_steps == 0
-        dof_vel_rel.masked_fill_(reset_mask[:, None], 0.0)
-        self._obs_prev_dof_pos_abs_raw = dof_pos_abs_raw.clone()
+        handle_pose = self._handle_pose(rows)
+        if env_ids is not None:
+            self._handle_samples[:, env_ids] = handle_pose
+        if cfg.enabled and cfg.handle_pose_noise_enabled:
+            handle_pose = self._sample_handle_pose(handle_pose, rows)
+        if env_ids is None:
+            self._handle_cursor = (self._handle_cursor + 1) % self._handle_samples.shape[0]
+        self._handle_samples[self._handle_cursor, rows] = handle_pose
 
-        if obs_noise_cfg.enabled and obs_noise_cfg.joint_noise_enabled and obs_noise_cfg.joint_vel_std > 0.0:
-            dof_vel_rel = dof_vel_rel + torch.randn_like(dof_vel_rel) * obs_noise_cfg.joint_vel_std
-        dof_vel_rel = dof_vel_rel / 2
-
-        # relative pose: position delta + relative quaternion (target * current.inverse)
+    def compute_observation(self, state: ArrayEnvState) -> None:
+        """Assemble the latest measurements without sampling or advancing sensor state."""
+        dof_pos_scaled = (
+            2.0 * (self._measured_joint_pos - self._obs_joint_pos_min_limit) / self._obs_joint_pos_range - 1.0
+        )
+        dof_vel_rel = self._measured_joint_vel / 2
         robot_grasp_pose = self._grasp_pose(slice(None))
-        drawer_grasp_pose = self._handle_pose(slice(None))
-        if obs_noise_cfg.enabled and obs_noise_cfg.handle_pose_noise_enabled:
-            drawer_grasp_pose = self._get_noisy_handle_pose(drawer_grasp_pose)
+        # The slot following the newest sample is the oldest, including at zero delay.
+        drawer_grasp_pose = self._handle_samples[(self._handle_cursor + 1) % self._handle_samples.shape[0]]
         pos_delta = drawer_grasp_pose[:, :3] - robot_grasp_pose[:, :3]
         quat_target = drawer_grasp_pose[:, 3:]
         quat_current = robot_grasp_pose[:, 3:]
@@ -562,26 +555,22 @@ class RM65OpenCabinetEnv(DirectEnv):
         q_rel = q_rel * sign
         to_target = torch.cat([pos_delta, q_rel], dim=-1)
 
-        obs = torch.cat([dof_pos_scaled, dof_vel_rel, to_target], dim=-1)
+        parts = [dof_pos_scaled, dof_vel_rel, to_target]
         if self._action_history_len > 0:
-            obs = torch.cat([obs, self._action_history.reshape(num_envs, -1)], dim=-1)
-
-        assert obs.shape == (num_envs, self._obs_dim)
+            parts.append(self._action_history.flatten(1))
+        obs = torch.cat(parts, dim=-1)
+        assert obs.shape == (self.num_envs, self._obs_dim)
         assert not obs.isnan().any(), "obs contain nan"
-        # Publish the computed policy observation on the state. The field
-        # name is applied via setattr so static audits can tell this
-        # sanctioned observation-stage write apart from the forbidden
-        # transition-time writes.
         state.obs.policy.copy_(obs.clamp(-5, 5))
-        return None
 
-    def compute_transition(self, state: ArrayEnvState):
+    def compute_transition(self, state: ArrayEnvState) -> None:
         """Update reward and termination from the refreshed simulator cache.
 
         Observations are built separately by :meth:`compute_observation`.
         """
         self.sim_data.execute()
         self._enforce_drawer_grasp_constraint()
+        self._update_sensor_state()
         # compute truncated
         truncated = self._check_termination(state)
 
@@ -643,14 +632,9 @@ class RM65OpenCabinetEnv(DirectEnv):
         if obs_noise_cfg.target_pos_bias_std > 0.0:
             bias_pos = torch.randn(num_reset, 3, dtype=torch.float32) * obs_noise_cfg.target_pos_bias_std
         bias_quat = self._sample_quat_bias(num_reset, obs_noise_cfg.target_rot_bias_std)
-        handle_pose = self._handle_pose(env_ids)
-        # Seed the env-owned observation caches for the rows being reset; the
-        # observation pipeline owns them afterwards (never per-step state).
         self._obs_handle_bias_pos[env_ids] = bias_pos
         self._obs_handle_bias_quat[env_ids] = bias_quat
-        self._obs_handle_pose_last[env_ids] = handle_pose
-        if self._obs_handle_pose_buffer is not None:
-            self._obs_handle_pose_buffer[env_ids] = handle_pose.unsqueeze(1)
+        self._update_sensor_state(env_ids)
         # Seed the env-owned episode state buffers for the rows being reset;
         # the action/reward pipeline owns them afterwards (never per-step state).
         self._current_actions[env_ids] = hold_action
@@ -699,38 +683,30 @@ class RM65OpenCabinetEnv(DirectEnv):
         quat_norm = torch.linalg.norm(noisy_quat, dim=-1, keepdim=True)
         return noisy_quat / torch.clamp(quat_norm, min=1e-6)
 
-    def _get_noisy_handle_pose(self, handle_pose: torch.Tensor):
+    def _sample_handle_pose(self, handle_pose: torch.Tensor, rows: slice | torch.Tensor) -> torch.Tensor:
         cfg = self._obs_noise_cfg
-        if not cfg.enabled or not cfg.handle_pose_noise_enabled:
-            return handle_pose
-
         num_envs = handle_pose.shape[0]
-        noisy_pose = handle_pose.clone()
-
+        # _handle_pose returns a fresh concatenation. Keep the raw pose only
+        # when dropout explicitly falls back to the noiseless reading.
+        noisy_pose = handle_pose.clone() if cfg.dropout_prob > 0 and not cfg.hold_last_on_dropout else handle_pose
         bias_resample_prob = float(min(max(cfg.bias_resample_prob, 0.0), 1.0))
         if cfg.target_pos_bias_std > 0.0:
-            bias_pos = self._obs_handle_bias_pos
-            if not isinstance(bias_pos, torch.Tensor) or bias_pos.shape != (num_envs, 3):
-                bias_pos = torch.randn(num_envs, 3, dtype=torch.float32) * cfg.target_pos_bias_std
             if bias_resample_prob > 0.0:
-                resample_ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
-                if resample_ids.numel():
-                    bias_pos[resample_ids] = (
-                        torch.randn(resample_ids.numel(), 3, dtype=torch.float32) * cfg.target_pos_bias_std
-                    )
-            self._obs_handle_bias_pos = bias_pos
-            noisy_pose[:, :3] = noisy_pose[:, :3] + bias_pos
+                ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
+                if isinstance(rows, torch.Tensor):
+                    ids = rows[ids]
+                self._obs_handle_bias_pos[ids] = (
+                    torch.randn(ids.numel(), 3, dtype=torch.float32) * cfg.target_pos_bias_std
+                )
+            noisy_pose[:, :3] += self._obs_handle_bias_pos[rows]
 
         if cfg.target_rot_bias_std > 0.0:
-            bias_quat = self._obs_handle_bias_quat
-            if not isinstance(bias_quat, torch.Tensor) or bias_quat.shape != (num_envs, 4):
-                bias_quat = self._sample_quat_bias(num_envs, cfg.target_rot_bias_std)
             if bias_resample_prob > 0.0:
-                resample_ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
-                if resample_ids.numel():
-                    bias_quat[resample_ids] = self._sample_quat_bias(resample_ids.numel(), cfg.target_rot_bias_std)
-            self._obs_handle_bias_quat = bias_quat
-            noisy_pose[:, 3:] = quaternion.mul(bias_quat, noisy_pose[:, 3:])
+                ids = torch.nonzero(torch.rand(num_envs) < bias_resample_prob, as_tuple=True)[0]
+                if isinstance(rows, torch.Tensor):
+                    ids = rows[ids]
+                self._obs_handle_bias_quat[ids] = self._sample_quat_bias(ids.numel(), cfg.target_rot_bias_std)
+            noisy_pose[:, 3:] = quaternion.mul(self._obs_handle_bias_quat[rows], noisy_pose[:, 3:])
 
         if cfg.target_pos_std > 0.0:
             noisy_pose[:, :3] = noisy_pose[:, :3] + (torch.randn(num_envs, 3, dtype=torch.float32) * cfg.target_pos_std)
@@ -740,23 +716,8 @@ class RM65OpenCabinetEnv(DirectEnv):
         dropout_prob = float(min(max(cfg.dropout_prob, 0.0), 1.0))
         if dropout_prob > 0.0:
             dropout_mask = torch.rand(num_envs) < dropout_prob
-            last_pose = self._obs_handle_pose_last
-            fallback = last_pose if cfg.hold_last_on_dropout and isinstance(last_pose, torch.Tensor) else handle_pose
+            fallback = self._handle_samples[self._handle_cursor, rows] if cfg.hold_last_on_dropout else handle_pose
             noisy_pose = torch.where(dropout_mask[:, None], fallback, noisy_pose)
-
-        self._obs_handle_pose_last = noisy_pose.clone()
-
-        latency_steps = max(int(cfg.latency_steps), 0)
-        if latency_steps > 0:
-            buffer = self._obs_handle_pose_buffer
-            expected_shape = (num_envs, latency_steps + 1, noisy_pose.shape[1])
-            if buffer is None or buffer.shape != expected_shape:
-                buffer = noisy_pose.unsqueeze(1).repeat(1, latency_steps + 1, 1)
-            else:
-                buffer = torch.roll(buffer, 1, dims=1)
-                buffer[:, 0, :] = noisy_pose
-            self._obs_handle_pose_buffer = buffer
-            return buffer[:, -1, :]
 
         return noisy_pose
 
@@ -1095,9 +1056,6 @@ class RM65OpenCabinetEnv(DirectEnv):
 
     def get_robot_joint_vel(self, rows):
         return self.sim_data["robot_joint_vel"][rows][:, : self._num_dof_pos]
-
-    def _get_robot_joint_pos_rel(self, dof_pos: torch.Tensor):
-        return dof_pos - self.robot_default_joint_pos
 
     def _get_robot_joint_vel_rel(self, dof_vel: torch.Tensor):
         return dof_vel - self._init_dof_vel

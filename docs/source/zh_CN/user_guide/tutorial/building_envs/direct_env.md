@@ -154,8 +154,13 @@ class CartPoleEnv(DirectEnv):
 自定义 Direct 环境如果覆写了 `reset`，请将该方法改名为 `_reset_idx`，不要在钩子里发布观测。
 钩子可以从 `self.state.episode_steps[env_ids]` 读取原回合长度。返回后，框架只清零选中行的步数。
 
-如果任务自行维护观测历史，还需覆写 `_publish_reset_observation(env_ids)`，在显式部分重置时
-只更新选中行的历史和观测，避免其他行多推进一帧。无状态的观测计算无需覆写此方法。
+在 `_reset_idx(env_ids)` 中只为选中行初始化传感器样本、延迟队列和观测历史，
+在 `compute_transition(state)` 中每个控制步更新一次。若任务提供超时重置前的 `final_obs`，
+应读取已更新的历史，不要再次追加当前帧。
+
+`compute_observation(state)` 只从缓存组装观测，完整写入传入的 `state.obs`。
+显式重置部分环境时，框架可能重新计算全批观测，但只发布选中行。
+因此，不要在这里采样噪声、更新缓存或推进历史，否则其他行也会受到影响。
 
 语义约定：
 

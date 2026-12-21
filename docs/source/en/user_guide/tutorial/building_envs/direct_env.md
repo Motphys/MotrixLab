@@ -163,9 +163,15 @@ Do not publish observations in this hook. It can read the previous episode lengt
 `self.state.episode_steps[env_ids]`. The framework clears only the selected rows' counters
 once the hook returns.
 
-If your task maintains its own observation history, also override `_publish_reset_observation(env_ids)`
-to update only the selected rows' histories and observations on an explicit partial reset.
-This avoids advancing other rows by an extra frame. Stateless observation functions need no such override.
+In `_reset_idx(env_ids)`, initialize sensor samples, delay queues, and observation history
+only for the selected rows. Update them once per control step in `compute_transition(state)`.
+If the task captures `final_obs` before a timeout reset, read the updated history without
+appending the current frame again.
+
+In `compute_observation(state)`, use cached inputs to fill every group in the supplied
+`state.obs`. An explicit partial reset may recompute the full batch but publish only the
+selected rows. Drawing noise, updating caches, or advancing history here would also affect
+other rows.
 
 Semantics:
 
