@@ -3,15 +3,11 @@
 
 """Endpoint packing ownership and opt-in real CUDA transfer reuse contracts."""
 
-import gymnasium as gym
-import numpy as np
 import pytest
 import torch
 from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.collector_inputs import CollectorInputs, pack_cpu_inputs
 from motrix_rl_supermimic.networks import Policy
-
-from motrix_env_core.observations import ObservationGroupSpec
 
 
 def test_cpu_packing_preserves_values_sources_layout_and_rng() -> None:
@@ -47,11 +43,10 @@ def test_cuda_endpoint_reuse_matches_history_and_policy(history_length: int, amp
         pytest.skip("requires CUDA")
     device = torch.device("cuda:0")
     n, frame_dim, goal_dim = 8, 7, 5
-    spec = ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (frame_dim,), dtype=np.float32), history_length)
     with torch.inference_mode():
         transfer = CollectorInputs(n, frame_dim, goal_dim, device)
-        baseline = CollectorHistory(n, spec, device)
-        merged = CollectorHistory(n, spec, device)
+        baseline = CollectorHistory(torch.empty(n, history_length, frame_dim, device=device))
+        merged = CollectorHistory(torch.empty_like(baseline.window))
         policy = Policy(frame_dim, goal_dim, 4, history_length, hidden=(32, 16), amp_dtype=amp_dtype).to(device)
         pointers = None
         cpu_rng, gpu_rng = torch.get_rng_state(), torch.cuda.get_rng_state(device)

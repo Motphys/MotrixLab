@@ -52,7 +52,7 @@ def test_online_history_matches_manager_and_independent_frame_sequence(history_l
         reset_mask.fill_(False)
 
     manager.bind_observe_kernel(lambda out: out.policy.copy_(frame), publish_kernel=publish)
-    history = CollectorHistory(n, manager.spec.policy, torch.device(device))
+    history = CollectorHistory.from_frame(frame.to(device), history_length)
     window_ptr, scratch_ptr = history.window.data_ptr(), history._scratch.data_ptr()
     sequence: list[list[torch.Tensor]] = [[] for _ in range(n)]
     generator = torch.Generator().manual_seed(314)

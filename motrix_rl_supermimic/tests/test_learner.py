@@ -64,8 +64,6 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
         "f": torch.zeros(steps, n, dtype=torch.long),
         "ep_step": torch.zeros(steps, n, dtype=torch.int32),
         "done": torch.zeros(steps, n, dtype=torch.bool),
-        "obs": torch.randn(steps, n, 4),
-        "goal": torch.randn(steps, n, 2),
     }
     span_reward = torch.stack(
         [

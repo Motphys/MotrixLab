@@ -30,18 +30,16 @@ from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.collector_stats import CompletedEpisodes
 from motrix_rl.log.perf_timing import PerfTimingWindow, timing_scope_from_perf
 from motrix_rl.log.timing import TimingReport, TimingScope
-from motrix_rl.transport.common import bind_flat_params
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_supermimic.collector_history import CollectorHistory
-from motrix_rl_supermimic.collector_inputs import CollectorInputs
+from motrix_rl_supermimic.collector_inputs import CollectorInputs, InferenceInputs
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
-from motrix_rl_supermimic.networks import NormStatsView, Policy, build_policy
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import transition_schema
-from motrix_rl_supermimic.transport import connect_producer
+from motrix_rl_supermimic.transport import CollectorWeights, connect_producer
 
 
 def same_observation_group(left: ObservationGroupSpec, right: ObservationGroupSpec) -> bool:
@@ -111,65 +109,87 @@ class CollectorWorker(Worker):
             torch.manual_seed(env_seed)
             if not isinstance(self.env_spec.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-            build = replace(self.env_spec, env_cfg=self.env_spec.env_cfg.for_collection())
-            env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
+            sensors = self.env_spec.env_cfg.perception
+            env = self.env_spec.make(num_envs=self.num_envs, mode="train", seed=env_seed)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
             env.reset()
             observation_spec = env.observation_spec
-            if not same_observation_group(observation_spec.policy, replace(self.policy_input_spec, history_length=1)):
-                raise ValueError("Collector environment must publish single frames matching the policy input schema")
+            published = replace(self.policy_input_spec, history_length=1)
+            if not same_observation_group(observation_spec.policy, published):
+                raise ValueError("Collector environment must publish frames matching the policy input schema")
             obs_dim = self.policy_input_spec.frame_space.shape[0]
             action_dim = env.action_space.shape[0]
             schema = transition_schema(
-                state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=action_dim
+                state_dim=env.world_state.size,
+                context_dim=env.world_context.size,
+                action_dim=action_dim,
+                perception=sensors,
             )
             self.startup.send(CollectorStartup(schema, observation_spec, env.action_space))
             ring = connect_producer(self.startup.recv())
             self.startup.close()
 
             with model_initialization(derive_seed(root_seed, "model/policy")), torch.device("cpu"):
-                reference_action = env.cfg.reference_action() if self.agent.pi_ref_skip else None
-                pi = build_policy(
+                pi = env.cfg.build_policy(
                     self.agent,
-                    obs_dim,
+                    self.policy_input_spec,
                     observation_spec["goal"].space.shape[0],
                     action_dim,
-                    "cpu",
-                    observation_spec=self.policy_input_spec,
-                    reference_action=reference_action,
-                    amp_dtype=self.amp_dtype,
+                    self.amp_dtype,
                 )
+            encoder = None
+            if sensors is not None:
+                with model_initialization(derive_seed(root_seed, "model/perception")), torch.device("cpu"):
+                    encoder = sensors.build_model(self.agent.perception_latent_dim).encoder
             inference_dev = torch.device(self.policy_device)
             pi = pi.to(inference_dev)
             receiver = weight_receiver_for(self.weight_shared, self.weight_params)
-            flat_params = {"policy": bind_flat_params(pi)} if inference_dev.type == "cuda" else None
-
-            modules: dict[str, Policy] = {"policy": pi}
-            norm_views = {"obs_norm": NormStatsView(pi.obs_norm), "goal_norm": NormStatsView(pi.goal_norm)}
+            if encoder is not None:
+                encoder = encoder.to(inference_dev).eval()
+            weights = CollectorWeights(receiver, pi, encoder)
             env_device = env.device
+            bound_action = env.cfg.build_action_clamp(env.action_space, env_device, fallback_limit=self.action_limit)
             exploration = torch.Generator(device=env_device).manual_seed(
                 derive_seed(root_seed, "exploration", worker_id=0)
             )
             result = env.state
+
             with execution_device_context(inference_dev):
-                receiver.maybe_load(modules, norm_views, flat_params)
+                weights.load()
             affinity_active = False
             with torch.inference_mode(), ExitStack() as affinity_scope:
-                history = CollectorHistory(self.num_envs, self.policy_input_spec, inference_dev)
+                fields = () if sensors is None else sensors.inference_layout
                 if env_device.type == "cpu" and inference_dev.type == "cuda":
                     inputs = CollectorInputs(
-                        self.num_envs, obs_dim, observation_spec["goal"].space.shape[0], inference_dev
+                        self.num_envs,
+                        obs_dim,
+                        observation_spec["goal"].space.shape[0],
+                        inference_dev,
+                        inference_fields=fields,
                     )
-                    packed = inputs.transfer(
-                        result.obs["policy"].reshape(self.num_envs, obs_dim),
-                        result.obs["goal"],
-                        torch.ones(self.num_envs, dtype=torch.bool),
+
+                def read_inputs() -> InferenceInputs:
+                    frame = result.obs["policy"].reshape(self.num_envs, obs_dim)
+                    goal = result.obs["goal"]
+                    raw = {f.name: result.obs[f.name].reshape(self.num_envs, *f.per_env_shape) for f in fields}
+                    if inputs is not None:
+                        return inputs.transfer(frame, goal, result.done, perception=raw)
+                    return InferenceInputs(
+                        frame.to(inference_dev),
+                        goal.to(inference_dev),
+                        result.done.to(inference_dev),
+                        {f.name: raw[f.name].to(inference_dev, dtype=f.dtype) for f in fields},
                     )
-                    history.initialize(packed.frame)
-                    goal = packed.goal
-                else:
-                    history.initialize(result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev))
+
+                current = read_inputs()
+                length = self.policy_input_spec.history_length
+                history = CollectorHistory.from_frame(current.frame, length)
+                histories = {
+                    k: CollectorHistory.from_frame(x, length)
+                    for k, x in current.perception.items()
+                    if encoder.history_mode == "all"
+                }
                 collector_metrics = CollectorMetrics(
                     num_envs=self.num_envs, device=env_device, collect_episode_deltas=True
                 )
@@ -182,38 +202,31 @@ class CollectorWorker(Worker):
                         with perf.scope("collector"):
                             if block_step == 0:
                                 with perf.scope("weight_load"), execution_device_context(inference_dev):
-                                    receiver.maybe_load(modules, norm_views, flat_params)
-                            with perf.scope("policy_inference"):
-                                if inputs is None:
-                                    goal = result.obs["goal"].to(inference_dev)
-                                with execution_device_context(inference_dev):
-                                    action = pi(history.window, goal)
-                                action = action.to(env_device)
+                                    weights.load()
+                            with perf.scope("policy_inference"), execution_device_context(inference_dev):
+                                obs = history.window
+                                latent = None
+                                if encoder is not None:
+                                    raw = (
+                                        {k: buf.window for k, buf in histories.items()}
+                                        if histories
+                                        else {k: x[:, None] for k, x in current.perception.items()}
+                                    )
+                                    latent = encoder.encode_history(raw, length)
+                                action = pi(obs, current.goal, latent=latent).to(env_device)
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
                                 )
-                                action = (action + self.action_noise * noise).clamp(
-                                    -self.action_limit, self.action_limit
-                                )
+                                action = bound_action(action + self.action_noise * noise)
                             with perf.scope("env_step"):
+                                # snapshot_transition owns pre-reset sensor frames, including truncated rows.
                                 result = env.step(action, capture_final_obs=False)
                             env_timings = perf_window.snapshot()
                             with perf.scope("input_history"):
-                                # The endpoint is already post-auto-reset. Sim-only resets
-                                # preserve history; terminated and truncated lanes repeat-fill.
-                                if inputs is not None:
-                                    packed = inputs.transfer(
-                                        result.obs["policy"].reshape(self.num_envs, obs_dim),
-                                        result.obs["goal"],
-                                        result.done,
-                                    )
-                                    history.append(packed.frame, packed.episode_reset)
-                                    goal = packed.goal
-                                else:
-                                    history.append(
-                                        result.obs["policy"].reshape(self.num_envs, obs_dim).to(inference_dev),
-                                        result.done.to(inference_dev),
-                                    )
+                                current = read_inputs()
+                                history.append(current.frame, current.episode_reset)
+                                for k, buf in histories.items():
+                                    buf.append(current.perception[k], current.episode_reset)
                             with perf.scope("publish"):
                                 # Statistics stay on the environment device,
                                 # independent of transition transport.

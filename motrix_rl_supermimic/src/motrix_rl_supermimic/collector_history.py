@@ -5,15 +5,19 @@
 
 import torch
 
-from motrix_env_core.observations import ObservationGroupSpec
-
 
 class CollectorHistory:
     """Own oldest-first noisy frames; returned storage is borrowed until update."""
 
-    def __init__(self, num_envs: int, spec: ObservationGroupSpec, device: torch.device) -> None:
-        self.window = torch.zeros((num_envs, spec.history_length, *spec.frame_space.shape), device=device)
-        self._scratch = torch.empty_like(self.window)
+    def __init__(self, window: torch.Tensor) -> None:
+        self.window = window
+        self._scratch = torch.empty_like(window)
+
+    @classmethod
+    def from_frame(cls, frame: torch.Tensor, length: int) -> "CollectorHistory":
+        history = cls(frame.new_empty((len(frame), length, *frame.shape[1:])))
+        history.initialize(frame)
+        return history
 
     def initialize(self, frame: torch.Tensor) -> None:
         """Repeat the same actual first measurement, without resampling noise."""
@@ -23,4 +27,6 @@ class CollectorHistory:
         """Append the published endpoint; only episode boundaries repeat-fill."""
         self._scratch[:, :-1].copy_(self.window[:, 1:])
         self._scratch[:, -1].copy_(frame)
-        torch.where(episode_reset[:, None, None], frame[:, None], self._scratch, out=self.window)
+        torch.where(
+            episode_reset.view(-1, *((1,) * (self.window.ndim - 1))), frame[:, None], self._scratch, out=self.window
+        )

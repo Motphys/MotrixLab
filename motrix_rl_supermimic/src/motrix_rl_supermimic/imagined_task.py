@@ -19,6 +19,7 @@ both produces and consumes the context.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -154,7 +155,18 @@ class TaskHeads:
     def normalize_context(self, context: torch.Tensor) -> torch.Tensor:
         return self.world_context.normalize(context)
 
-    def compile_heads(self) -> None:
+    def compile_value_heads(self) -> None:
+        """Compile the critic features, rewards and soft terminations used in imagination."""
+        self.reward = torch.compile(self.reward, dynamic=False)
+        self.soft_termination = torch.compile(self.soft_termination, dynamic=False)
+        self.critic_observation = torch.compile(self.critic_observation, dynamic=False)
+
+    def compile_observation(self, *, preserve_rng: bool) -> None:
+        # Inductor normally replaces rand_like with its own RNG sequence.
+        options = {"fallback_random": True} if preserve_rng else None
+        self.observation = torch.compile(self.observation, dynamic=False, options=options)
+
+    def compile_heads(self, *, preserve_observation_rng: bool = False) -> None:
         """Compile the tensor-only heads in place, once per owner.
 
         The environment constructor and learner each own a separately
@@ -162,10 +174,8 @@ class TaskHeads:
         Simulator I/O and lifecycle bookkeeping stay eager across the backend
         boundary; optional task hooks remain untouched.
         """
-        self.observation = torch.compile(self.observation, dynamic=False)
-        self.reward = torch.compile(self.reward, dynamic=False)
-        self.soft_termination = torch.compile(self.soft_termination, dynamic=False)
-        self.critic_observation = torch.compile(self.critic_observation, dynamic=False)
+        self.compile_observation(preserve_rng=preserve_observation_rng)
+        self.compile_value_heads()
         self.goal = torch.compile(self.goal, dynamic=False)
         self.normalize_context = torch.compile(self.normalize_context, dynamic=False)
 
@@ -181,6 +191,12 @@ class ImaginedTask:
     """
 
     def __init__(self, cfg: SuperMimicEnvCfg, device: str) -> None:
+        self.perception = cfg.perception
+        if self.perception is not None:
+            names = {field.name for field in self.perception.storage_fields}
+            cfg = copy(cfg)
+            cfg.observations = {k: group for k, group in cfg.observation_group_cfgs().items() if k not in names}
+        self.build_policy = cfg.build_policy
         with torch.device(device):
             if cfg.shared_cfgs():
                 raise ValueError("ImaginedTask does not support shared data: rollout rows have no shared-data binding.")
@@ -228,9 +244,13 @@ class ImaginedTask:
             )
             terms = assemble_observation_terms(cfg, context)
             initial_frame = torch.zeros(1, dtype=torch.long)
+            initial_state = imagination.initial_state(initial_frame)
+            self.dynamics_feature_dim = 0
+            if imagination.dynamics_features is not None:
+                self.dynamics_feature_dim = imagination.dynamics_features(initial_state).shape[-1]
             inference_context = contexts.context(
                 initial_frame,
-                state=imagination.initial_state(initial_frame),
+                state=initial_state,
                 action=torch.zeros(1, action_offset),
                 previous=torch.zeros(1, action_offset),
                 xi=world_context.center.unsqueeze(0),
@@ -301,3 +321,4 @@ class ImaginedTask:
             self.imagination = imagination
             # Construct modules later inside the learner's initialization seed scope.
             self.reference_action = cfg.reference_action
+            self.bound_policy_action = cfg.build_action_clamp(action_space, device)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import pytest
 import torch
 from motrix_rl_supermimic.networks import WorldModel, run_mlp
-from motrix_rl_supermimic.wm_graph import FlattenFullLoss
+from motrix_rl_supermimic.wm_graph import WMLoss
 from motrix_rl_supermimic.world_state import (
     EuclideanState,
     StateRepresentation,
@@ -206,8 +206,7 @@ def test_composed_euclidean_model_features_dynamics_and_loss_vjp(structured: boo
     actions, contexts = torch.randn(3, 2, 2), torch.randn(3, 2, 1)
     mask = torch.tensor([[1.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     floor = world.error_floor("cpu")
-    kernel = FlattenFullLoss(model, floor, 2, 3, normalize_context=lambda value: value)
-    kernel.sync_norms(floor)
+    kernel = WMLoss(model, floor, normalize_context=lambda value: value)
     current, predictions = state, []
     for step in range(2):
         current = model.step(current, actions[:, step], contexts[:, step])

@@ -4,7 +4,7 @@
 
 `motrix-rl-supermimic` brings SuperMimic-style model-based reinforcement learning to MotrixLab. It learns physical-state dynamics from real simulation rollouts, then optimizes a policy through differentiable imagined trajectories. The package targets tasks such as reference-motion tracking and is under active development.
 
-This package provides the algorithm and training machinery. Task packages define robots, reference motions, rewards, and state representations. It is not a universal world-model interface for every model-based RL algorithm, and it does not implement Dreamer-style visual latent-state learning.
+This package provides the algorithm and training machinery. Task packages define robots, reference motions, rewards, and state representations. Tasks can supply sensor observations alongside physical state. The world model jointly predicts the physical state and a learned sensor representation.
 
 ## Installation and usage
 
@@ -32,11 +32,19 @@ World-state factories return a [`StateTerm`](src/motrix_rl_supermimic/world_stat
 
 The real environment and imagined task reuse numerical terms but do not share mutable runtime state. Use `for_imagined()` to select the imagination configuration and `for_play()` to express evaluation differences. Tasks that need a residual policy on top of reference actions can provide a base-action module through `reference_action()`.
 
+Set `clamp_policy_actions=True` to enforce the task’s action bounds during imagination, collection and playback. The collector adds exploration noise before clamping and records the action sent to the environment in replay.
+
+For sensor-conditioned policies, set `SuperMimicEnvCfg.perception`. Each storage field names an observation group and declares one frame's shape and replay dtype. The groups used for inference follow policy history. Collection projects them to single frames and transfers only the declared inference fields to the policy device. The task declares simulator queries and implements `capture_rows(sim_views, env_ids)` when its observations require preprocessing. The returned compact rows must use the same transforms and channel order as the published groups.
+
+Use `ImagePerceptionCfg` for channel-first images. For example, an RGB task can set `shape=(48, 64), in_channels=3, input_key="rgb", dtype=torch.uint8`. A denoising task supplies a separate observation group via `target_key`. For lidar, multiple cameras or sensor fusion, implement `PerceptionCfg.build_model()` with a `PerceptionEncoder` that consumes a mapping of named tensors. `PerceptionModel` supports a frozen encoder, a trainable dynamics-only encoder, or custom target encoding and representation gradients. See the [perception interfaces](src/motrix_rl_supermimic/perception.py) and [worked test fixtures](tests/test_perception.py).
+
+Custom policies receive proprioceptive history in `obs_hist` and encoded history in `latent`. A latest-frame policy reads `latent[:, -1]`. Set the code width with `algo.agent.perception_latent_dim` and configure the joint optimizer, latent normalization and reconstruction precision independently under `algo.trainer.perception`. State-derived dynamics features and binary state supervision also work on physical-only tasks.
+
 A minimal task that requires no physics engine is available as a [test example](tests/_supermimic_toy.py). It illustrates task assembly and validation and is not distributed with the runtime package.
 
 ## Scope and limitations
 
-- **Explicit physical state:** the world model predicts low-dimensional physical state. Learning latent dynamics from pixels or point clouds is not supported.
+- Set `agent.wm_mirror=0` for sensor-conditioned tasks. The mirror extension covers physical state, context and actions.
 - **Reference-motion conditioning:** goals are supplied as an observation group. Reference frames currently advance by `+1` per step, and tasks must identify valid imagination starting points.
 - **Differentiable task computation:** imagined trajectories run inside the learner. They do not execute the real environment's command progression, resets, or curriculum updates.
 - **Training recovery:** checkpoints preserve models, optimizers, and RNG state, but replay, simulation, and task sampling state are reinitialized. Trajectory-exact continuation is not guaranteed.

@@ -187,7 +187,7 @@ def test_episode_padding_reuses_same_noise_realization_and_preserves_gradients(t
     replay = ReplayBuffer(4, 1, state_dim=2, context_dim=0, action_dim=1)
     replay.add(_row(0))
     _, history = replay.sample_starts(2, hist=4)
-    noisy = learner.observation_history(history)
+    noisy, _ = learner.observation_history(history)
     torch.testing.assert_close(noisy, noisy[:, -1:].expand_as(noisy))
     initial = noisy.clone().requires_grad_()
     first = torch.randn(2, learner.task.heads.observation_dim, requires_grad=True)

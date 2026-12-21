@@ -13,7 +13,7 @@ from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.replay import ReplayBuffer
 from motrix_rl_supermimic.transitions import Transitions
-from motrix_rl_supermimic.wm_graph import FlattenFullLoss, WMLossGraph
+from motrix_rl_supermimic.wm_graph import WMLoss, WMLossGraph
 from test_normalization_compile import make_model
 
 
@@ -107,13 +107,9 @@ def test_replay_holes_are_sanitized_before_loss_and_backward(bad: float, device:
     model = make_model().to(device)
     batch = {key: value.to(device) for key, value in batch.items()}
     floor = torch.ones(5, device=device)
-    if device == "cuda":
-        loss_module = WMLossGraph(model, floor, lambda x: x, 3, 1)
-    else:
-        loss_module = FlattenFullLoss(model, floor, 3, 1, lambda x: x)
-    loss = loss_module(batch["s"][:, 0], batch["a"], batch["xi"], batch["s1"], batch["mask"])
-    if device == "cuda":
-        loss = loss.squeeze()
+    objective = WMLoss(model, floor, lambda x: x)
+    compute = WMLossGraph(objective) if device == "cuda" else objective
+    loss = compute(batch["s"][:, 0], batch["a"], batch["xi"], batch["s1"], batch["mask"])
     loss.backward()
     assert torch.isfinite(loss)
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)

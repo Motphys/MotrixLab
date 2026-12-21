@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Callable, Mapping
 from copy import copy
+from pathlib import Path
 
 import torch
+from gymnasium.spaces import Box
 
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
@@ -19,8 +22,13 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Obs
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
 from motrix_env_core.manager.resolver import ManagerTermResolver
 from motrix_env_core.manager.terminations import TerminationTermCfg
+from motrix_env_core.observations import ObservationGroupSpec
+from motrix_env_core.renderer import RecordConfig
 from motrix_env_core.sim.read import SimDataQuery
+from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg
+from motrix_rl_supermimic.networks import PolicyBase, build_policy
+from motrix_rl_supermimic.perception import PerceptionCfg, Raw, sensor_history
 from motrix_rl_supermimic.recorder import TransitionRecorder
 from motrix_rl_supermimic.reference_command import ReferenceCommand
 from motrix_rl_supermimic.world_context import WorldContext, WorldContextTermCfg
@@ -42,6 +50,42 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     imagination: ImaginationCfg | None = None
     soft_termination: TerminationTermCfg | None = None
     goal_frames: int = 10
+    perception: PerceptionCfg | None = None
+    clamp_policy_actions: bool = False
+
+    def build_policy(
+        self,
+        agent: AgentCfg,
+        policy: ObservationGroupSpec,
+        goal_dim: int,
+        action_dim: int,
+        amp_dtype: torch.dtype | None,
+    ) -> PolicyBase:
+        """Construct the same actor for learning, collection and playback."""
+        latent_dim = agent.perception_latent_dim if self.perception is not None else 0
+        return build_policy(
+            agent,
+            policy.frame_space.shape[0],
+            goal_dim,
+            action_dim,
+            "cpu",
+            observation_spec=policy,
+            latent_dim=latent_dim,
+            reference_action=self.reference_action() if agent.pi_ref_skip else None,
+            amp_dtype=amp_dtype,
+        )
+
+    def build_action_clamp(
+        self, space: Box, device: str | torch.device, *, fallback_limit: float | None = None
+    ) -> Callable[[torch.Tensor], torch.Tensor]:
+        """Bind task bounds once, retaining the collector's safety limit when task clamping is off."""
+        if self.clamp_policy_actions:
+            lower = torch.as_tensor(space.low, device=device)
+            upper = torch.as_tensor(space.high, device=device)
+            return lambda action: action.float().clamp(lower, upper)
+        if fallback_limit is not None:
+            return lambda action: action.clamp(-fallback_limit, fallback_limit)
+        return lambda action: action
 
     def validate_goal_frames(self) -> None:
         """Validate the task horizon before real or imagined term construction."""
@@ -63,34 +107,77 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
         """
         cfg = copy(self)
         groups = self.observation_group_cfgs()
-        source = groups["policy"]
-        policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]
-        if isinstance(source, ManagerObservationGroupCfg):
-            policy = copy(source)
-            policy.terms = source.terms.copy()
-        else:
-            policy = {}
-        if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
-            policy.history_length = 1
-            if source.history_length == 0:
-                policy.flatten_history_dim = True
-        else:
-            for name, term in self.observation_cfgs()["policy"].items():
-                frame = copy(term)
-                frame.history_length = 1
-                # History-free terms publish flat features even when their
-                # otherwise-unused flatten_history_dim setting is False.
-                frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
-                if isinstance(policy, ManagerObservationGroupCfg):
-                    policy.terms[name] = frame
+        term_groups = self.observation_cfgs()
+        if self.perception is not None:
+            # Projection erases the history that Manager will publish during play.
+            def history(name: str) -> int:
+                group = groups[name]
+                terms = term_groups[name]
+                if isinstance(group, ManagerObservationGroupCfg) and group.history_length is not None:
+                    layouts = {(group.history_length, group.flatten_history_dim)}
                 else:
-                    policy[name] = frame
-        cfg.observations = {"policy": policy, "goal": groups["goal"]}
+                    layouts = {(term.history_length, term.flatten_history_dim) for term in terms.values()}
+                if len(terms) > 1 and any(length > 1 and flat for length, flat in layouts):
+                    raise ValueError(f"Observation group {name!r} requires frame-major history")
+                lengths = {max(1, length) for length, _ in layouts}
+                if len(lengths) != 1:
+                    raise ValueError(f"Observation group {name!r} requires a uniform history length")
+                return lengths.pop()
+
+            policy_history = history("policy")
+            for name in self.perception.inference_fields:
+                if history(name) != policy_history:
+                    raise ValueError(
+                        f"Perception observation {name!r} must match policy history_length={policy_history}"
+                    )
+
+        cfg.observations = {
+            "policy": self._collector_frame_group(groups["policy"], term_groups["policy"]),
+            "goal": groups["goal"],
+        }
+        if self.perception is not None:
+            for field in self.perception.storage_fields:
+                name = field.name
+                cfg.observations[name] = self._collector_frame_group(groups[name], term_groups[name])
         return cfg
+
+    @staticmethod
+    def _collector_frame_group(
+        source: ManagerObservationGroupCfg | dict[str, ObservationTermCfg],
+        terms: dict[str, ObservationTermCfg],
+    ) -> ManagerObservationGroupCfg | dict[str, ObservationTermCfg]:
+        if isinstance(source, ManagerObservationGroupCfg):
+            frames = copy(source)
+            frames.terms = source.terms.copy()
+            if source.history_length is not None:
+                frames.history_length = 1
+                if source.history_length == 0:
+                    frames.flatten_history_dim = True
+                return frames
+        else:
+            frames = {}
+
+        for name, term in terms.items():
+            frame = copy(term)
+            frame.history_length = 1
+            # Match the published layout of terms that originally had no time axis.
+            frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
+            if isinstance(frames, ManagerObservationGroupCfg):
+                frames.terms[name] = frame
+            else:
+                frames[name] = frame
+        return frames
+
+    def for_checkpoint(self, checkpoint: Mapping[str, object]) -> SuperMimicEnvCfg:
+        """Resolve task-specific replay settings saved with a trained policy."""
+        return self
 
     def for_imagined(self) -> SuperMimicEnvCfg:
         """Return the config variant used to assemble the imagined program."""
         return self
+
+    def export_final_policy(self, run_dir: Path) -> None:
+        """Optionally export a task-specific policy after successful training."""
 
 
 class TransitionCapture:
@@ -143,11 +230,14 @@ class SuperMimicEnv(ManagerEnv):
         num_envs: int = 1,
         backend: str | None = None,
         seed: int | None = None,
+        *,
+        headless: bool = False,
+        record: RecordConfig | None = None,
     ) -> None:
         if cfg is None or not isinstance(cfg, SuperMimicEnvCfg):
             raise TypeError("SuperMimicEnv requires a Manager task configuration inheriting SuperMimicEnvCfg")
         cfg.validate_goal_frames()
-        super().__init__(cfg, num_envs, backend, seed)
+        super().__init__(cfg, num_envs, backend, seed, headless=headless, record=record)
         if not cfg.world_model_state:
             raise TypeError("SuperMimicEnv requires world-model state terms")
         reference = self.command_terms[cfg.reference_command]
@@ -156,6 +246,7 @@ class SuperMimicEnv(ManagerEnv):
         if reference.frame.shape != (num_envs,) or reference.frame.dtype != torch.long:
             raise ValueError("ReferenceCommand.frame must be an int64 tensor with shape (num_envs,)")
         self._reference_command = reference
+        self._reset_frames: list[tuple[torch.Tensor, Raw]] | None = None
         self._transition_capture: TransitionCapture | None = None
 
     def _build_managers(self, cfg: SuperMimicEnvCfg) -> None:
@@ -165,13 +256,17 @@ class SuperMimicEnv(ManagerEnv):
         self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
 
     def _additional_simulator_inputs(self) -> tuple[SimDataQuery, ...]:
-        return tuple(
-            leaf
-            for term in self.world_state.terms.values()
-            for value in (*term.args, term.kwargs)
-            for _, leaf in iter_parameter_leaves(value, path="world_state")
-            if isinstance(leaf, SimDataQuery)
-        ) + tuple(query for term in self.world_context.terms.values() for query in term.sim_queries.values())
+        return (
+            tuple(
+                leaf
+                for term in self.world_state.terms.values()
+                for value in (*term.args, term.kwargs)
+                for _, leaf in iter_parameter_leaves(value, path="world_state")
+                if isinstance(leaf, SimDataQuery)
+            )
+            + tuple(query for term in self.world_context.terms.values() for query in term.sim_queries.values())
+            + (self.cfg.perception.queries if self.cfg.perception is not None else ())
+        )
 
     @property
     def world_state(self) -> WorldStateManager:
@@ -183,6 +278,18 @@ class SuperMimicEnv(ManagerEnv):
 
     def _finalize_initial_state(self) -> None:
         super()._finalize_initial_state()
+        perception = self.cfg.perception
+        self._sensor_fields = perception.storage_fields if perception is not None else ()
+        if perception is not None:
+            for field in self._sensor_fields:
+                group = self.observation_spec[field.name]
+                if math.prod(group.frame_space.shape) != field.per_env_numel or (
+                    field.name in perception.inference_fields
+                    and group.history_length != self.observation_spec.policy.history_length
+                ):
+                    raise ValueError(
+                        f"Perception observation {field.name!r} does not match its frame or history layout"
+                    )
         goal = self.observation_spec["goal"]
         if len(goal.space.shape) != 1 or any(
             term.history_length > 1 for term in self._observation_manager.groups["goal"].terms
@@ -196,6 +303,16 @@ class SuperMimicEnv(ManagerEnv):
             action_dim=self.action_space.shape[0],
         )
         self.world_state.resolve_capture(ManagerTermResolver(self._term_query_keys, self._resolved_sim_model_params))
+        self._frames = {}
+        self._next_frames = {}
+        self._reset_frames = None
+        if perception is not None:
+            self._sensor_views = {q: self._sim_reads.view(self._term_query_keys[q]) for q in perception.queries}
+            self._frames = {
+                f.name: torch.empty((self.num_envs, *f.per_env_shape), device=self.device, dtype=f.dtype)
+                for f in self._sensor_fields
+            }
+            self._next_frames = {k: torch.empty_like(x) for k, x in self._frames.items()}
         self._transition_capture = TransitionCapture(
             self._compiled_manager_program.context,
             self._compiled_manager_program.sim_states,
@@ -213,6 +330,9 @@ class SuperMimicEnv(ManagerEnv):
 
     def _pre_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
         self._transition_capture.begin()
+        if self._frames:
+            for key, frames in sensor_history(state.obs.groups, self._sensor_fields).items():
+                self._frames[key].copy_(frames[:, -1])
         self._recorder.episode_step.copy_(state.episode_steps)
 
     def _post_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
@@ -220,7 +340,42 @@ class SuperMimicEnv(ManagerEnv):
 
     def _post_physics(self, state: ArrayEnvState) -> None:
         self._transition_capture.end()
+        if self._frames:
+            self._reset_frames = []
+
+    def _reset_sim_rows(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+        if self._reset_frames is not None:
+            rows = env_ids
+            if self._final_obs is not None:
+                final = self._final_obs
+                frames = sensor_history(final.obs.groups, self._sensor_fields)
+                self._reset_frames.append((final.env_ids, {k: x[:, -1] for k, x in frames.items()}))
+                rows = env_ids[~self._truncated[env_ids]]
+            if rows.numel():
+                captured = self.cfg.perception.capture_rows(self._sensor_views, rows)
+                # A task may return borrowed views. The simulator mutates them during reset.
+                owned = {}
+                for f in self._sensor_fields:
+                    x = captured[f.name]
+                    if x.shape != (len(rows), *f.per_env_shape):
+                        raise ValueError(f"Capture of {f.name!r} requires compact rows of shape {f.per_env_shape}")
+                    owned[f.name] = x.to(dtype=f.dtype, copy=True)
+                self._reset_frames.append((rows, owned))
+        super()._reset_sim_rows(env_ids, episode_reset)
+
+    def compute_observation(self, state: ArrayEnvState) -> None:
+        super().compute_observation(state)
+        if self._reset_frames is not None:
+            for k, x in sensor_history(state.obs.groups, self._sensor_fields).items():
+                target = self._next_frames[k]
+                target.copy_(x[:, -1])
+                for rows, terminal in self._reset_frames:
+                    target[rows] = terminal[k].to(target.dtype)
+            self._reset_frames = None
 
     def snapshot_transition(self, result: ArrayEnvState) -> dict[str, torch.Tensor]:
-        """Export the last step's owned endpoints and final framework outputs."""
-        return self._recorder.snapshot(result)
+        """Export owned endpoints including the pre-reset successor of each reset row."""
+        transition = self._recorder.snapshot(result)
+        transition.update({k: x.clone() for k, x in self._frames.items()})
+        transition.update({"next_" + k: x.clone() for k, x in self._next_frames.items()})
+        return transition

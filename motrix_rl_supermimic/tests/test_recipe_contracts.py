@@ -18,7 +18,7 @@ from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import WorldModel
 from motrix_rl_supermimic.optim import policy_multiplier, trigger_decay
-from motrix_rl_supermimic.wm_graph import FlattenFullLoss
+from motrix_rl_supermimic.wm_graph import WMLoss
 from motrix_rl_supermimic.world_state import EuclideanState, StateTerm, WorldStateManager
 
 from motrix_env_core.config import configclass
@@ -67,8 +67,7 @@ def test_wm_loss_uses_inc_stats_for_scoring_and_out_stats_for_prediction(structu
     expected = ((wm.state_error(predicted, targets) / scale).square().mean(-1) * mask).sum() / batch
     expected_grads = torch.autograd.grad(expected, tuple(wm.parameters()))
 
-    module = FlattenFullLoss(wm, floor, window, batch, normalize_context=lambda xi: xi)
-    module.sync_norms(floor)
+    module = WMLoss(wm, floor, normalize_context=lambda xi: xi)
     actual = module(initial, actions, xis, targets, mask)
     torch.testing.assert_close(actual, expected)
     actual_grads = torch.autograd.grad(actual, tuple(wm.parameters()))

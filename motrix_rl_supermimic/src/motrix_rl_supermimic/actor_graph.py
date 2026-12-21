@@ -23,12 +23,12 @@ from motrix_rl_supermimic.actor import ActorLoss, ActorModels, ActorUpdate, proc
 from motrix_rl_supermimic.config import TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.loss_graph import capture_loss_graph
-from motrix_rl_supermimic.networks import Policy, RunningNorm
+from motrix_rl_supermimic.networks import PolicyBase, RunningNorm
 
 __all__ = ["ActorLossGraph"]
 
 
-GraphInputs = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+GraphInputs = tuple[torch.Tensor, ...]
 GraphOutputs = tuple[torch.Tensor, ...]
 InputSignature = tuple[tuple[tuple[int, ...], torch.dtype, torch.device, bool], ...]
 ModuleT = TypeVar("ModuleT", bound=nn.Module)
@@ -43,8 +43,11 @@ class NormalizerSnapshots:
     def model_view(self, module: ModuleT, norms: tuple[RunningNorm, ...]) -> ModuleT:
         # Deepcopy a private model shell, sharing child modules and parameters
         # except the explicitly supplied normalizers. No private module-tree writes.
-        memo = {id(child): child for child in module.children()}
+        # A shared ancestor would bypass the memo entry for a nested normalizer.
+        isolated = set(norms)
+        memo = {id(child): child for child in module.children() if isolated.isdisjoint(child.modules())}
         memo.update((id(parameter), parameter) for parameter in module.parameters())
+        memo.update((id(buffer), buffer) for buffer in module.buffers())
         for actual in norms:
             snapshot = copy.deepcopy(actual)
             memo[id(actual)] = snapshot
@@ -92,7 +95,7 @@ class ActorLossGraph:
     """
 
     def __init__(
-        self, pi: Policy, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg, *, nonfinite: torch.Tensor
+        self, pi: PolicyBase, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg, *, nonfinite: torch.Tensor
     ) -> None:
         self.gradients = ActorGradients(tuple(p for p in pi.parameters() if p.requires_grad), nonfinite)
         self.pi = pi
@@ -109,8 +112,11 @@ class ActorLossGraph:
         previous: torch.Tensor,
         obs: torch.Tensor,
         goal_sequence: torch.Tensor,
+        latent: torch.Tensor | None = None,
     ) -> ActorUpdate:
         args = tuple(x.contiguous() for x in (initial_flat, xi, frame, previous, obs, goal_sequence))
+        if latent is not None:
+            args += (latent.contiguous(),)
         key = tuple((tuple(x.shape), x.dtype, x.device, x.requires_grad) for x in args)
         if self.capture is None:
             self.capture = self._capture(args, key)
@@ -135,11 +141,15 @@ class ActorLossGraph:
 
     def _capture(self, args: GraphInputs, signature: InputSignature) -> CapturedActorLoss:
         norms = NormalizerSnapshots()
-        pi = norms.model_view(self.pi, (self.pi.obs_norm, self.pi.goal_norm))
+        pi = norms.model_view(self.pi, tuple(self.pi.normalizers().values()))
         wm, critic = self.models.wm, self.models.critic
+        wm_norms = (wm.in_norm, wm.out_norm, wm.inc_norm)
+        if wm.latent.running is not None:
+            wm_norms += (wm.latent.running,)
         models = ActorModels(
-            wm=norms.model_view(wm, (wm.in_norm, wm.out_norm, wm.inc_norm)),
+            wm=norms.model_view(wm, wm_norms),
             critic=norms.model_view(critic, (critic.norm,)),
+            history_mode=self.models.history_mode,
         )
         module = ActorLoss(pi, models, self.task, self.cfg)
         norms.sync()

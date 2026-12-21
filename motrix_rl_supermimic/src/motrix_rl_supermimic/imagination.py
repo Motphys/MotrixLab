@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -51,6 +51,8 @@ class ReferenceView:
 class ImaginationTerm(ABC):
     """Simulator-free task derivation owned by one build."""
 
+    # Optional differentiable conditioning computed from a packed state at each dynamics step.
+    dynamics_features: Callable[[torch.Tensor], torch.Tensor] | None = None
     mirror: TaskMirror | None = None
     evaluation_metadata: dict[str, str | int | float] = field(default_factory=dict)
     return_normalizer: float | None = None
@@ -135,6 +137,12 @@ class ImaginationContextFactory:
         self.action_dim = sum(part.stop - part.start for part in self.action_slices.values())
         self.dt = dt
         self._query_keys: dict[SimDataQuery, str] | None = None
+
+    def dynamics_context(self, state: WorldState, context: torch.Tensor) -> torch.Tensor:
+        """Condition normalized replay context on the current rollout state."""
+        if self.term.dynamics_features is None:
+            return context
+        return torch.cat((context, self.term.dynamics_features(self.world_state.pack(state))), -1)
 
     @property
     def query_keys(self) -> Mapping[SimDataQuery, str]:
