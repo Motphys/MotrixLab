@@ -127,7 +127,7 @@ class CheetahEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
 
         qpos = torch.zeros((num, self._reset_position.shape[1]), dtype=torch.float32)

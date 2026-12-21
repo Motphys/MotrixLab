@@ -193,7 +193,7 @@ class _AsyncEnv:
         self._state = self._make_state(1.0)
         return self._state
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         pass
 
 

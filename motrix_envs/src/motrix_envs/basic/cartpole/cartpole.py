@@ -86,7 +86,7 @@ class CartPoleEnv(DirectEnv):
         assert obs.shape == (self._num_envs, 4)
         state.obs.policy.copy_(obs)
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         cfg: CartPoleEnvCfg = self._cfg
         rows = env_ids.numel()
         scale = cfg.reset_noise_scale

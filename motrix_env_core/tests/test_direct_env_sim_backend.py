@@ -225,7 +225,7 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
             torch.from_numpy(np.concatenate([inputs["dof_pos"], inputs["dof_vel"], inputs["actuator_ctrls"]], axis=-1))
         )
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         rows = len(env_ids)
         dof_pos = np.full((rows, self.num_dof_pos), 2.0, dtype=np.float32)
         dof_vel = np.full((rows, self.num_dof_vel), 1.0, dtype=np.float32)
@@ -243,9 +243,9 @@ def test_direct_partial_reset_restarts_only_selected_episode_clocks() -> None:
     lengths: list[list[int]] = []
 
     class ClockEnv(_FakeDirectEnv):
-        def _reset_task(self, env_ids: torch.Tensor) -> None:
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             lengths.append(self.state.episode_steps[env_ids].tolist())
-            super()._reset_task(env_ids)
+            super()._reset_idx(env_ids)
 
     cfg = _FakeDirectCfg(ctrl_dt=0.01, max_episode_seconds=0.02)
     env = ClockEnv(cfg, 2, backend="fake-direct")

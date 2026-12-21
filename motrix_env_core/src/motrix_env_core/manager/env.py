@@ -721,7 +721,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                 # Episode reset wins when the public caller supplies overlapping sets.
                 sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
         self._final_obs = None
-        self._reset_rows(env_ids, sim_reset_ids)
+        self._execute_reset(env_ids, sim_reset_ids)
 
     def _clear_failed_rewards(self) -> None:
         self._reward_manager.clear_failed_rewards(self.engine_error_mask)
@@ -745,12 +745,12 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if env_ids.numel():
             self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
-            self._reset_rows(
+            self._execute_reset(
                 env_ids,
                 None if not sim_reset_ids.numel() else sim_reset_ids,
             )
 
-    def _reset_rows(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
+    def _execute_reset(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
         """Torch-control-plane reset shared by the public wrapper and the
         internal auto-reset flow."""
         if env_ids.numel():

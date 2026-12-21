@@ -252,7 +252,7 @@ class Humanoid3DEnv(DirectEnv):
             reward_components[k] = torch.where(terminated, torch.zeros_like(v), v)
         return rwd, reward_components
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         self._randomize_joints(env_ids)
 
     def _get_head_height(self, rows) -> torch.Tensor:

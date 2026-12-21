@@ -208,7 +208,7 @@ class FingerEnv(DirectEnv):
             # reproduces the legacy global ``num_contacts > 0`` check exactly.
             pending = self.sim_data["colliding"][env_ids].max(dim=-1).values > 0
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         raise NotImplementedError
 
 
@@ -296,7 +296,7 @@ class FingerSpinEnv(FingerEnv):
         state.terminated[:] = terminated
         return None
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         self._reset_collision_free_joint_angles(env_ids)
 
         self._actions[env_ids] = 0.0
@@ -418,7 +418,7 @@ class FingerTurnEnv(FingerEnv):
         state.terminated[:] = terminated
         return None
 
-    def _reset_task(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         self._reset_collision_free_joint_angles(env_ids)
 
