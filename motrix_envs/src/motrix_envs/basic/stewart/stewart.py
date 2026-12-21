@@ -684,7 +684,7 @@ class StewartEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         zeros3 = torch.zeros((num, 3), dtype=torch.float32)
 

@@ -127,12 +127,12 @@ final_frame = result.final_obs.obs.policy[..., -spec.policy.frame_space.shape[0]
 
 Observation term 始终只计算单帧。初始化和 step 末尾统一调用 `compute_observation(state)`，由 ObservationManager 提交一帧：episode-reset 行 repeat-fill，其余行 append。不增加 step 专用 compute hook，也不使用 pending/stepflag 判断调用来源。普通读取直接访问已发布的 state.obs；显式调用 compute 是一次发布，会重新求值并推进窗口，不承诺重复调用缓存。
 
-局部显式 episode reset 后使用 `reset_observation(state, reset_ids)`，只为指定行初始化窗口，不推进其他行；调用方显式表达范围，不由 manager 猜测。终态 preview 独立求值且不提交历史。外部直接编辑 simulator/task 状态后，须通过 episode reset 与显式目标行发布开始新轨迹，不悄悄替换既有帧。
+显式调用 `env.reset(env_ids)` 时，框架在返回全批状态前通过 `ObservationManager.publish_reset(env_ids)` 为选中的回合行初始化窗口，不推进其他行。终态 preview 独立求值且不提交历史。外部直接编辑 simulator/task 状态后，须通过 episode reset 与显式目标行发布开始新轨迹，不悄悄替换既有帧。
 
 ### 局部 episode reset 与 sim-reset-only
 
 - episode reset 标记目标行窗口待初始化；下一次发布用该 episode 的首帧填满，不混入旧 episode。
-- 直接 reset 不推进 control 时间；在下次 observation 发布前不把旧 observation 当新结果暴露。
+- 显式 episode reset 在返回前发布新回合首帧，不推进 control 时间。
 - sim-reset-only 不构成 episode 边界，保留已有历史；step 内触发的 sim-reset 在本控制步最终追加 reset 后实际观测。独立调用公共 reset 的 sim-only 行不会额外发布；读取 state.obs 仍是原值，下一次普通 compute/step 才追加新实际观测，不对这些行调用 episode 初始化入口。
 - 无关行窗口不受影响；多次查询或终态捕获不增加其他行历史。
 

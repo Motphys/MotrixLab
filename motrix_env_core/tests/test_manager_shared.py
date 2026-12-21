@@ -70,8 +70,8 @@ def test_shared_storage_across_terms_and_resets() -> None:
     env = ManagerEnv(cfg, num_envs=2, seed=2)
     other = ManagerEnv(cfg, num_envs=2, seed=2)
     env.physics_step = lambda: None
-    env.initialize()
-    other.initialize()
+    env.reset()
+    other.reset()
     actions = torch.tensor([[0.25], [0.75]])
     expected = torch.cat((actions - 2, actions), dim=1)
     torch.testing.assert_close(env.step(actions).obs.policy, expected)

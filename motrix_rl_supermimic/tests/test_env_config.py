@@ -141,8 +141,7 @@ def test_configured_goal_term_is_shared_by_real_and_imagined_observations() -> N
     cfg = ToyEnvCfg(goal_frames=3)
     cfg.observations["goal"] = {"offset": OffsetGoalCfg()}
     env = make_toy(num_envs=2, cfg=cfg)
-    env.initialize()
-    state = env.state
+    state = env.reset()
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     frame = env.command_terms["reference"].frame.clone()
     torch.testing.assert_close(state.obs["goal"], task.heads.goal(task.contexts.reference_context(frame)))
@@ -185,7 +184,7 @@ def test_observation_postprocessing_matches_real_environment(
 
         cfg.observations[name] = Group(enable_corruption=enable_corruption)
     env = make_toy(num_envs=2, cfg=cfg)
-    env.initialize()
+    env.reset()
     env.step(torch.tensor([[0.1], [-0.2]]))
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     state = torch.cat(
@@ -361,7 +360,7 @@ def test_real_goal_observation_does_not_build_imagined_task(monkeypatch) -> None
     monkeypatch.setattr(ImaginedTask, "__init__", forbidden)
 
     env = make_toy(num_envs=2, cfg=ToyEnvCfg(goal_frames=4))
-    env.initialize()
+    env.reset()
     env.command_terms["reference"].frame.fill_(1)
     env.step(torch.zeros(2, 1))
     target = torch.tensor(TARGETS[2 % len(TARGETS)])

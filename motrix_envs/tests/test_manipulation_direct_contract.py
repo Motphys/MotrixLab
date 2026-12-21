@@ -5,9 +5,9 @@
 
 Every manipulation Direct environment must follow the split:
 
-- ``reset(env_ids)`` only writes reset rows and returns ``None``;
+- ``reset(env_ids)`` publishes the selected rows and returns the full state;
 - ``compute_transition`` executes the read program exactly once at the top and
-  only fills reward / terminated / truncated / reward_terms / metrics — never obs;
+  advances task state and fills transition outputs, never obs;
 - ``compute_observation`` fully rebuilds obs from the cache left by the last
   read-program execution — it must not execute reads itself and must not
   modify reward, termination, or reward terms.
@@ -121,8 +121,13 @@ def test_compute_observation_reads_cache_without_executing(env_name: str) -> Non
     reward_terms_before = {key: value.clone() for key, value in state.reward_terms.items()}
 
     calls = _spy_execute(env)
-    env.compute_observation(state)
-    observed = state
+    # Selected resets may assemble the full batch again at the same control time.
+    scratch = EnvObs({name: torch.full_like(value, torch.nan) for name, value in state.obs.groups.items()})
+    observed = state.replace(obs=scratch)
+    rng_before = torch.get_rng_state()
+    env.compute_observation(observed)
+    assert torch.equal(torch.get_rng_state(), rng_before)
+    torch.testing.assert_close(observed.obs.groups, state.obs.groups, rtol=0, atol=0)
 
     # Observation must be served purely from cache.
     assert calls == []
@@ -139,7 +144,7 @@ def test_compute_observation_reads_cache_without_executing(env_name: str) -> Non
 
 
 @pytest.mark.parametrize("env_name", _MANIPULATION_ENVS)
-def test_reset_only_writes_reset_state(env_name: str) -> None:
+def test_partial_reset_preserves_unselected_observations(env_name: str) -> None:
     num_envs = 2
     env = registry.make(env_name, num_envs=num_envs)
     rng = np.random.default_rng(3)
@@ -151,10 +156,8 @@ def test_reset_only_writes_reset_state(env_name: str) -> None:
 
     result = env.reset(env_ids)
 
-    assert result is None
-    # Reset writes simulator rows (and refreshes their cache) but must not
-    # touch the published observation batch.
-    torch.testing.assert_close(env.state.obs.policy, obs_before, rtol=0, atol=0)
+    assert result.episode_steps[0] == 0
+    torch.testing.assert_close(result.obs.policy[1], obs_before[1], rtol=0, atol=0)
 
 
 def test_rm65_open_cabinet_arm_randomization_fallbacks_use_scalar_config() -> None:
@@ -167,7 +170,7 @@ def test_rm65_open_cabinet_arm_randomization_fallbacks_use_scalar_config() -> No
     # copies to exercise the scalar-fallback branches.
     env._arm_delay_lag_randomization_enabled = False
     env._arm_speed_acc_randomization_enabled = False
-    env.initialize()
+    env.reset()
     env.reset(torch.arange(3, dtype=torch.long))
     torch.testing.assert_close(
         env._arm_action_delay_steps_per_env,
@@ -197,7 +200,7 @@ def test_rm65_open_cabinet_arm_randomization_fallbacks_use_scalar_config() -> No
 
 def test_peg_time_limit_captures_owned_pre_reset_rows() -> None:
     env = registry.make("peg-insert", num_envs=3)
-    env.initialize()
+    env.reset()
     ids = torch.tensor([0, 2])
     env._episode_steps[ids] = env._max_episode_steps() - 1
     actions = torch.zeros(3, *env.action_space.shape)

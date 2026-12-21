@@ -90,7 +90,7 @@ class ArrayEnvState:
     # None when no row truncated or the implementation does not capture finals.
     final_obs: FinalObs | None = None
     # Raw completed-episode statistics for this boundary, keyed by configured
-    # metric name. Borrowed until the next step/reset/initialize; consumers own
+    # metric name. Borrowed until the next step/reset; consumers own
     # copying and accumulation across steps, independently of logging cadence.
     episode_metrics: Mapping[str, EpisodeMetricBatch] = dataclasses.field(default_factory=dict)
 
@@ -225,26 +225,28 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """Get the number of parallel environment rows."""
         return self._num_envs
 
-    def initialize(self) -> "ArrayEnvState":
-        """Create and return the initial environment transition state.
+    def reset(self, env_ids: torch.Tensor | None = None) -> ArrayEnvState:
+        """Restart episodes and return the full live state inside ``env.device_context()``.
 
-        Run initialization and interaction inside ``with env.device_context():``.
-
-        Episode bookkeeping is cleared, the frontend seeds its owned state,
-        and every lane is reset explicitly (no done-mask seeding trick).
-        The returned state is the live state also exposed through ``self.state``.
-        Initial zero-step resets publish no completed episodes. Reinitializing
-        ends any nonempty current episodes and exposes their raw statistics in
-        the returned state, replacing the previous boundary's episode outputs.
+        Call without IDs for the first reset or a fresh batch. A full reset
+        starts a new metrics boundary and reports any nonempty prior episodes.
+        After initialization, passing a 1-D integer tensor of row IDs restarts just those episodes,
+        publishing their first observations without advancing other rows.
+        Selected resets clear final_obs, retain reward and done flags, and accumulate
+        episode metrics at the current boundary. Neither form advances time.
         """
+        if env_ids is not None:
+            env_ids = self._normalize_reset_ids(env_ids)
+            self._execute_reset(env_ids)
+            return self._finish_selected_reset(env_ids)
+
         self._begin_step_metrics()
         self.engine_error_codes.zero_()
         self.engine_error_mask.zero_()
         self._final_obs = None
         self._truncated.zero_()
         self._init_owned_state()
-        self.reset(torch.arange(self._num_envs))
-        self._episode_steps.zero_()
+        self._execute_reset(torch.arange(self._num_envs, device=self.device))
         self._finalize_initial_state()
         state = self.state
         with self.perf.scope("observation"):
@@ -290,8 +292,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
 
         self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
-            self.reset(env_ids)
-            self._episode_steps.index_fill_(0, env_ids, 0)
+            self._execute_reset(env_ids)
 
     def _prepare_episode_reset(self, env_ids: torch.Tensor, capture_final_obs: bool) -> None:
         """Snapshot truncated rows before resetting any episode state."""
@@ -310,16 +311,33 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """Zero total and per-term rewards for rows selected by ``engine_error_mask``."""
 
     @abc.abstractmethod
-    def reset(self, env_ids: torch.Tensor) -> None:
-        """Write reset rows for the selected environments.
+    def _execute_reset(self, env_ids: torch.Tensor) -> None:
+        """Reset rows and clear episode counters after callbacks, without publishing observations."""
 
-        Direct callers must supply one-dimensional int64 row IDs on the
-        simulation device and run reset inside the environment device scope.
-        Subclasses address their simulator's rows themselves. Observation
-        generation is deferred until :meth:`compute_observation`, after reset
-        writes have completed. During initialization and auto-reset, episode
-        steps remain readable until reset returns, then clear before observation.
-        """
+    def _normalize_reset_ids(self, env_ids: torch.Tensor, label: str = "env_ids") -> torch.Tensor:
+        if not self.is_initialized:
+            raise RuntimeError("Call reset() without row IDs before resetting selected environments.")
+
+        if not isinstance(env_ids, torch.Tensor):
+            raise TypeError(f"Pass {label} as torch.tensor([...], dtype=torch.long).")
+        if env_ids.ndim != 1 or env_ids.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
+            raise TypeError(f"{label} must be a one-dimensional tensor with an integer dtype.")
+        return env_ids.to(device=self.device, dtype=torch.long)
+
+    def _finish_selected_reset(self, env_ids: torch.Tensor) -> ArrayEnvState:
+        self._final_obs = None
+        if env_ids.numel():
+            with self.perf.scope("observation"):
+                self._publish_reset_observation(env_ids)
+        return self.state
+
+    def _publish_reset_observation(self, env_ids: torch.Tensor) -> None:
+        """Stage the batch without advancing time, then publish only the reset rows."""
+        state = self.state
+        scratch = EnvObs({name: value.clone() for name, value in state.obs.groups.items()})
+        self.compute_observation(state.replace(obs=scratch))
+        for name, output in state.obs.groups.items():
+            output[env_ids] = scratch[name][env_ids]
 
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs | None:
         """Capture truncated rows before reset; default implementation is unsupported.
@@ -331,11 +349,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return None
 
     def _begin_step_metrics(self) -> None:
-        """Clear previous boundary's episode outputs before step/initialize.
+        """Clear previous boundary's episode outputs before step/full reset.
 
         The default has no episode outputs. Frontends that publish them clear
         only their ended buffers here, never the ongoing episode reductions.
-        Explicit resets stage into the current boundary instead; callers read
+        Selected resets stage into the current boundary instead; callers read
         ``state.episode_metrics`` after their last reset and record it once.
         """
 
@@ -415,7 +433,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         Timing: ``apply_action`` -> ``physics_step`` -> ``compute_transition``
         (the only full simulator-data refresh) -> episode bookkeeping ->
         optional pre-reset ``final_obs`` capture for truncated rows ->
-        ``reset(env_ids)`` for done rows (may refresh selected rows) ->
+        ``_execute_reset(env_ids)`` for done rows (may refresh selected rows) ->
         ``_pre_compute_observation`` (select endpoint buffers) ->
         ``compute_observation`` (whole-batch endpoint publication).
 
@@ -454,7 +472,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """
         if not self.is_initialized:
             with self.perf.scope("initialize"):
-                self.initialize()
+                self.reset()
 
         self._begin_step_metrics()
         self._prev_physics_step()

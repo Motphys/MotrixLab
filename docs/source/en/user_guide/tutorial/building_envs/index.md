@@ -18,8 +18,14 @@ see [Environment registration](direct_env.md#environment-registration) to publis
 
 ## Lifecycle overview
 
-Both workflows share the same vectorized environment lifecycle; `step(actions)` follows
-a fixed sequence:
+Both workflows share the same vectorized environment lifecycle. To start explicitly, call
+`state = env.reset()` without row IDs to reset all environments. If you call `env.step(actions)`
+first, the framework performs this initial full reset automatically. After that,
+`state = env.reset(env_ids)` returns a full-batch `ArrayEnvState` but publishes the first
+frame of a new episode only for the selected rows. Other rows' observation histories do not
+advance. Resets preserve the global control step count `env.common_steps`.
+
+`step(actions)` follows a fixed sequence:
 
 ```{image} /_static/images/tutorial/env-lifecycle-light.svg
 :alt: ArrayEnv single control step pipeline: apply_action, physics_step, compute_transition, truncation check, auto-reset, compute_observation
@@ -55,7 +61,7 @@ lives:
 | Task logic  | Hand-written inside environment hooks  | Declared per term in config; compiled into a kernel  |
 | Rewards     | Hand-written array math in `compute_transition` | `rewards` / `terminations` config groups    |
 | Observations| Hand-written assembly in `compute_observation`  | Named `observations` config groups (`policy`, optional `value`, task-specific groups) |
-| Reset logic | Hand-written `reset(env_ids)` override | `episode_reset` events, command reset hooks, and `sim_reset` events |
+| Reset logic | Hand-written `_reset_idx(env_ids)` override | `episode_reset` events, command reset hooks, and `sim_reset` events |
 | Typical use | Simple or highly customized tasks     | Compositional tasks such as locomotion               |
 
 For a simple task whose logic fits on one screen, the direct workflow is the least

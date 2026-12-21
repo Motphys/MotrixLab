@@ -99,7 +99,7 @@ class CartPoleDepthEnv(CartPoleEnv):
             depth = depth[env_ids]
         return torch.where(depth > 0, depth, 0.0)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         rows = env_ids.numel()
         self._reset_position[env_ids] = (
             torch.rand(rows, 2, dtype=torch.float32, generator=self._reset_rng) * 2.0 - 1.0

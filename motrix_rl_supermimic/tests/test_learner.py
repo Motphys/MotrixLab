@@ -38,7 +38,7 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
     """Only the supplied span enters replay and normalizer statistics."""
     torch.manual_seed(0)
     env = make_toy(num_envs=2, cfg=ToyEnvCfg(goal_frames=2))
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=8, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
@@ -93,7 +93,7 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
 def test_toy_training_smoke(tmp_path):
     torch.manual_seed(0)
     env = make_toy(num_envs=8, cfg=ToyEnvCfg(goal_frames=2))
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=32, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
@@ -122,7 +122,7 @@ def test_toy_training_smoke(tmp_path):
             overlap_wm=False,
         ),
     )
-    env.initialize()
+    env.reset()
     learner = Learner(cfg, ImaginedTask(env.cfg.for_imagined(), "cpu"), env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
     # Async ingestion is the only test feeder; WM loss must decrease.
     ingest_toy_steps(learner, env, 64)
@@ -157,7 +157,7 @@ def test_cached_critic_matches_uncached_updates(tmp_path):
     """Caching normalized features preserves losses and optimizer updates."""
     torch.manual_seed(17)
     env = make_toy(num_envs=4, cfg=ToyEnvCfg(goal_frames=2))
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=16, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(

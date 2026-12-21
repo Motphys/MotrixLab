@@ -365,7 +365,7 @@ class PegInsertEnv(DirectEnv):
 
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
 
         noise_scale = self._cfg.init_state.joint_pos_reset_noise_scale

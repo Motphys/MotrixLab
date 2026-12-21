@@ -35,7 +35,7 @@ class SkrlTorchEnvWrap(SkrlWrapper):
 
     def reset(self) -> tuple[torch.Tensor, Any]:
         with self._env.device_context():
-            state = self._env.initialize()
+            state = self._env.reset()
         return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), {
             "Reward": state.reward_terms,
             "metrics": state.process_metrics(),

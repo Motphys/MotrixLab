@@ -27,7 +27,7 @@ def test_walk_env_randomized_reset_samples_within_ranges():
     cfg = make_g129dof_walk_flat_cfg()
     env = ManagerEnv(cfg, num_envs=2)
     try:
-        env.initialize()
+        env.reset()
         names = (
             "randomize_kp",
             "randomize_damping",

@@ -66,21 +66,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _validate_reset_ids(env_ids: torch.Tensor, label: str) -> torch.Tensor:
-    """Validate one public reset id tensor before it enters the reset pipeline."""
-    if not isinstance(env_ids, torch.Tensor):
-        raise TypeError(
-            f"ManagerEnv.reset {label} must be a torch integer tensor, got {type(env_ids).__name__}; "
-            "use torch.tensor([...], dtype=torch.long)."
-        )
-    if env_ids.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
-        raise TypeError(
-            f"ManagerEnv.reset {label} must have an integer dtype, got {env_ids.dtype}; "
-            "use torch.tensor([...], dtype=torch.long)."
-        )
-    return env_ids
-
-
 @configclass
 class ManagerBasedEnvCfg(EnvCfg):
     """Python environment config with manager groups at the top level.
@@ -464,7 +449,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def state(self) -> ArrayEnvState:
         """Project the public state over the manager-owned runtime tensors."""
         if not self._observations_ready:
-            raise RuntimeError("Manager state is available after initialize() prepares observations.")
+            raise RuntimeError("Manager state is available after reset() prepares observations.")
         return ArrayEnvState(
             obs=self._observation_manager.observation,
             reward=self._reward_manager.total_reward,
@@ -487,7 +472,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     @property
     def observation_spec(self) -> ObservationSpec:
         if not self._observations_ready:
-            raise RuntimeError("Manager observation_spec is available after initialize().")
+            raise RuntimeError("Manager observation_spec is available after reset().")
         return self._observation_manager.spec
 
     @property
@@ -503,14 +488,14 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     @property
     def manager_layout(self) -> ManagerLayout:
         if self._compiled_manager_program is None:
-            raise RuntimeError("Manager layout is available after initialize() builds the manager kernels.")
+            raise RuntimeError("Manager layout is available after reset() builds the manager kernels.")
         return self._compiled_manager_program.layout
 
     @property
     def observation_groups(self) -> Mapping[str, ObservationGroupEntry]:
         """Return the initialized environment-local runtime observation groups."""
         if not self._observations_ready:
-            raise RuntimeError("Manager observation groups are available after initialize().")
+            raise RuntimeError("Manager observation groups are available after reset().")
         return MappingProxyType(self._observation_manager.groups)
 
     @property
@@ -691,12 +676,14 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
         return self._observation_manager.preview(env_ids)
 
-    def reset(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
+    def reset(self, env_ids: torch.Tensor | None = None, sim_reset_ids: torch.Tensor | None = None) -> ArrayEnvState:
         """Reset episode lanes fully and sim-reset the rest in one pass.
 
         ``env_ids`` and ``sim_reset_ids`` are integer torch tensors (the
         manager frontend's public currency).
 
+        Call ``reset()`` for a fresh batch. Pass an empty ``env_ids`` tensor
+        and explicit ``sim_reset_ids`` for simulator-only resets.
         Episode lanes (``env_ids``) run episode_reset events before manager
         resets; sim-reset lanes (``ctx.sim_reset_requested`` set
         mid-transition) skip them — with no lane terminating, they would not
@@ -706,22 +693,25 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         rows, and kernel inputs are reread once for the union. Simulator-only
         resets do not publish a new observation at the same control time;
         ordinary compute calls retain the published window until the next step
-        appends its endpoint. Episode-reset lanes instead publish a first frame
-        on the next compute call.
+        appends its endpoint. Episode-reset lanes publish their first frame before returning.
 
         Nonempty current episodes finish before their reductions are cleared;
         zero-step resets produce no samples. Read ``state.episode_metrics``
         after the final reset in this boundary and record it once before the
-        next step/initialization. Multiple resets append to the same outputs.
+        next step or full reset. Selected resets append to the same outputs.
         """
-        env_ids = _validate_reset_ids(env_ids, "env_ids").to(device=self.device, dtype=torch.long)
+        if env_ids is None:
+            if sim_reset_ids is not None:
+                raise ValueError("Pass explicit env_ids (empty for simulator-only reset) with sim_reset_ids.")
+            return super().reset()
+        env_ids = self._normalize_reset_ids(env_ids)
         if sim_reset_ids is not None:
-            sim_reset_ids = _validate_reset_ids(sim_reset_ids, "sim_reset_ids").to(device=self.device, dtype=torch.long)
+            sim_reset_ids = self._normalize_reset_ids(sim_reset_ids, "sim_reset_ids")
             if env_ids.numel() and sim_reset_ids.numel():
                 # Episode reset wins when the public caller supplies overlapping sets.
                 sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]
-        self._final_obs = None
-        self._reset_rows(env_ids, sim_reset_ids)
+        self._execute_reset(env_ids, sim_reset_ids)
+        return self._finish_selected_reset(env_ids)
 
     def _clear_failed_rewards(self) -> None:
         self._reward_manager.clear_failed_rewards(self.engine_error_mask)
@@ -745,12 +735,12 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if env_ids.numel():
             self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
-            self._reset_rows(
+            self._execute_reset(
                 env_ids,
                 None if not sim_reset_ids.numel() else sim_reset_ids,
             )
 
-    def _reset_rows(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
+    def _execute_reset(self, env_ids: torch.Tensor, sim_reset_ids: torch.Tensor | None = None) -> None:
         """Torch-control-plane reset shared by the public wrapper and the
         internal auto-reset flow."""
         if env_ids.numel():
@@ -793,7 +783,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         with self.perf.scope("reset_read_inputs"):
             self._sim_reads.execute(env_ids)
 
-    def reset_observation(self, state: ArrayEnvState, env_ids: torch.Tensor) -> None:
+    def _publish_reset_observation(self, env_ids: torch.Tensor) -> None:
         """Repeat-fill explicit episode-reset rows without advancing other lanes."""
         with self.perf.scope("observe"):
             self._observation_manager.publish_reset(env_ids)

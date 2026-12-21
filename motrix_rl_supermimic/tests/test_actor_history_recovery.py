@@ -31,7 +31,7 @@ def _make_learner(device: str, output: Path) -> tuple[Learner, SuperMimicEnv]:
     env_cfg = ToyEnvCfg(goal_frames=2)
     env_cfg.observations["policy"].history_length = 3
     env = make_toy(num_envs=1, cfg=env_cfg)
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=8, z_dim=4, wm_hidden=8, pi_ref_skip=False, wm_mirror=0.0, pi_ema=0.9),
         trainer=TrainerCfg(

@@ -248,7 +248,7 @@ class FrankaOpenCabinetEnv(DirectEnv):
 
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
 
         noise_pos = (torch.rand(num_reset, self._num_dof_pos, dtype=torch.float32) * 2.0 - 1.0) * 0.125

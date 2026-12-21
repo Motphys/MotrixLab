@@ -31,7 +31,7 @@ class FastSacStepResult:
     truncated: torch.Tensor
     final_obs: FinalObs | None
     info: dict
-    # Borrowed until the next environment step/reset/initialize.
+    # Borrowed until the next environment step or reset.
     episode_metrics: Mapping[str, EpisodeMetricBatch] = field(default_factory=dict)
 
 
@@ -78,7 +78,7 @@ class FastSacEnvWrap:
         return self._high_t.to(self.device)
 
     def reset(self) -> tuple[torch.Tensor, torch.Tensor]:
-        state = self._env.initialize()
+        state = self._env.reset()
         return state.obs.policy.to(self.device), state.obs.value_or_policy.to(self.device)
 
     @property

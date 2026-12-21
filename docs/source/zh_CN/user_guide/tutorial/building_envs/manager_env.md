@@ -46,13 +46,13 @@ import torch
 
 
 env = registry.make("my-task", num_envs=64)
-state = env.initialize()
+state = env.reset()
 spec = env.observation_spec
 policy = torch.nn.Linear(spec.policy.space.shape[0], env.action_space.shape[0])
 obs = state.obs["policy"]
 ```
 
-`initialize()` 返回首帧状态。在调用它之前读取 `env.observation_spec` 或 `env.state`
+`env.reset()` 返回首帧状态。环境尚未初始化时，读取 `env.observation_spec` 或 `env.state`
 会抛出 `RuntimeError`；读取这些属性不会自动初始化环境。
 
 观测配置的外层通过 `@configclass` 字段声明组名，每个观测组仅在 `terms` 字典中声明项，
@@ -78,6 +78,10 @@ Command 的同名 property 只声明实时 Query。数值项可绑定 Tensor 或
 Manager 前端的公开接口统一使用 torch：`step(actions)` 接收浮点动作张量；`reset(env_ids)`
 （含 `sim_reset_ids`）接收整数 `torch.Tensor`，例如 `env.reset(torch.tensor([0, 2], dtype=torch.long))`；
 传入 numpy 数组会抛出 `TypeError`。
+初始化后，若只想重置仿真而不结束回合，请显式传入空的回合行号：
+`env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=ids)`，其中 `ids` 为目标行号张量。
+仅重置仿真的行保留回合步数，不发布新观测。
+
 下图把各回调整合进流水线：绿色是 manager kernel 执行的部分——普通函数，
 由 manager 运行时按签名解析并批量调度；紫色是 manager 的主机侧 Python 回调，
 蓝色是框架——编排各阶段的宿主与其自身的数据通路：
@@ -278,7 +282,7 @@ gravity = FuncObservationCfg(
 
 函数首参数注解为 `ManagerContext`，返回注解为 `torch.Tensor`，输出是二维 `(N, D)`
 张量：`N` 为环境数，`D > 0` 为固定的单帧宽度，无需声明 `size`。
-首次 `initialize()` 先正式重置所有环境、读取仿真数据并更新命令，再用真实张量调用原始观测函数，
+首次 `reset()` 先正式重置所有环境、读取仿真数据并更新命令，再用真实张量调用原始观测函数，
 从 `(N, D)` 输出推导宽度。随后框架分配观测与历史缓冲、构建完整数值 kernel，并计算首帧；
 后续 `reset()` 复用已有规格和 kernel，不重复探测宽度或重新构建完整数值程序。
 

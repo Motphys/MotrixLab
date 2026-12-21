@@ -13,7 +13,7 @@ def test_depth_frames_shift_with_20ms_lag_and_refresh_only_reset_rows():
     cfg = registry.make_env_config("cartpole-depth")
     assert cfg.max_episode_seconds == pytest.approx(20.0)
     env = registry.make("cartpole-depth", num_envs=2, seed=42, headless=True)
-    initial = env.initialize().obs.policy.clone()
+    initial = env.reset().obs.policy.clone()
     assert initial.shape == (2, 2, 96, 96)
     assert initial.max() > 0
     assert torch.isfinite(initial).all()
@@ -54,7 +54,7 @@ def test_depth_frames_shift_with_20ms_lag_and_refresh_only_reset_rows():
 def test_depth_cartpole_reset_stays_within_configured_ranges():
     cfg = registry.make_env_config("cartpole-depth")
     env = registry.make("cartpole-depth", num_envs=32, seed=42, headless=True)
-    env.initialize()
+    env.reset()
     dof_pos = env.sim_data["dof_pos"]
     dof_vel = env.sim_data["dof_vel"]
     assert dof_pos[:, 0].abs().max().item() <= cfg.reset_cart_pos_range + 1e-6
@@ -66,7 +66,7 @@ def test_depth_cartpole_reset_stays_within_configured_ranges():
 def test_nonfinite_depth_cartpole_state_gets_a_finite_failure_reward(monkeypatch):
     cfg = registry.make_env_config("cartpole-depth")
     env = registry.make("cartpole-depth", num_envs=4, seed=42, headless=True)
-    env.initialize()
+    env.reset()
     execute = env.sim_data.execute
 
     def inject_invalid_state(env_ids=None):

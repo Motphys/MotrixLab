@@ -68,9 +68,10 @@ class _CounterEnv(ArrayEnv):
     def action_space(self) -> gym.spaces.Box:
         return self._action_space
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _execute_reset(self, env_ids: torch.Tensor) -> None:
         self.reset_rows.append(env_ids.clone())
         self.counters[env_ids.numpy()] = 0.0
+        self._episode_steps.index_fill_(0, env_ids, 0)
 
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
         return None
@@ -98,13 +99,27 @@ class _CounterEnv(ArrayEnv):
         raise NotImplementedError("The counter environment has no simulator or renderer")
 
 
+def test_selected_reset_requires_a_full_batch_and_does_not_advance_time() -> None:
+    env = _CounterEnv(with_value=True)
+    ids = torch.tensor([3, 1])
+    with pytest.raises(RuntimeError, match="without row IDs"):
+        env.reset(ids)
+    env.reset()
+    env.step(torch.zeros(4, 1))
+    state = env.reset(ids)
+    assert state.obs.policy[:, 0].tolist() == [1, 0, 1, 0]
+    assert state.obs["value"][:, 1].tolist() == [-1, 0, -1, 0]
+    assert state.episode_steps.tolist() == [1, 0, 1, 0]
+    assert env.common_steps.item() == 1
+
+
 def test_control_clock_survives_resets_and_reset_reads_completed_lengths() -> None:
     lengths = []
 
     class ClockEnv(_CounterEnv):
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _execute_reset(self, env_ids: torch.Tensor) -> None:
             lengths.append(self.state.episode_steps[env_ids])
-            super().reset(env_ids)
+            super()._execute_reset(env_ids)
 
     env = ClockEnv()
     clock = env.common_steps
@@ -114,7 +129,7 @@ def test_control_clock_survives_resets_and_reset_reads_completed_lengths() -> No
     state = _step(env)
     assert lengths[-1].tolist() == [2]
     assert state.episode_steps.tolist() == [2, 0, 2, 2]
-    state = env.initialize()
+    state = env.reset()
     assert lengths[-1].tolist() == [2, 0, 2, 2]
     assert not state.episode_steps.any()
     assert clock == 2
@@ -124,7 +139,7 @@ def test_control_clock_survives_resets_and_reset_reads_completed_lengths() -> No
 
 def test_array_env_does_not_impose_a_step_limit() -> None:
     env = _CounterEnv()
-    env.initialize()
+    env.reset()
     env.state.episode_steps.fill_(2)
     state = _step(env)
     assert not env.has_truncation
@@ -166,9 +181,9 @@ def _step(env: _CounterEnv) -> ArrayEnvState:
 
 def test_session_device_covers_rollout_and_reset_callbacks() -> None:
     class Task(_CounterEnv):
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _execute_reset(self, env_ids: torch.Tensor) -> None:
             assert torch.zeros(env_ids.numel()).device == self.device
-            super().reset(env_ids)
+            super()._execute_reset(env_ids)
 
         def compute_observation(self, state: ArrayEnvState) -> None:
             assert torch.zeros(1).device == self.device
@@ -181,7 +196,7 @@ def test_session_device_covers_rollout_and_reset_callbacks() -> None:
     actions = torch.zeros((env.num_envs, 1))
     with torch.device("meta"):
         with env.device_context():
-            env.initialize()
+            env.reset()
             env.reset(torch.tensor([1]))
             env.next_terminated[2] = True
             env.step(actions)
@@ -191,14 +206,14 @@ def test_session_device_covers_rollout_and_reset_callbacks() -> None:
 
 def test_failed_reset_restores_callers_device() -> None:
     class Task(_CounterEnv):
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _execute_reset(self, env_ids: torch.Tensor) -> None:
             assert torch.zeros(1).device == self.device
             raise ValueError("reset failed")
 
     env = Task()
     with torch.device("meta"):
         with pytest.raises(ValueError, match="reset failed"), env.device_context():
-            env.initialize()
+            env.reset()
         assert torch.zeros(1).device.type == "meta"
 
 
@@ -215,7 +230,7 @@ def test_observation_preparation_is_step_only_and_receives_post_reset_state() ->
             self._obs = self._zeros_obs(self.observation_spec)
 
     env = PreparingEnv()
-    initial = env.initialize()
+    initial = env.reset()
     env.compute_observation(env.state)
     assert env.prepare_calls == 0
     starting_obs = initial.obs.policy.clone()
@@ -234,8 +249,8 @@ def test_initial_state_finalization_receives_reset_data_before_observation_publi
             super().__init__()
             self.finalized_values: list[np.ndarray] = []
 
-        def reset(self, env_ids: torch.Tensor) -> None:
-            super().reset(env_ids)
+        def _execute_reset(self, env_ids: torch.Tensor) -> None:
+            super()._execute_reset(env_ids)
             self.counters[env_ids.numpy()] = len(self.reset_rows)
 
         def _finalize_initial_state(self) -> None:
@@ -245,7 +260,7 @@ def test_initial_state_finalization_receives_reset_data_before_observation_publi
     env = FinalizingEnv()
     assert env.reset_rows == []
     for reset_count in (1, 2):
-        state = env.initialize()
+        state = env.reset()
         assert len(env.reset_rows) == reset_count
         assert len(env.finalized_values) == reset_count
         np.testing.assert_array_equal(env.finalized_values[-1], np.full(4, reset_count))
@@ -254,7 +269,7 @@ def test_initial_state_finalization_receives_reset_data_before_observation_publi
 
 def test_physics_errors_merge_with_task_termination_and_auto_reset() -> None:
     env = _CounterEnv()
-    env.initialize()
+    env.reset()
     status = env.engine_error_codes
     env.next_errors[1] = 7
     env.next_terminated[2] = True
@@ -284,7 +299,7 @@ def test_physics_errors_merge_with_task_termination_and_auto_reset() -> None:
 @pytest.mark.parametrize("failed_reward", [float("nan"), float("inf"), -float("inf")])
 def test_physics_error_clears_nonfinite_reward_without_changing_healthy_rows(failed_reward: float) -> None:
     env = _CounterEnv()
-    env.initialize()
+    env.reset()
     env.next_errors[1] = 2
     env.next_terminated[2] = True
     env.counters[1] = failed_reward
@@ -298,7 +313,7 @@ def test_physics_error_clears_nonfinite_reward_without_changing_healthy_rows(fai
 
 def test_physics_error_preserves_time_limit_truncation() -> None:
     env = _FinalCounterEnv()
-    env.initialize()
+    env.reset()
     env.state.episode_steps[1] = 2
     env.next_errors[1] = 7
 
@@ -314,7 +329,7 @@ def test_physics_error_preserves_time_limit_truncation() -> None:
 @pytest.mark.parametrize("with_value", [False, True])
 def test_observation_spec_controls_state_allocation_and_optional_value(with_value: bool) -> None:
     env = _CounterEnv(with_value=with_value)
-    env.initialize()
+    env.reset()
     spec = env.observation_spec
     state = env.state
     assert spec.policy.history_length == 1
@@ -344,7 +359,7 @@ def test_manager_env_is_array_env_sibling_of_direct_env() -> None:
 @pytest.mark.parametrize("with_value", [False, True])
 def test_final_obs_absent_on_init_and_nontruncated_step(with_value: bool) -> None:
     env = _FinalCounterEnv(with_value=with_value)
-    env.initialize()
+    env.reset()
     initial = env.state
 
     assert initial.final_obs is None
@@ -370,7 +385,7 @@ def test_final_obs_absent_on_init_and_nontruncated_step(with_value: bool) -> Non
 @pytest.mark.parametrize("with_value", [False, True])
 def test_final_obs_contains_only_truncated_rows_before_auto_reset(with_value: bool) -> None:
     env = _FinalCounterEnv(with_value=with_value)
-    env.initialize()
+    env.reset()
     env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
     env.counters[:] = [10, 20, 30, 40]
     env.next_terminated[1] = True
@@ -405,9 +420,9 @@ def test_final_obs_contains_only_truncated_rows_before_auto_reset(with_value: bo
 
 
 @pytest.mark.parametrize("with_value", [False, True])
-def test_retained_final_obs_survives_later_steps_and_initialize(with_value: bool) -> None:
+def test_retained_final_obs_survives_later_steps_and_full_reset(with_value: bool) -> None:
     env = _FinalCounterEnv(with_value=with_value)
-    env.initialize()
+    env.reset()
     env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
     env.counters[:] = [10, 20, 30, 40]
     retained = _step(env)
@@ -428,7 +443,7 @@ def test_retained_final_obs_survives_later_steps_and_initialize(with_value: bool
     np.testing.assert_array_equal(later.final_obs.env_ids, [1, 3])
     np.testing.assert_array_equal(later.final_obs.obs.policy, [[23], [43]])
 
-    env.initialize()
+    env.reset()
 
     reinitialized = env.state
     assert reinitialized.final_obs is None
@@ -445,7 +460,7 @@ def test_retained_final_obs_survives_later_steps_and_initialize(with_value: bool
 @pytest.mark.parametrize("with_value", [False, True])
 def test_capture_request_preserves_truncation_and_reset(capture: bool, with_value: bool) -> None:
     env = _FinalCounterEnv(with_value=with_value)
-    env.initialize()
+    env.reset()
     env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
     env.next_terminated[1] = True
     state = env.step(torch.zeros((env.num_envs, 1)), capture_final_obs=capture)
@@ -466,7 +481,7 @@ def test_capture_request_preserves_truncation_and_reset(capture: bool, with_valu
 
 def test_capture_request_can_toggle_without_stale_final_obs_or_mutating_owned_snapshot() -> None:
     env = _FinalCounterEnv(with_value=True)
-    env.initialize()
+    env.reset()
     action = torch.zeros((env.num_envs, 1))
     env.state.episode_steps[0] = 2
     env.counters[0] = 10
@@ -503,7 +518,7 @@ def test_capture_request_can_toggle_without_stale_final_obs_or_mutating_owned_sn
 
 def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
     env = _TruncatingCounterEnv()
-    env.initialize()
+    env.reset()
     env.state.episode_steps[2] = 2
     env.counters[2] = 10.0
 
@@ -518,7 +533,7 @@ def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
 
 def test_metric_snapshots_preserve_scalar_counter_and_sum_precision() -> None:
     env = _CounterEnv()
-    state = env.initialize()
+    state = env.reset()
     total = torch.tensor(100_000_000.0, dtype=torch.float64)
     count = torch.tensor(2**24, dtype=torch.int64)
     state.metrics.update({"sum": total, "count": count, "trigger_rate": torch.tensor([True, False])})

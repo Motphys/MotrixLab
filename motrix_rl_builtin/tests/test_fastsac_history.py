@@ -87,7 +87,7 @@ def test_frame_views_are_copied_before_environment_buffer_reuse(with_value: bool
             torch.zeros(1, dtype=torch.long),
         )
 
-        def initialize(self) -> ArrayEnvState:
+        def reset(self) -> ArrayEnvState:
             return self.state
 
     env = Env()

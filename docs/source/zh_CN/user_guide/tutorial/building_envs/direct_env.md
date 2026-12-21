@@ -82,7 +82,7 @@ class CartPoleEnv(DirectEnv):
     def action_space(self):
         return self._action_space
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         rows = env_ids.numel()
         scale = self._cfg.reset_noise_scale
         self._reset_program.buffer("position")[env_ids] = (
@@ -120,7 +120,7 @@ class CartPoleEnv(DirectEnv):
 1. **配置**继承 `DirectEnvCfg`，声明场景与任务参数；
 2. **环境类**在构造函数中对 `self.sim` 编译查询与读写程序——这层边界见
    [SimBackend：与仿真器解耦](sim_backend.md)；
-3. **任务逻辑**写在 `reset` / `apply_action` / `compute_transition` / `compute_observation`
+3. **任务逻辑**写在 `_reset_idx` / `apply_action` / `compute_transition` / `compute_observation`
    四个生命周期钩子里。
 
 下一节先用生命周期图建立整体认识，再逐节展开配置与 SimBackend 程序的细节。
@@ -132,12 +132,12 @@ class CartPoleEnv(DirectEnv):
 就是 Direct 工作流需要填充的位置：
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-light.svg
-:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（reset(env_ids)）→ compute_observation（hook）
+:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-dark.svg
-:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（reset(env_ids)）→ compute_observation（hook）
+:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
 :class: only-dark
 ```
 
@@ -145,11 +145,22 @@ class CartPoleEnv(DirectEnv):
 
 | 钩子                                 | 职责                                                                                    |
 | ------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `reset(env_ids)`                     | 为选中的环境写入重置状态（随机化初始姿态等）；观测交给后续的 `compute_observation` |
+| `_reset_idx(env_ids)`                     | 为选中的环境写入重置状态（随机化初始姿态等）；由框架调度观测发布 |
 | `apply_action(actions, state)`       | 将动作写入仿真（通常是 ctrl 目标）                                                       |
 | `compute_transition(state)`          | 执行读取程序并派生 `state.reward`、`state.terminated` 等；这是每步唯一的全量数据刷新点，**不得**写 `state.obs` |
 | `compute_observation(state)`         | 纯粹用已刷新的仿真数据拼装 `state.obs`，不再执行读取                                     |
 | `observation_spec` / `action_space` | 作为 property 定义，通常在 `__init__` 中预构造；观测使用 `ObservationSpec`，其中 `policy` 由 `ObservationGroupSpec` 描述 |
+
+自定义 Direct 环境如果覆写了 `reset`，请将该方法改名为 `_reset_idx`，不要在钩子里发布观测。
+钩子可以从 `self.state.episode_steps[env_ids]` 读取原回合长度。返回后，框架只清零选中行的步数。
+
+在 `_reset_idx(env_ids)` 中只为选中行初始化传感器样本、延迟队列和观测历史，
+在 `compute_transition(state)` 中每个控制步更新一次。若任务提供超时重置前的 `final_obs`，
+应读取已更新的历史，不要再次追加当前帧。
+
+`compute_observation(state)` 只从缓存组装观测，完整写入传入的 `state.obs`。
+显式重置部分环境时，框架可能重新计算全批观测，但只发布选中行。
+因此，不要在这里采样噪声、更新缓存或推进历史，否则其他行也会受到影响。
 
 语义约定：
 

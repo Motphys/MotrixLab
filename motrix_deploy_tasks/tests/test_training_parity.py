@@ -69,7 +69,7 @@ def test_go2_training_and_deployment_task_golden_probe(env_name: str) -> None:
     velocity.lower = velocity.upper = (0.5, 0.0, 0.0)
     velocity.standing_probability = 0.0
     env = ManagerEnv(cfg, num_envs=1, headless=True)
-    env_state = env.initialize()
+    env_state = env.reset()
     probe = _make_env_probe(env)
     robot_state = _robot_state_from_env(env_state, probe)
     context = ControlContext(
@@ -129,7 +129,7 @@ def test_go2_gait_phase_matches_training_across_standing_and_restart(env_name: s
     cfg = registry.make_env_config(env_name, mode="play")
     cfg.event_cfgs()["reset_state"].params["spawn_xy_range"] = 0.0
     env = ManagerEnv(cfg, num_envs=1, headless=True)
-    env.initialize()
+    env.reset()
     probe = _make_env_probe(env)
     task = Go2WalkPolicyProcessor(profile.task, profile.robot)
     moving = torch.tensor([[0.2, 0.0, 0.0]], dtype=torch.float32)

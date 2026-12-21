@@ -94,8 +94,10 @@ def test_generate_snapshot_initializes_registered_env(monkeypatch, tmp_path):
     class FakeArrayEnv:
         device_context = staticmethod(nullcontext)
 
+        def reset(self) -> None:
+            self.initialized = True
+
     env = FakeArrayEnv()
-    env.initialize = lambda: setattr(env, "initialized", True)
     monkeypatch.setattr(generate_env_snapshot, "ArrayEnv", FakeArrayEnv)
     make_calls = []
     snapshot_calls = []
@@ -141,7 +143,7 @@ def test_generate_snapshot_requires_force_to_overwrite_existing_image(monkeypatc
     class FakeArrayEnv:
         device_context = staticmethod(nullcontext)
 
-        def initialize(self):
+        def reset(self) -> None:
             pass
 
     env = FakeArrayEnv()

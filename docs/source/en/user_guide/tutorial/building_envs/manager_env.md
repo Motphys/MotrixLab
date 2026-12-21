@@ -50,14 +50,14 @@ import torch
 
 
 env = registry.make("my-task", num_envs=64)
-state = env.initialize()
+state = env.reset()
 spec = env.observation_spec
 policy = torch.nn.Linear(spec.policy.space.shape[0], env.action_space.shape[0])
 obs = state.obs["policy"]
 ```
 
-`initialize()` returns the first-frame state. Reading `env.observation_spec` or `env.state`
-before calling it raises `RuntimeError`; accessing these properties does not initialize
+`env.reset()` returns the first-frame state. Reading `env.observation_spec` or `env.state`
+before initialization raises `RuntimeError`; accessing these properties does not initialize
 the environment automatically.
 
 The outer observation config declares group names as `@configclass` fields. Each observation
@@ -88,7 +88,12 @@ Import `Mapping` from `collections.abc`. The sections below cover each group and
 semantics match DirectEnv. The manager frontend's public currency is uniformly torch:
 `step(actions)` takes floating-point action tensors; `reset(env_ids)` (including
 `sim_reset_ids`) takes integer `torch.Tensor`s, e.g. `env.reset(torch.tensor([0, 2], dtype=torch.long))`; passing a
-numpy array raises a `TypeError`. The figure below integrates the term callbacks into the
+NumPy array raises a `TypeError`. After initialization, to reset only the simulator without
+ending episodes, pass an empty tensor of episode IDs explicitly:
+`env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=ids)`, where `ids` is the tensor
+of target rows. Simulator-only resets preserve episode lengths and publish no new observations.
+
+The figure below integrates the term callbacks into the
 pipeline: green parts run inside manager kernels — plain functions the manager runtime
 resolves by signature and dispatches as batched tensor calls — purple parts are the
 manager's host-side Python callbacks, and blue parts are the framework — the
@@ -316,7 +321,7 @@ gravity = FuncObservationCfg(
 Annotate the first parameter as `ManagerContext` and the return as `torch.Tensor`.
 Return a two-dimensional `(N, D)` tensor: `N` is the environment count and `D > 0` is
 the fixed single-frame width; no `size` declaration is needed.
-The first `initialize()` formally resets all environments, reads simulation data, and
+The first `reset()` formally resets all environments, reads simulation data, and
 updates commands before calling the raw observation functions with real tensors to infer
 widths from their `(N, D)` outputs. The framework then allocates observation and history
 buffers, builds the full numerical kernels, and computes the first frame. Subsequent

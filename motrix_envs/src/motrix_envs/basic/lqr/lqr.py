@@ -152,7 +152,7 @@ class LqrEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num_envs = env_ids.numel()
 
         qpos = torch.randn(num_envs, self._nq, dtype=torch.float32)

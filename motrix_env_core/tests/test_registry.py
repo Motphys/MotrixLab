@@ -205,7 +205,7 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
         def compute_transition(self, state):
             return state
 
-        def reset(self, env_ids):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     record = RecordConfig(width=640, height=480)
@@ -240,7 +240,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
         def compute_transition(self, state):
             return state
 
-        def reset(self, env_ids):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     class BackendConstructionReached(Exception):
@@ -302,7 +302,7 @@ def test_environment_creation_rejects_compile_only_backends(workflow, headless, 
         def compute_transition(self, state):
             pass
 
-        def reset(self, env_ids):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     with pytest.raises(ValueError, match="Backend 'compile-only'.*cannot create a DirectEnv or ManagerEnv") as exc_info:
@@ -353,7 +353,7 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
         def compute_transition(self, state: ArrayEnvState) -> None:
             return state
 
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     with torch.device("meta"):
@@ -361,7 +361,7 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
             env = registry.make(env_name, num_envs=2, sim="fake-registry")
             assert torch.empty(0).device.type == "meta"
             with env.device_context():
-                env.initialize()
+                env.reset()
                 assert torch.empty(0).device == env.device
                 raise RuntimeError("rollout interrupted")
         assert torch.empty(0).device.type == "meta"
@@ -428,7 +428,7 @@ def test_direct_env_resolves_sim_backend_through_registry():
         def compute_transition(self, state: ArrayEnvState) -> None:
             return state
 
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     env = registry.make(env_name, num_envs=2, sim="fake-registry")

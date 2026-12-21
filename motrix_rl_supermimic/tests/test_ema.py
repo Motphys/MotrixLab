@@ -16,7 +16,7 @@ def test_ema_averages_and_checkpoints(tmp_path):
     register_toy()
     torch.manual_seed(0)
     env = make_toy(num_envs=8, cfg=ToyEnvCfg(goal_frames=2))
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=32, pi_ema=0.995, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
@@ -95,7 +95,7 @@ def test_ema_averages_and_checkpoints(tmp_path):
 def test_ema_can_be_disabled(tmp_path):
     register_toy()
     env = make_toy(num_envs=4, cfg=ToyEnvCfg(goal_frames=2))
-    env.initialize()
+    env.reset()
     cfg = SuperMimicCfg(
         agent=AgentCfg(hidden=16, pi_ema=0.0, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(

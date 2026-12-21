@@ -158,7 +158,7 @@ class PointMassEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
 
         # Random initial position within a range for the point mass (only x, y)

@@ -34,7 +34,7 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
                 episode_steps=torch.zeros(1, dtype=torch.long),
             )
 
-        def initialize(self) -> ArrayEnvState:
+        def reset(self) -> ArrayEnvState:
             self.state.obs.policy[0, :3].copy_(self.command_terms["velocity"].command[0])
             return self.state
 

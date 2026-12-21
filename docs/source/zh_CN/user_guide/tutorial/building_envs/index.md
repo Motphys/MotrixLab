@@ -15,7 +15,12 @@
 
 ## 生命周期总览
 
-两种工作流共享同一个向量化环境生命周期，`step(actions)` 的固定时序为：
+两种工作流共享同一个向量化环境生命周期。首次显式重置须用 `state = env.reset()` 重置全部环境；
+如果直接调用 `env.step(actions)`，框架会先自动完成首次全量重置。
+此后 `state = env.reset(env_ids)` 返回全批 `ArrayEnvState`，只为选中行发布新回合的首帧，
+不推进其他行的观测历史。重置不会改变全局控制步数 `env.common_steps`。
+
+`step(actions)` 的固定时序为：
 
 ```{image} /_static/images/tutorial/env-lifecycle-light.svg
 :alt: ArrayEnv 单个控制步流水线：apply_action → physics_step → compute_transition → 截断判定 → auto-reset → compute_observation
@@ -47,7 +52,7 @@ MotrixLab 提供两种环境工作流，区别在于任务逻辑写在哪里：
 | 任务逻辑  | 在环境类钩子中手写                  | 在配置中逐项声明，由 manager 编译为 kernel  |
 | 奖励/终止 | `compute_transition` 中手写数组运算 | `rewards` / `terminations` 配置组               |
 | 观测      | `compute_observation` 中手写拼接    | 命名 `observations` 配置组（`policy`、可选 `value`、任务自定义组）       |
-| 重置逻辑  | 覆写 `reset(env_ids)` 手写          | `episode_reset` 事件、command 重置钩子和 `sim_reset` 事件 |
+| 重置逻辑  | 覆写 `_reset_idx(env_ids)` 手写          | `episode_reset` 事件、command 重置钩子和 `sim_reset` 事件 |
 | 典型场景  | 简单或高度定制的任务                | locomotion 等组合式任务                         |
 
 简单任务的逻辑一目了然，直接工作流最省事；当奖励、观测、终止各项的数量多、需要在多个

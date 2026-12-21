@@ -418,7 +418,7 @@ class SuperMimicTrainer(TrainerBase):
         with env.device_context():
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
-            env.initialize()
+            env.reset()
             observation_spec = env.observation_spec
             obs_dim = observation_spec.policy.frame_space.shape[0]
             action_dim = env.action_space.shape[0]

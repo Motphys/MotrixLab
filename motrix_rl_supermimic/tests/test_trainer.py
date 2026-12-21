@@ -548,7 +548,7 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
     )
     monkeypatch.setattr(ToyEnvCfg, "reference_action", lambda self: _RandomReference())
     play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2))
-    play_env.initialize()
+    play_env.reset()
     cfg.trainer.iterations = 1
     from motrix_rl_supermimic.learner import Learner
 
@@ -567,7 +567,7 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
         pass
 
     play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2))
-    play_env.initialize()
+    play_env.reset()
 
     def stop_step(action):
         torch.testing.assert_close(action, learner.pi.reference_action.offset.expand_as(action))

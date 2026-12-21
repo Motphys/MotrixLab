@@ -86,7 +86,7 @@ class CartPoleEnv(DirectEnv):
     def action_space(self):
         return self._action_space
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         rows = env_ids.numel()
         scale = self._cfg.reset_noise_scale
         self._reset_program.buffer("position")[env_ids] = (
@@ -125,7 +125,7 @@ Three core elements of DirectEnv are visible in the example:
 1. The **config** inherits `DirectEnvCfg` and declares the scene and task parameters;
 2. The **environment class** compiles queries and read/write programs against `self.sim`
    in its constructor — see [SimBackend: Decoupling from the Simulator](sim_backend.md);
-3. The **task logic** lives in the four lifecycle hooks `reset` / `apply_action` /
+3. The **task logic** lives in the four lifecycle hooks `_reset_idx` / `apply_action` /
    `compute_transition` / `compute_observation`.
 
 The next section builds the big picture with the lifecycle figure, before the details of
@@ -139,12 +139,12 @@ sequence below, the four orange-highlighted stages are exactly what a direct wor
 fills in:
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-light.svg
-:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (reset(env_ids)), compute_observation (hook)
+:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-dark.svg
-:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (reset(env_ids)), compute_observation (hook)
+:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
 :class: only-dark
 ```
 
@@ -152,11 +152,26 @@ Hooks a subclass implements:
 
 | Hook                                        | Responsibility                                                                        |
 | ------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `reset(env_ids)`                            | Write reset state (randomized initial poses, ...) for the selected rows; observations are produced afterwards by `compute_observation` |
+| `_reset_idx(env_ids)`                            | Write reset state (randomized initial poses, ...) for the selected rows; the framework schedules observation publication |
 | `apply_action(actions, state)`              | Write the action into the simulator (usually ctrl targets)                             |
 | `compute_transition(state)`                 | Execute the read program and derive `state.reward`, `state.terminated`, ...; this is the only full data refresh of a step and must **not** write `state.obs` |
 | `compute_observation(state)`                | Assemble `state.obs` purely from already refreshed simulator data, without further reads |
 | `observation_spec` / `action_space`        | Defined as properties, usually pre-built in `__init__`; observations use `ObservationSpec` with `policy` described by `ObservationGroupSpec` |
+
+If your custom Direct environment overrides `reset`, rename that method to `_reset_idx`.
+Do not publish observations in this hook. It can read the previous episode lengths from
+`self.state.episode_steps[env_ids]`. The framework clears only the selected rows' counters
+once the hook returns.
+
+In `_reset_idx(env_ids)`, initialize sensor samples, delay queues, and observation history
+only for the selected rows. Update them once per control step in `compute_transition(state)`.
+If the task captures `final_obs` before a timeout reset, read the updated history without
+appending the current frame again.
+
+In `compute_observation(state)`, use cached inputs to fill every group in the supplied
+`state.obs`. An explicit partial reset may recompute the full batch but publish only the
+selected rows. Drawing noise, updating caches, or advancing history here would also affect
+other rows.
 
 Semantics:
 

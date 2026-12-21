@@ -61,13 +61,13 @@ def _make_env():
     observation_spec = ObservationSpec({"policy": ObservationGroupSpec(policy_space)})
 
     def read_spec() -> ObservationSpec:
-        if not env.initialize.called:
+        if not env.reset.called:
             raise RuntimeError("Observation spec requires initialization")
         return observation_spec
 
     type(env).observation_spec = PropertyMock(side_effect=read_spec)
     env.state = state
-    env.initialize.return_value = state
+    env.reset.return_value = state
     env.step.return_value = state
     return env
 
@@ -89,13 +89,13 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     wrapped = _wrap_env(monkeypatch, env, renderer)
 
     assert isinstance(wrapped, FastSacEnvWrap)
-    env.initialize.assert_not_called()
+    env.reset.assert_not_called()
     initial = wrapped.reset()
     assert wrapped.observation_spec.policy.space.shape == (_OBS_DIM,)
-    assert initial[0] is env.initialize.return_value.obs.policy
-    env.initialize.assert_called_once_with()
+    assert initial[0] is env.reset.return_value.obs.policy
+    env.reset.assert_called_once_with()
     wrapped.reset()
-    assert env.initialize.call_count == 2
+    assert env.reset.call_count == 2
     result = wrapped.step(torch.zeros((_NUM_ENVS, _ACT_DIM)))
     assert isinstance(result, FastSacStepResult)
     tensors = (*initial, result.obs, result.critic_obs, result.reward, result.terminated, result.truncated)
@@ -106,7 +106,7 @@ def test_rl_trainer_supports_sim_backend(monkeypatch) -> None:
     result.info["consumer_note"] = True
     assert result.episode_metrics is env.state.episode_metrics
     wrapped.reset()
-    assert env.initialize.call_count == 3
+    assert env.reset.call_count == 3
 
     actions = env.step.call_args.args[0]
     assert isinstance(actions, torch.Tensor)
@@ -182,7 +182,7 @@ class _AsyncEnv:
     def state(self):
         return self._state
 
-    def initialize(self):
+    def reset(self) -> ArrayEnvState:
         self._initialized = True
         self._state = self._make_state(0.0)
         return self._state
@@ -193,8 +193,8 @@ class _AsyncEnv:
         self._state = self._make_state(1.0)
         return self._state
 
-    def reset(self, data):
-        return self._make_state(0.0).obs, {}
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
+        pass
 
 
 class _AsyncTestEnv(_AsyncEnv, DirectEnv):

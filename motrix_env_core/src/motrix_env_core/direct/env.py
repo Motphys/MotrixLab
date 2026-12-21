@@ -11,7 +11,8 @@ and write programs against it. No concrete simulator type crosses this module.
 
 from __future__ import annotations
 
-from typing import TypeVar
+import abc
+from typing import TypeVar, final
 
 import torch
 
@@ -44,6 +45,13 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
 
     Concrete environments own their model/data query declarations and compile
     those programs in their own constructors.
+
+    Initialize sensor samples and history for selected rows in ``_reset_idx``.
+    Advance them once per control step in ``compute_transition``, before
+    terminal observations are captured. Neither hook writes ``state.obs``.
+    ``compute_observation`` may run again for the same control time, including
+    when only another row resets. Fill the supplied observation groups from
+    cached inputs without drawing randomness or mutating any other state.
     """
 
     def __init__(
@@ -93,6 +101,15 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         max_episode_steps = self._max_episode_steps()
         if max_episode_steps:
             self._truncated[:] = self._episode_steps >= max_episode_steps
+
+    @final
+    def _execute_reset(self, env_ids: torch.Tensor) -> None:
+        self._reset_idx(env_ids)
+        self._episode_steps.index_fill_(0, env_ids, 0)
+
+    @abc.abstractmethod
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
+        """Reset simulator and task state while the previous episode lengths are still readable."""
 
     def _init_owned_state(self) -> None:
         self._obs_buffers = (self._zeros_obs(self.observation_spec), self._zeros_obs(self.observation_spec))

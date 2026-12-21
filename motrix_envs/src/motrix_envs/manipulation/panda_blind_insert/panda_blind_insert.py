@@ -129,7 +129,7 @@ class PandaBlindInsertEnv(DirectEnv):
         self._current_actions = torch.zeros((num_envs, self._action_dim), dtype=torch.float32)
         self._joint_targets = torch.zeros((num_envs, _NUM_ARM), dtype=torch.float32)
         self._history = torch.zeros((num_envs, self._history_len, self._frame_obs_dim), dtype=torch.float32)
-        self._history_needs_reset = torch.ones(num_envs, dtype=torch.bool)
+        self._value_frame = torch.empty((num_envs, self._value_obs_dim), dtype=torch.float32)
         # The peg is fixed to the hand. Preserve the grasp indicator in the value observation.
         self._grasped = torch.ones(num_envs, dtype=torch.bool)
         self._drop_count = torch.zeros(num_envs, dtype=torch.float32)
@@ -158,7 +158,7 @@ class PandaBlindInsertEnv(DirectEnv):
         self._reset_program.buffer("socket_rotation")[env_ids, 0] = self._socket_rotation
         self._reset_program.execute(env_ids)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         count = env_ids.numel()
         noise_scale = self._cfg.init_state.joint_pos_reset_noise_scale
         noise = torch.empty((count, _NUM_ARM), dtype=torch.float32).uniform_(
@@ -197,7 +197,6 @@ class PandaBlindInsertEnv(DirectEnv):
         self._mouth_seen[env_ids] = False
         self._hold_count[env_ids] = 0
         self._xy_watermark[env_ids] = math.inf
-        self._history_needs_reset[env_ids] = True
 
         metrics = self._insertion_metrics(env_ids)
         gripper_pos = self.sim_data["gripper_pos"][:, 0][env_ids]
@@ -208,6 +207,9 @@ class PandaBlindInsertEnv(DirectEnv):
         self._prev_xy[env_ids] = metrics["xy"]
         self._prev_depth[env_ids] = metrics["depth"]
         self._prev_height[env_ids] = self._height_above_socket(metrics["peg"], metrics["socket"])
+        value = self._build_value_frame(metrics, gripper_pos, gripper_quat, env_ids)
+        self._value_frame[env_ids] = value
+        self._history[env_ids] = value[:, None, : self._frame_obs_dim]
 
     def _write_controls(self, target: torch.Tensor, env_ids: torch.Tensor | None = None) -> None:
         ctrl = self._ctrl_writes.buffer("ctrl")
@@ -357,14 +359,22 @@ class PandaBlindInsertEnv(DirectEnv):
             }
         )
 
-    def _observation_frames(self, rows: slice | torch.Tensor = slice(None)) -> tuple[torch.Tensor, torch.Tensor]:
+        self._value_frame = self._build_value_frame(metrics, gripper_pos, gripper_quat)
+        self._history = append_observation(self._history, self._value_frame[:, : self._frame_obs_dim])
+
+    def _build_value_frame(
+        self,
+        metrics: dict[str, torch.Tensor],
+        gripper_pos: torch.Tensor,
+        gripper_quat: torch.Tensor,
+        rows: slice | torch.Tensor = slice(None),
+    ) -> torch.Tensor:
+        """The critic sees the policy frame followed by privileged insertion features."""
         joints = self.sim_data["robot_joint_pos"][rows]
         velocities = self.sim_data["robot_joint_vel"][rows]
-        gripper_pos = self.sim_data["gripper_pos"][:, 0][rows]
-        gripper_quat = self.sim_data["gripper_quat"][:, 0][rows]
         ee_vel = self.sim_data["gripper_lin_vel"][rows]
         tracking_residual = self._joint_targets[rows] - joints[:, :_NUM_ARM]
-        frame = torch.cat(
+        return torch.cat(
             [
                 joints - self._default_joint_pos,
                 velocities,
@@ -373,13 +383,6 @@ class PandaBlindInsertEnv(DirectEnv):
                 self._current_actions[rows],
                 tracking_residual,
                 ee_vel,
-            ],
-            dim=-1,
-        )
-        metrics = self._insertion_metrics(rows)
-        value = torch.cat(
-            [
-                frame,
                 metrics["peg"] - metrics["socket"],
                 metrics["socket"] - gripper_pos,
                 metrics["depth"][:, None],
@@ -389,16 +392,13 @@ class PandaBlindInsertEnv(DirectEnv):
             ],
             dim=-1,
         )
-        return frame, value
 
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        frame, value = self._observation_frames(env_ids)
-        history = append_observation(self._history[env_ids], frame)
-        return FinalObs(env_ids, EnvObs({"policy": history.flatten(1), "value": value}))
+        # The transition already appended the terminal frame. Tensor indexing owns both snapshots.
+        return FinalObs(
+            env_ids, EnvObs({"policy": self._history[env_ids].flatten(1), "value": self._value_frame[env_ids]})
+        )
 
     def compute_observation(self, state: ArrayEnvState) -> None:
-        frame, value = self._observation_frames()
-        self._history = append_observation(self._history, frame, self._history_needs_reset)
-        self._history_needs_reset.zero_()
         state.obs.policy.copy_(self._history.flatten(1))
-        state.obs["value"].copy_(value)
+        state.obs["value"].copy_(self._value_frame)

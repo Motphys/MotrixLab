@@ -56,10 +56,10 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
     rng = torch.get_rng_state()
-    full.initialize()
+    full.reset()
     expected_rng = torch.get_rng_state()
     torch.set_rng_state(rng)
-    collector.initialize()
+    collector.reset()
     assert torch.equal(torch.get_rng_state(), expected_rng)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     assert set(task.heads.observation_spec.groups) == {"policy", "value", "goal"}
@@ -89,7 +89,7 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
         assert torch.equal(torch.get_rng_state(), expected_rng)
         assert set(projected_result.obs.groups) == {"policy", "goal"}
         frame = projected_result.obs.policy.reshape(2, -1)
-        if operation is initialize:
+        if operation is full_reset:
             history.initialize(frame)
         else:
             history.append(frame, projected_result.done)
@@ -105,11 +105,10 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
             )
             torch.testing.assert_close(projected_result.final_obs.obs["goal"], full_result.final_obs.obs["goal"])
 
-    def initialize(env: SuperMimicEnv) -> ArrayEnvState:
-        env.initialize()
-        return env.state
+    def full_reset(env: SuperMimicEnv) -> ArrayEnvState:
+        return env.reset()
 
-    compare(initialize)
+    compare(full_reset)
     for _ in range(3):
         compare(lambda env: env.step(torch.full((2, 1), 0.1)))
         expected = full.snapshot_transition(full.state)
@@ -118,12 +117,8 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
         for name in actual:
             torch.testing.assert_close(actual[name], expected[name])
 
-    def reset(env: SuperMimicEnv) -> ArrayEnvState:
-        env.reset(torch.tensor([1]))
-        return env.state
-
-    reset(full)
-    reset(collector)
+    full.reset(torch.tensor([1]))
+    collector.reset(torch.tensor([1]))
     assert cfg.observations == source_groups
     assert cfg.observations["policy"].history_length == 10
     # The learner retains the real critic mathematics, rather than a dummy value.
@@ -226,8 +221,8 @@ def test_collection_normalizes_supported_declarations_without_mutating_source(
     assert projected.observation_cfgs()["policy"]["task"] is not original_term
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
-    full.initialize()
-    collector.initialize()
+    full.reset()
+    collector.reset()
     model = full.observation_spec.policy
     actual = collector.observation_spec.policy
     assert actual.history_length == 1
@@ -254,10 +249,10 @@ def test_collection_term_history_preserves_group_noise_and_rng(eager_compile: No
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
     rng = torch.get_rng_state()
-    full.initialize()
+    full.reset()
     expected_rng = torch.get_rng_state()
     torch.set_rng_state(rng)
-    collector.initialize()
+    collector.reset()
     torch.testing.assert_close(collector.state.obs.policy, full.state.obs.policy)
     assert torch.equal(torch.get_rng_state(), expected_rng)
     for _ in range(2):
@@ -282,8 +277,8 @@ def test_collection_group_level_history_zero_preserves_flat_frame_contract(eager
     projected = cfg.for_collection()
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
-    full.initialize()
-    collector.initialize()
+    full.reset()
+    collector.reset()
     assert source.history_length == 0
     assert source.flatten_history_dim == flatten
     assert projected.observations["policy"] is not source

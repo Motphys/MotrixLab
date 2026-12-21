@@ -47,7 +47,7 @@ def test_multiterm_frame_history_matches_replay_and_rolls_during_imagination(tmp
     env_cfg = ToyEnvCfg(goal_frames=2)
     env_cfg.observations["policy"] = _FramePolicyCfg(history_length=history_length)
     env = make_toy(num_envs=2, cfg=env_cfg)
-    env.initialize()
+    env.reset()
     task = ImaginedTask(env.cfg.for_imagined(), "cpu")
     spec = task.heads.observation_spec.policy
     assert spec.frame_space.shape == (4,)

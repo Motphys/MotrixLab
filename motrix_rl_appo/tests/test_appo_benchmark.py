@@ -91,13 +91,13 @@ class FakeEnv:
     def __init__(self) -> None:
         self.obs = torch.zeros(2, 2)
         self.steps = 0
-        self.initializations = 0
+        self.reset_calls = 0
         self.closes = 0
         self.fail = False
         self.state: ArrayEnvState
 
-    def initialize(self) -> ArrayEnvState:
-        self.initializations += 1
+    def reset(self) -> ArrayEnvState:
+        self.reset_calls += 1
         self.state = self._state()
         return self.state
 
@@ -139,7 +139,7 @@ def fake_env(monkeypatch: pytest.MonkeyPatch) -> FakeEnv:
 def test_prepare_collects_real_chunks_and_closes_once(fake_env: FakeEnv) -> None:
     config = _config("--num-envs", "2", "--steps", "2", "--warmup", "1", "--rollout-steps", "3")
     case = benchmark.prepare(config)
-    assert fake_env.initializations == 1
+    assert fake_env.reset_calls == 1
     chunk, returns, lengths, _, _ = case.step()
     assert fake_env.steps == 3
     assert chunk["obs"].shape == (2, 3, 2)

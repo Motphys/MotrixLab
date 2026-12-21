@@ -382,7 +382,7 @@ class ShadowHandReposeEnv(DirectEnv):
         self._target_writes.buffer("target_rot")[:, 0] = self._goal_rot
         self._target_writes.execute()
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         """Reset environments."""
         cfg = self._cfg
 

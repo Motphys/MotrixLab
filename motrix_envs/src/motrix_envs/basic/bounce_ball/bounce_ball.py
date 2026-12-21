@@ -555,7 +555,7 @@ class BounceBallEnv(DirectEnv):
 
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         """Reset environment to initial state with randomized target heights"""
         cfg: BounceBallEnvCfg = self._cfg
         num_reset = env_ids.numel()

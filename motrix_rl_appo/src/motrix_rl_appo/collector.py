@@ -249,7 +249,7 @@ class CollectorWorker(Worker):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
-            env.initialize()
+            env.reset()
             dims = collector_metadata(env)
             self.startup.send((dims, str(env.device)))
             if not self.startup.poll(self.cfg.worker_timeout):

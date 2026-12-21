@@ -77,7 +77,7 @@ def test_named_context_terms_derive_width_and_capture_live_partial_reset_data(dy
     cfg = ToyEnvCfg(world_model_context={"reference": ReferenceContextCfg(), "physical": _PhysicalContextCfg()})
     cfg.commands["reference"] = _MutatingCommandCfg()
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     assert task.world_context.size == env.world_context.size == 3
     assert env.world_context.slices == task.world_context.slices == {"reference": slice(0, 1), "physical": slice(1, 3)}
@@ -125,7 +125,7 @@ def test_capture_compiles_queries_without_numerical_term_consumers(dynamo_eager:
         cfg.world_model_state = {"joint": ActionStateCfg()}
         cfg.world_model_context = {"physical": _PhysicalContextCfg()}
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     expected_queries = {POSITION} if context_only else {POSITION, VELOCITY}
     assert {env._sim_reads.query(key) for key in env._sim_reads.keys} == expected_queries
     action = torch.tensor([[0.1], [-0.2]])
@@ -172,7 +172,7 @@ def dynamo_eager(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture()
 def env(dynamo_eager: None) -> ManagerEnv:
     manager = make_toy(num_envs=3, cfg=ToyEnvCfg(goal_frames=3))
-    manager.initialize()
+    manager.reset()
     return manager
 
 
@@ -183,7 +183,7 @@ def test_registered_toy_uses_configured_backend_and_records_transition(dynamo_ea
 
     register()
     manager = registry.make("supermimic-toy", num_envs=2)
-    manager.initialize()
+    manager.reset()
     result = manager.step(torch.full((2, 1), 0.1))
     transition = manager.snapshot_transition(result)
     assert transition["ep_step"].tolist() == [0, 0]
@@ -211,7 +211,7 @@ def test_transition_dispatch_captures_before_command_mutation(dynamo_eager: None
     cfg.world_model_context = {"reference": ReferenceContextCfg()}
     cfg.commands["reference"] = _MutatingCommandCfg()
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     env.command_terms["reference"].context.fill_(2.0)
     action = torch.full((2, 1), 0.1)
     transition = env.snapshot_transition(env.step(action))
@@ -272,7 +272,7 @@ def test_term_widths_drive_real_and_learner_assembly(dynamo_eager: None, tmp_pat
     cfg.observations["value"] = {"features": Observation(width=5)}
     cfg.observations["goal"] = {"features": Observation(width=7)}
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     result = env.state
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     assert task.world_state.size == original.world_state.size
@@ -318,7 +318,7 @@ def test_transition_action_history_follows_manager_slices_and_partial_reset(dyna
     cfg = ToyEnvCfg()
     cfg.actions = {"auxiliary": _AuxiliaryActionCfg(), **cfg.actions}
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     first = torch.tensor([[0.2, -0.3, 0.1], [-0.4, 0.5, -0.1]])
     snapshot = env.snapshot_transition(env.step(first))
     torch.testing.assert_close(snapshot["a"], first)
@@ -339,7 +339,7 @@ def test_transition_frame_uses_selected_reference_command_before_update(dynamo_e
     cfg = ToyEnvCfg(reference_command="timeline")
     cfg.commands["timeline"] = _ToyCommandCfg()
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     reference = env.command_terms["timeline"]
     reference.frame.copy_(torch.tensor([1, 2]))
     snapshot = env.snapshot_transition(env.step(torch.zeros(2, 1)))
@@ -370,7 +370,7 @@ def test_initial_observation_and_learner_task(env: SuperMimicEnv) -> None:
     imagined = ImaginedTask(env.cfg.for_imagined(), "cpu")
     assert imagined.world_state.size == env.world_state.size
     assert imagined.world_context.size == env.world_context.size
-    # initialize publishes commands after their initial update, not reset-only values.
+    # A full reset publishes commands after their initial update.
     assert env.command_terms["reference"].frame.tolist() == [1, 1, 1]
     assert env.observation_spec.policy.space.shape == (
         imagined.heads.observation_dim * imagined.heads.observation_spec.policy.history_length,
@@ -438,7 +438,7 @@ def test_shared_heads_frame_reward_units_and_action_history(
     cfg = ToyEnvCfg(ctrl_dt=dt * 2 if mutate_cfg else dt)
     cfg.ctrl_dt = dt
     env = make_toy(cfg=cfg, num_envs=3)
-    env.initialize()
+    env.reset()
     expected_position = torch.zeros(3)
     previous = torch.zeros(3, 1)
     for step, value in enumerate((0.1, -0.2, 0.05, 0.0, 0.1)):
@@ -537,8 +537,8 @@ def test_public_partial_reset_uses_manager_actions_commands_and_read_program(env
     before = _flat_state(
         env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
     ).clone()
-    env.reset(torch.tensor([0, 2]))
-    assert env.state.episode_steps.tolist() == [0, 1, 0]
+    state = env.reset(torch.tensor([0, 2]))
+    assert state.episode_steps.tolist() == [0, 1, 0]
     torch.testing.assert_close(
         _flat_state(
             env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
@@ -578,7 +578,7 @@ def test_truncation_keeps_endpoint_and_resets_episode(dynamo_eager: None) -> Non
     cfg = ToyEnvCfg(goal_frames=3)
     cfg.max_episode_seconds = cfg.ctrl_dt
     env = make_toy(cfg=cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     result = env.step(torch.full((2, 1), 0.1))
     assert result.truncated.tolist() == [True, True]
     assert result.terminated.tolist() == [False, False]
@@ -712,7 +712,7 @@ def test_compiled_task_heads_preserve_values_and_gradients(dynamo_eager: None) -
 @pytest.mark.skipif(os.getenv("MOTRIX_TEST_MANAGER_COMPILE") != "1", reason="opt-in real Inductor runtime")
 def test_inductor_manager_schedule_matches_shared_heads() -> None:
     env = make_toy(num_envs=2)
-    env.initialize()
+    env.reset()
     for action in (torch.full((2, 1), 0.1), torch.full((2, 1), -0.2)):
         result = env.step(action)
         transition = env.snapshot_transition(env.state)
@@ -755,7 +755,7 @@ def test_warp_transition_and_world_context_stay_on_sim_device(tmp_path):
 
     env = EnvBuildSpec(SuperMimicEnv, cfg, sim="motrixsim-warp").make(num_envs=2)
     with env.device_context():
-        initial = env.initialize()
+        initial = env.reset()
         assert all(group.device == env.device for group in initial.obs.groups.values())
         actions = torch.tensor([[0.25], [-0.25]])
         transition = env.snapshot_transition(env.step(actions))

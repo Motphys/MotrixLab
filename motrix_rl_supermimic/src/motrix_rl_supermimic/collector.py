@@ -115,7 +115,7 @@ class CollectorWorker(Worker):
             env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
-            env.initialize()
+            env.reset()
             observation_spec = env.observation_spec
             if not same_observation_group(observation_spec.policy, replace(self.policy_input_spec, history_length=1)):
                 raise ValueError("Collector environment must publish single frames matching the policy input schema")

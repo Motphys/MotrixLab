@@ -60,7 +60,7 @@ def _affine(ctx: ManagerContext, /, gain: float = 2.0, *, bias: float = 1.0) -> 
 def _make_env(terms: dict, *, num_envs: int = 2) -> ManagerEnv:
     env = ManagerEnv(_ManagerEnvCfg(observations={"policy": terms}, rewards={}, terminations={}), num_envs=num_envs)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     return env
 
 
@@ -91,7 +91,6 @@ def test_mixed_native_functional_history_preview_and_alias_safety(cheap_compile:
     torch.testing.assert_close(source, original, rtol=0, atol=0)
     saved = preview.obs.policy.clone()
     env.reset(torch.tensor([0]))
-    env.reset_observation(env.state, env_ids=torch.tensor([0]))
     torch.testing.assert_close(env.state.obs.policy[0, 2:6], second[0].repeat(2))
     torch.testing.assert_close(preview.obs.policy, saved)
 
@@ -119,7 +118,7 @@ def test_environment_collects_queries_from_functional_keyword_params(cheap_compi
         terminations={},
     )
     env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
-    env.initialize()
+    env.reset()
     torch.testing.assert_close(env.state.obs.policy, env.sim.dof_pos * 2.0)
     env.sim.dof_pos.add_(0.25)
     env._refresh_sim_reads()
@@ -166,7 +165,6 @@ def test_named_action_and_command_observations_follow_live_state(cheap_compile: 
     torch.testing.assert_close(state.obs.policy[:, :1], actions)
     torch.testing.assert_close(state.obs.policy[:, 1:], env.command_terms["counter"].command)
     env.reset(torch.tensor([1]))
-    env.reset_observation(env.state, env_ids=torch.tensor([1]))
     torch.testing.assert_close(env.state.obs.policy[1], torch.tensor([0.0, -1.0]))
     torch.testing.assert_close(env.state.obs.policy[0, :1], actions[0])
 
@@ -346,15 +344,15 @@ def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
     assert env.sim.reset_calls == []
     assert probed == []
     assert torch.equal(torch.get_rng_state(), rng)
-    with pytest.raises(RuntimeError, match="initialize"):
+    with pytest.raises(RuntimeError, match="reset"):
         _ = env.state
-    with pytest.raises(RuntimeError, match="initialize"):
+    with pytest.raises(RuntimeError, match="reset"):
         _ = env.observation_spec
-    with pytest.raises(RuntimeError, match="initialize"):
+    with pytest.raises(RuntimeError, match="reset"):
         _ = env.observation_groups
 
     for index in range(2):
-        state = env.initialize()
+        state = env.reset()
         assert len(env.sim.reset_calls) == index + 1
         assert len(probed) == 1
         expected = torch.cat((expected_commands[index] + 0.5, env.sim.dof_pos, closure.detach()), dim=1)

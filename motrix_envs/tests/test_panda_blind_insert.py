@@ -20,7 +20,7 @@ def _make(num_envs: int = 2):
 
 def test_panda_blind_insert_direct_env_contract() -> None:
     env = _make()
-    state = env.initialize()
+    state = env.reset()
     assert tuple(state.obs.policy.shape) == (2, 1260)  # 30 x 42
     assert state.obs.value is not None
     assert tuple(state.obs.value.shape) == (2, 52)  # 42 + 10 privileged
@@ -34,7 +34,7 @@ def test_panda_blind_insert_direct_env_contract() -> None:
 
 def test_panda_blind_insert_reset_places_peg_near_hole() -> None:
     env = _make(num_envs=8)
-    env.initialize()
+    env.reset()
     metrics = env._insertion_metrics()
     peg = env.sim_data["peg_pos"]
     gap_mm = (peg[:, 2] - 0.040 - 0.040) * 1000.0
@@ -48,9 +48,9 @@ def test_panda_reset_uses_the_runtime_seed() -> None:
     env = registry.make(name, num_envs=2, headless=True, seed=42)
     repeated = registry.resolve(name).make(num_envs=2, headless=True, seed=42)
     different = registry.make(name, num_envs=2, headless=True, seed=43)
-    env.initialize()
-    repeated.initialize()
-    different.initialize()
+    env.reset()
+    repeated.reset()
+    different.reset()
 
     for query in ("robot_joint_pos", "socket_pos"):
         torch.testing.assert_close(env.sim_data[query], repeated.sim_data[query], rtol=0, atol=0)
@@ -59,7 +59,7 @@ def test_panda_reset_uses_the_runtime_seed() -> None:
 
 def test_panda_blind_insert_closed_hold_survives_one_hundred_steps() -> None:
     env = _make(num_envs=4)
-    env.initialize()
+    env.reset()
     initial = env.sim_data["peg_pos"].clone()
     for _ in range(100):
         state = env.step(torch.zeros((4, 7), dtype=torch.float32))
@@ -77,38 +77,63 @@ def test_partial_reset_does_not_advance_other_rows() -> None:
     reset_socket_before = env.sim_data["socket_pos"][0].clone()
     assert live_before["robot_joint_vel"].abs().max() > 0
 
-    env.reset(torch.tensor([0]))
+    previous = env.state.obs.policy[1].clone()
+    state = env.reset(torch.tensor([0]))
+    torch.testing.assert_close(state.obs.policy[1], previous)
+    window = state.obs.policy[0].view(env.cfg.reset.history_len, -1)
+    torch.testing.assert_close(window, window[-1].expand_as(window))
     env.sim_data.execute()  # Read live physics, including the unreset row.
 
     for name, before in live_before.items():
         torch.testing.assert_close(env.sim_data[name][1], before, rtol=0, atol=0)
     assert not torch.equal(env.sim_data["socket_pos"][0], reset_socket_before)
 
+    history = state.obs.policy.unflatten(1, (env.cfg.reset.history_len, -1)).clone()
+    state = env.step(torch.zeros(2, 7))
+    current = state.obs.policy.view_as(history)
+    torch.testing.assert_close(current[:, :-1], history[:, 1:])
+    torch.testing.assert_close(current[:, -1], state.obs["value"][:, : current.shape[-1]])
+
 
 def test_truncation_preserves_final_policy_history_and_refills_reset_row() -> None:
     env = _make()
-    state = env.initialize()
+    without_capture = _make()
     history_len = env.observation_spec.policy.history_length
-    initial = state.obs.policy.unflatten(1, (history_len, -1)).clone()
-    state.episode_steps[0] = env.cfg.max_episode_steps - 1
+    for task in (env, without_capture):
+        state = task.step(torch.full((2, 7), 0.5))
+        state.episode_steps[0] = task.cfg.max_episode_steps - 1
+    previous = env.state.obs.policy.unflatten(1, (history_len, -1)).clone()
+    actions = torch.zeros(2, 7)
+    state = env.step(actions)
+    skipped = without_capture.step(actions, capture_final_obs=False)
 
-    state = env.step(torch.full((2, 7), 0.5))
-
-    assert state.truncated.tolist() == [True, False]
+    assert state.truncated.tolist() == skipped.truncated.tolist() == [True, False]
+    assert skipped.final_obs is None
+    assert state.final_obs is not None
     assert state.final_obs.env_ids.tolist() == [0]
-    final = state.final_obs.obs.policy.unflatten(1, (history_len, -1))[0]
+    snapshot = state.final_obs.obs
+    final = snapshot.policy.unflatten(1, (history_len, -1))[0]
     current = state.obs.policy.unflatten(1, (history_len, -1))
-    torch.testing.assert_close(final[:-1], initial[0, 1:])
-    assert not torch.equal(final[-1], initial[0, -1])
+    torch.testing.assert_close(final[:-1], previous[0, 1:])
+    assert not torch.equal(final[-1], previous[0, -1])
+    torch.testing.assert_close(final[-1], snapshot["value"][0, : final.shape[-1]])
     torch.testing.assert_close(current[0], current[0, -1].expand_as(current[0]))
-    torch.testing.assert_close(current[1, :-1], initial[1, 1:])
+    torch.testing.assert_close(current[1, :-1], previous[1, 1:])
+    saved = {name: value.clone() for name, value in snapshot.groups.items()}
+    for name in saved:
+        torch.testing.assert_close(skipped.obs[name], state.obs[name])
+    state = env.step(actions)
+    skipped = without_capture.step(actions)
+    for name in saved:
+        torch.testing.assert_close(snapshot[name], saved[name])
+        torch.testing.assert_close(skipped.obs[name], state.obs[name])
 
 
 def test_wall_contact_detects_square_peg_overlap_before_success() -> None:
     env = registry.make(
         "panda-blind-insertion", {"termination": TerminationConfig(hold_steps=1)}, num_envs=4, headless=True, seed=0
     )
-    state = env.initialize()
+    state = env.reset()
     peg = env.sim_data["peg_pos"]
     # Align the socket's up axis opposite the downward-pointing peg axis.
     socket_quat = quaternion.mul(env.sim_data["peg_quat"], torch.tensor([0, 1, 0, 0], dtype=torch.float32))

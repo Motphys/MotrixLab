@@ -393,7 +393,7 @@ class AppoTrainer(TrainerBase):
         with env.device_context():
             if not isinstance(env, ArrayEnv):
                 raise TypeError("APPO requires a Torch ArrayEnv frontend")
-            state = env.initialize()
+            state = env.reset()
             device = self._device(env.device)
             dims = collector_metadata(env)
             with execution_device_context(device):

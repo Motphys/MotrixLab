@@ -47,7 +47,7 @@ class SkrlJaxEnvWrap(SkrlWrapper):
 
     def reset(self) -> tuple[jax.Array, Any]:
         with self._env.device_context():
-            state = self._env.initialize()
+            state = self._env.reset()
         return _as_jnp(state.obs.policy, jnp.float32, self.device), {
             "Reward": state.reward_terms,
             "metrics": state.process_metrics(),

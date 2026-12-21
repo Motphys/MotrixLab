@@ -316,7 +316,7 @@ def test_history_terms_oldest_to_newest_and_partial_episode_reset(policy_h: int,
     )
     env = ManagerEnv(cfg, num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     state = env.state
     assert env.observation_spec.policy.space.shape == (4 * policy_h,)
     assert env.observation_spec.value.space.shape == (value_h,)
@@ -332,7 +332,6 @@ def test_history_terms_oldest_to_newest_and_partial_episode_reset(policy_h: int,
     untouched = state.obs.policy[1].clone()
     frame_untouched = _policy_window(env.state.obs.policy, policy_h)[:, -1][1].clone()
     env.reset(torch.tensor([0]))
-    env.reset_observation(env.state, env_ids=torch.tensor([0]))
     current = _policy_window(env.state.obs.policy, policy_h)[:, -1]
     torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[0], current[0].expand(policy_h, -1))
     torch.testing.assert_close(env.state.obs.policy[1], untouched)
@@ -344,7 +343,7 @@ def test_explicit_sim_only_reset_waits_for_next_control_step(history_length: int
     cfg = _ManagerEnvCfg(observations={"policy": _ManagerPolicyObsCfg(history_length=history_length)})
     env = ManagerEnv(cfg, num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     state = env.step(torch.full((2, 1), 0.1))
     published = state.obs.policy.clone()
     steps = state.episode_steps.clone()
@@ -373,7 +372,7 @@ def test_history_final_preview_owned_frames_and_sim_only_reset() -> None:
     )
     env = ManagerEnv(cfg, num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     state = env.state
     state = env.step(torch.full((2, 1), 0.1))
     prefix = _policy_window(state.obs.policy, 3).clone()
@@ -419,7 +418,7 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     cfg = _ManagerEnvCfg(max_episode_seconds=0.03, observations=_NamedObservationsCfg())
     env = ManagerEnv(cfg, num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     initial = env.state
     assert set(initial.obs.groups) == {"policy", "goal"}
     assert env.observation_spec["goal"].space.shape == (4 * history_length,)
@@ -446,7 +445,6 @@ def test_named_goal_group_history_reset_and_final_observations(history_length: i
     saved_final = final.obs["goal"].clone() if final is not None else None
     untouched = state.obs["goal"][1].clone()
     env.reset(torch.tensor([0]))
-    env.reset_observation(env.state, torch.tensor([0]))
     torch.testing.assert_close(env.state.obs["goal"][1], untouched)
     env.step(torch.full((2, 1), 0.1))
     if final is not None:
@@ -477,8 +475,8 @@ def test_same_cfg_class_instances_keep_independent_runtime_state() -> None:
     """
     first = _ManagerEnv(num_envs=3)
     second = _ManagerEnv(num_envs=3)
-    first.initialize()
-    second.initialize()
+    first.reset()
+    second.reset()
 
     first_queue = first.action_terms["test"].raw_history.action_queue
     second_queue = second.action_terms["test"].raw_history.action_queue
@@ -504,7 +502,7 @@ def test_same_cfg_class_instances_keep_independent_runtime_state() -> None:
 def test_reset_rejects_numpy_ids_and_non_integer_dtype() -> None:
     """The manager frontend's public reset currency is uniformly torch."""
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
 
     with pytest.raises(TypeError, match="torch.tensor"):
         env.reset(np.asarray([0]))
@@ -516,7 +514,7 @@ def test_reset_rejects_numpy_ids_and_non_integer_dtype() -> None:
 
 def test_command_rematerialization_reuses_transition_kernel_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     state = env.state
     read_count = 0
     refresh_sim_reads = env._refresh_sim_reads
@@ -535,7 +533,7 @@ def test_command_rematerialization_reuses_transition_kernel_inputs(monkeypatch: 
 
 def test_episode_reset_reuses_transition_kernel_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     read_count = 0
     refresh_sim_reads = env._refresh_sim_reads
 
@@ -561,7 +559,7 @@ def test_manager_cfg_accepts_dict_groups_and_empty_commands() -> None:
     )
     env = ManagerEnv(cfg, num_envs=2)
 
-    env.initialize()
+    env.reset()
 
     state = env.state
 
@@ -609,7 +607,7 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
 
     cfg = _ManagerEnvCfg(actions=_MultipleActionsCfg(), observations=_MultipleActionObservationsCfg())
     env = ManagerEnv(cfg, num_envs=2)
-    env.initialize()
+    env.reset()
     state = env.state
     actions = torch.tensor([[0.25, 1.0, 2.0], [0.5, -1.0, -2.0]], dtype=torch.float32)
 
@@ -641,7 +639,7 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
 
 def test_multiple_action_terms_validate_total_action_shape() -> None:
     env = _ManagerEnv(num_envs=2)
-    env.initialize()
+    env.reset()
     state = env.state
 
     with pytest.raises(ValueError, match=r"Expected action shape \(2, 1\), got \(2, 2\)"):
@@ -679,7 +677,7 @@ def test_transition_phase_hooks_fire_in_mdp_order() -> None:
     original_evaluate = env._execute_evaluate_kernel
     env._execute_evaluate_kernel = lambda: order.append("evaluate")
 
-    env.initialize()
+    env.reset()
     order.clear()
     env.step(torch.zeros(env.num_envs, 1))
 
@@ -703,7 +701,7 @@ def test_phase_hooks_read_published_starting_observation(history_length: int, en
     env._pre_action = lambda actions, state: observed.append(state.obs.policy.clone())
     env._post_action = lambda actions, state: observed.append(state.obs.policy.clone())
     env._post_physics = lambda state: observed.append(state.obs.policy.clone())
-    previous = env.initialize().obs.policy
+    previous = env.reset().obs.policy
     assert bool(previous.any())
 
     for index, value in enumerate((0.2, 0.9 if ending == "termination" else 0.3, 0.1)):
@@ -721,7 +719,7 @@ def test_phase_hooks_read_published_starting_observation(history_length: int, en
 
 def test_step_perf_records_standard_and_manager_phases() -> None:
     env = _ManagerEnv()
-    env.initialize()
+    env.reset()
     state = env.state
     assert state.episode_steps.shape == (env.num_envs,)
     assert set(state.reward_terms) == {"source"}
@@ -752,7 +750,7 @@ def test_step_perf_records_standard_and_manager_phases() -> None:
 
 def test_step_preserves_previous_observation_with_alternating_preallocated_buffers() -> None:
     env = _ManagerEnv()
-    env.initialize()
+    env.reset()
     initial = env.state
     initial_policy = initial.obs.policy
     initial_snapshot = initial_policy.clone()
@@ -773,7 +771,7 @@ def test_step_preserves_previous_observation_with_alternating_preallocated_buffe
 
 def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> None:
     env = _ManagerEnv()
-    env.initialize()
+    env.reset()
     state = env.state
 
     action = env.action_terms["test"]
@@ -813,7 +811,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
 
 def test_reset_keeps_command_metric_alias_for_direct_context() -> None:
     env = _ManagerEnv(num_envs=2)
-    env.initialize()
+    env.reset()
     state = env.state
     command = _counter_command(env)
     command.command[:] = 3.0
@@ -828,7 +826,7 @@ def test_reset_keeps_command_metric_alias_for_direct_context() -> None:
 
 def test_sim_data_refreshes_sim_views_in_place_without_rebuilding_context() -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     assert env._compiled_manager_program is not None
     program = env._compiled_manager_program
     context = program.context
@@ -843,7 +841,7 @@ def test_sim_data_refreshes_sim_views_in_place_without_rebuilding_context() -> N
 
 def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
     env = _ManagerEnv()
-    env.initialize()
+    env.reset()
     state = env.state
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
@@ -865,7 +863,7 @@ def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
 
 def test_command_term_updates_lifecycle_and_selected_reset_ids() -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     state = env.state
     command = _counter_command(env).command
     np.testing.assert_array_equal(command, -1.0)
@@ -951,7 +949,7 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
         },
     )
     env = ManagerEnv(cfg, num_envs=4)
-    env.initialize()
+    env.reset()
     shared = env._manager_context.shared
     assert shared["length"].tolist() == [0, 0, 0, 0]
     assert shared["command"].tolist() == [-1, -1, -1, -1]
@@ -999,7 +997,7 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
     ended = state.episode_metrics["step_number"]
     assert ended.total.tolist() == [0, 1.5, 0, 0]
     assert ended.count.tolist() == [0, 1, 0, 0]
-    env.initialize()
+    env.reset()
     assert ended.total.tolist() == [1.5, 0, 1.5, 1.5]
     assert ended.count.tolist() == [1, 0, 1, 1]
     assert env.command_terms["counter"].double[:, 0].tolist() == [2, 0, 2, 2]
@@ -1008,7 +1006,7 @@ def test_reset_passes_compact_episode_reset_in_selected_lane_order(
 
 def test_done_envs_reset_before_observation_and_preserve_transition_outputs() -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     state = env.state
     state = env.step(torch.tensor([[0.25], [0.75], [0.25]], dtype=torch.float32))
 
@@ -1074,7 +1072,7 @@ def test_final_observations_capture_command_before_reset_and_survive_steps(with_
     env = ManagerEnv(cfg, num_envs=3)
     # No physics is needed: action/command terms encode observable state.
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     initial = env.state
     assert initial.final_obs is None
     initial.episode_steps[:] = torch.tensor([2, 0, 2])
@@ -1131,7 +1129,7 @@ def test_final_observation_preview_consumes_shared_default_stream(monkeypatch: p
     first, second = ManagerEnv(cfg, num_envs=2, seed=31), ManagerEnv(cfg, num_envs=2, seed=31)
     for env in (first, second):
         env.physics_step = lambda: None
-        env.initialize()
+        env.reset()
     torch.testing.assert_close(first.state.obs.policy, expected_frames[0])
     torch.testing.assert_close(second.state.obs.policy, expected_frames[1])
     published = first.state.obs.policy.clone()
@@ -1177,7 +1175,7 @@ def test_capture_request_preserves_seeded_noise_distribution_and_history(
         env = ManagerEnv(cfg, num_envs=128, seed=31)
         env.physics_step = lambda: None
         torch.manual_seed(31)
-        env.initialize()
+        env.reset()
         frames = [env.state.obs.policy[:, -1].clone()]
         for step in range(4):
             previous = env.state.obs.policy.clone()
@@ -1206,16 +1204,13 @@ def test_capture_request_preserves_seeded_noise_distribution_and_history(
 
 def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     env = _ManagerEnv(num_envs=3)
-    env.initialize()
+    env.reset()
     state = env.state
     assert env._compiled_manager_program is not None
     action = env.action_terms["test"]
     assert isinstance(action, ActionTerm)
     env._action_manager.process_actions(env._manager_context, torch.tensor([0.25, 0.5, 0.75])[:, None])
-    state.terminated[:] = torch.tensor([False, True, False])
-    env._refresh_sim_reads()
-    env._reset_done_envs()
-    env.reset_observation(state, env_ids=torch.tensor([1]))
+    state = env.reset(torch.tensor([1]))
 
     np.testing.assert_array_equal(state.obs.policy[:, 2], 0.0)
     env._refresh_sim_reads()
@@ -1238,7 +1233,7 @@ def test_repeated_termination_type_still_rejects_shared_metric_names() -> None:
 
 def test_shared_arrays_in_terms_are_writable() -> None:
     env = _ManagerEnv(num_envs=2)
-    env.initialize()
+    env.reset()
     injected = env.observation_groups["policy"].terms[0].call
 
     assert isinstance(injected, ObservationTermCall)
@@ -1266,7 +1261,7 @@ def test_observation_term_must_be_a_term_with_instance_compute() -> None:
         policy: _InvalidPolicyCfg = _InvalidPolicyCfg()
 
     env = _ManagerEnv(num_envs=1)
-    env.initialize()
+    env.reset()
     cfg = ManagerBasedEnvCfg(observations=_InvalidObservationsCfg())
     with pytest.raises(TypeError, match="must return ObsTerm"):
         create_observation_groups(
@@ -1316,7 +1311,7 @@ def test_dispatch_term_parameter_names_are_not_constrained() -> None:
         renamed: _RenamedRewardCfg = _RenamedRewardCfg(weight=1.0)
 
     env = ManagerEnv(_ManagerEnvCfg(rewards=_RenamedRewardsCfg()), num_envs=2)
-    env.initialize()
+    env.reset()
     state = env.state
     actions = torch.full((env.num_envs, 1), 0.5, dtype=torch.float32)
     env.apply_action(actions, state)
@@ -1390,7 +1385,7 @@ def test_reward_terms_read_the_current_transition_termination() -> None:
     full penalty on the terminating step itself.
     """
     env = _OrderEnv()
-    env.initialize()
+    env.reset()
     env.step(torch.zeros((2, 1), dtype=torch.float32))
     assert not env.state.terminated.any()
     torch.testing.assert_close(env.state.reward_terms["penalty"], torch.zeros(2))
@@ -1412,7 +1407,7 @@ def test_term_histories_and_group_override(override: int | None) -> None:
     )
     env = ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2)
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     env.step(torch.full((2, 1), 0.1))
     state = env.step(torch.full((2, 1), 0.2))
     lengths = (2, 3, 1) if override is None else (max(1, override),) * 3
@@ -1436,7 +1431,7 @@ def test_nonflattened_group_history_matches_observation_spec(length: int) -> Non
         num_envs=2,
     )
     env.physics_step = lambda: None
-    env.initialize()
+    env.reset()
     shape = (4,) if length == 0 else (length, 4)
     assert env.observation_spec.policy.space.shape == shape
     assert env.observation_spec.policy.frame_space.shape == (4,)
@@ -1456,7 +1451,7 @@ def test_incompatible_nonflattened_term_histories_fail_at_config_boundary() -> N
         }
     )
     with pytest.raises(ValueError, match="cannot concatenate"):
-        ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2).initialize()
+        ManagerEnv(_ManagerEnvCfg(observations={"policy": group}), num_envs=2).reset()
 
 
 def test_reinitialize_reuses_program_and_runtime_but_resets_state() -> None:
@@ -1467,11 +1462,11 @@ def test_reinitialize_reuses_program_and_runtime_but_resets_state() -> None:
         observations={"policy": {"lane": _LaneObservationCfg()}},
     )
     env = ManagerEnv(cfg, num_envs=2)
-    first = env.initialize().obs.policy.clone()
+    first = env.reset().obs.policy.clone()
     program = env._compiled_manager_program
     runtime = env._torch_executor
     env.step(torch.ones(2, 1))
-    reset = env.initialize()
+    reset = env.reset()
     assert env._compiled_manager_program is program
     assert env._torch_executor is runtime
     torch.testing.assert_close(reset.obs.policy, first)
@@ -1489,7 +1484,7 @@ def test_public_runtime_mappings_are_structurally_read_only() -> None:
         ),
         num_envs=2,
     )
-    env.initialize()
+    env.reset()
     assert env.action_terms["test"] is env._action_manager.terms["test"]
     assert env.observation_groups["policy"] is env._observation_manager.groups["policy"]
     for mapping in (env.action_terms, env.command_terms, env.observation_groups):

@@ -664,7 +664,7 @@ class QuadrupedEnv(DirectEnv):
         half = yaw * 0.5
         return torch.stack([zeros, zeros, torch.sin(half), torch.cos(half)], dim=-1)
 
-    def _execute_reset(self, env_ids: torch.Tensor, dof_pos: torch.Tensor, dof_vel: torch.Tensor) -> None:
+    def _write_reset_state(self, env_ids: torch.Tensor, dof_pos: torch.Tensor, dof_vel: torch.Tensor) -> None:
         _torso_pose = dof_pos[:, :7]
         self._torso_reset_position[env_ids] = _torso_pose[:, :3]
         self._torso_reset_rotation[env_ids] = _torso_pose[:, 3:7]
@@ -687,7 +687,7 @@ class QuadrupedEnv(DirectEnv):
             if not pending.any():
                 break
             dof_pos[pending, 2] = z[pending]
-            self._execute_reset(env_ids, dof_pos, dof_vel)
+            self._write_reset_state(env_ids, dof_pos, dof_vel)
             self.sim_data.execute(env_ids)
             # Contact iff any declared collidable geom pair is colliding; this
             # reproduces the legacy global ``num_contacts > 0`` check exactly.
@@ -697,7 +697,7 @@ class QuadrupedEnv(DirectEnv):
 
     def _finish_reset(self, env_ids: torch.Tensor, dof_pos: torch.Tensor, dof_vel: torch.Tensor) -> None:
         dof_pos = self._lift_non_contacting(env_ids, dof_pos, dof_vel)
-        self._execute_reset(env_ids, dof_pos, dof_vel)
+        self._write_reset_state(env_ids, dof_pos, dof_vel)
         self.sim_data.execute(env_ids)
 
         self._actions[env_ids] = 0.0
@@ -727,7 +727,7 @@ class QuadrupedLocomotionEnv(QuadrupedEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         dof_pos = self._init_dof_pos.unsqueeze(0).repeat(num, 1).contiguous()
         dof_vel = torch.zeros((num, self.num_dof_vel), dtype=torch.float32)
@@ -954,7 +954,7 @@ class QuadrupedFetchEnv(QuadrupedEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         dof_pos = self._init_dof_pos.unsqueeze(0).repeat(num, 1).contiguous()
         dof_vel = torch.zeros((num, self.num_dof_vel), dtype=torch.float32)

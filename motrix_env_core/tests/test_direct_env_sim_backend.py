@@ -225,7 +225,7 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
             torch.from_numpy(np.concatenate([inputs["dof_pos"], inputs["dof_vel"], inputs["actuator_ctrls"]], axis=-1))
         )
 
-    def reset(self, env_ids: torch.Tensor):
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         rows = len(env_ids)
         dof_pos = np.full((rows, self.num_dof_pos), 2.0, dtype=np.float32)
         dof_vel = np.full((rows, self.num_dof_vel), 1.0, dtype=np.float32)
@@ -239,12 +239,39 @@ def _make_env(num_envs: int = 3) -> _FakeDirectEnv:
     return _FakeDirectEnv(_FakeDirectCfg(), num_envs, backend="fake-direct")
 
 
+def test_direct_partial_reset_restarts_only_selected_episode_clocks() -> None:
+    lengths: list[list[int]] = []
+
+    class ClockEnv(_FakeDirectEnv):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
+            lengths.append(self.state.episode_steps[env_ids].tolist())
+            super()._reset_idx(env_ids)
+
+    cfg = _FakeDirectCfg(ctrl_dt=0.01, max_episode_seconds=0.02)
+    env = ClockEnv(cfg, 2, backend="fake-direct")
+    actions = torch.zeros(2, 2)
+    obs = env.step(actions).obs.policy.clone()
+
+    state = env.reset(torch.tensor([1]))
+    assert state.episode_steps.tolist() == [1, 0]
+    assert env.common_steps.item() == 1
+    torch.testing.assert_close(state.obs.policy[0], obs[0])
+    torch.testing.assert_close(state.obs.policy[1, :2], torch.full((2,), 2.0))
+
+    state = env.step(actions)
+    assert state.truncated.tolist() == [True, False]
+    assert state.episode_steps.tolist() == [0, 1]
+    assert env.reset().episode_steps.tolist() == [0, 0]
+    assert env.common_steps.item() == 2
+    assert lengths == [[0, 0], [1], [2], [0, 1]]
+
+
 @pytest.mark.parametrize("seconds", [None, 0.0, 0.02])
 def test_direct_truncation_capability_matches_step_limit(seconds: float | None) -> None:
     cfg = _FakeDirectCfg(ctrl_dt=0.01, max_episode_seconds=seconds)
     env = _FakeDirectEnv(cfg, 2, backend="fake-direct")
     assert env.has_truncation is (seconds == 0.02)
-    env.initialize()
+    env.reset()
     env.state.episode_steps[0] = 1
     state = env.step(torch.zeros(2, 2))
     assert state.truncated.tolist() == [env.has_truncation, False]
@@ -294,7 +321,7 @@ def test_direct_env_accepts_zero_actuator_delay() -> None:
 
 def test_direct_env_spec_describes_one_policy_frame() -> None:
     env = _make_env()
-    env.initialize()
+    env.reset()
     spec = env.observation_spec
     state = env.state
     assert spec.policy.history_length == 1
@@ -323,7 +350,7 @@ def test_direct_observations_survive_the_next_step() -> None:
     """Borrowed CPU observations remain valid through transition recording."""
 
     env = _make_env(num_envs=2)
-    previous = env.initialize().obs.policy.to("cpu")
+    previous = env.reset().obs.policy.to("cpu")
     for _ in range(3):
         snapshot = previous.clone()
         current = env.step(torch.full((2, 2), 0.5)).obs.policy.to("cpu")
@@ -349,7 +376,7 @@ def test_direct_env_partial_reset_passes_canonical_rows() -> None:
     env = _make_env()
     runtime = _FakeBackend.last
 
-    env.initialize()
+    env.reset()
     runtime.reset_calls.clear()
     env._terminated[:] = torch.tensor([False, True, False])
     env._reset_done_envs()
@@ -444,14 +471,14 @@ def test_direct_initialize_clears_previous_transition_diagnostics() -> None:
             state.reward_terms["source"] = torch.ones(self.num_envs)
 
     env = MetricEnv(_FakeDirectCfg(), 2, backend="fake-direct")
-    first = env.initialize()
+    first = env.reset()
     assert first.metrics == {}
     assert first.reward_terms == {}
     stepped = env.step(torch.zeros(2, env.action_space.shape[0]))
     assert stepped.metrics
     assert stepped.reward_terms
 
-    restarted = env.initialize()
+    restarted = env.reset()
     assert restarted.metrics == {}
     assert restarted.reward_terms == {}
     torch.testing.assert_close(restarted.reward, torch.zeros(2))
