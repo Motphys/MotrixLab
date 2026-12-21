@@ -37,7 +37,8 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
   映射构建后 key 固定，数值调用只读条目或原地更新 Tensor。`ManagerContext.__post_init__` 在构造边界一次性校验 leaves。
 - `ManagerProgramResolver` 借用显式传入的 read views、Query 路由与模型值绑定；build/reset 解析接收
   context、terms、配置和 action layout，不持有环境。它构造 `ManagerLayout` 与 typed call records，
-  校验签名注解，不做代码生成或执行器编译。
+  校验签名注解，不做代码生成或执行器编译。`ResolvedManagerProgram` 将有状态奖励的 `reward_updates`
+  与全部奖励的 `rewards` 分开保存，均使用 `TermCall`。`TerminationTermCall` 只额外记录 `time_out`。
 - `TorchManagerExecutor` 消费 program、权重及 ActionManager、EventManager、ObservationManager，不持有环境；执行 term 调度，所有写入落回
   host 持有的 Torch 张量缓冲（reward terms/masks/obs/command state/metrics），
   `ManagerEnv` 的公共 API 与状态面保持不变。
@@ -45,10 +46,12 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
 ## 执行器行为
 
 - evaluate 按固定语句顺序调度：`post_physics` 事件（按声明顺序）→ command `update` → terminations（masks、OR）→
-  rewards（raw、`weighted = raw * weight * dt`、Σ）→ metrics →
+  全部 `RewardRuntime.update` → rewards（函数或 `compute` 返回 raw、`weighted = raw * weight * dt`、Σ）→ metrics →
   command `advance`（rewards/terminations 读 pre-advance command state）；
-  observe 按 group/term 顺序写 obs 切片；reset = command `reset`
-  （compact）→ sim-reset terms 写 compact 行。
+  observe 按 group/term 顺序写 obs 切片。回合重置按 `episode_reset` 事件 → `RewardRuntime.reset` → metrics reset 执行；
+  仿真重置按 command `reset` → sim-reset terms 写 compact 行执行。奖励状态复用 evaluate 和回合重置编译入口，见[有状态奖励](./runtime.md#有状态奖励)。
+- evaluate 分别按配置顺序枚举奖励和终止调用，以当前位置确定权重和输出列。`ScalarTermLayout.index` 保留列号，供布局查询。
+  奖励与终止的分项结果只写入加权奖励矩阵和终止掩码矩阵；原始奖励仅用于当步加权，分项加权值累加为总奖励。
 - RNG：term 使用 `ctx.rand.uniform(shape)` / `ctx.rand.uniform_like(tensor)`。
   `RandomSource()` 无构造参数、不持有 generator，分别直接封装 `torch.rand` 与
   `torch.rand_like`，消费相应设备的默认 Torch 随机流；不提供实例或用途隔离。

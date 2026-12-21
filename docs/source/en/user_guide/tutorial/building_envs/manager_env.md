@@ -417,6 +417,70 @@ For task-specific build-time assembly, a `RewardTermCfg` subclass may return
 `RewardTerm(dispatch, *args, kwargs={...})` from `__call__(ctx: BuildContext)`.
 A config subclass is not needed just to forward the same function parameters.
 
+### Keeping reward state across steps
+
+Use `FuncRewardCfg` above if only the current height matters. To reward a robot for reaching
+the target height on two consecutive steps, track a separate streak for each environment.
+The term below returns 1 on the second and each subsequent qualifying step. Falling below
+the target clears the streak and returns 0.
+
+```python
+from dataclasses import dataclass
+
+import torch
+
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
+from motrix_env_core.sim.selection.link import RootLinkSelector
+
+
+@dataclass(frozen=True)
+class HoldHeight(RewardRuntime):
+    streak: torch.Tensor
+
+    def update(self, ctx: ManagerContext, *, base_pos: torch.Tensor, target_z: float) -> None:
+        reached = base_pos[:, 2] >= target_z
+        self.streak.copy_(torch.where(reached, self.streak + 1, 0))
+
+    def compute(self, ctx: ManagerContext) -> torch.Tensor:
+        return (self.streak >= 2).float()
+
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        self.streak[env_ids] = 0
+
+
+@configclass(kw_only=True)
+class HoldHeightCfg(RewardTermCfg):
+    target_z: float
+
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        runtime = HoldHeight(streak=torch.zeros(ctx.num_envs, dtype=torch.long))
+        return RewardTerm(runtime, kwargs={
+            "base_pos": RootLinkSelector(entity="robot").position,
+            "target_z": self.target_z,
+        })
+
+
+hold_height = HoldHeightCfg(target_z=0.8, weight=1.0)
+```
+
+Add `hold_height` to the `rewards` config group. Pass an **instance** of a `RewardRuntime`
+subclass to `RewardTerm`, not the class itself. Use `@dataclass(frozen=True)` to keep the
+fields fixed. Update private tensors in place and keep them out of `ctx`.
+
+- **Update**: after checking termination on each control step, the framework calls `update`
+  once on every stateful reward term before computing any rewards. Bind live queries and constants
+  through `RewardTerm`'s `kwargs` as shown. Only `update` receives these arguments.
+- **Score**: `compute` is read-only and returns raw scores of shape `(N,)`. The term still
+  runs when `weight=0`.
+- **Reset**: at initialization and on subsequent episode resets, the framework calls `reset`
+  after `episode_reset` events and before resetting metrics. `ctx` remains full-batch;
+  clear only the original environment rows selected by `env_ids`. Simulation-only resets
+  do not call `reset`.
+
+SuperMimic imagined tasks do not support `RewardRuntime`.
+
 ## Termination terms (terminations)
 
 **What they do**: each control step, a termination term outputs a boolean per
@@ -472,8 +536,8 @@ publishes that squared distance as `ball_feet_distance`.
   compiled reset kernel. A single write program submits all simulator writes to the backend in one call.
 
 The two reset modes compile separately. Use batched Tensor operations in callbacks and avoid `.item()`
-and Python branches that depend on Tensor values. Without `episode_reset` events, the framework stages
-metrics directly without compiling an extra episode reset kernel.
+and Python branches that depend on Tensor values. If neither `episode_reset` events nor stateful rewards
+are configured, the framework stages metrics directly without compiling an extra episode reset kernel.
 
 **Update difficulty per episode**: add the following `shared` and `events` entries to the environment
 configuration. `DifficultyCfg` allocates one value per environment. Difficulty starts at 0 on first

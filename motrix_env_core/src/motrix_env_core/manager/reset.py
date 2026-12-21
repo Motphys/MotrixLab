@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(slots=True, init=False)
-class SimResetTerm(BaseTerm):
+class SimResetTerm(BaseTerm[Callable[..., None]]):
     """Internal reset dispatch lowered from a validated sim_reset EventTerm."""
 
     writes: dict[str, SimWrite]
@@ -114,7 +114,7 @@ class ResetManager:
         return run
 
     def reset_episode(self, env_ids: torch.Tensor) -> None:
-        """Run episode events and stage completed metrics before host lifecycle resets."""
+        """Run episode events, reset private reward state, then stage completed metrics."""
         self._episode_reset_kernel(env_ids)
 
     def reset_sim(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:

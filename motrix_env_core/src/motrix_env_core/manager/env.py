@@ -278,6 +278,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._reset_program = self._program_resolver.resolve_reset_program(
             context=self._manager_context,
             episode_reset_calls=tuple(self._event_manager.episode_reset_calls),
+            reward_terms=self._reward_manager.terms,
             sim_reset_terms=sim_reset_terms,
         )
         self._reset_manager = ResetManager(
@@ -295,7 +296,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         self._prephysics_writes: WriteProgram | None = None
         self._action_buffers: dict[str, torch.Tensor] = {}
         self._manager_kernels: ManagerKernels | None = None
-        self._kernel_buffers: tuple[Any, ...] | None = None
+        self._kernel_buffers: tuple[torch.Tensor, torch.Tensor] | None = None
         self._sim_reset_requested = torch.zeros((self.num_envs, 1), dtype=torch.bool)
         self._compiled_manager_program: ResolvedManagerProgram | None = None
 
@@ -544,7 +545,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                 # Refresh once after all startup writes so reset hooks see the updated values.
                 self._refresh_sim_reads()
         self._reward_manager.total_reward.zero_()
-        self._reward_manager.term_rewards.zero_()
         self._reward_manager.weighted_term_rewards.zero_()
         self._termination_manager.terminated.zero_()
         self._termination_manager.term_masks.zero_()
@@ -828,17 +828,11 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         return self._torch_executor.kernels()
 
-    def _make_kernel_buffers(self) -> tuple[torch.Tensor, ...]:
+    def _make_kernel_buffers(self) -> tuple[torch.Tensor, torch.Tensor]:
         # Per-term buffers were allocated by the managers in declaration
         # order at construction; the resolver's layout indices follow the
         # same order.
-        buffers = (
-            self._reward_manager.term_rewards,
-            self._reward_manager.weighted_term_rewards,
-            self._termination_manager.term_masks,
-        )
-        self._kernel_buffers = buffers
-        return buffers
+        return self._reward_manager.weighted_term_rewards, self._termination_manager.term_masks
 
     def _make_metrics_view(self) -> dict[str, Any]:
         """Assemble the persistent live metrics view for the current state.
@@ -851,8 +845,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         ``ArrayEnvState.process_metrics()``.
         """
         assert self._compiled_manager_program is not None
-        assert self._kernel_buffers is not None
-        termination_masks = self._kernel_buffers[2]
+        termination_masks = self._termination_manager.term_masks
         metrics = {
             term.name: termination_masks[:, term.index] for term in self._compiled_manager_program.layout.terminations
         }

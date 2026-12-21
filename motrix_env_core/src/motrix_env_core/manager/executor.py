@@ -39,7 +39,7 @@ from motrix_env_core.manager.resolver import (
     CommandUpdateHook,
     MetricTermCall,
     ObservationTermCall,
-    RewardTermCall,
+    TermCall,
     TerminationTermCall,
 )
 
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 class ManagerKernels:
     """Manager lifecycle kernel entry points and runtime reward weights."""
 
-    evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, ...], EvaluationOutputs], None]
+    evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, torch.Tensor], EvaluationOutputs], None]
     observe_kernel: Callable[[EnvObs], None]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
@@ -120,14 +120,14 @@ class TorchManagerExecutor:
 
         # Typed call sequences encode the execution contract structurally:
         # evaluate follows the fixed phase order post-physics events -> command update hooks ->
-        # terminations -> rewards -> metrics -> command advance hooks. Terminations write
+        # terminations -> reward updates -> rewards -> metrics -> command advance hooks. Terminations write
         # the union back before rewards run, so reward terms read the current
         # transition's ctx.terminated; rewards and terminations both read
         # pre-advance command state; each phase keeps its declaration order
         # and reward/termination indices match
         # ``layout.rewards``/``layout.terminations``.
         self.command_updates: tuple[CommandUpdateHook, ...] = program.command_updates
-        self.rewards: tuple[RewardTermCall, ...] = program.rewards
+        self.rewards: tuple[TermCall, ...] = program.rewards
         self.metrics: tuple[MetricTermCall, ...] = program.metrics
         self.terminations: tuple[TerminationTermCall, ...] = program.terminations
         self.command_advances: tuple[CommandAdvanceHook, ...] = program.command_advances
@@ -175,7 +175,7 @@ class TorchManagerExecutor:
     def evaluate(
         self,
         reward_weights: torch.Tensor,
-        buffers: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        buffers: tuple[torch.Tensor, torch.Tensor],
         evaluation_outputs: EvaluationOutputs,
     ) -> None:
         kernel = self._compiled_kernels.get_or_build(
@@ -197,18 +197,17 @@ class TorchManagerExecutor:
     def _build_compiled_evaluate(
         self,
         reward_weights: torch.Tensor,
-        buffers: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        buffers: tuple[torch.Tensor, torch.Tensor],
     ) -> Callable[[torch.Tensor, torch.Tensor, torch.Tensor], None]:
         ctx = self.ctx
         sim_states = self.sim_states
         weights = reward_weights
-        raw_terms = buffers[0]
-        weighted_terms = buffers[1]
-        termination_masks = buffers[2]
+        weighted_terms, termination_masks = buffers
         dt = ctx.dt
         post_physics_calls = tuple(self._event_manager.post_physics_calls)
         update_hooks = self.command_updates
         advance_hooks = self.command_advances
+        reward_updates = self.program.reward_updates
         reward_plan = self.rewards
         termination_plan = self.terminations
         metric_plan = self.metrics
@@ -225,9 +224,9 @@ class TorchManagerExecutor:
                 hook.invoke(ctx)
             terminated = torch.zeros_like(terminated_view)
             truncated = torch.zeros_like(truncated_view)
-            for term in termination_plan:
+            for index, term in enumerate(termination_plan):
                 mask = term.invoke(ctx, sim_states=sim_states).to(torch.bool)
-                termination_masks[:, term.index] = mask
+                termination_masks[:, index] = mask
                 if term.time_out:
                     truncated.logical_or_(mask)
                 else:
@@ -235,12 +234,13 @@ class TorchManagerExecutor:
             # Publish both unions together so no condition sees a partial result.
             terminated_view.copy_(terminated)
             truncated_view.copy_(truncated)
+            for update in reward_updates:
+                update.invoke(ctx, sim_states=sim_states)
             total = None
-            for term in reward_plan:
+            for index, term in enumerate(reward_plan):
                 value = term.invoke(ctx, sim_states=sim_states).to(torch.float32)
-                weighted = value * weights[term.index] * dt
-                raw_terms[:, term.index] = value
-                weighted_terms[:, term.index] = weighted
+                weighted = value * weights[index] * dt
+                weighted_terms[:, index] = weighted
                 total = weighted if total is None else total + weighted
             # Metrics and command.advance consume ctx.reward before auto-reset.
             if total is None:

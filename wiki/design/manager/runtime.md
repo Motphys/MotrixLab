@@ -100,7 +100,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### 初始化
 
-`ResetManager` 统一持有两个独立的编译入口、持久写入 buffers 和 backend reset program。`reset_episode(episode_ids)` 执行回合事件和指标归约，`reset_sim(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
+`ResetManager` 统一持有两个独立的编译入口、持久写入 buffers 和 backend reset program。`reset_episode(episode_ids)` 执行回合事件、奖励状态重置和指标归约，`reset_sim(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
 
 观测布局不参与状态 reset 的依赖链。构造只准备 terms、与观测宽度无关的 context、command hooks 和 sim-reset calls；首次 `initialize()` 完成正式初始状态 reset、刷新 simulator reads 并更新 command 派生数据，再真实调用原始观测函数推导 `(N, D)`。布局建立后分配输出与 history、装配完整数值执行路径并发布首帧。不增加额外 reset。再次 `initialize()` 仍执行正常 reset，但复用观测规格、buffers 和 kernel。
 
@@ -131,7 +131,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 2. `physics_step()` 在启用延迟时推进一次 control history，将 step 状态写入与 applied controls 合并提交；
 3. backend 通过 `backend.step(sim_substeps)` 推进物理；process 每控制步一次，不是每 physics substep 回调；
 4. read program 刷新 simulator snapshot；
-5. Torch 执行器按 `post_physics 事件 → command.update → termination → reward → metrics.compute → command.advance` 求值；
+5. Torch 执行器按 `post_physics 事件 → command.update → termination → 所有 RewardRuntime.update → reward 求值 → metrics.compute → command.advance` 调度；
    reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
 6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，按需捕获 final observation，再处理 done/sim-only reset；
 7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
@@ -268,8 +268,8 @@ sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由�
 2. `mode="sim_reset"` 在 command reset hooks 之后执行，覆盖所有重置行，包括仅重置仿真的行。
    仿真写入按 `env_ids` 顺序绑定紧凑 K 行输出，K 为本次仿真重置行数。
 
-配置了 `episode_reset` 时，所有回合事件与随后的回合指标归约、清零共用一个 `torch.compile(dynamic=True)` 函数，
-只接收回合行号，不依赖合并后的仿真重置批次大小。未配置时直接执行指标重置，不构建额外编译图。
+配置了 `episode_reset` 事件或 `RewardRuntime` 时，回合事件 → `RewardRuntime.reset` → 指标归约与清零
+共用一个 `torch.compile(dynamic=True)` 函数，只接收回合行号，不含 sim-only 行。两者均无时直接执行指标重置。
 Interval 时钟重采样、观测历史失效标记和动作重置保持在两个编译阶段之间，由宿主按顺序执行。
 
 `sim_reset` 事件在构造时由 runtime lowering 转换为内部 `SimResetTerm`，并入 `ResetManager`；
@@ -469,11 +469,20 @@ class ObsTerm:
     # dispatch(ctx, *args, **kwargs) -> (N, D) tensor
 
 
-class RewardTerm:
-    dispatch: Callable[..., torch.Tensor]
-    args: tuple[Any, ...]
+@dataclass(frozen=True)
+class RewardRuntime(ABC):
+    @abstractmethod
+    def update(self, ctx: ManagerContext, *args, **kwargs) -> None: ...
+    @abstractmethod
+    def compute(self, ctx: ManagerContext) -> torch.Tensor: ...
+    @abstractmethod
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None: ...
 
-    # dispatch(ctx, *args) -> (N,) float32 tensor
+
+class RewardTerm:
+    dispatch: Callable[..., torch.Tensor] | RewardRuntime
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
 
 
 class TerminationTerm:
@@ -543,7 +552,17 @@ per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `
 
 内置 `JointPositionActionCfg` 在构建时从 `model` 读取名义控制范围和按配置声明的默认姿态、增益与力范围，计算 `action_offsets`、`action_scales` 和动作空间。`JointPositionActionTerm.process` 将 `actions * action_scales + action_offsets` 按执行器名义控制范围裁剪，原地写入 `self.sim["ctrl"]`。关节限位由需要它们的 reward/reset 自行声明。具体声明和公式见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
 
-Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``initialize()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Reward terms use the analogous ``RewardTerm(dispatch, *args)`` form and return one float32 tensor per environment batch. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, rewards and terminations.
+Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``initialize()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, functional rewards and terminations.
+
+### 有状态奖励
+
+无状态奖励使用 `FuncRewardCfg`。需要跨步记忆时，自定义 `RewardTermCfg` 构造
+`motrix_env_core.manager.rewards.RewardRuntime` 的具体实例，返回 `RewardTerm(runtime, *args, kwargs={...})`。
+`term.dispatch` 就是该实例；其私有状态遵守 kernel-data 契约，不发布到 `ManagerContext`。
+
+- `update` 在 `ctx` 后按函数式奖励的规则显式声明带类型的参数。框架只向 `update` 传入绑定后的参数树，每控制步全批调用一次，原地推进状态。
+- 所有更新完成后，执行器按配置顺序调用奖励函数或只读的 `compute(ctx)`，均返回 `(N,)` float32 张量。权重为零也照常更新和求值。
+- `reset(ctx, env_ids)` 在初始化、显式和自动回合重置时按原始行号重置私有状态，保留其他行。SuperMimic 的 `ImaginedTask` 不重建这份状态，拒绝有状态奖励。
 
 ## 5. 执行与性能边界
 

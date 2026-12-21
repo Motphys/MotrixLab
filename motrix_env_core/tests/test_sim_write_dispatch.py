@@ -314,6 +314,20 @@ def test_compiled_writes_invalidate_only_changed_parameter_rows(
     torch.testing.assert_close(cache.generations, expected + int(invalidates))
 
 
+def test_reset_preserving_overrides_invalidates_only_explicit_parameter_writes() -> None:
+    backend = _Backend()
+    ids = torch.tensor([3, 1])
+    position = BodyPositionWrite(selection=BodySelector(entity=None, names=("body",)))
+    kp = ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("actuator",)))
+    generations = backend._effective_parameters.generations
+
+    backend.compile_writes({"position": position}, reset=True, reset_overrides=False).execute(ids)
+    torch.testing.assert_close(generations, torch.zeros(4, dtype=torch.int64))
+
+    backend.compile_writes({"kp": kp}, reset=True, reset_overrides=False).execute(ids)
+    torch.testing.assert_close(generations, torch.tensor([0, 1, 0, 1]))
+
+
 @pytest.mark.parametrize("reset", [False, True])
 def test_failed_parameter_write_or_reset_still_invalidates_selected_rows(reset: bool) -> None:
     backend = _Backend()

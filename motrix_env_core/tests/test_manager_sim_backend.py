@@ -34,7 +34,7 @@ from motrix_env_core.manager.observations import (
     ObservationTermCfg,
     ObsTerm,
 )
-from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardTerm, RewardTermCfg
+from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.shared import SharedDataCfg
 from motrix_env_core.manager.terminations import (
     FuncTerminationCfg,
@@ -610,6 +610,85 @@ def test_functional_terms_share_query_and_fused_evaluate_with_native_terms(
     # Auto-collected declarations for equal term arguments collapse to one.
     assert len(env._sim_reads.keys) == 1
     assert env._sim_reads.query(env._term_query_keys[query]) == query
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_reward_runtime_updates_before_scoring_and_resets_only_episode_rows(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: compile_torch(fn, **kwargs, backend="eager", fullgraph=True) if compiled else fn,
+    )
+    calls: list[str] = []
+
+    def baseline(ctx: ManagerContext) -> torch.Tensor:
+        if not compiled:
+            calls.append("baseline")
+        return torch.ones_like(ctx.env_id, dtype=torch.float32)
+
+    @dataclass(frozen=True)
+    class Accumulator(RewardRuntime):
+        total: torch.Tensor
+
+        def update(self, ctx: ManagerContext, bonus: float, *, position: torch.Tensor) -> None:
+            assert torch.compiler.is_compiling() == compiled
+            if not compiled:
+                calls.append("update")
+            self.total.add_(position[:, 0] + bonus * ctx.terminated)
+
+        def compute(self, ctx: ManagerContext) -> torch.Tensor:
+            assert torch.compiler.is_compiling() == compiled
+            if not compiled:
+                calls.append("compute")
+            return self.total
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+            assert torch.compiler.is_compiling() == compiled
+            self.total[env_ids] = 0.0
+
+    @configclass(kw_only=True)
+    class AccumulatorCfg(RewardTermCfg):
+        def __call__(self, ctx: BuildContext) -> RewardTerm:
+            runtime = Accumulator(torch.full((ctx.num_envs,), -1.0))
+            return RewardTerm(
+                runtime, 2.0, kwargs={"position": BodyJointPositionQuery(selection=BodySelector("robot"))}
+            )
+
+    cfg = _FakeManagerCfg(
+        rewards={
+            "baseline": FuncRewardCfg(func=baseline, weight=1.0),
+            "score": AccumulatorCfg(weight=2.0),
+            "silent": AccumulatorCfg(weight=0.0),
+        },
+        terminations={"selected": FuncTerminationCfg(func=_selected_metric_termination)},
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    env.initialize()
+    assert not calls
+    actions = torch.zeros(4, 1)
+    first = env.step(actions)
+    if not compiled:
+        assert calls == ["update", "update", "baseline", "compute", "compute"]
+    position = first.obs.policy[1, 0].clone()
+    expected = position + torch.tensor([2.0, 0.0, 2.0, 0.0])
+    torch.testing.assert_close(first.reward, (1.0 + 2.0 * expected) * cfg.ctrl_dt)
+    torch.testing.assert_close(first.reward_terms["silent"], torch.zeros(4))
+
+    # Reusing the config must not clear the first environment's accumulator.
+    other = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    other.initialize()
+
+    # Rows 0 and 2 ended automatically. Both remaining simulators restart,
+    # but only row 3 starts a new episode; row 1 keeps its first sample.
+    env.reset(torch.tensor([3]), sim_reset_ids=torch.tensor([1]))
+    second = env.step(actions)
+    expected[1] += position
+    torch.testing.assert_close(second.reward_terms["score"], 2.0 * expected * cfg.ctrl_dt)
 
 
 def test_manager_env_steps_on_fake_backend() -> None:

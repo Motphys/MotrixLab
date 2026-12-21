@@ -39,7 +39,7 @@ def test_nested_queries_and_inputs_bind_with_fixed_mapping_snapshot(compiled: bo
     kwargs = canonicalize_term_kwargs(params, context="reward.score")
     nested["position"] = torch.zeros(2, 1)
     resolver = ManagerTermResolver({query: "q"}, {model_input: torch.ones(2, 1)})
-    call = resolver.resolve_reward("score", 0, RewardTerm(_score, kwargs=kwargs))
+    call = resolver.resolve_reward("score", RewardTerm(_score, kwargs=kwargs))
     invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
     inputs = {"q": torch.tensor([[2.0], [4.0]])}
     torch.testing.assert_close(invoke(None, sim_states=inputs), torch.tensor([[3.0], [5.0]]))
@@ -59,7 +59,7 @@ def test_nested_annotation_failure_reports_full_parameter_path() -> None:
         "signals": {"joint": {"position": JointPositionQuery(selection=JointSelector(names=("joint",))), "offset": 2.0}}
     }
     with pytest.raises(TypeError, match=r"reward.score.signals\['joint'\]\['offset'\].*Tensor"):
-        ManagerTermResolver().resolve_reward("score", 0, RewardTerm(_score, kwargs=kwargs))
+        ManagerTermResolver().resolve_reward("score", RewardTerm(_score, kwargs=kwargs))
 
 
 def _write(ctx: ManagerContext, *, data: dict[str, dict[str, torch.Tensor]]) -> None:

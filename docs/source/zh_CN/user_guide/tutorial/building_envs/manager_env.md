@@ -366,6 +366,64 @@ height = FuncRewardCfg(
 `__call__(ctx: BuildContext)` 中返回 `RewardTerm(dispatch, *args, kwargs={...})`。
 仅转发同一组函数参数时无需定义配置子类。
 
+### 跨步保存奖励状态
+
+如果只关心当前高度，沿用上面的 `FuncRewardCfg`。如果要求机器人连续两步达到目标高度，
+就需要为每个环境记录连续达标的步数。下面的奖励项从连续达标的第二步起每步返回 1，
+一旦低于目标就清零计数并返回 0。
+
+```python
+from dataclasses import dataclass
+
+import torch
+
+from motrix_env_core.config import configclass
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
+from motrix_env_core.sim.selection.link import RootLinkSelector
+
+
+@dataclass(frozen=True)
+class HoldHeight(RewardRuntime):
+    streak: torch.Tensor
+
+    def update(self, ctx: ManagerContext, *, base_pos: torch.Tensor, target_z: float) -> None:
+        reached = base_pos[:, 2] >= target_z
+        self.streak.copy_(torch.where(reached, self.streak + 1, 0))
+
+    def compute(self, ctx: ManagerContext) -> torch.Tensor:
+        return (self.streak >= 2).float()
+
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        self.streak[env_ids] = 0
+
+
+@configclass(kw_only=True)
+class HoldHeightCfg(RewardTermCfg):
+    target_z: float
+
+    def __call__(self, ctx: BuildContext) -> RewardTerm:
+        runtime = HoldHeight(streak=torch.zeros(ctx.num_envs, dtype=torch.long))
+        return RewardTerm(runtime, kwargs={
+            "base_pos": RootLinkSelector(entity="robot").position,
+            "target_z": self.target_z,
+        })
+
+
+hold_height = HoldHeightCfg(target_z=0.8, weight=1.0)
+```
+
+把 `hold_height` 加入 `rewards` 配置组。`RewardTerm` 接收 `RewardRuntime` 子类的**实例**，
+不能传类本身。用 `@dataclass(frozen=True)` 固定字段，原地更新私有张量，不把状态放进 `ctx`。
+
+- **更新**：每个控制步判定终止后，框架先调用每个有状态奖励项的 `update` 一次，再计算任何奖励。
+  示例用 `RewardTerm` 的 `kwargs` 绑定实时查询和常量，这些参数只传给 `update`。
+- **计分**：`compute` 只读，返回 `(N,)` 原始分数。即使 `weight=0`，框架仍执行该项。
+- **重置**：初始化及后续回合重置时，框架在 `episode_reset` 事件之后、指标重置之前调用 `reset`。
+  `ctx` 保持全批，只清除 `env_ids` 指定的原始环境行。仅重置仿真时不调用 `reset`。
+
+SuperMimic 的想象任务（imagined task）不支持 `RewardRuntime`。
+
 ## 终止项（terminations）
 
 **做什么**：每个控制步对每个环境输出一个布尔值，任一项为真即回合 `terminated`
@@ -416,7 +474,7 @@ ball_escaped = FuncTerminationCfg(
   所有仿真写入通过同一个写入程序一次提交给后端。
 
 两类重置事件分阶段编译。回调应使用批量 Tensor 运算，避免 `.item()` 和依赖 Tensor 数值的 Python 分支。
-没有 `episode_reset` 事件时，框架直接结算回合指标，不额外编译回合重置阶段。
+既没有 `episode_reset` 事件也没有有状态奖励项时，框架直接结算回合指标，不额外编译回合重置阶段。
 
 **按回合更新难度**：将下面的 `shared` 和 `events` 条目加入环境配置。`DifficultyCfg` 为每个环境分配一个难度值。
 首次初始化时步数为零，难度为 0；此后用上一回合的步数更新难度，示例中达到 500 步时取 1。
