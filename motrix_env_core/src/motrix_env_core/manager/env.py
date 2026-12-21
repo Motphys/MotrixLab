@@ -704,9 +704,9 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             if sim_reset_ids is not None:
                 raise ValueError("Pass explicit env_ids (empty for simulator-only reset) with sim_reset_ids.")
             return super().reset()
-        env_ids = self._reset_ids(env_ids)
+        env_ids = self._normalize_reset_ids(env_ids)
         if sim_reset_ids is not None:
-            sim_reset_ids = self._reset_ids(sim_reset_ids, "sim_reset_ids")
+            sim_reset_ids = self._normalize_reset_ids(sim_reset_ids, "sim_reset_ids")
             if env_ids.numel() and sim_reset_ids.numel():
                 # Episode reset wins when the public caller supplies overlapping sets.
                 sim_reset_ids = sim_reset_ids[~torch.isin(sim_reset_ids, env_ids)]

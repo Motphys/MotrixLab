@@ -236,7 +236,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         episode metrics at the current boundary. Neither form advances time.
         """
         if env_ids is not None:
-            env_ids = self._reset_ids(env_ids)
+            env_ids = self._normalize_reset_ids(env_ids)
             self._execute_reset(env_ids)
             return self._finish_selected_reset(env_ids)
 
@@ -314,7 +314,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
     def _execute_reset(self, env_ids: torch.Tensor) -> None:
         """Reset rows and clear episode counters after callbacks, without publishing observations."""
 
-    def _reset_ids(self, env_ids: torch.Tensor, label: str = "env_ids") -> torch.Tensor:
+    def _normalize_reset_ids(self, env_ids: torch.Tensor, label: str = "env_ids") -> torch.Tensor:
         if not self.is_initialized:
             raise RuntimeError("Call reset() without row IDs before resetting selected environments.")
 
