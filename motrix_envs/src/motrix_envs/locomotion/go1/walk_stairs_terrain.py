@@ -311,7 +311,7 @@ class Go1WalkStairsTask(DirectEnv):
 
         state.reward.copy_(rwd)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
 
         base_pose = self._init_base_pose.repeat(num_reset, 1)

@@ -121,7 +121,7 @@ class Reacher2DEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         """Reset environment with randomized target position in xy plane (z=0)."""
         num_reset = env_ids.numel()
 

@@ -125,7 +125,7 @@ class PendulumEnv(DirectEnv):
         self._prev_ctrl[:] = ctrl
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         cfg: PendulumEnvCfg = self._cfg
         reset_noise_scale = getattr(cfg, "reset_noise_scale", 0.0)
         num_reset = env_ids.numel()

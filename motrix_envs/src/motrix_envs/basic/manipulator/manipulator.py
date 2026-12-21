@@ -357,7 +357,7 @@ class ManipulatorBase(DirectEnv):
         self._set_target_mocap(env_ids, target_x, target_z, target_angle)
         self.sim_data.execute(env_ids)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         self.initialize_episode(env_ids)
 
         # Write episode-scoped state for the reset rows

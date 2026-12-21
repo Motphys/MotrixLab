@@ -1180,7 +1180,7 @@ class SceneBackedCartPoleEnv(DirectEnv[SceneBackedCartPoleCfg]):
     def compute_transition(self, state: ArrayEnvState) -> None:
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         return None
 
 

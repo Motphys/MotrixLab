@@ -727,7 +727,7 @@ class QuadrupedLocomotionEnv(QuadrupedEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         dof_pos = self._init_dof_pos.unsqueeze(0).repeat(num, 1).contiguous()
         dof_vel = torch.zeros((num, self.num_dof_vel), dtype=torch.float32)
@@ -954,7 +954,7 @@ class QuadrupedFetchEnv(QuadrupedEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         num = env_ids.numel()
         dof_pos = self._init_dof_pos.unsqueeze(0).repeat(num, 1).contiguous()
         dof_vel = torch.zeros((num, self.num_dof_vel), dtype=torch.float32)

@@ -143,7 +143,7 @@ class AcrobotEnv(DirectEnv):
         state.terminated[:] = terminated
         return None
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
         self._step_count.index_fill_(0, env_ids, 0)
 

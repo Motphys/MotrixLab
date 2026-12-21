@@ -71,6 +71,7 @@ class _CounterEnv(ArrayEnv):
     def reset(self, env_ids: torch.Tensor) -> None:
         self.reset_rows.append(env_ids.clone())
         self.counters[env_ids.numpy()] = 0.0
+        self._episode_steps.index_fill_(0, env_ids, 0)
 
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
         return None

@@ -158,7 +158,7 @@ class PandaBlindInsertEnv(DirectEnv):
         self._reset_program.buffer("socket_rotation")[env_ids, 0] = self._socket_rotation
         self._reset_program.execute(env_ids)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         count = env_ids.numel()
         noise_scale = self._cfg.init_state.joint_pos_reset_noise_scale
         noise = torch.empty((count, _NUM_ARM), dtype=torch.float32).uniform_(

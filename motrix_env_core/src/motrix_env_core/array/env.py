@@ -244,7 +244,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._truncated.zero_()
         self._init_owned_state()
         self.reset(torch.arange(self._num_envs))
-        self._episode_steps.zero_()
         self._finalize_initial_state()
         state = self.state
         with self.perf.scope("observation"):
@@ -291,7 +290,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._prepare_episode_reset(env_ids, capture_final_obs)
         with self.perf.scope("reset_envs"):
             self.reset(env_ids)
-            self._episode_steps.index_fill_(0, env_ids, 0)
 
     def _prepare_episode_reset(self, env_ids: torch.Tensor, capture_final_obs: bool) -> None:
         """Snapshot truncated rows before resetting any episode state."""
@@ -317,8 +315,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         simulation device and run reset inside the environment device scope.
         Subclasses address their simulator's rows themselves. Observation
         generation is deferred until :meth:`compute_observation`, after reset
-        writes have completed. During initialization and auto-reset, episode
-        steps remain readable until reset returns, then clear before observation.
+        writes have completed. Each frontend must clear the selected episode
+        counters after reset callbacks read them and before returning.
         """
 
     def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs | None:

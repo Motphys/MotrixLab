@@ -225,7 +225,7 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
             torch.from_numpy(np.concatenate([inputs["dof_pos"], inputs["dof_vel"], inputs["actuator_ctrls"]], axis=-1))
         )
 
-    def reset(self, env_ids: torch.Tensor):
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
         rows = len(env_ids)
         dof_pos = np.full((rows, self.num_dof_pos), 2.0, dtype=np.float32)
         dof_vel = np.full((rows, self.num_dof_vel), 1.0, dtype=np.float32)
@@ -237,6 +237,32 @@ class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
 
 def _make_env(num_envs: int = 3) -> _FakeDirectEnv:
     return _FakeDirectEnv(_FakeDirectCfg(), num_envs, backend="fake-direct")
+
+
+def test_direct_partial_reset_restarts_only_selected_episode_clocks() -> None:
+    lengths: list[list[int]] = []
+
+    class ClockEnv(_FakeDirectEnv):
+        def _reset_task(self, env_ids: torch.Tensor) -> None:
+            lengths.append(self.state.episode_steps[env_ids].tolist())
+            super()._reset_task(env_ids)
+
+    cfg = _FakeDirectCfg(ctrl_dt=0.01, max_episode_seconds=0.02)
+    env = ClockEnv(cfg, 2, backend="fake-direct")
+    actions = torch.zeros(2, 2)
+    obs = env.step(actions).obs.policy.clone()
+
+    env.reset(torch.tensor([1]))
+    assert env.state.episode_steps.tolist() == [1, 0]
+    assert env.common_steps.item() == 1
+    torch.testing.assert_close(env.state.obs.policy, obs)
+
+    state = env.step(actions)
+    assert state.truncated.tolist() == [True, False]
+    assert state.episode_steps.tolist() == [0, 1]
+    assert env.initialize().episode_steps.tolist() == [0, 0]
+    assert env.common_steps.item() == 2
+    assert lengths == [[0, 0], [1], [2], [0, 1]]
 
 
 @pytest.mark.parametrize("seconds", [None, 0.0, 0.02])

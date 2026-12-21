@@ -11,7 +11,8 @@ and write programs against it. No concrete simulator type crosses this module.
 
 from __future__ import annotations
 
-from typing import TypeVar
+import abc
+from typing import TypeVar, final
 
 import torch
 
@@ -93,6 +94,16 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         max_episode_steps = self._max_episode_steps()
         if max_episode_steps:
             self._truncated[:] = self._episode_steps >= max_episode_steps
+
+    @final
+    def reset(self, env_ids: torch.Tensor) -> None:
+        """Restart selected episodes without publishing observations or advancing the control clock."""
+        self._reset_task(env_ids)
+        self._episode_steps.index_fill_(0, env_ids, 0)
+
+    @abc.abstractmethod
+    def _reset_task(self, env_ids: torch.Tensor) -> None:
+        """Reset simulator and task state while the previous episode lengths are still readable."""
 
     def _init_owned_state(self) -> None:
         self._obs_buffers = (self._zeros_obs(self.observation_spec), self._zeros_obs(self.observation_spec))
