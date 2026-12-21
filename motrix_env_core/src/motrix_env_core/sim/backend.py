@@ -279,12 +279,14 @@ class SimBackend(abc.ABC):
         Typed write dispatch resolves against the backend-owned scene entity map.
         With ``reset=True``, set ``reset_overrides=False`` to preserve existing
         physical parameter overrides before applying the declared writes.
-        Core attaches parameter invalidation for reset and physical parameter mutations.
+        Invalidate cached parameters only when clearing overrides or writing physical parameters.
         """
         program = self._compile_writes(
             writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
         )
-        invalidates = reset or any(isinstance(write, ParameterOverrideWrite) for write in writes.values())
+        invalidates = (reset and reset_overrides) or any(
+            isinstance(write, ParameterOverrideWrite) for write in writes.values()
+        )
         if not invalidates or self._effective_parameters is None:
             return program
         return InvalidatingWriteProgram(program, self._effective_parameters)
