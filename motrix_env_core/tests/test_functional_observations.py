@@ -3,7 +3,7 @@
 
 """Return-style observations share native publication and ownership contracts."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
@@ -21,7 +21,7 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.observations import FuncObservationCfg, ObsTerm
-from motrix_env_core.manager.resolver import ManagerTermResolver, ObservationTermCall, infer_observation_size
+from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
 from motrix_env_core.mdp.observations import (
     actions_obs,
     body_angular_velocity_obs,
@@ -116,7 +116,7 @@ def test_environment_collects_queries_from_functional_keyword_params(cheap_compi
     torch.testing.assert_close(env.state.obs.policy, env.sim.dof_pos * 2.0)
     env.sim.dof_pos.add_(0.25)
     env._refresh_sim_reads()
-    env.compute_observation(env.state)
+    env.step(torch.zeros(2, 1))
     torch.testing.assert_close(env.state.obs.policy, env.sim.dof_pos * 2.0)
 
 
@@ -296,26 +296,12 @@ class _ResetCommandCfg(CommandCfg):
         )
 
 
-def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
-    cheap_compile: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from motrix_env_core.manager import resolver
-
+def test_initial_frame_uses_reset_inputs_and_reuses_program_on_reinitialize(cheap_compile: None) -> None:
     closure = torch.ones(2, 1, requires_grad=True) * 2.0
 
     def observe(ctx: ManagerContext, dof_pos: torch.Tensor) -> torch.Tensor:
         return torch.cat((ctx.commands["sample"].derived, dof_pos, closure), dim=1)
 
-    probed: list[torch.Tensor] = []
-    infer = resolver.infer_observation_size
-
-    def capture_probe(
-        call: ObservationTermCall, context: ManagerContext, *, sim_states: Mapping[str, torch.Tensor] | None = None
-    ) -> int:
-        probed.append(context.commands["sample"].derived.clone())
-        return infer(call, context, sim_states=sim_states)
-
-    monkeypatch.setattr(resolver, "infer_observation_size", capture_probe)
     rng = torch.get_rng_state().clone()
     expected_commands = [torch.rand(2, 1), torch.rand(2, 1)]
     expected_rng = torch.get_rng_state().clone()
@@ -336,7 +322,6 @@ def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
     )
     env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
     assert env.sim.reset_calls == []
-    assert probed == []
     assert torch.equal(torch.get_rng_state(), rng)
     with pytest.raises(RuntimeError, match="reset"):
         _ = env.state
@@ -348,12 +333,10 @@ def test_initialize_probes_real_reset_once_and_reuses_program_on_reinitialize(
     for index in range(2):
         state = env.reset()
         assert len(env.sim.reset_calls) == index + 1
-        assert len(probed) == 1
         expected = torch.cat((expected_commands[index] + 0.5, env.sim.dof_pos, closure.detach()), dim=1)
         torch.testing.assert_close(state.obs.policy, expected.repeat(1, 3))
         torch.testing.assert_close(state.episode_steps, torch.zeros(2, dtype=torch.long))
         if index == 0:
-            torch.testing.assert_close(probed[0], expected[:, :1])
             program = env._compiled_manager_program
             buffers = env._kernel_buffers
             spec = env.observation_spec

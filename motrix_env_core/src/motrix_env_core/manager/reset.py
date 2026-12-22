@@ -114,7 +114,7 @@ class ResetManager:
         return run
 
     def reset_episode(self, env_ids: torch.Tensor) -> None:
-        """Run episode events, reset private reward state, then stage completed metrics."""
+        """Run episode events, reset private term state, then stage completed metrics."""
         self._episode_reset_kernel(env_ids)
 
     def reset_sim(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:

@@ -329,13 +329,12 @@ def test_history_terms_oldest_to_newest_and_partial_episode_reset(policy_h: int,
         frames.append(_policy_window(env.state.obs.policy, policy_h)[:, -1].clone())
         expected = ([frames[0]] * policy_h + frames[1:])[-policy_h:]
         torch.testing.assert_close(_policy_window(state.obs.policy, policy_h), torch.stack(expected, dim=1))
-    untouched = state.obs.policy[1].clone()
-    frame_untouched = _policy_window(env.state.obs.policy, policy_h)[:, -1][1].clone()
+    previous = _policy_window(state.obs.policy, policy_h)[1].clone()
     env.reset(torch.tensor([0]))
     current = _policy_window(env.state.obs.policy, policy_h)[:, -1]
     torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[0], current[0].expand(policy_h, -1))
-    torch.testing.assert_close(env.state.obs.policy[1], untouched)
-    torch.testing.assert_close(current[1], frame_untouched)
+    torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[1, :-1], previous[1:])
+    torch.testing.assert_close(current[1], previous[-1])
 
 
 @pytest.mark.parametrize("history_length", [1, 3])
@@ -357,12 +356,11 @@ def test_explicit_sim_only_reset_waits_for_next_control_step(history_length: int
     torch.testing.assert_close(state.episode_steps, steps + 1)
     assert window[1, -1, 1] == pytest.approx(-1.0 + env.cfg.ctrl_dt)
     assert window[1, -1, 0] == pytest.approx(1.6)
-    # Explicit whole-batch publication is an additional frame, not a cache read.
+    # A repeated read reuses the published endpoint.
     snapshot = window.clone()
     env.compute_observation(state)
     updated = _policy_window(state.obs.policy, history_length)
-    torch.testing.assert_close(updated[:, :-1], snapshot[:, 1:])
-    torch.testing.assert_close(updated[:, -1], snapshot[:, -1])
+    torch.testing.assert_close(updated, snapshot)
 
 
 def test_history_with_episode_and_sim_only_reset() -> None:
@@ -421,9 +419,11 @@ def test_named_goal_group_history_reset(history_length: int) -> None:
     goal = _policy_window(state.obs["goal"], history_length)
     torch.testing.assert_close(goal[0], goal[0, -1:].expand(history_length, -1))
     torch.testing.assert_close(goal[1, :-1], prefix[1, 1:])
-    untouched = state.obs["goal"][1].clone()
+    previous = goal[1].clone()
     env.reset(torch.tensor([0]))
-    torch.testing.assert_close(env.state.obs["goal"][1], untouched)
+    updated = _policy_window(env.state.obs["goal"], history_length)
+    torch.testing.assert_close(updated[1, :-1], previous[1:])
+    torch.testing.assert_close(updated[1, -1], previous[-1])
 
 
 def test_action_and_command_terms_are_environment_owned() -> None:
@@ -599,8 +599,9 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
     np.testing.assert_array_equal(env.action_terms["test"].current(), actions[:, :1])
     np.testing.assert_array_equal(env.action_terms["second"].current(), actions[:, 1:])
     env._refresh_sim_reads()
+    env._observation_manager.begin_step()
     env._observation_manager.commit()
-    np.testing.assert_array_equal(state.obs.policy, actions)
+    np.testing.assert_array_equal(env.state.obs.policy, actions)
     assert [(term.name, term.input_slice) for term in env.manager_layout.actions] == [
         ("test", slice(0, 1)),
         ("second", slice(1, 3)),

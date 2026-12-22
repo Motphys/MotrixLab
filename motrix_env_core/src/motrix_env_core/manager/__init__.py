@@ -18,6 +18,7 @@ from motrix_env_core.manager.observations import (
     FuncObservationCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
+    ObservationRuntime,
     ObservationTermCfg,
     ObsTerm,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "ManagerRewardsCfg",
     "ManagerTerminationsCfg",
     "ObsTerm",
+    "ObservationRuntime",
     "ObservationTermCfg",
     "BaseTerm",
     "RewardRuntime",

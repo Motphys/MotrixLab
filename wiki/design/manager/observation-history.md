@@ -123,16 +123,12 @@ value_frame = result.obs.value_or_policy[..., -spec.value_or_policy.frame_space.
 3. 非 episode-reset 行左移一帧并追加；episode-reset 行用新首帧填满整个窗口。
 4. 发布最终 flat obs；physics substep、warmup、普通读取不增加历史帧数。
 
-Observation term 始终只计算单帧。初始化和 step 末尾统一调用 `compute_observation(state)`，由 ObservationManager 提交一帧：episode-reset 行 repeat-fill，其余行 append。不增加 step 专用 compute hook，也不使用 pending/stepflag 判断调用来源。普通读取直接访问已发布的 state.obs；显式调用 compute 是一次发布，会重新求值并推进窗口，不承诺重复调用缓存。
-
-显式调用 `env.reset(env_ids)` 时，框架在返回全批状态前通过 `ObservationManager.publish_reset(env_ids)` 为选中的回合行初始化窗口，不推进其他行。外部直接编辑 simulator/task 状态后，须通过 episode reset 与显式目标行发布开始新轨迹，不悄悄替换既有帧。
+Observation term 只计算全批单帧。首次实际采样用于宽度推导并直接发布。随后 `ObservationManager` 只为新的控制步或回合重置发布一次；重复调用 `compute_observation(state)` 复用已发布结果，不追加历史或重新采样。
 
 ### 局部 episode reset 与 sim-reset-only
 
-- episode reset 标记目标行窗口待初始化；下一次发布用该 episode 的首帧填满，不混入旧 episode。
-- 显式 episode reset 在返回前发布新回合首帧，不推进 control 时间。
-- sim-reset-only 不构成 episode 边界，保留已有历史；step 内触发的 sim-reset 在本控制步最终追加 reset 后实际观测。独立调用公共 reset 的 sim-only 行不会额外发布；读取 state.obs 仍是原值，下一次普通 compute/step 才追加新实际观测，不对这些行调用 episode 初始化入口。
-- 无关行窗口不受影响；多次查询不增加其他行历史。
+- `env.reset(env_ids)` 只重置指定回合，但非空选择会触发一次全批采样。选中行用首帧填满窗口，其他行追加一帧，传感器状态和噪声也会更新；物理和控制时钟不推进。
+- 仅重置仿真不清空传感器状态和历史。显式调用只有 sim-only 行时不发布；与回合重置混合或在 step 内触发时，按继续回合处理，追加重置后的实际观测。
 
 ## 6. Core 与 RL 的实现边界
 
@@ -145,9 +141,9 @@ core 提供无 simulator 依赖的窗口组装张量操作，以及 Manager 的�
 
 ### ObservationManager 所有权
 
-`ObservationManager` 持有 observation groups/spec、单帧与全窗 buffer、history 和 episode reset mask。构造只依赖 groups 与 batch 数，构造完成即拥有全部观测存储；state 引用 manager.observation，不通过 bind 补依赖，也不接收 reward/terminated、整个 env 或具体 simulator。
+`ObservationManager` 持有观测组、规格、双缓冲和历史。仅当存在多帧历史时分配共享的回合重置掩码。组发布函数按声明顺序执行，共享同一份掩码，由最后一组在图内清零。执行器只传入当前输出槽。
 
-生命周期入口分别表达操作：`begin_step` 切换写入槽，`reset` 标记 episode 行，`publish_reset` 发布首帧，`commit` 提交 control 端点。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。无初始化空值跳过或二次求值协议。
+`seed` 复用首次采样结果发布首帧；`begin_step` 切换写入槽，`reset` 标记回合行，`commit` 在有待发布帧时执行一次全批发布。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。
 
 ManagerEnv 负责这些入口的调用时机，不再持有第二份 spec、buffer、history 或 reset mask。group term 的解析与编译仍由既有 resolver/executor 执行，不另建数值调度器；内部 buffer 容器不扩展成通用框架。
 
@@ -224,7 +220,7 @@ core 契约以低成本张量/假后端测试验证，provider 的传输与采�
 1. H=1 输出和原单帧行为等价，允许 alias；policy/value 不同 H 的 space、shape、内容正确。
 2. 多 term 使用整帧 time-major 顺序；实际 frame 等于最终窗口最后一帧，同一次噪声计算。
 3. 生命周期每 control step 只调用一次普通 compute；读取 state.obs、warmup 不推进窗口，额外显式 compute 按发布契约推进。
-4. 局部 episode reset repeat-fill，其他行不变；sim-reset-only 保留前缀。
+4. 局部 episode reset repeat-fill，其他行追加一帧；仅显式 sim-only 重置不发布。
 5. 部分行截断时仍只求值一次整批观测；重置行只含新首帧，继续行仅追加一帧。
 6. 单帧 replay 重建结果与 collector 在线窗口逐值相同，包括 episode 首帧重复噪声；SuperMimic 的重加噪路径单独验证其声明的分布语义。
 7. replay wrap、episode 边界、n-step endpoint、最新未完成样本和缺失前缀均正确处理，不串轨迹。

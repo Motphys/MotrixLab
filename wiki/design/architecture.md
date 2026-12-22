@@ -79,7 +79,7 @@ MotrixLab 需要同时应对以下挑战：
 
 - `observation_spec` / `action_space`
 - `step(actions) -> ArrayEnvState`：首次调用时若尚未初始化，先自动全量重置。
-- `reset(env_ids=None) -> ArrayEnvState`：首次显式初始化须调用 `env.reset()`；随后可按行重置。返回全批状态，只更新重置行的观测，不推进其他行的历史，保留 `common_steps`。
+- `reset(env_ids=None) -> ArrayEnvState`：首次显式初始化须调用 `env.reset()`；随后可按行重置。返回全批状态，保留 `common_steps`。Direct 只更新重置行的观测；Manager 在非空回合重置时全批采样，重置行回填历史，其他行追加一帧。
 
 RL 框架集成层通过 Wrapper 把这些通用接口适配到具体框架：
 

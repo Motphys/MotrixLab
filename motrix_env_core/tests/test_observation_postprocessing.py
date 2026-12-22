@@ -75,12 +75,12 @@ def test_noise_then_clip_then_scale_without_mutating_source(cheap_compile: None)
     draws = torch.rand_like(source)
     expected = (source + (draws * 2 - 1) * 0.8).clamp(-0.5, 0.5) * -3.0
     torch.manual_seed(seed)
-    env.compute_observation(env.state)
+    env.step(torch.zeros(2, 1))
     torch.testing.assert_close(env.state.obs.policy, expected)
     torch.testing.assert_close(source, original, rtol=0, atol=0)
     first = env.state.obs.policy.clone()
     env.compute_observation(env.state)
-    assert not torch.equal(first, env.state.obs.policy)
+    assert torch.equal(first, env.state.obs.policy)
     torch.testing.assert_close(source, original, rtol=0, atol=0)
 
 
@@ -142,6 +142,7 @@ def test_groups_transform_independently_and_history_partial_reset(cheap_compile:
     source[0].copy_(torch.tensor([3.0, -3.0]))
     env.reset(torch.tensor([0]))
     expected[0] = torch.tensor([-3.0, 3.0]).expand(3, -1)
+    expected[1] = torch.stack((first[1], second[1], second[1]))
     torch.testing.assert_close(env.state.obs.policy, expected)
     torch.testing.assert_close(source, torch.tensor([[3.0, -3.0], [-0.25, 0.5]]))
     published = env.state.obs.policy.clone()
@@ -254,7 +255,7 @@ def test_fused_history_publication_reuses_fullgraph_across_slots_and_resets(
         event_manager=env._event_manager,
         observation_manager=env._observation_manager,
     )
-    manager.bind_observe_kernel(runtime.observe, publish_kernel=runtime.publish_observation)
+    manager.bind_observe_kernel(runtime.observe)
     long = source[:, None].expand(-1, 3, -1).clone()
     short = source[:, None, :1].expand(-1, 1 if flatten else 3, -1).clone()
     for step in range(4):

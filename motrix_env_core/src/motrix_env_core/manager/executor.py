@@ -38,7 +38,6 @@ from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
     CommandUpdateHook,
     MetricTermCall,
-    ObservationTermCall,
     TermCall,
     TerminationTermCall,
 )
@@ -59,7 +58,6 @@ class ManagerKernels:
     observe_kernel: Callable[[EnvObs], None]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
-    publish_observation_kernel: Callable[[EnvObs, torch.Tensor], None]
 
 
 _K = TypeVar("_K")
@@ -131,7 +129,6 @@ class TorchManagerExecutor:
         self.metrics: tuple[MetricTermCall, ...] = program.metrics
         self.terminations: tuple[TerminationTermCall, ...] = program.terminations
         self.command_advances: tuple[CommandAdvanceHook, ...] = program.command_advances
-        self.observations: dict[str, tuple[ObservationTermCall, ...]] = program.observations
         self.reward_weights = reward_weights
 
         self._compiled_kernels = CompiledKernels()
@@ -144,7 +141,6 @@ class TorchManagerExecutor:
             observe_kernel=self.observe,
             reward_weights=self.reward_weights,
             prephysics_kernel=self.prephysics,
-            publish_observation_kernel=self.publish_observation,
         )
 
     def prephysics(self, actions: torch.Tensor) -> None:
@@ -186,13 +182,7 @@ class TorchManagerExecutor:
 
     def observe(self, outputs: EnvObs) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
-        kernel(outputs, None)
-
-    def publish_observation(self, outputs: EnvObs, reset_mask: torch.Tensor) -> None:
-        kernel = self._compiled_kernels.get_or_build(
-            "publish_observation", lambda: self._build_compiled_observe(publish=True)
-        )
-        kernel(outputs, reset_mask)
+        kernel(outputs)
 
     def _build_compiled_evaluate(
         self,
@@ -258,7 +248,7 @@ class TorchManagerExecutor:
             return torch.compile(kernel, dynamic=False, options=compile_options())
         return kernel
 
-    def _build_compiled_observe(self, *, publish: bool = False) -> Callable[[EnvObs, torch.Tensor | None], None]:
+    def _build_compiled_observe(self) -> Callable[[EnvObs], None]:
         ctx = self.ctx
         sim_states = self.sim_states
         # Each term writes a private contiguous buffer; a single fused
@@ -267,62 +257,30 @@ class TorchManagerExecutor:
         # regions in the generated code (aliased memory), which multiplies
         # the OpenMP fork/join cost of the fused kernel.
         num_envs = ctx.env_id.numel()
-        term_bufs = {
-            group_name: tuple(
-                torch.empty(num_envs, term.output_slice.stop - term.output_slice.start, dtype=torch.float32)
-                for term in group.terms
-            )
-            for group_name, group in self.layout.observations.items()
-        }
-        per_term_plan = tuple(
-            (
-                group_name,
-                tuple((call, buf) for call, buf in zip(self.observations[group_name], bufs, strict=True)),
-            )
-            for group_name, bufs in term_bufs.items()
-        )
 
-        # One compiled graph per observation group: smaller generated kernels
-        # keep their code hot through the interleaved physics/evaluate passes,
-        # which measurably beats a single fused graph on many-core hosts.
+        def make_group_kernel(name: str) -> Callable[[torch.Tensor], None]:
+            # Lazy compilation may start inside inference_mode and later run outside it.
+            with torch.inference_mode(False):
+                entries = tuple(
+                    (term.call, torch.empty(num_envs, term.size, dtype=torch.float32))
+                    for term in self._observation_manager.groups[name].terms
+                )
+            publisher = self._observation_manager.group_publisher(name)
 
-        def make_group_kernel(
-            name: str,
-            entries: tuple[tuple[ObservationTermCall, torch.Tensor], ...],
-            clear_reset: bool,
-        ) -> Callable[[torch.Tensor, torch.Tensor | None], None]:
-            if publish:
-                publisher = self._observation_manager.group_publisher(name)
-
-                def group_kernel(target: torch.Tensor, reset_mask: torch.Tensor) -> None:
-                    for call, buf in entries:
-                        call.observe(ctx, buf, sim_states=sim_states)
-                    publisher(tuple(buf for _call, buf in entries), target, reset_mask)
-                    # All groups consume the same episode mask before the last
-                    # graph clears it; clearing here avoids an eager tensor op.
-                    if clear_reset:
-                        reset_mask.fill_(False)
-
-            else:
-
-                def group_kernel(target: torch.Tensor, reset_mask: None) -> None:
-                    for call, buf in entries:
-                        call.observe(ctx, buf, sim_states=sim_states)
-                    values = tuple(buf for _call, buf in entries)
-                    target.copy_(values[0] if len(values) == 1 else torch.cat(values, dim=1))
+            def group_kernel(target: torch.Tensor) -> None:
+                for call, buf in entries:
+                    call.observe(ctx, buf, sim_states=sim_states)
+                publisher(tuple(buf for _, buf in entries), target)
 
             if self.compile_enabled:
                 return torch.compile(group_kernel, dynamic=False, options=compile_options())
             return group_kernel
 
-        group_kernels = {
-            name: make_group_kernel(name, entries, index == len(per_term_plan) - 1)
-            for index, (name, entries) in enumerate(per_term_plan)
-        }
+        group_kernels = {name: make_group_kernel(name) for name in self._observation_manager.groups}
 
-        def kernel(outputs: EnvObs, reset_mask: torch.Tensor | None) -> None:
+        def kernel(outputs: EnvObs) -> None:
             for name, group_kernel in group_kernels.items():
-                group_kernel(outputs[name], reset_mask)
+                group_kernel(outputs[name])
 
         return kernel
 
