@@ -605,7 +605,8 @@ class Learner:
         return value_loss.detach()
 
     # ------------------------------------------------------------------ checkpoint
-    def save(self, wall_time: float) -> None:
+    def save(self, wall_time: float) -> tuple[Path, Path | None]:
+        """Return the resumable state and optional final EMA policy for the run manifest."""
         # TODO: persist environment training state through a dedicated API and
         # collector snapshot channel. Sampler state currently restarts fresh.
         if self.wm_side is not None:
@@ -660,21 +661,32 @@ class Learner:
                 "physics_dt": 0.005,
                 **evaluation,
             }
-        temp = self.output / "last.pt.tmp"
+        state_path = self.output / "last.pt"
+        temp = state_path.with_suffix(".pt.tmp")
         torch.save(ck, temp)
-        temp.replace(self.output / "last.pt")
-        snapshot = {k: ck[k] for k in ("wm", "pi", "pi_live", "critic", "iteration", "sim_steps", "wall_time")}
+        temp.replace(state_path)
+
+        metadata = {
+            k: ck[k] for k in ("iteration", "sim_steps", "wall_time", "observation_spec", "root_seed", "goal_frames")
+        }
         if self.perception is not None:
-            snapshot["perception_encoder"] = ck["perception_encoder"]
-        snapshot["observation_spec"] = self.observation_spec
-        snapshot["root_seed"] = self.root_seed
-        snapshot["goal_frames"] = self.task.heads.goal_frames
+            metadata["perception_encoder"] = ck["perception_encoder"]
         if "args" in ck:
-            snapshot["args"] = ck["args"]
+            metadata["args"] = ck["args"]
+        snapshot = {**metadata, **{k: ck[k] for k in ("wm", "pi", "pi_live", "critic")}}
         if self.pi_avg is not None:
             snapshot["pi_avg"] = ck["pi_avg"]
             snapshot["pi_avg_n_averaged"] = ck["pi_avg_n_averaged"]
         torch.save(snapshot, self.output / f"policy_{self.iteration:07d}.pt")
+
+        ema_path = None
+        trainer = self.cfg.trainer
+        if trainer.save_ema_policy and self.pi_avg is not None and self.iteration == trainer.iterations:
+            ema_path = self.output / "policy_ema.pt"
+            temp = ema_path.with_suffix(".pt.tmp")
+            torch.save({**metadata, "pi": ck["pi_avg"], "ema_iterations": [self.iteration]}, temp)
+            temp.replace(ema_path)
+        return state_path, ema_path
 
     def load_checkpoint(self, ck: Mapping[str, Any]) -> None:
         """Restore an already-read checkpoint after construction with its root seed."""

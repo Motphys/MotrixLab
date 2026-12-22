@@ -20,6 +20,8 @@ SuperMimic training requires CUDA. The task package owns the environment registr
 
 Training uses asynchronous collection: a collector runs the real environment, while the learner updates the world model, policy, and critic and publishes policy snapshots back to the collector. Model and training settings use [`SuperMimicCfg`](src/motrix_rl_supermimic/config.py); collector settings live under `algo.collector`.
 
+Training registers `last.pt` for resuming a run. With policy averaging enabled, set `algo.trainer.save_ema_policy=true` to save `policy_ema.pt` at the final iteration and use it as the default policy for playback.
+
 For Warp-compatible tasks, set `sim=motrixsim-warp sim_device=cuda:0` during training or playback to run physics on the GPU. When simulation and learning share a GPU, transitions travel through CUDA IPC.
 
 ## Connecting your own task

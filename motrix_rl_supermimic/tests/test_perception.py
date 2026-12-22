@@ -141,6 +141,8 @@ def test_training_and_resume(tmp_path: Path, joint: bool, mode: str) -> None:
     env.reset()
     config = _config()
     config.trainer.perception = PerceptionTrainerCfg(joint_optimizer=joint, latent_norm=mode, recon_budget=3)
+    config.trainer.save_ema_policy = True
+    config.trainer.iterations = 1
     if joint:
         config.trainer.wm_opt = "adamw"
     task = make_toy_task(cfg=cfg)
@@ -151,6 +153,9 @@ def test_training_and_resume(tmp_path: Path, joint: bool, mode: str) -> None:
     assert all(torch.isfinite(value) for value in (loss, *policy))
     assert any(not torch.equal(p, before[k]) for k, p in learner.perception.encoder.state_dict().items())
     learner.save(0.0)
+    policy = torch.load(tmp_path / "policy_ema.pt", weights_only=False)
+    torch.testing.assert_close(policy["perception_encoder"], learner.perception.encoder.state_dict())
+    torch.testing.assert_close(policy["pi"], learner.pi_avg.module.state_dict())
     restored = Learner(config, task, 4, cfg.ctrl_dt, "cpu", tmp_path)
     checkpoint = torch.load(tmp_path / "last.pt", weights_only=False)
     restored.load_checkpoint(checkpoint)

@@ -74,6 +74,8 @@ class TrainerCfg:
     critic_minibatches: int = 4
     log_every: int = 50
     ckpt_every: int = 500
+    # Publish the final EMA actor for playback when policy averaging is enabled.
+    save_ema_policy: bool = False
     # Policy-lr cosine anneal from x1 to pi_anneal_min after the decay ramp,
     # over pi_anneal_len updates. 0 disables this post-ignition anneal.
     pi_anneal_len: int = 1000

@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from copy import copy
-from pathlib import Path
 
 import torch
 from gymnasium.spaces import Box
@@ -179,9 +178,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     def for_imagined(self) -> SuperMimicEnvCfg:
         """Return the config variant used to assemble the imagined program."""
         return self
-
-    def export_final_policy(self, run_dir: Path) -> None:
-        """Optionally export a task-specific policy after successful training."""
 
 
 class TransitionCapture:

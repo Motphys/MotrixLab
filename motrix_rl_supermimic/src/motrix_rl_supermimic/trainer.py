@@ -25,7 +25,7 @@ import torch
 from motrix_env_core.perf import Perf
 from motrix_env_core.renderer import create_renderer
 from motrix_env_core.sim.device import execution_device_context
-from motrix_rl import runs
+from motrix_rl import checkpoints, runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
@@ -402,8 +402,18 @@ class SuperMimicTrainer(TrainerBase):
                                         )
                                         last_observation = time.monotonic()
                                     if learner.iteration % t.ckpt_every == 0 or learner.iteration == t.iterations:
-                                        learner.save(time.monotonic() - started)
-                                        metrics.checkpoint(str(context.checkpoint_dir / "last.pt"))
+                                        state_path, ema_path = learner.save(time.monotonic() - started)
+                                        checkpoints.record_checkpoint_artifact(
+                                            context.run_dir,
+                                            checkpoints.LATEST_TRAINING_STATE,
+                                            state_path,
+                                            checkpoints.TRAINING_STATE,
+                                        )
+                                        if ema_path is not None:
+                                            checkpoints.record_checkpoint_artifact(
+                                                context.run_dir, checkpoints.BEST_POLICY, ema_path, checkpoints.POLICY
+                                            )
+                                        metrics.checkpoint(str(state_path))
                                     metrics.flush()
                         # Snapshot/reset only after the complete tree has closed.
                         metrics.record_timings(
@@ -430,8 +440,6 @@ class SuperMimicTrainer(TrainerBase):
             except BaseException:
                 logging.getLogger(__name__).exception("SuperMimic learner failed")
                 raise
-
-        env_cfg.export_final_policy(context.run_dir)
 
     def play(self, policy: str) -> None:
         cfg = self._rlcfg
