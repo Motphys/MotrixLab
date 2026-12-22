@@ -198,18 +198,12 @@ def test_rm65_open_cabinet_arm_randomization_fallbacks_use_scalar_config() -> No
     )
 
 
-def test_peg_time_limit_captures_owned_pre_reset_rows() -> None:
+def test_peg_time_limit_resets_only_expired_rows() -> None:
     env = registry.make("peg-insert", num_envs=3)
     env.reset()
     ids = torch.tensor([0, 2])
     env._episode_steps[ids] = env._max_episode_steps() - 1
     actions = torch.zeros(3, *env.action_space.shape)
     state = env.step(actions)
-    final = state.final_obs
-    assert final is not None
-    torch.testing.assert_close(final.env_ids, ids)
-    assert final.obs.policy.shape == state.obs.policy[ids].shape
-    assert not torch.equal(final.obs.policy, state.obs.policy[ids])
-    saved = final.obs.policy.clone()
-    env.step(actions)
-    torch.testing.assert_close(final.obs.policy, saved)
+    assert state.truncated.tolist() == [True, False, True]
+    assert state.episode_steps.tolist() == [0, 1, 0]

@@ -95,15 +95,7 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
             history.append(frame, projected_result.done)
         torch.testing.assert_close(history.window, full_result.obs.policy)
         torch.testing.assert_close(projected_result.obs["goal"], full_result.obs["goal"])
-        if bool(full_result.truncated.any()):
-            assert full_result.final_obs is not None
-            assert projected_result.final_obs is not None
-            assert set(projected_result.final_obs.obs.groups) == {"policy", "goal"}
-            torch.testing.assert_close(projected_result.final_obs.env_ids, full_result.final_obs.env_ids)
-            torch.testing.assert_close(
-                projected_result.final_obs.obs.policy[:, 0], full_result.final_obs.obs.policy[:, -1]
-            )
-            torch.testing.assert_close(projected_result.final_obs.obs["goal"], full_result.final_obs.obs["goal"])
+        torch.testing.assert_close(projected_result.truncated, full_result.truncated)
 
     def full_reset(env: SuperMimicEnv) -> ArrayEnvState:
         return env.reset()
@@ -135,14 +127,10 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
     assert critic.shape[-1] == task.heads.critic_observation_dim
 
 
-def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
-    eager_compile: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_collection_records_owned_pre_reset_endpoint(eager_compile: None) -> None:
     register()
     cfg = ToyEnvCfg()
     cfg.max_episode_seconds = cfg.ctrl_dt
-    # This endpoint/reset contract is independent of stochastic observations;
-    # preview opt-out need not reproduce the full environment's RNG trajectory.
     cfg.observations["policy"] = replace(
         cfg.observations["policy"], terms={"task": _ToyObservationCfg(add_noise=False)}
     )
@@ -150,15 +138,9 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     full = EnvBuildSpec(SuperMimicEnv, cfg).make(num_envs=2, seed=7)
     collector = EnvBuildSpec(SuperMimicEnv, projected).make(num_envs=2, seed=7)
 
-    def forbidden_preview(env_ids: torch.Tensor) -> None:
-        pytest.fail("Collection must not invoke the final-observation hook")
-
-    monkeypatch.setattr(collector, "_capture_final_obs", forbidden_preview)
     action = torch.full((2, 1), 0.1)
     full_result = full.step(action)
-    result = collector.step(action, capture_final_obs=False)
-    assert full_result.final_obs is not None
-    assert result.final_obs is None
+    result = collector.step(action)
     assert bool(result.truncated.all())
     assert not bool(result.episode_steps.any())
     assert set(result.obs.groups) == {"policy", "goal"}
@@ -171,7 +153,7 @@ def test_collection_skips_final_preview_but_records_owned_pre_reset_endpoint(
     torch.testing.assert_close(actual["s1"][:, 1], action[:, 0])
     assert bool((actual["s1"][:, 0] != actual["s"][:, 0]).all())
     saved_endpoint = actual["s1"].clone()
-    collector.step(action * 2, capture_final_obs=False)
+    collector.step(action * 2)
     torch.testing.assert_close(actual["s1"], saved_endpoint)
 
 

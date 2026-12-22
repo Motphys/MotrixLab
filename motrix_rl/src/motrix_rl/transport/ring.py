@@ -48,7 +48,6 @@ cursor (see ``gpu_ipc_ring.py``).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
 
 import torch
 
@@ -87,25 +86,6 @@ class RingCursors:
         return int(self._read[0])
 
 
-class SlotPayloadStore(Protocol):
-    """Duck contract of the optional sparse per-slot payload store.
-
-    The generic ring treats the store as opaque: how payloads are shaped or
-    which fields they carry is the owning trainer's business (see FastSAC's
-    FinalObsStorage for the established example — sparse final-observation
-    rows for auto-reset envs). Row reclamation is governed by the transition
-    cursors, so the store needs no cursor of its own.
-    """
-
-    def can_write(self, payload, acknowledged: int) -> bool: ...
-
-    def can_write_rows(self, count: int, acknowledged: int) -> bool: ...
-
-    def write(self, index: int, payload) -> None: ...
-
-    def read(self, index: int, count: int) -> list: ...
-
-
 class HostTransitionRing:
     """SPSC ring of transition batches with bounded backpressure (host fields).
 
@@ -126,7 +106,6 @@ class HostTransitionRing:
         capacity: int,
         num_envs: int,
         cursors: RingCursors | None = None,
-        payload_store: SlotPayloadStore | None = None,
     ) -> None:
         if capacity < 1:
             raise ValueError(f"ring_capacity must be >= 1, got {capacity}")
@@ -137,7 +116,6 @@ class HostTransitionRing:
             field.name: _shared((capacity, *schema.slot_shape(field, num_envs)), field.dtype) for field in schema.fields
         }
         self.cursors = cursors if cursors is not None else RingCursors()
-        self.payload_store = payload_store
 
     @property
     def write_completed_count(self) -> int:
@@ -162,35 +140,23 @@ class HostTransitionRing:
         return self.write_completed_count - self.read_completed_count
 
     def is_full(self) -> bool:
-        """Whether slots or worst-case payload rows prevent another env step."""
-        if self.size() >= self.capacity:
-            return True
-        store = self.payload_store
-        return store is not None and not store.can_write_rows(self.num_envs, self.read_completed_count)
+        return self.size() >= self.capacity
 
-    def push(self, batch: Mapping[str, torch.Tensor], payload=None) -> bool:
+    def push(self, batch: Mapping[str, torch.Tensor]) -> bool:
         """Copy one env-step batch into the next slot. Returns False if full.
 
         ``batch`` maps every schema field name to a tensor of shape
         ``(num_envs,) + per_env_shape``; the key set must match the schema
-        exactly. ``payload`` (optional) is handed to the payload store
-        unchanged.
+        exactly.
         """
         if set(batch) != set(self.data):
             raise ValueError(f"transition batch fields {sorted(batch)} do not match the schema {list(self.data)}")
         if self.is_full():
             return False
-        store = self.payload_store
-        if payload is not None and store is None:
-            raise ValueError("slot payload requires a payload store")
-        if store is not None and not store.can_write(payload, self.read_completed_count):
-            return False
         index = self.write_completed_count
         slot = index % self.capacity
         for name, value in batch.items():
             self.data[name][slot].copy_(value)
-        if store is not None:
-            store.write(index, payload)
         # Publish the slot. On x86/TSO the field copies above are guaranteed
         # visible before this cursor bump, so a consumer that reads the new
         # write_completed_count also sees the data (x86-only; ARM would need a
@@ -220,12 +186,6 @@ class HostTransitionRing:
         count = min(size, self.capacity - slot)
         views = {name: field[slot : slot + count] for name, field in self.data.items()}
         return count, views
-
-    def read_payload_span(self, count: int) -> list:
-        """Owned payloads aligned with the current transition read span."""
-        if self.payload_store is None:
-            return [None] * count
-        return self.payload_store.read(self.read_completed_count, count)
 
     def commit_reads(self, n: int) -> None:
         """Advance the read cursor by ``n`` slots of a consumed contiguous run.

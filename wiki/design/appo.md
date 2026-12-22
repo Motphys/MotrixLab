@@ -24,9 +24,11 @@ CUDA-IPC ring由父learner拥有fused float32 device slots和host cursors，coll
 
 一个 slot 是固定 T 步、N 环境的 chunk。schema 接收单帧维度；`ObservationSpec` 声明的 policy/value 历史每步仅传实际采样的最新 frame，不传历史前缀，不重新生成噪声。learner 为连续 collector 流持有各环境最近 H−1 帧的自有缓存，以及上一 chunk 最后一步的 done；H=1 不保留历史帧。首个 chunk 必须从环境初始化开始，用实际首帧重复填充；后续按前一步 done（包括跨 chunk 边界）处理新回合并重建完整窗口。所有 chunk 按 FIFO 连续消费，不支持跳过 chunk 或从回合中途接入；collector 重启或恢复训练创建新环境与新历史缓存，不恢复旧流缓存。环境公开输出须遵循 ObservationSpec 的 oldest-first 堆叠和回合首帧重复填充契约；仅模拟器状态重置而回合继续不清历史。value 缺省回退 policy 时只传一份观测，在 learner 复用重建结果。缓存不借用 ring 或完整 batch 的存储；嵌在单帧字段内部、未由 spec 声明的任务自有历史不作推断压缩。
 
-其他字段为 action、原始 action 的 behavior log-prob、reward、done，以及完整独立 endpoint value observation。collector timeout bootstrap 消费实际完整 critic 输入；压缩不改变终态或端点语义。action/log-prob/observation 保持同一时间 t，重建完成与自有复制先于 ring commit；不修改模型输入维度或checkpoint格式。
+其他字段为 action、原始 action 的 behavior log-prob、reward、done，以及完整独立 endpoint value observation。单帧传输不改变截断补值与普通 chunk 端点的输入。action/log-prob/observation 保持同一时间 t，重建完成与自有复制先于 ring commit；不修改模型输入维度或checkpoint格式。
 
-每步 truncation（非 termination）优先使用稀疏 `state.final_obs` 中的 pre-reset critic observation，在 collector 用同一个快照 critic 计算 bootstrap 并折叠进 reward；若本步final_obs为None，则使用已保存的动作前critic输入计算V(s_t)近似，并在首次发生时告警一次。仅在能力完全缺失时使用该近似，已提供但缺少timeout行的final_obs仍报错。terminated即便同时truncated也不bootstrap；done切断递推。原始 reward 用于回合统计，不含 bootstrap 修正。普通 chunk 尾用独立 endpoint observation 由 learner 当前 critic 计算 V(s_T)。不能拿最后起点 observation 冒充 endpoint，也不能用 reset observation 代替 timeout final observation。
+纯截断（`truncated & ~terminated`）时，collector 使用当前 chunk 的快照 critic 和截断步动作前的完整 critic 输入，将 `γ V(s_t)` 加到训练奖励中。该输入须在环境复用观测前保存，包含实际历史和噪声；不能只用尾帧或重置后的观测。此处采用[动作前价值近似](./array-env-episode-boundaries.md)，不等同于重置前的真实后继价值。终止优先，即使同一步也发生截断仍不补值。所有 done 行都切断 V-trace 递推；回合统计只使用原始奖励。
+
+普通 chunk 尾不是回合边界。未结束行由 learner 的当前 critic 对独立的 endpoint observation 计算 `V(s_T)`，不能用最后一个动作前输入替代。
 
 每次更新消费一个 chunk，固定训练预算 `max_iterations*T*N`，不由 queue 深度改变 batch/预算。learner 先 clone/copy 所有 ring view 到自有存储，再 commit。ring 满时 collector 有界背压；每 chunk 边界拉取一次完整 actor/critic/normalizer 快照。记录权重版本滞后、queue 深度、采样步数与耗时。
 

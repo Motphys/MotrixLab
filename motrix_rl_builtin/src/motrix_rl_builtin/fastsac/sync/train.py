@@ -67,7 +67,6 @@ class Trainer(TrainerBase):
             action_scale=action_scale,
             action_bias=action_bias,
             observation_spec=env.observation_spec,
-            final_obs_bootstrap=env.env.has_truncation,
         )
 
     def _set_seed(self, seed: int | None) -> None:
@@ -271,12 +270,6 @@ class Trainer(TrainerBase):
                 agent.rb.extend(
                     frame.policy, frame.value_or_policy, actions, rewards, terminated.long(), truncated.long()
                 )
-                if agent.rb._final_slot is not None:
-                    final = env.final_frames(result)
-                    if final is not None:
-                        agent.rb.write_final(
-                            final.env_ids, agent.rb.ptr - 1, final.obs.policy, final.obs.value_or_policy
-                        )
 
                 obs = next_obs
                 critic_obs = next_critic_obs

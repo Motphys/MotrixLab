@@ -81,10 +81,6 @@ def test_online_history_matches_manager_and_independent_frame_sequence(history_l
         assert history.window.is_contiguous()
         assert history.window.data_ptr() == window_ptr
         assert history._scratch.data_ptr() == scratch_ptr
-        if step in (5, 17):
-            before = history.window.clone()
-            manager.preview(torch.tensor([1, 3]))
-            assert torch.equal(history.window, before)
     # A reused/overwritten env frame must not mutate retained measurements.
     before = history.window.clone()
     frame.fill_(999)

@@ -193,22 +193,16 @@ def test_add_runtime_config_rejects_unknown_preprocessor():
         )
 
 
-def test_skrl_torch_wrap_forwards_final_obs():
+def test_skrl_torch_wrap_flattens_observations_and_restores_device():
     import torch
     from motrix_rl_skrl.torch.wrap import SkrlTorchEnvWrap
 
-    final_policy = torch.arange(2 * 2 * 2, dtype=torch.float32).reshape(2, 2, 2)
-    final_obs = SimpleNamespace(
-        env_ids=torch.tensor([1, 3], dtype=torch.long),
-        obs=SimpleNamespace(policy=final_policy, value_or_policy=final_policy + 1.0),
-    )
     step_state = SimpleNamespace(
-        obs=SimpleNamespace(policy=torch.zeros(4, 2, 2)),
+        obs=SimpleNamespace(policy=torch.arange(16, dtype=torch.float32).reshape(4, 2, 2)),
         reward=torch.ones(4),
         terminated=torch.zeros(4, dtype=torch.bool),
         truncated=torch.tensor([False, True, False, True]),
         reward_terms={},
-        final_obs=final_obs,
         process_metrics=lambda: {"step/value": 2.0},
         episode_metrics={"score": EpisodeMetricBatch(torch.tensor([3.0], dtype=torch.float64), torch.tensor([1]))},
     )
@@ -224,16 +218,13 @@ def test_skrl_torch_wrap_forwards_final_obs():
 
     actions = torch.zeros(4, 1)
     with torch.device("meta"):
-        _, _, _, _, infos = wrap.step(actions)
+        obs, _, _, truncated, infos = wrap.step(actions)
         assert torch.empty(0).device.type == "meta"
     assert infos["metrics"] == {"step/value": 2.0}
     assert infos["episode_metrics"] is step_state.episode_metrics
     assert infos["Reward"] is step_state.reward_terms
-    assert "final_obs" in infos
-    env_ids, obs_flat, states_flat = infos["final_obs"]
-    torch.testing.assert_close(env_ids, torch.tensor([1, 3], dtype=torch.long))
-    torch.testing.assert_close(obs_flat, final_policy.flatten(1))
-    torch.testing.assert_close(states_flat, (final_policy + 1.0).flatten(1))
+    torch.testing.assert_close(obs, step_state.obs.policy.flatten(1))
+    torch.testing.assert_close(truncated, step_state.truncated[:, None])
 
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])
@@ -287,7 +278,8 @@ def test_skrl_wrap_forwards_borrowed_episode_metrics_only_on_step(backend):
     assert first["Reward"] is state.reward_terms
 
 
-def test_ppo_record_transition_bootstraps_from_final_obs():
+@pytest.mark.parametrize("bootstrap,random_timesteps", [(False, 0), (True, 0), (True, 1)])
+def test_ppo_record_transition_bootstraps_once_from_pre_action_value(bootstrap: bool, random_timesteps: int) -> None:
     import gymnasium as gym
     import numpy as np
     import torch
@@ -337,7 +329,11 @@ def test_ppo_record_transition_bootstraps_from_final_obs():
 
     cfg = {
         "discount_factor": 0.9,
-        "time_limit_bootstrap": True,
+        "time_limit_bootstrap": bootstrap,
+        "random_timesteps": random_timesteps,
+        "rewards_shaper": lambda rewards, timestep, timesteps: 2 * rewards,
+        "learning_epochs": 1,
+        "mini_batches": 1,
         "observation_preprocessor": None,
         "state_preprocessor": None,
         "value_preprocessor": None,
@@ -357,14 +353,13 @@ def test_ppo_record_transition_bootstraps_from_final_obs():
     agent.enable_training_mode(True)
 
     obs = torch.zeros(3, 4)
-    states = torch.zeros(3, 4)
-    actions, _ = agent.act(obs, states, timestep=0, timesteps=1)
+    states = torch.full((3, 4), 10.0)
+    with torch.no_grad():
+        actions, _ = agent.act(obs, states, timestep=0, timesteps=1)
 
     rewards = torch.tensor([[1.0], [2.0], [3.0]])
     next_obs = torch.ones(3, 4)
     next_states = torch.ones(3, 4)
-    final_obs = torch.full((2, 4), 10.0)
-    final_states = torch.full((2, 4), 10.0)
     terminated = torch.tensor([[False], [False], [True]])
     # A simultaneous terminal signal must suppress the timeout bootstrap on row 2.
     truncated = torch.tensor([[False], [True], [True]])
@@ -373,20 +368,26 @@ def test_ppo_record_transition_bootstraps_from_final_obs():
         observations=obs,
         states=states,
         actions=actions,
-        rewards=rewards.clone(),
+        rewards=rewards,
         next_observations=next_obs,
         next_states=next_states,
         terminated=terminated,
         truncated=truncated,
-        infos={"final_obs": (torch.tensor([1, 2]), final_obs, final_states)},
+        infos={},
         timestep=0,
         timesteps=1,
     )
 
     stored_rewards = memory.get_tensor_by_name("rewards").squeeze(0)
-    # Truncated env 1 bootstraps from final_states (sum=40) instead of reset next_states (sum=4).
-    expected_rewards = torch.tensor([[1.0], [2.0 + 0.9 * 40.0], [3.0]])
+    # Shape the raw reward first. Only the pure timeout uses V(s_t)=40, never V(reset)=4.
+    expected_rewards = torch.tensor([[2.0], [4.0 + (0.9 * 40.0 if bootstrap else 0.0)], [6.0]])
     torch.testing.assert_close(stored_rewards, expected_rewards)
+    torch.testing.assert_close(rewards, torch.tensor([[1.0], [2.0], [3.0]]))
+    if not random_timesteps:
+        agent.update(timestep=0, timesteps=1)
+        expected_returns = expected_rewards.clone()
+        expected_returns[0] += 0.9 * 4.0
+        torch.testing.assert_close(memory.get_tensor_by_name("returns").squeeze(0), expected_returns)
     torch.testing.assert_close(next_obs, torch.ones(3, 4))
     torch.testing.assert_close(next_states, torch.ones(3, 4))
 

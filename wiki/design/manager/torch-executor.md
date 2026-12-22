@@ -61,8 +61,8 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
   也不把微基准当作整环境吞吐或 CUDA graph capture 兼容性的证明。
 - 常驻 context：prephysics/evaluate/observe/reset 共用 `ManagerContext`，observe 不替换随机流。
   simulator-backed tensor 视图由 read program 原地重写 arena 保持有效，term 实例
-  与标量字段即宿主对象本身（无转译层，guard 落在对象 identity 上）。终态 preview
-  消费共享默认流，可改变后续正常观测噪声及 command/reset 抽样。
+  与标量字段即宿主对象本身（无转译层，guard 落在对象 identity 上）。观测噪声
+  与 command/reset 抽样共享当前设备的默认流。
   seed 与可复现性边界见[训练随机性与 Seed 所有权](../randomness-and-seeding.md)。
 - reset 路径是 **dynamic gather-compact** 设计：显式 `env_ids` 参数携带本 pass 的
   K 个原始环境行号，command reset 另接收对齐的 bool `(K,)` `episode_reset`，区分 episode 与 sim-only reset；

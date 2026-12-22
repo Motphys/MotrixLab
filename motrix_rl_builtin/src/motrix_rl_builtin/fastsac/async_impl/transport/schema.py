@@ -7,8 +7,8 @@ The async FastSAC trainer consumes six fields per env-step batch. The
 ``next_obs``/``next_critic_obs`` tensors are deliberately absent: with
 auto-reset envs the observation returned by step ``t`` is exactly the stored
 observation of step ``t+1`` (at episode ends it is the reset observation), so
-the consumer's replay buffer derives them from the successive slot — see the
-final-observation store for the terminating-step exception.
+replay uses the successive slot for ordinary steps and the last pre-action
+window for timeout bootstrapping.
 """
 
 from __future__ import annotations

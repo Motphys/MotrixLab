@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import logging
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -121,7 +120,6 @@ class ChunkCollector:
         storage_device = storage_device or torch.device("cpu")
         self.state = env.state
         self.env_device = self.state.obs.policy.device
-        self._warned_timeout_approximation = False
         self._metrics = CollectorMetrics(num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True)
         spec = env.observation_spec
         self.dims = collector_metadata(env)
@@ -137,8 +135,8 @@ class ChunkCollector:
             field.name: torch.empty(schema.slot_shape(field, env.num_envs), dtype=field.dtype, device=storage_device)
             for field in schema.fields
         }
-        # Only the legacy no-final-obs timeout approximation needs a full owned
-        # pre-action critic input after env.step overwrites borrowed outputs.
+        # Rollout storage keeps only the newest frame. Preserve stacked critic
+        # inputs before step can overwrite the borrowed observation.
         self._pre_action_critic = (
             torch.empty((env.num_envs, self.dims.critic_dim), device=device) if self.dims.critic_history > 1 else None
         )
@@ -187,30 +185,14 @@ class ChunkCollector:
             reward = state.reward.to(chunk["rewards"].device, copy=True)
             timeout = state.truncated & ~state.terminated
             if timeout.any():
-                final = state.final_obs
-                if final is None:
-                    if not self._warned_timeout_approximation:
-                        logging.getLogger(__name__).warning(
-                            "Environment supplies no final_obs; timeout bootstrap uses the pre-action V(s_t) "
-                            "approximation instead of the true final-state value"
-                        )
-                        self._warned_timeout_approximation = True
-                    ids = timeout.nonzero(as_tuple=False).flatten()
-                    # Step may overwrite borrowed environment observations. The
-                    # carrier already owns the actual pre-action critic input.
-                    if self._pre_action_critic is not None:
-                        critic_obs = self._pre_action_critic
-                    else:
-                        name = "obs" if self.dims.critic_uses_policy else "critic_obs"
-                        critic_obs = chunk[name][:, step].to(self.device)
-                    timeout_obs = critic_obs[ids.to(critic_obs.device)]
+                # Approximate the timeout value with V(s_t), never the reset state.
+                ids = timeout.nonzero(as_tuple=False).flatten()
+                if self._pre_action_critic is not None:
+                    critic_obs = self._pre_action_critic
                 else:
-                    # Final observations are compact, not indexed by original env id.
-                    selected = timeout[final.env_ids]
-                    ids = final.env_ids[selected]
-                    if ids.numel() != int(timeout.sum()):
-                        raise RuntimeError("APPO final observations do not cover all timeout rows")
-                    timeout_obs = final.obs.value_or_policy[selected]
+                    name = "obs" if self.dims.critic_uses_policy else "critic_obs"
+                    critic_obs = chunk[name][:, step]
+                timeout_obs = critic_obs[ids.to(critic_obs.device)]
                 reward_ids = ids.to(reward.device)
                 with execution_device_context(self.device):
                     values = self.critic(timeout_obs.to(self.device))

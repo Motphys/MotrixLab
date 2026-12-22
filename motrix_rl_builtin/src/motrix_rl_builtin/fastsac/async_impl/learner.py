@@ -27,7 +27,6 @@ from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl_builtin.fastsac.agent import FastSacAgent
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsPayload,
     GpuIpcTransitionRing,
     HostTransitionRing,
     WeightSender,
@@ -127,6 +126,9 @@ class DrainStaging:
         """
         self.rb = rb
         self.stream = torch.cuda.Stream(device=device)
+        # Replay allocation and zero-fill run on the construction stream. Do
+        # not let them overwrite the first staged transitions on this stream.
+        self.stream.wait_stream(torch.cuda.current_stream(device))
         self.event = torch.cuda.Event()
         self.pending = False
         self.buffers = tuple(
@@ -137,16 +139,13 @@ class DrainStaging:
         """Join in-flight copies before the buffers get overwritten."""
         self.stream.synchronize()
 
-    def stage(self, views, final_payloads=None) -> None:
+    def stage(self, views) -> None:
         """Copy one host run into the pinned buffers and issue the H2D ingest."""
         k = views[0].shape[0]
         for stage, view in zip(self.buffers, views):
             stage[:k].copy_(view)  # ring -> pinned (plain CPU memcpy)
         with torch.cuda.stream(self.stream):
-            if final_payloads is None:
-                self.rb.extend_batch(*(stage[:k] for stage in self.buffers))
-            else:
-                self.rb.extend_batch(*(stage[:k] for stage in self.buffers), final_payloads=final_payloads)
+            self.rb.extend_batch(*(stage[:k] for stage in self.buffers))
         self.pending = True
 
     def mark_in_flight(self) -> None:
@@ -327,51 +326,14 @@ class Learner:
         # runs arrive env-major per generation (n_env, dim); the buffer write
         # path is slot-major (k, n_env, dim), so stack generations first.
         stacked = tuple(torch.stack(column, dim=0) for column in zip(*runs))
-        # Payload belongs to the same unread slots, not a separately stamped
-        # event stream. It is copied to owned rows before acknowledging slots.
-        final_payloads = None
-        if len(self.rings) == 1 and self.rings[0].payload_store is not None:
-            final_payloads = self.rings[0].read_payload_span(len(generations))
-        elif self.rings[0].payload_store is not None:
-            # Ring env ids are shard-local; replay ids are local to this rank,
-            # with the same collector-order blocks as the transition merge above.
-            # Keep staged payloads on the host until the staging stream ingests them.
-            payload_device = stacked[0].device
-            shards = [ring.read_payload_span(len(generations)) for ring in self.rings]
-            final_payloads = []
-            for generation in zip(*shards):
-                parts = []
-                env_offset = 0
-                for ring, payload in zip(self.rings, generation):
-                    if payload is not None:
-                        parts.append(
-                            FinalObsPayload(
-                                payload.env_ids.to(payload_device) + env_offset,
-                                payload.obs.to(payload_device),
-                                payload.critic_obs.to(payload_device),
-                            )
-                        )
-                    env_offset += ring.num_envs
-                final_payloads.append(
-                    FinalObsPayload(
-                        torch.cat([part.env_ids for part in parts]),
-                        torch.cat([part.obs for part in parts]),
-                        torch.cat([part.critic_obs for part in parts]),
-                    )
-                    if parts
-                    else None
-                )
-        ingested = self._ingest_runs((stacked,), final_payloads=final_payloads)
-        if final_payloads is not None:
-            events = sum(p.env_ids.numel() for p in final_payloads if p is not None)
-            self.agent.window_metrics.record("final_obs_events", torch.tensor(float(events), device=self.agent.device))
+        ingested = self._ingest_runs((stacked,))
         for ring in self.rings:
             ring.commit_reads(ingested)
         if self._staging is not None:
             self._staging.mark_in_flight()
         return ingested
 
-    def _ingest_runs(self, runs, final_payloads=None) -> int:
+    def _ingest_runs(self, runs) -> int:
         """Ingest slot-major device runs ``(k, n_env, dim)``; caller commits reads.
 
         Every shard was lifted to the ingest device before assembly, so each
@@ -383,14 +345,11 @@ class Learner:
         """
         if self._staging is not None:
             # pure-host rank: host run -> pinned buffers -> async H2D extend
-            self._staging.stage(runs[0], final_payloads=final_payloads)
+            self._staging.stage(runs[0])
             return runs[0][0].shape[0]
         k = 0
         for views in runs:
-            if final_payloads is None:
-                self.agent.rb.extend_batch(*views)
-            else:
-                self.agent.rb.extend_batch(*views, final_payloads=final_payloads)
+            self.agent.rb.extend_batch(*views)
             k += views[0].shape[0]
         return k
 

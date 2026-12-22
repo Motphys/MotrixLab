@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
 from motrix_env_core.config.scene.base import SceneSensorsCfg
@@ -140,6 +140,3 @@ class CartPoleDepthEnv(CartPoleEnv):
 
     def compute_observation(self, state: ArrayEnvState) -> None:
         state.obs.policy.copy_(self._frames)
-
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        return FinalObs(env_ids, EnvObs({"policy": self._frames[env_ids]}))

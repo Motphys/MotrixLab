@@ -78,7 +78,7 @@ P 均值比 S 提高约 **4.85%**，未观察到 physics 退化。早期未预�
 
 64 环境、两次构造、每次100 steps、固定环境与全局 Torch seed、独立 action generator，包含非连续行 reset。分别对比 wide-primary、局部 primary 和全 step primary 候选的 observation groups、reward/reward terms、terminated、truncated、episode steps；对应检查均有 **3000 个张量 bitwise 相等**。
 
-该证据不覆盖所有 RNG state、final observations、metrics、engine errors、2048 环境长轨迹或新 caller。顺序释放 Python 引用不等于验证共享 runtime teardown。
+该证据不覆盖所有 RNG state、实验版本中额外计算的重置前观测、metrics、engine errors、2048 环境长轨迹或新 caller。顺序释放 Python 引用不等于验证共享 runtime teardown。
 
 ## 真实异步训练对照
 

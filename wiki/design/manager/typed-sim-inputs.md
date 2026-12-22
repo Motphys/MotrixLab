@@ -509,4 +509,4 @@ read/observe/evaluate 各测 1000 次，step 测 500 次，按 raw/input/input/r
 首次 raw 启动约 8 秒，后续多为缓存命中，启动时间不用于路径优劣结论。
 
 与 [term 自声明 query](./term-required-queries.md)、[SimBackend 设计](./sim-backend.md)
-共用数据所有权与刷新语义，没有新的 reset/final observation 生命周期。
+共用数据所有权与刷新语义，遵循相同的重置与观测发布时序。

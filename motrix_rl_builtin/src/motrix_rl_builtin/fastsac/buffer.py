@@ -38,7 +38,6 @@ class SimpleReplayBuffer(nn.Module):
         n_steps: int = 1,
         gamma: float = 0.99,
         device=None,
-        final_obs_bootstrap: bool = False,
         policy_history: int = 1,
         value_history: int = 1,
         shared_observations: bool = False,
@@ -75,44 +74,6 @@ class SimpleReplayBuffer(nn.Module):
         self.episode_starts = torch.zeros((n_env, cap), device=device, dtype=torch.long)
         self.ptr = 0
 
-        # Final rows are allocated only for live truncated transitions. Capacity
-        # grows geometrically, bounded by the replay's transition capacity; no
-        # assumption about time between truncations is required. Allocation and
-        # ownership bookkeeping are eager ingest work, outside compiled updates.
-        self._final_obs_table = None
-        self._final_critic_table = None
-        self._final_slot = None
-        self._final_capacity = 0
-        self._final_free: list[int] = []
-        self._final_owners: list[dict[int, int]] = [{} for _ in range(cap)]
-        if final_obs_bootstrap:
-            self._enable_final_storage()
-
-    def _enable_final_storage(self) -> None:
-        self._final_slot = torch.full((self.n_env, self._cap), -1, device=self.device, dtype=torch.int32)
-        self._grow_final_storage(self.n_env)
-
-    def _grow_final_storage(self, needed: int) -> None:
-        old = self._final_capacity
-        capacity = min(self.n_env * self._cap, max(self.n_env, old * 2, old + needed))
-        # Tables may be referenced by work on the compute and ingest streams.
-        # Growth is rare and eager; finish those uses before replacing backing.
-        if self.observations.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
-        policy = torch.empty((capacity, self.n_obs), device=self.device)
-        critic = policy if self._shared_observations else torch.empty((capacity, self.n_critic_obs), device=self.device)
-        if old:
-            policy[:old].copy_(self._final_obs_table)
-            critic[:old].copy_(self._final_critic_table)
-        else:
-            # Samples without a final row still gather index zero before masking.
-            policy[0].zero_()
-            critic[0].zero_()
-        self._final_obs_table = policy
-        self._final_critic_table = critic
-        self._final_free.extend(range(capacity - 1, old - 1, -1))
-        self._final_capacity = capacity
-
     @property
     def num_stored(self) -> int:
         # A transition is only complete once the following step's observation
@@ -130,7 +91,6 @@ class SimpleReplayBuffer(nn.Module):
         invariant already relied upon by the async transition ring.
         """
         slot = self.ptr % self._cap
-        self._invalidate_final_slot(slot, 1)
         self.observations[:, slot] = obs
         if not self._shared_observations:
             self.critic_observations[:, slot] = critic_obs
@@ -142,7 +102,7 @@ class SimpleReplayBuffer(nn.Module):
         self._episode_start = torch.where((dones | truncations).bool(), self.ptr + 1, self._episode_start)
         self.ptr += 1
 
-    def extend_batch(self, obs, critic_obs, actions, rewards, dones, truncations, *, final_payloads=None) -> None:
+    def extend_batch(self, obs, critic_obs, actions, rewards, dones, truncations) -> None:
         """Append ``k`` transitions per environment from slot-major tensors.
 
         Inputs are shaped ``(k, n_env, dim)`` for obs / critic_obs / actions
@@ -167,11 +127,9 @@ class SimpleReplayBuffer(nn.Module):
             self.ptr += skip
             self.extend_batch(
                 *(v[skip:] for v in (obs, critic_obs, actions, rewards, dones, truncations)),
-                final_payloads=None if final_payloads is None else final_payloads[skip:],
             )
             return
         start = self.ptr % self._cap
-        self._invalidate_final_slot(start, k)
         n = min(k, self._cap - start)
         self._write_span(start, (t[:n] for t in (obs, critic_obs, actions, rewards, dones, truncations)))
         if k > n:
@@ -189,54 +147,6 @@ class SimpleReplayBuffer(nn.Module):
                 self._episode_start,
             )
         self.ptr += k
-        if final_payloads is not None:
-            for offset, payload in enumerate(final_payloads):
-                if payload is not None:
-                    self.write_final(payload.env_ids, self.ptr - k + offset, payload.obs, payload.critic_obs)
-
-    def _invalidate_final_slot(self, start: int, count: int) -> None:
-        """Clear the final-obs grid for slots about to be overwritten.
-
-        The transitions being written carry no terminal observation (yet — a
-        ``write_final`` for exactly these slots may follow the ingest); stale
-        pointers from a full ring cycle earlier must not survive."""
-        if self._final_slot is None:
-            return
-        for offset in range(count):
-            owners = self._final_owners[(start + offset) % self._cap]
-            self._final_free.extend(owners.values())
-            owners.clear()
-        n = min(count, self._cap - start)
-        self._final_slot[:, start : start + n] = -1
-        if count > n:
-            self._final_slot[:, : count - n] = -1
-
-    @torch.no_grad()
-    def write_final(self, env_ids: torch.Tensor, t_abs: int, obs_rows: torch.Tensor, critic_rows: torch.Tensor) -> None:
-        """Attach owned final rows to an already-ingested transition.
-
-        Host allocation tracks live references, not episode frequency. Device
-        tables are read by eager sampling, outside compiled gradient updates.
-        """
-        device_ids = env_ids.to(device=self.device, dtype=torch.long)
-        ids = (device_ids if device_ids.is_cpu else env_ids).tolist()
-        if not ids:
-            return
-        slot = t_abs % self._cap
-        owners = self._final_owners[slot]
-        for env_id in ids:
-            previous = owners.pop(env_id, None)
-            if previous is not None:
-                self._final_free.append(previous)
-        if len(self._final_free) < len(ids):
-            self._grow_final_storage(len(ids) - len(self._final_free))
-        rows = [self._final_free.pop() for _ in ids]
-        owners.update(zip(ids, rows))
-        row_ids = torch.tensor(rows, device=self.device, dtype=torch.long)
-        self._final_obs_table[row_ids] = obs_rows.to(self.device, torch.float)
-        if not self._shared_observations:
-            self._final_critic_table[row_ids] = critic_rows.to(self.device, torch.float)
-        self._final_slot[device_ids, slot] = row_ids.to(torch.int32)
 
     def _write_span(self, slot: int, fields) -> None:
         obs, critic_obs, actions, rewards, dones, truncations = fields
@@ -268,20 +178,15 @@ class SimpleReplayBuffer(nn.Module):
             idx = torch.randint(0, self.num_stored, (self.n_env, batch_size), device=self.device)
             t = self.ptr - 1 - self.num_stored + idx
             ring = t % self._cap
-            next_ring = (t + 1) % self._cap
             lanes = torch.arange(self.n_env, device=self.device)[:, None]
+            truncations = self.truncations[lanes, ring]
+            # Approximate a timeout with its pre-action state, not the reset frame.
+            # The learner masks all terminations, including simultaneous timeouts.
+            next_ring = (t + 1 - truncations) % self._cap
             obs = self.observations[lanes, ring]
             next_obs = self.observations[lanes, next_ring]
             critic = self.critic_observations[lanes, ring]
             next_critic = self.critic_observations[lanes, next_ring]
-            truncations = self.truncations[lanes, ring]
-            if self._final_slot is not None:
-                final_ids = self._final_slot[lanes, ring].long()
-                has_final = truncations.bool() & (final_ids >= 0)
-                final_policy = self._final_obs_table[final_ids.clamp_min(0)]
-                final_value = self._final_critic_table[final_ids.clamp_min(0)]
-                next_obs = torch.where(has_final[..., None], final_policy, next_obs)
-                next_critic = torch.where(has_final[..., None], final_value, next_critic)
             flat = self.n_env * batch_size
             return {
                 "obs": obs.reshape(flat, self.n_obs),
@@ -332,25 +237,14 @@ class SimpleReplayBuffer(nn.Module):
             endpoint = torch.where(take, current, endpoint)
             active = take & ~(self.dones[lanes, slot].bool() | self.truncations[lanes, slot].bool())
         end_ring = endpoint % self._cap
-        next_time = endpoint + 1
+        truncations = self.truncations[lanes, end_ring]
+        # Reconstruct both full windows at the last valid action on timeout,
+        # even when the sampled return started several steps earlier.
+        next_time = endpoint + 1 - truncations
         obs = self._window(self.observations, t, self.policy_history)
         critic = self._window(self.critic_observations, t, self.value_history)
         next_obs = self._window(self.observations, next_time, self.policy_history)
         next_critic = self._window(self.critic_observations, next_time, self.value_history)
-        truncations = self.truncations[lanes, end_ring]
-        if self._final_slot is not None:
-            final_ids = self._final_slot[lanes, end_ring].long()
-            has_final = truncations.bool() & (final_ids >= 0)
-            final_policy = self._final_obs_table[final_ids.clamp_min(0)]
-            final_value = self._final_critic_table[final_ids.clamp_min(0)]
-            # Preview append uses the endpoint's pre-reset history, never the
-            # reset observation at endpoint+1. Only single final frames persist.
-            endpoint_policy = self._window(self.observations, endpoint, self.policy_history)
-            endpoint_value = self._window(self.critic_observations, endpoint, self.value_history)
-            policy_preview = torch.cat((endpoint_policy[..., self.n_obs :], final_policy), dim=-1)
-            value_preview = torch.cat((endpoint_value[..., self.n_critic_obs :], final_value), dim=-1)
-            next_obs = torch.where(has_final[..., None], policy_preview, next_obs)
-            next_critic = torch.where(has_final[..., None], value_preview, next_critic)
         flat = self.n_env * batch_size
         return {
             "obs": obs.reshape(flat, -1),

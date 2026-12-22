@@ -93,8 +93,6 @@ class NoisyHistoryEnv:
         # A different lane resets at each step, including at chunk boundaries.
         done = (torch.arange(self.num_envs) + self.index) % 3 == 0
         self.manager.begin_step()
-        # Preview draws additional noise but must not enter the carried history.
-        self.manager.preview(torch.tensor([0, 2]))
         self.manager.reset(done.nonzero().flatten())
         self.manager.commit()
         return self._make_state(done)
@@ -143,7 +141,7 @@ def test_sampled_noisy_windows_survive_chunks_and_lane_resets(
             assert batch["critic_obs"] is batch["obs"]
 
 
-def test_stacked_timeout_uses_full_owned_pre_action_critic(caplog) -> None:
+def test_stacked_timeout_uses_full_owned_pre_action_critic() -> None:
     class TimeoutEnv(NoisyHistoryEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
             starting_obs = self.manager.observation
@@ -168,7 +166,6 @@ def test_stacked_timeout_uses_full_owned_pre_action_critic(caplog) -> None:
     expected = collector.state.obs.value_or_policy.sum(dim=-1).clone()
     chunk, *_ = collector.collect()
     assert torch.equal(chunk["rewards"][:, 0], 1 + 0.5 * expected)
-    assert "pre-action V(s_t)" in caplog.text
 
 
 def test_short_chunks_preserve_owned_history_and_boundary_last_done() -> None:

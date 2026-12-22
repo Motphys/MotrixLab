@@ -212,7 +212,7 @@ class CollectorWorker(Worker):
                                 )
                             with perf.scope("env_step"):
                                 # snapshot_transition owns pre-reset sensor frames, including truncated rows.
-                                result = env.step(action, capture_final_obs=False)
+                                result = env.step(action)
                             env_timings = perf_window.snapshot()
                             with perf.scope("input_history"):
                                 # The endpoint is already post-auto-reset. Sim-only resets

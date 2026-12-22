@@ -4,7 +4,7 @@
 """Behavioral contract tests for the FastSAC replay buffer.
 
 The buffer shares observation storage across time steps (``next_obs`` of step
-``t`` is the stored observation of step ``t + 1``). These tests verify sampled
+``t`` normally uses the stored observation of step ``t + 1``). These tests verify sampled
 transitions against an independently computed ground truth: n-step returns,
 effective step counts, terminal flags and next observations must match the
 original transition sequence even after the ring has wrapped several times.
@@ -183,7 +183,7 @@ def test_one_step_samples_after_wrap():
         assert batch["effective_n_steps"][row] == 1
 
 
-@pytest.mark.parametrize("n_steps", [2, 3])
+@pytest.mark.parametrize("n_steps", [1, 2, 3])
 def test_n_step_matches_ground_truth_with_terminations(n_steps):
     total = BUFFER_SIZE * 2 + 4
     dones = [1 if t % 5 == 4 else 0 for t in range(total)]
@@ -197,7 +197,10 @@ def test_n_step_matches_ground_truth_with_terminations(n_steps):
         ret, eff, final = _expected_n_step(t0, total - 2, n_steps, dones, truncs)
         assert batch["rewards"][row] == pytest.approx(ret, abs=1e-5), f"t0={t0}"
         assert int(batch["effective_n_steps"][row]) == eff, f"t0={t0}"
-        assert int(batch["next_obs"][row, 0]) == t0 + final + 1, f"t0={t0}"
+        endpoint = t0 + final
+        expected = endpoint if truncs[endpoint] else endpoint + 1
+        assert int(batch["next_obs"][row, 0]) == expected
+        assert int(batch["next_critic_obs"][row, 0]) == 100 + expected
         assert int(batch["dones"][row]) == dones[t0 + final], f"t0={t0}"
         assert int(batch["truncations"][row]) == truncs[t0 + final], f"t0={t0}"
 

@@ -105,12 +105,12 @@ mxlab train task=g1-walk-flat/motrix.fastsac algo.asynchronous=false # 同步 ba
 
 ### 4.1 SharedTransitionRing — SPSC 有界背压环
 
-单生产者（collector）单消费者（learner）的环形缓冲。每个 slot 存**一个 env-step 的全 `num_envs` 批**，与同步版「一次 `extend` 写 `num_envs` 条」的粒度一致。八个字段各为一块 `(capacity, num_envs, dim)` 共享 tensor，与 `SimpleReplayBuffer.extend` 入参一一对应：
+单生产者（collector）单消费者（learner）的环形缓冲。每个 slot 存**一个 env-step 的全 `num_envs` 批**，与同步版「一次 `extend` 写 `num_envs` 条」的粒度一致。六个字段与同步 replay 的输入一一对应，观测只传动作前的实际尾帧：
 
 | 字段 | dtype | 形状 |
 |---|---|---|
-| `obs` / `next_obs` | f32 | `(C, N, obs_dim)` |
-| `critic_obs` / `next_critic_obs` | f32 | `(C, N, critic_obs_dim)` |
+| `obs` | f32 | `(C, N, obs_dim)` |
+| `critic_obs` | f32 | `(C, N, critic_obs_dim)` |
 | `actions` | f32 | `(C, N, act_dim)` |
 | `rewards` | f32 | `(C, N)` |
 | `dones` / `truncations` | i64 | `(C, N)` |
@@ -129,27 +129,22 @@ mxlab train task=g1-walk-flat/motrix.fastsac algo.asynchronous=false # 同步 ba
 
 host 环下 learner 的 drain 承担全部搬运：ring→pinned 的 CPU memcpy 与 H2D 都在 learner 关键路径上。设备环把这段搬运整体移到 collector 侧并隐藏：
 
-- **融合 slot 布局**：全部字段放进一块 `(C, num_envs, obs_dim + critic_obs_dim + act_dim + 3)` 的 f32 设备 tensor（reward/done/truncation 以 0/1 float 存储，learner 拷入 i64 buffer 时由 `copy_` 顺手完成数值恒等的类型转换）。collector 每步把六个 CPU 字段拼进一块 pinned staging，**一次 H2D** 写入整个 slot；learner 侧按最后一维 offset 切出六个 strided 视图直接喂 `extend_batch`（纯 D2D）。
+- **融合 slot 布局**：全部字段放进一块 `(C, num_envs, obs_dim + critic_obs_dim + act_dim + 3)` 的 f32 设备 tensor（done/truncation 以 0/1 float 存储，learner 拷入 i64 buffer 时由 `copy_` 顺手完成数值恒等的类型转换）。collector 每步把六个 CPU 字段拼进一块 pinned staging，**一次 H2D** 写入整个 slot；learner 侧按最后一维 offset 切出六个 strided 视图直接喂 `extend_batch`（纯 D2D）。
 - **归属与交接**：设备字段由 learner 进程分配（IPC handle 导出方需要 CUDA context 且必须保活），经既有的 `slot_queue` 握手随权重 slot 一起 ship 给 collector（`torch.multiprocessing` 已注册 CUDA tensor 的跨进程 reducer）；collector 侧从到达的 tensor 建立接收端。游标沿用父进程创建的 host `RingCursors`，两进程可见。
 - **发布定序（正确性核心）**：GPU 写入不受 x86/TSO 保障，游标 bump 前必须让设备写入落定——生产者在 H2D 入队后对该 slot record 一个 CUDA event，`_write` 只推进到「event 已完成的最旧 slot + 1」（惰性 flush：`is_full`/`push` 前查询队首 event，完成即推进）。消费侧对称：`commit_reads` 在 D2D 读取入队后 record event，`_read` 只推进到「event 已完成」的边界。staging 复用同样由 event 守护：覆写前确认上一次 H2D 已完成（正常节奏下 env.step 的毫秒级间隔使其成为 no-op）。
 - **采样无竞争**：learner 的 D2D ingest 与 `sample()` 在同一条默认流上，流内天然有序，不需要额外 event；event 只服务于跨进程游标推进。
 - **传输选择**：`transition_ipc: auto/on/off`。`auto` 要求 learner 设备与 `collector_inference_device` 解析后同为 CUDA（未显式给 index 时视为同卡；显式 index 不同则回退）；`on` 在不满足时告警回退 host 环。host 环是永久保留的回退路径，覆盖 CPU collector、异卡与 IPC 建立失败的边界。
 - **代价**：显存增加约 `C × num_envs × feat × 4` 字节（microduck-walk-flat 量级约 130MB），高维 critic_obs 任务需把 `ring_capacity` 纳入显存预算。
 
+#### 回放与截断补值
 
+同步和异步采集都把 `terminated` 写入 `dones`，把 `truncated` 独立写入 `truncations`。每条 ring 仅按可用 slot 背压；回合时长和截断频率不决定传输字段或 replay 容量。多 collector 按 generation 对齐各分片，使同一环境行的记录保持时间连续。
 
-**语义一致性**：collector 只是把同步版 collect 相位原样搬到另一进程，transition 的构造代码相同——调用顺序、dtype（dones/truncations 用 long）、auto-reset 后的 next_obs 语义与同步版逐字节一致。这是「算法未变、只变执行拓扑」的基础。
+Replay 从起点 `t` 累积至最后一个有效转移 `k`，遇到终止或截断均计入当步奖励后停止，折扣指数为 `k - t + 1`。按各组的[历史窗口契约](./manager/observation-history.md#72-replay-重建)组装策略与价值输入：
 
-#### 终态观测 payload
-
-Async Env 声明 episode horizon 时，trainer 为所有 collector 创建各自的稀疏行区并启用 ring payload。每个 learner 收到本 rank 的 `final_stores` 列表，从其是否为 None 推导 agent 的 `final_obs_bootstrap`，让 replay 在构造时建立终态行表（bool 本身不参与容量推导）。所有 collector 的终态支持统一启用或禁用。Env 快照契约见 [ArrayEnv 终态观测](./array-env-final-observation.md)。普通 next observation 由 successor slot 推导，截断 transition 使用紧凑的 `FinalObsPayload(env_ids, obs, critic_obs)` 覆盖 bootstrap 观测。
-
-- `FinalObsStorage` 是每条 ring 独立的稀疏共享行区（3*num_envs 行，num_envs 为该 collector 的分片大小），slot 记录起点、行数及绝对行尾。主字段与 payload 完整写入后一起发布，消费确认后一起回收；CUDA IPC 的确认由完成事件控制。容量只影响背压，不依赖截断间隔。
-- Collector 在采样动作和推进 Env 前检查主 ring 空 slot 与至少 num_envs 个空闲终态行，按本步最坏情况保守检查；consumer 只释放容量，SPSC 下本步不会再因容量失败。两种容量背压均计入 collector 的 wait timing。
-- Learner 在释放 slot 前复制终态行，并通过 replay 的 `extend_batch(..., final_payloads=...)` 一起 ingest，warmup 和不训练的循环也执行。多 collector 按普通 transition 的 generation 顺序合并 payload，env_ids 加上本 rank 内前序 collector 的累计环境数偏移；无终态行的 generation 使用 None。未完成 generation 的 slot 与行保持未确认，快慢 collector 不会引起错配。设备采样等待全部 ingest 写入。
-- Replay 以存活 transition 引用管理空闲行，覆盖 slot 时回收；行表按需几何增长，最多 n_env*(buffer_size+1) 行，不缩短 replay 窗口或覆盖有效引用。sample 在 compiled 网络更新之外执行；罕见 CUDA 表增长先同步 outstanding work。
-
-内存预算：终态观测额外 backing 为 live_rows*(obs_dim+critic_obs_dim)*4 bytes。连续每步截断会达到 dense 最坏规模；正常稀疏场景只分配所需行。同步训练路径与 Torch 前端的终态快照尚未接入。
+- 普通步从同一行的后继记录 `k+1` 重建窗口。
+- 纯截断从 `k` 重建动作前的两个完整窗口。单步时 `k = t`，多步时不能直接复用采样起点。learner 用当前 actor 在该策略窗口重新采样动作，结合对应的 critic 窗口、目标 critic 和熵项估计软价值，不复用行为动作或新回合首帧。这是[截断补值近似](./array-env-episode-boundaries.md)。
+- `dones[k]` 为真时，即使同时截断，目标也只含已累积的折扣奖励。
 
 ### 4.2 WeightSnapshot — seqlock 双缓冲（learner → collector）
 

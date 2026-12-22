@@ -38,11 +38,10 @@ The collector uses the framework's configured CPU scheduling policy, applying
 startup placement before runtime imports and activating sampling affinity after
 the first successful rollout. The learner retains its own process defaults.
 
-The collector handles timeout final-observation bootstraps locally; the learner
-uses explicit chunk endpoints. Checkpoints support warm resume, not exact
-restoration of the collector's environment trajectory. Timeout bootstrap prefers
-pre-reset final observations; if absent, it uses the pre-action value approximation
-and logs a warning once. Partially missing final-observation rows remain an error.
+The collector approximates timeout bootstraps with the pre-action critic value
+only for truncations without termination. The learner stops traces at either
+boundary and uses explicit chunk endpoints. Checkpoints support warm resume,
+not exact restoration of the collector's environment trajectory.
 Playback and ONNX export use the policy mean. Multi-collector training
 is not provided; asynchronous training rendering is explicitly unsupported.
 

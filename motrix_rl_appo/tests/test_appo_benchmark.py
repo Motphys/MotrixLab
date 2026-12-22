@@ -12,7 +12,7 @@ import torch
 from motrix_bench import PreparedCase
 from motrix_env_core import registry
 from motrix_env_core.array import env as array_env
-from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_rl_appo import benchmark
 
@@ -108,7 +108,6 @@ class FakeEnv:
             torch.zeros(2, dtype=torch.bool),
             torch.tensor([True, False]),
             torch.zeros(2, dtype=torch.long),
-            final_obs=FinalObs(torch.tensor([0]), EnvObs({"policy": self.obs[:1].clone()})),
         )
 
     def step(self, actions: torch.Tensor) -> ArrayEnvState:

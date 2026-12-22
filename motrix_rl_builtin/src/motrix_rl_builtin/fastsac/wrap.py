@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnv, EnvObs
 from motrix_env_core.metrics import EpisodeMetricBatch
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
@@ -16,20 +16,13 @@ from motrix_rl.device import index_cuda_device
 
 @dataclass
 class FastSacStepResult:
-    """One step's tensors, diagnostics and optional owned pre-reset snapshot.
-
-    Observations follow the frontend's auto-reset semantics. ``final_obs``
-    carries truncated rows before reset, or is absent when no snapshot exists.
-    It stays on the simulation device until replay or ring storage copies the
-    selected frames to its own device.
-    """
+    """One step’s auto-reset observations, rewards, boundary flags and diagnostics."""
 
     obs: torch.Tensor
     critic_obs: torch.Tensor
     reward: torch.Tensor
     terminated: torch.Tensor
     truncated: torch.Tensor
-    final_obs: FinalObs | None
     info: dict
     # Borrowed until the next environment step or reset.
     episode_metrics: Mapping[str, EpisodeMetricBatch] = field(default_factory=dict)
@@ -96,14 +89,6 @@ class FastSacEnvWrap:
             groups["value"] = critic_obs[..., -spec.value.frame_space.shape[-1] :]
         return EnvObs(groups)
 
-    def final_frames(self, result: FastSacStepResult) -> FinalObs | None:
-        final = result.final_obs
-        if final is None:
-            if (result.truncated & ~result.terminated).any():
-                raise RuntimeError("FastSAC truncation bootstrap requires pre-reset final observations")
-            return None
-        return FinalObs(final.env_ids, self.stage_frames(final.obs.policy, final.obs.value_or_policy))
-
     def step(self, actions: torch.Tensor) -> FastSacStepResult:
         env_actions = torch.clamp(actions.detach().to(self._low_t.device), self._low_t, self._high_t)
         state = self._env.step(env_actions)
@@ -113,9 +98,6 @@ class FastSacEnvWrap:
             reward=state.reward.to(self.device),
             terminated=state.terminated.to(device=self.device, dtype=torch.bool),
             truncated=state.truncated.to(device=self.device, dtype=torch.bool),
-            # None when no row truncated or the implementation does not
-            # capture finals.
-            final_obs=state.final_obs,
             # Environment metrics are collected as typed summaries at report boundaries.
             info={"Reward": state.reward_terms},
             episode_metrics=state.episode_metrics,

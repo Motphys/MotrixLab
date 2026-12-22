@@ -64,7 +64,7 @@ def _make_env(terms: dict, *, num_envs: int = 2) -> ManagerEnv:
     return env
 
 
-def test_mixed_native_functional_history_preview_and_alias_safety(cheap_compile: None) -> None:
+def test_mixed_native_functional_history_and_alias_safety(cheap_compile: None) -> None:
     source = torch.tensor([[-2.0, 0.25], [0.5, 2.0]])
     env = _make_env(
         {
@@ -82,17 +82,11 @@ def test_mixed_native_functional_history_preview_and_alias_safety(cheap_compile:
     source.copy_(torch.tensor([[0.25, -0.5], [-0.25, 0.5]]))
     original = source.clone()
     second = torch.tensor([[-0.75, 1.5], [0.75, -1.5]])
-    held = env.state.obs.policy.clone()
-    preview = env._observation_manager.preview(torch.tensor([1]))
-    torch.testing.assert_close(preview.obs.policy[:, 2:6], torch.cat((first[[1]], second[[1]]), dim=1))
-    torch.testing.assert_close(env.state.obs.policy, held)
     state = env.step(torch.zeros(2, 1))
     torch.testing.assert_close(state.obs.policy[:, 2:6], torch.cat((first, second), dim=1))
     torch.testing.assert_close(source, original, rtol=0, atol=0)
-    saved = preview.obs.policy.clone()
     env.reset(torch.tensor([0]))
     torch.testing.assert_close(env.state.obs.policy[0, 2:6], second[0].repeat(2))
-    torch.testing.assert_close(preview.obs.policy, saved)
 
 
 @pytest.mark.parametrize("compiled", [False, True])
