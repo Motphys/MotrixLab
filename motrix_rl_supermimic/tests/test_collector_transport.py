@@ -101,8 +101,8 @@ def test_policy_bundle_and_transition_snapshots(
     monkeypatch, policy_device, weight_ipc, clamp, flatten_history, complete_before_gauge_sample
 ):
     register_toy()
-    cfg = ToyEnvCfg(goal_frames=2, clamp_policy_actions=clamp)
-    bias = 1.05 if clamp else 0.25
+    cfg = ToyEnvCfg(goal_frames=2)
+    bias = 20.05 if clamp else 0.25
     if clamp:
         cfg.terminations.pop("limit")  # Keep episode reporting independent of the larger test actions.
     cfg.observations["policy"].flatten_history_dim = flatten_history
@@ -373,11 +373,11 @@ def test_policy_bundle_and_transition_snapshots(
     )
     for action, row in zip(actions, transported, strict=True):
         expected = bias + 0.1 * torch.randn(action.shape, generator=exploration)
-        torch.testing.assert_close(action, expected.clamp(-1, 1) if clamp else expected)
+        torch.testing.assert_close(action, expected.clamp(-20, 20))
         replay.add(Transitions.from_dict(row))
     torch.testing.assert_close(replay.data["a"], torch.stack(actions))
     if clamp:
-        assert (replay.data["a"] == 1).any() and (replay.data["a"] < 1).any()
+        assert (replay.data["a"] == 20).any() and (replay.data["a"] < 20).any()
     assert metadata[0].schema.fields == schema.fields
     assert metadata[0].env_observation_spec.policy.history_length == 1
     torch.testing.assert_close(transported[0]["s"], expected_states[0])

@@ -149,7 +149,6 @@ class CollectorWorker(Worker):
                 encoder = encoder.to(inference_dev).eval()
             weights = CollectorWeights(receiver, pi, encoder)
             env_device = env.device
-            bound_action = env.cfg.build_action_clamp(env.action_space, env_device, fallback_limit=self.action_limit)
             exploration = torch.Generator(device=env_device).manual_seed(
                 derive_seed(root_seed, "exploration", worker_id=0)
             )
@@ -214,7 +213,9 @@ class CollectorWorker(Worker):
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
                                 )
-                                action = bound_action(action + self.action_noise * noise)
+                                action = (action + self.action_noise * noise).clamp(
+                                    -self.action_limit, self.action_limit
+                                )
                             with perf.scope("env_step"):
                                 # snapshot_transition owns pre-reset sensor frames, including truncated rows.
                                 result = env.step(action, capture_final_obs=False)

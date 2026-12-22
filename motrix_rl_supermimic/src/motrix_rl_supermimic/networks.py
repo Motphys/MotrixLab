@@ -11,6 +11,7 @@ dimensions come from the assembled task spaces. No robot constants live here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal
 
 import torch
@@ -180,6 +181,8 @@ class WorldModel(nn.Module):
 
     The network predicts normalized codec targets; ``WorldStateManager`` defines feature
     extraction, regression targets, integration and the state-error metric.
+    ``context_dim`` includes the probe widths. Callers pass only the normalized
+    replay context; probes always read the current state inside the model.
     """
 
     def __init__(
@@ -194,9 +197,11 @@ class WorldModel(nn.Module):
         action_dim: int,
         latent_dim: int = 0,
         latent_norm: LatentNorm = "running",
+        probes: tuple[Callable[[WorldState], torch.Tensor], ...] = (),
     ) -> None:
         super().__init__()
         self.world_state = world_state
+        self.probes = probes
         self.amp_dtype = amp_dtype
         self.structured, self.dt = structured, dt
         self.latent_dim = latent_dim
@@ -219,8 +224,15 @@ class WorldModel(nn.Module):
         # Plain codec delta scale the loss independently of structured targets.
         self.inc_norm = RunningNorm(self.out_dim, eps=1e-4)
 
+    def _inputs(
+        self, state: WorldState, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor
+    ) -> torch.Tensor:
+        # Use the same feature order for real statistics and each imagined step.
+        return torch.cat((features, action, context, *(probe(state) for probe in self.probes)), -1)
+
     def inputs(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        return torch.cat((self.world_state.features(self.world_state.unpack(state)), action, context), -1)
+        current = self.world_state.unpack(state)
+        return self._inputs(current, self.world_state.features(current), action, context)
 
     def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
         return self.world_state.delta(self.world_state.unpack(state), self.world_state.unpack(next_state))
@@ -240,10 +252,11 @@ class WorldModel(nn.Module):
         latent: torch.Tensor | None = None,
     ) -> None:
         """Share transition decoding across valid dynamics samples."""
+        current = self.world_state.unpack(state)
         statistics = self.world_state.statistics(
-            self.world_state.unpack(state), self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
+            current, self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
         )
-        self.in_norm.update(torch.cat((statistics.features, action, context), -1))
+        self.in_norm.update(self._inputs(current, statistics.features, action, context))
         self.out_norm.update(statistics.targets)
         self.inc_norm.update(statistics.delta)
         if latent is not None:
@@ -265,7 +278,7 @@ class WorldModel(nn.Module):
         self, state: WorldState, action: torch.Tensor, context: torch.Tensor, latent: torch.Tensor | None = None
     ) -> tuple[WorldState, torch.Tensor | None, torch.Tensor]:
         """Advance all state terms and the optional code, retaining predictor outputs for supervision."""
-        inputs = self.in_norm(torch.cat((self.world_state.features(state), action, context), -1))
+        inputs = self.in_norm(self._inputs(state, self.world_state.features(state), action, context))
         if latent is not None:
             inputs = torch.cat((inputs, self.latent(latent)), -1)
         out = run_mlp(self.net, inputs, self.amp_dtype)

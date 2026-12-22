@@ -155,29 +155,21 @@ class TaskHeads:
     def normalize_context(self, context: torch.Tensor) -> torch.Tensor:
         return self.world_context.normalize(context)
 
-    def compile_value_heads(self) -> None:
-        """Compile the critic features, rewards and soft terminations used in imagination."""
-        self.reward = torch.compile(self.reward, dynamic=False)
-        self.soft_termination = torch.compile(self.soft_termination, dynamic=False)
-        self.critic_observation = torch.compile(self.critic_observation, dynamic=False)
-
-    def compile_observation(self, *, preserve_rng: bool) -> None:
-        # Inductor normally replaces rand_like with its own RNG sequence.
-        options = {"fallback_random": True} if preserve_rng else None
-        self.observation = torch.compile(self.observation, dynamic=False, options=options)
-
-    def compile_heads(self, *, preserve_observation_rng: bool = False) -> None:
-        """Compile the tensor-only heads in place, once per owner.
-
-        The environment constructor and learner each own a separately
-        constructed task and call this once when compilation is enabled.
-        Simulator I/O and lifecycle bookkeeping stay eager across the backend
-        boundary; optional task hooks remain untouched.
-        """
-        self.compile_observation(preserve_rng=preserve_observation_rng)
-        self.compile_value_heads()
-        self.goal = torch.compile(self.goal, dynamic=False)
-        self.normalize_context = torch.compile(self.normalize_context, dynamic=False)
+    def compile_heads(
+        self, *, all_heads: bool = True, value_heads: bool = False, policy_observation: bool = False
+    ) -> None:
+        """Compile the selected tensor-only heads once per task."""
+        if all_heads or policy_observation:
+            # Explicit observation compilation preserves the task's random sequence.
+            options = {"fallback_random": True} if policy_observation else None
+            self.observation = torch.compile(self.observation, dynamic=False, options=options)
+        if all_heads or value_heads:
+            self.reward = torch.compile(self.reward, dynamic=False)
+            self.soft_termination = torch.compile(self.soft_termination, dynamic=False)
+            self.critic_observation = torch.compile(self.critic_observation, dynamic=False)
+        if all_heads:
+            self.goal = torch.compile(self.goal, dynamic=False)
+            self.normalize_context = torch.compile(self.normalize_context, dynamic=False)
 
 
 class ImaginedTask:
@@ -245,9 +237,10 @@ class ImaginedTask:
             terms = assemble_observation_terms(cfg, context)
             initial_frame = torch.zeros(1, dtype=torch.long)
             initial_state = imagination.initial_state(initial_frame)
-            self.dynamics_feature_dim = 0
-            if imagination.dynamics_features is not None:
-                self.dynamics_feature_dim = imagination.dynamics_features(initial_state).shape[-1]
+            self.dynamics_context_dim = world_context.size
+            if imagination.dynamics_probes:
+                initial = world_state.unpack(initial_state)
+                self.dynamics_context_dim += sum(probe(initial).shape[-1] for probe in imagination.dynamics_probes)
             inference_context = contexts.context(
                 initial_frame,
                 state=initial_state,
@@ -319,4 +312,3 @@ class ImaginedTask:
             self.world_state = world_state
             self.world_context = world_context
             self.imagination = imagination
-            self.bound_policy_action = cfg.build_action_clamp(action_space, device)

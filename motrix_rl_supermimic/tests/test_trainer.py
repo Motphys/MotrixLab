@@ -532,8 +532,8 @@ class _RandomReference(torch.nn.Module):
         return self.offset.expand(goal.shape[0], 1)
 
 
-@pytest.mark.parametrize("checkpoint_goal_frames,clamp", [(2, False), (2, True), (3, False)])
-def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, checkpoint_goal_frames, clamp):
+@pytest.mark.parametrize("checkpoint_goal_frames", [2, 3])
+def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, checkpoint_goal_frames):
     pytest.importorskip("motrix_rl")
     register_toy()
     from motrix_rl_supermimic.trainer import SuperMimicTrainer
@@ -556,7 +556,7 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
         ),
     )
     monkeypatch.setattr(ToyEnvCfg, "reference_action", lambda self: _RandomReference())
-    play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2, clamp_policy_actions=clamp))
+    play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2))
     play_env.reset()
     cfg.trainer.iterations = 1
     from motrix_rl_supermimic.learner import Learner
@@ -566,7 +566,6 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
     with torch.no_grad():
         for parameter in learner.pi.parameters():
             parameter.zero_()
-        learner.pi.dec[-1].bias.fill_(2.0)
     learner.save(0.0)
     checkpoint_path = tmp_path / "last.pt"
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
@@ -576,12 +575,11 @@ def test_play_loads_policy_and_preserves_step_failure(tmp_path, monkeypatch, che
     class _Stop(RuntimeError):
         pass
 
-    play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2, clamp_policy_actions=clamp))
+    play_env = make_toy(num_envs=1, cfg=ToyEnvCfg(goal_frames=2))
     play_env.reset()
 
     def stop_step(action):
-        expected = learner.pi.reference_action.offset.expand_as(action) + 2.0
-        torch.testing.assert_close(action, expected.clamp(-1, 1) if clamp else expected)
+        torch.testing.assert_close(action, learner.pi.reference_action.offset.expand_as(action))
         raise _Stop
 
     monkeypatch.setattr(play_env, "step", stop_step)

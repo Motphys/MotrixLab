@@ -448,10 +448,9 @@ class SuperMimicTrainer(TrainerBase):
             raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
         device = self._device()
         checkpoint = torch.load(policy, map_location=device, weights_only=False)
-        env_cfg = env_cfg.for_checkpoint(checkpoint)
         agent = cfg.agent
         render = self._context.render
-        env = replace(self._env_spec, env_cfg=env_cfg).make(
+        env = self._env_spec.make(
             num_envs=self._context.play_num_envs,
             mode="play",
             seed=self._context.seed,
@@ -486,7 +485,6 @@ class SuperMimicTrainer(TrainerBase):
             pi = pi.to(device)
             pi.load_state_dict(checkpoint["pi"])
             pi.eval()
-            bound_action = env.cfg.build_action_clamp(env.action_space, device)
             result = env.state
             renderer = create_renderer(env, self._context.render)
             cache_play_latents = encoder is not None and encoder.history_mode == "all" and encoder.framewise_history
@@ -516,7 +514,7 @@ class SuperMimicTrainer(TrainerBase):
                                 else:
                                     latent = encoder.encode_history(raw)
                             goal = result.obs["goal"].to(device)
-                            actions = bound_action(pi(obs, goal, latent=latent))
+                            actions = pi(obs, goal, latent=latent)
                         result = env.step(actions.to(env.device))
                         previous_done = result.done.to(device)
                         if renderer is not None and renderer.render() is False:

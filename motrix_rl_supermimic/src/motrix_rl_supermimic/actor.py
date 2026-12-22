@@ -16,7 +16,6 @@ from motrix_env_core.observations import append_observation
 from motrix_rl_supermimic.config import TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import Critic, PolicyBase, WorldModel
-from motrix_rl_supermimic.perception import HistoryMode
 from motrix_rl_supermimic.survival import SurvivalCumprod
 from motrix_rl_supermimic.world_state import WorldState, stack_states
 
@@ -27,7 +26,6 @@ class ActorModels:
 
     wm: WorldModel
     critic: Critic
-    history_mode: HistoryMode = "all"
 
 
 class ActorUpdate(NamedTuple):
@@ -66,13 +64,9 @@ def process_actor_gradients(
 class ActorRollout:
     """Run the full policy horizon, then evaluate the trajectory as one batch."""
 
-    def __init__(
-        self, pi: PolicyBase, wm: WorldModel, task: ImaginedTask, cfg: TrainerCfg, history_mode: HistoryMode = "all"
-    ) -> None:
+    def __init__(self, pi: PolicyBase, wm: WorldModel, task: ImaginedTask, cfg: TrainerCfg) -> None:
         self.pi = pi
         self.wm = wm
-        self.history_mode = history_mode
-        self.bound_policy_action = task.bound_policy_action
         self.contexts = task.contexts
         self.heads = task.heads
         self.horizon = cfg.horizon
@@ -94,16 +88,12 @@ class ActorRollout:
         latent: torch.Tensor | None,
     ) -> tuple[WorldState, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         policy_code = latent.detach() if latent is not None else None
-        action = self.bound_policy_action(self.pi(obs, goal, z, latent=policy_code))
+        action = self.pi(obs, goal, z, latent=policy_code)
         frame = frame + 1
-        context = self.contexts.dynamics_context(state, context)
         code = latent[:, -1] if latent is not None else None
         state, successor, _ = self.wm.transition(state, action, context, code)
         if successor is not None:
-            if self.history_mode == "latest":
-                latent = successor[:, None]
-            else:
-                latent = append_observation(latent, successor)
+            latent = successor[:, None] if latent.shape[1] == 1 else append_observation(latent, successor)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)
         observation = self.heads.observation(ctx)
         obs = append_observation(obs, observation)
@@ -175,7 +165,7 @@ class ActorLoss(nn.Module):
         self.pi = pi
         self.models = models
         self.cfg = cfg
-        self.rollout = ActorRollout(pi, models.wm, task, cfg, models.history_mode)
+        self.rollout = ActorRollout(pi, models.wm, task, cfg)
 
     def forward(
         self,

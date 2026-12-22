@@ -18,10 +18,8 @@ from motrix_rl_supermimic.networks import Critic, Policy, WorldModel
 
 def actor_inputs(
     device: str,
-    *,
-    clamp: bool = False,
 ) -> tuple[Policy, ActorModels, ImaginedTask, TrainerCfg, tuple[torch.Tensor, ...]]:
-    task = make_toy_task(device, cfg=ToyEnvCfg(goal_frames=2, clamp_policy_actions=clamp))
+    task = make_toy_task(device, cfg=ToyEnvCfg(goal_frames=2))
     cfg = TrainerCfg(horizon=2, pi_batch=3)
     pi = Policy(
         task.heads.observation_dim,
@@ -50,29 +48,6 @@ def actor_inputs(
         cfg.horizon + 1, cfg.pi_batch, task.heads.goal_dim
     )
     return pi, ActorModels(wm, critic), task, cfg, (state, xi, frame, previous, obs, goals)
-
-
-@pytest.mark.parametrize("clamp", [False, True])
-def test_imagined_step_uses_task_action_bounds(clamp: bool) -> None:
-    pi, models, task, cfg, args = actor_inputs("cpu", clamp=clamp)
-    state, xi, frame, previous, obs, goals = args
-    with torch.no_grad():
-        pi.dec[-1].weight.zero_()
-        pi.dec[-1].bias.fill_(2.0)
-    rollout = ActorLoss(pi, models, task, cfg).rollout
-    successor, action, _, _, _ = rollout.step(
-        task.world_state.unpack(state),
-        obs,
-        xi,
-        task.heads.normalize_context(xi),
-        frame,
-        goals[0],
-        previous,
-        pi.encode_goal(goals[0]),
-        None,
-    )
-    torch.testing.assert_close(action, torch.full_like(previous, 1.0 if clamp else 2.0))
-    torch.testing.assert_close(task.world_state.pack(successor), models.wm.step(state, action, xi))
 
 
 def test_eager_actor_uses_live_norms_and_registers_only_policy():

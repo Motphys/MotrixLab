@@ -12,7 +12,7 @@ from torch import nn
 
 from motrix_rl_supermimic.loss_graph import TensorTuple, capture_loss_graph
 from motrix_rl_supermimic.networks import WorldModel
-from motrix_rl_supermimic.world_state import WorldState, select_active, stack_states
+from motrix_rl_supermimic.world_state import select_active, stack_states
 
 
 class WMLoss(nn.Module):
@@ -21,14 +21,12 @@ class WMLoss(nn.Module):
         wm: WorldModel,
         err_floor: torch.Tensor,
         normalize_context: Callable[[torch.Tensor], torch.Tensor],
-        dynamics_context: Callable[[WorldState, torch.Tensor], torch.Tensor] | None = None,
         normalize_latent_loss: bool = False,
     ) -> None:
         super().__init__()
         self.wm = wm
         self.register_buffer("err_floor", err_floor)
         self.normalize_context = normalize_context
-        self.dynamics_context = dynamics_context
         self.normalize_latent_loss = normalize_latent_loss
 
     def forward(
@@ -51,8 +49,6 @@ class WMLoss(nn.Module):
             if code is not None:
                 code = torch.where(active[:, None], code, initial_code)
             context = self.normalize_context(contexts[:, j])
-            if self.dynamics_context is not None:
-                context = self.dynamics_context(current, context)
             current, code, raw = self.wm.transition(current, actions[:, j], context, code)
             states.append(current)
             outputs.append(raw)

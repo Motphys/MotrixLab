@@ -142,7 +142,8 @@ class Learner:
         with model_initialization(derive_seed(self.root_seed, "model/world_model")):
             self.wm = WorldModel(
                 task.world_state,
-                task.world_context.size + task.dynamics_feature_dim,
+                task.dynamics_context_dim,
+                probes=task.imagination.dynamics_probes,
                 latent_dim=latent_dim,
                 latent_norm=pc.latent_norm,
                 structured=a.wm_structured,
@@ -238,16 +239,13 @@ class Learner:
             self.wm,
             self.err_floor,
             task.heads.normalize_context,
-            task.contexts.dynamics_context,
-            pc.normalize_latent_loss,
+            normalize_latent_loss=pc.normalize_latent_loss,
         )
         if t.compile_wm_kernel:
             objective.forward = torch.compile(objective.forward, dynamic=False)
         self.wm_loss = WMLossGraph(objective) if t.cuda_graph_wm_loss else objective
         self._nonfinite_actor = torch.zeros((), device=device)
-        actor_models = ActorModels(
-            self.wm_imag, self.critic, self.perception.encoder.history_mode if self.perception is not None else "all"
-        )
+        actor_models = ActorModels(self.wm_imag, self.critic)
         self.actor: ActorLoss | ActorLossGraph
         if t.cuda_graph_actor_loss:
             self.actor = ActorLossGraph(self.pi, actor_models, task, t, nonfinite=self._nonfinite_actor)
@@ -264,16 +262,9 @@ class Learner:
                 self.wm_imag.transition = torch.compile(self.wm_imag.transition)
         if t.compile:
             self.pi.forward = torch.compile(self.pi.forward)
-            # Keep TaskMDP heads compiled as one shared tensor-only boundary;
-            # this covers collection, normalization, and imagination instead
-            # of compiling only reward here.
-            self.task.heads.compile_heads(preserve_observation_rng=t.compile_policy_observation)
-        else:
-            heads = self.task.heads
-            if t.compile_value_heads:
-                heads.compile_value_heads()
-            if t.compile_policy_observation:
-                heads.compile_observation(preserve_rng=True)
+        task.heads.compile_heads(
+            all_heads=t.compile, value_heads=t.compile_value_heads, policy_observation=t.compile_policy_observation
+        )
         # Install after the imagination WM copy; the compiled callable owns
         # this live model's normalizer storage and must not be deep-copied.
         if t.compile_wm_norms:
@@ -321,7 +312,6 @@ class Learner:
         )
         obs = self.task.heads.observation(ctx)
         conditioning = self.task.heads.normalize_context(row.context)
-        conditioning = self.task.contexts.dynamics_context(state, conditioning)
         code = None
         if self.perception is not None:
             inputs = {k: row.perception[k] for k in self.task.perception.inference_fields}

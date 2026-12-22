@@ -149,7 +149,6 @@ class ActorLossGraph:
         models = ActorModels(
             wm=norms.model_view(wm, wm_norms),
             critic=norms.model_view(critic, (critic.norm,)),
-            history_mode=self.models.history_mode,
         )
         module = ActorLoss(pi, models, self.task, self.cfg)
         norms.sync()

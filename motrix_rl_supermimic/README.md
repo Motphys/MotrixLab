@@ -34,9 +34,9 @@ SuperMimic 训练依赖 CUDA。任务包负责环境注册与训练配置，CLI 
 
 真实环境与想象任务复用数值项，但不共享可变运行状态。`for_imagined()` 用于选择训练中的想象配置，`for_play()` 用于表达评估差异；需要参考动作上的残差策略时，可通过 `reference_action()` 提供基础动作模块。
 
-设置 `clamp_policy_actions=True` 后，想象、采集和播放都会按任务动作空间限幅。采集时先加入探索噪声，再将限幅后的动作送入环境并写入回放。
+默认任务可只使用本体观测。若能从当前预测状态直接计算额外信息，例如机器人附近的地形高度，可在 [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py) 中按顺序提供可微函数。世界模型在每步重新计算这些输入，无需存储或预测它们。
 
-传感器任务通过 `SuperMimicEnvCfg.perception` 接入采集与策略推理，并可用自定义编码器处理多模态输入；接口与示例见[感知实现](src/motrix_rl_supermimic/perception.py)和[测试](tests/test_perception.py)。
+相机等传感器任务通过 `SuperMimicEnvCfg.perception` 接入采集与策略推理，并可用自定义编码器处理多模态输入；接口与示例见[感知实现](src/motrix_rl_supermimic/perception.py)和[测试](tests/test_perception.py)。
 
 一个不依赖物理引擎的最小任务见[测试示例](tests/_supermimic_toy.py)。它用于说明任务组装与验证接口，不随运行时包分发。
 

@@ -295,7 +295,9 @@ def test_binary_blocks_have_independent_losses_and_biases(latent_dim: int) -> No
 @configclass
 class _Derived(ToyImaginationCfg):
     def __call__(self, ctx: BuildContext) -> ToyImaginationTerm:
-        return ToyImaginationTerm(dynamics_features=lambda state: state[..., :1].square())
+        return ToyImaginationTerm(
+            dynamics_probes=(lambda s: s["joint"][..., :1].square(), lambda s: s["joint"][..., 1:] * 3)
+        )
 
 
 def test_nonvisual_conditioning_and_perception_option_guard(tmp_path: Path) -> None:
@@ -308,7 +310,11 @@ def test_nonvisual_conditioning_and_perception_option_guard(tmp_path: Path) -> N
     ingest_toy_steps(learner, env, 8)
     loss, policy = learner.train_iteration()
     assert all(torch.isfinite(v) for v in (loss, *policy))
-    assert learner.wm.in_dim == task.world_state.feature_dim + task.heads.action_dim + task.world_context.size + 1
+    state = torch.tensor([[2.0, -1.0]], requires_grad=True)
+    inputs = learner.wm.inputs(state, torch.zeros(1, task.heads.action_dim), torch.zeros(1, task.world_context.size))
+    torch.testing.assert_close(inputs[:, -2:], torch.tensor([[4.0, -3.0]]))
+    inputs[:, -2:].sum().backward()
+    torch.testing.assert_close(state.grad, torch.tensor([[4.0, 3.0]]))
     bad = deepcopy(config)
     bad.trainer.perception.recon_budget = 2
     with pytest.raises(ValueError, match="perception"):

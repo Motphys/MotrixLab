@@ -6,11 +6,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from copy import copy
 
 import torch
-from gymnasium.spaces import Box
 
 from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
@@ -50,7 +49,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     soft_termination: TerminationTermCfg | None = None
     goal_frames: int = 10
     perception: PerceptionCfg | None = None
-    clamp_policy_actions: bool = False
 
     def build_policy(
         self,
@@ -75,18 +73,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
             reference_action=self.reference_action() if agent.pi_ref_skip else None,
             amp_dtype=amp_dtype,
         )
-
-    def build_action_clamp(
-        self, space: Box, device: str | torch.device, *, fallback_limit: float | None = None
-    ) -> Callable[[torch.Tensor], torch.Tensor]:
-        """Bind task bounds once, retaining the collector's safety limit when task clamping is off."""
-        if self.clamp_policy_actions:
-            lower = torch.as_tensor(space.low, device=device)
-            upper = torch.as_tensor(space.high, device=device)
-            return lambda action: action.float().clamp(lower, upper)
-        if fallback_limit is not None:
-            return lambda action: action.clamp(-fallback_limit, fallback_limit)
-        return lambda action: action
 
     def validate_goal_frames(self) -> None:
         """Validate the task horizon before real or imagined term construction."""
@@ -170,10 +156,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
             else:
                 frames[name] = frame
         return frames
-
-    def for_checkpoint(self, checkpoint: Mapping[str, object]) -> SuperMimicEnvCfg:
-        """Resolve task-specific replay settings saved with a trained policy."""
-        return self
 
     def for_imagined(self) -> SuperMimicEnvCfg:
         """Return the config variant used to assemble the imagined program."""

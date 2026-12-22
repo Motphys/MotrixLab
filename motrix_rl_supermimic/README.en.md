@@ -34,7 +34,7 @@ World-state factories return a [`StateTerm`](src/motrix_rl_supermimic/world_stat
 
 The real environment and imagined task reuse numerical terms but do not share mutable runtime state. Use `for_imagined()` to select the imagination configuration and `for_play()` to express evaluation differences. Tasks that need a residual policy on top of reference actions can provide a base-action module through `reference_action()`.
 
-Set `clamp_policy_actions=True` to enforce the task’s action bounds during imagination, collection and playback. The collector adds exploration noise before clamping and records the action sent to the environment in replay.
+Tasks can start with proprioception alone. For features such as local terrain heights that can be computed from the current predicted state, provide differentiable functions in [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py). The world model recomputes these inputs in order at every step without storing or predicting them.
 
 Sensor-conditioned tasks connect through `SuperMimicEnvCfg.perception` and may provide custom encoders for multimodal inputs; see the [perception implementation](src/motrix_rl_supermimic/perception.py) and [tests](tests/test_perception.py).
 
