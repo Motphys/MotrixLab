@@ -1,0 +1,23 @@
+# @package _global_
+defaults:
+  - /runtime@runtime: sim
+  - _self_
+
+artifact: artifacts/piper-reach.deploy
+
+runtime:
+  backend: mujoco
+  deploy_env_id: piper_workbench
+  robot_id: piper
+  native_position_control: true
+  auxiliary_position_targets:
+    joint7: 0.035
+    joint8: -0.035
+  sensor_bindings:
+    tool_position_site: ee_site
+  physics:
+    dt: 0.01
+
+task_settings:
+  target: [0.35, 0.0, 0.50]
+duration_s: 8.0

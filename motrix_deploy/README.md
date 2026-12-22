@@ -18,6 +18,10 @@ With the Go2 task and a simulation backend installed:
 mxlab deploy task=go2-walk-flat/sim artifact=artifacts/go2-walk-flat.deploy
 ```
 
+Tasks with their own artifact format set `artifact_command: <name>` in the task YAML. The CLI then
+hands the composed deployment configuration to the `<name>` entry point registered in
+`motrix_deploy.commands` instead of running a standard deployment.
+
 ## Hardware API
 
 Hardware backends return a fully constructed `HardwareRuntime`, independent of the robot model or transport:

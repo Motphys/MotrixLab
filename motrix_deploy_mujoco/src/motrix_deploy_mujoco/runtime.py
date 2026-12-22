@@ -99,7 +99,10 @@ class MujocoRuntime(SimulationRuntime):
         indices = np.asarray(actuators, dtype=np.int64)
         joint_ids = np.asarray([model.joint(robot.resolve_name(name)).id for name in joint_names])
         motors = model.actuator_biastype[indices] == self.mj.mjtBias.mjBIAS_NONE
-        position_range = np.where(motors[:, None], model.jnt_range[joint_ids], model.actuator_ctrlrange[indices])
+        if self.config.native_position_control:
+            position_range = model.jnt_range[joint_ids]
+        else:
+            position_range = np.where(motors[:, None], model.jnt_range[joint_ids], model.actuator_ctrlrange[indices])
         return RobotSpec(
             base_link_name=robot.base_link_name,
             joint_names=joint_names,
@@ -165,6 +168,12 @@ class MujocoRuntime(SimulationRuntime):
         qpos[joint_qpos_indices] = joint_position
         self.data.qvel.fill(0.0)
         self.data.ctrl.fill(0.0)
+        for local_name, position in self.config.auxiliary_position_targets.items():
+            name = self.scene.objs.robot.resolve_name(local_name)
+            actuator = self.model.actuator(name)
+            joint_id = actuator.trnid[0]
+            qpos[self.model.jnt_qposadr[joint_id]] = position
+            self.data.ctrl[actuator.id] = position
         self.mj.mj_forward(self.model, self.data)
 
     def _physics_time_s(self) -> float:

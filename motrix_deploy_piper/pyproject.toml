@@ -1,0 +1,28 @@
+[build-system]
+requires = ["uv_build>=0.11.23,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "motrix-deploy-piper"
+version = "0.5.0"
+description = "AgileX Piper CAN hardware plugin."
+authors = [{ name = "Motphys", email = "developers@motphys.com" }]
+requires-python = ">=3.10,<3.14"
+readme = "README.md"
+license = "Apache-2.0"
+dependencies = [
+    "motrix-deploy==0.5.0",
+    "hydra-core>=1.3,<1.4",
+    "numpy>=1.26",
+    "pyAgxArm==1.0.0; sys_platform == 'linux'",
+]
+
+[project.entry-points."motrix_deploy.backends"]
+piper_can = "motrix_deploy_piper.plugin:create_runtime"
+
+[tool.uv.build-backend]
+module-name = ["motrix_deploy_piper", "hydra_plugins"]
+namespace = true
+
+[tool.uv.sources]
+pyAgxArm = { git = "https://github.com/agilexrobotics/pyAgxArm.git", rev = "8cd90f9106219a156c3c0d7e58ee36d838a89baf" }

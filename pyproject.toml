@@ -24,6 +24,9 @@ skrl-jax = ["motrix-rl-skrl[jax]==0.5.0"]
 unitree = [
     "motrix-deploy-unitree[native]==0.5.0",
 ]
+piper = [
+    "motrix-deploy-piper==0.5.0",
+]
 docs = [
     "sphinx",
     "autodocsumm",
@@ -65,6 +68,7 @@ members = [
     "motrix_deploy_mujoco",
     "motrix_deploy_motrixsim",
     "motrix_deploy_unitree",
+    "motrix_deploy_piper",
     "motrix_unitree_native",
     "motrix_deploy_tasks",
     "motrix_env_core",
@@ -103,6 +107,7 @@ motrix-deploy = { workspace = true }
 motrix-deploy-mujoco = { workspace = true }
 motrix-deploy-motrixsim = { workspace = true }
 motrix-deploy-unitree = { workspace = true }
+motrix-deploy-piper = { workspace = true }
 motrix-unitree-native = { workspace = true }
 motrix-deploy-tasks = { workspace = true }
 motrix-env-motrixsim = { workspace = true }

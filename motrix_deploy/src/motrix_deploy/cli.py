@@ -6,6 +6,7 @@
 import json
 import math
 import sys
+from importlib import metadata
 from pathlib import Path
 
 import hydra
@@ -88,10 +89,14 @@ def _duration_steps(duration_s: float | None, control_period_s: float) -> int | 
 
 def _run_config(cfg: DictConfig) -> None:
     try:
-        typed_cfg = OmegaConf.to_object(OmegaConf.merge(OmegaConf.structured(DeployRunConfig), cfg))
-        if not isinstance(typed_cfg, DeployRunConfig):
-            raise TypeError(f"Expected DeployRunConfig, got {type(typed_cfg).__name__}")
-        exit_code = run(typed_cfg)
+        command_name = cfg.get("artifact_command")
+        if command_name is not None:
+            exit_code = _dispatch_command(str(command_name), cfg)
+        else:
+            typed_cfg = OmegaConf.to_object(OmegaConf.merge(OmegaConf.structured(DeployRunConfig), cfg))
+            if not isinstance(typed_cfg, DeployRunConfig):
+                raise TypeError(f"Expected DeployRunConfig, got {type(typed_cfg).__name__}")
+            exit_code = run(typed_cfg)
     except (ArtifactError, OmegaConfBaseException, RuntimeError, TypeError, ValidationError, ValueError) as error:
         print(json.dumps({"valid": False, "error": str(error)}, sort_keys=True), file=sys.stderr)
         raise SystemExit(2) from error
@@ -187,6 +192,14 @@ def _hydra_inspect_main(cfg: DictConfig) -> None:
     except (ArtifactError, OmegaConfBaseException, RuntimeError, ValidationError, ValueError) as error:
         print(json.dumps({"valid": False, "error": str(error)}, sort_keys=True), file=sys.stderr)
         raise SystemExit(2) from error
+
+
+def _dispatch_command(name: str, cfg: DictConfig) -> int:
+    """Hand the composed config to an installed `motrix_deploy.commands` provider named `name`."""
+    entry = next((e for e in metadata.entry_points(group="motrix_deploy.commands") if e.name == name), None)
+    if entry is None:
+        raise ValueError(f"Deployment command {name!r} is not installed")
+    return entry.load()(cfg)
 
 
 def main() -> None:

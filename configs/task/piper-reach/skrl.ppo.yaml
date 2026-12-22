@@ -1,0 +1,46 @@
+# @package _global_
+defaults:
+  - /algo_base@algo: skrl.ppo
+  - _self_
+task:
+  env: piper-reach
+  rllib: skrl
+  algo: ppo
+  train_backend: null
+num_envs: 1024
+play_num_envs: 8
+seed: 42
+algo:
+  models:
+    separate: true
+    policy:
+      initial_log_std: -1.5
+      min_log_std: -2.0
+      hiddens:
+        - 256
+        - 256
+        - 128
+    value:
+      hiddens:
+        - 256
+        - 256
+        - 128
+  agent:
+    rollouts: 64
+    learning_epochs: 3
+    mini_batches: 32
+    learning_rate: 0.00015
+    learning_rate_scheduler_kwargs:
+      kl_threshold: 0.015
+      min_lr: 0.00005
+      max_lr: 0.0003
+      lr_factor: 1.2
+    grad_norm_clip: 0.5
+    ratio_clip: 0.15
+    entropy_loss_scale: 0.001
+    value_loss_scale: 1.0
+    rewards_shaper_scale: 0.1
+  trainer:
+    timesteps: 1000000
+checkpoint:
+  interval: 10000

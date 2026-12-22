@@ -22,6 +22,8 @@ def test_from_mapping_decodes_recipe_without_mutating_input():
             "base_linear_acceleration": "accelerometer",
             "base_linear_velocity": "velocimeter",
         },
+        "native_position_control": True,
+        "auxiliary_position_targets": {"joint7": 0.035, "joint8": -0.035},
     }
     original = deepcopy(nested)
     values = {"name": "generic-backend", "scene": scene, **nested}
@@ -31,6 +33,8 @@ def test_from_mapping_decodes_recipe_without_mutating_input():
     for name, value in nested["physics"].items():
         assert getattr(config.physics, name) == value
     assert config.sensor_bindings == SensorBindings(**nested["sensor_bindings"])
+    assert config.native_position_control is True
+    assert config.auxiliary_position_targets == nested["auxiliary_position_targets"]
     assert config.render is True
     assert config.realtime is False
     assert {name: values[name] for name in nested} == original
