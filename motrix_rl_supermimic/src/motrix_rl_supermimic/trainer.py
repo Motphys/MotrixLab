@@ -164,6 +164,7 @@ class SuperMimicTrainer(TrainerBase):
                 timings_queue = ctx.Queue(maxsize=col.queue_blocks)
                 resources.callback(timings_queue.join_thread)
                 resources.callback(timings_queue.close)
+                collector_env_seed = derive_seed(learner.root_seed, "environment", worker_id=0)
                 collector = CollectorWorker(
                     env_spec=replace(self._env_spec, requested_sim_device=str(sim_device)),
                     num_envs=context.num_envs,
@@ -204,7 +205,7 @@ class SuperMimicTrainer(TrainerBase):
                         scheduling=context.cpu_scheduling,
                         name="supermimic-collector",
                         placement=WorkerPlacement(numa_node=collector_node),
-                        runtime=WorkerRuntime(log_path=collector_log),
+                        runtime=WorkerRuntime(seed=collector_env_seed, log_path=collector_log),
                     ) as worker:
                         startup_tx.close()
                         while not startup_rx.poll(0.05):
