@@ -141,9 +141,9 @@ core 提供无 simulator 依赖的窗口组装张量操作，以及 Manager 的�
 
 ### ObservationManager 所有权
 
-`ObservationManager` 持有 observation groups/spec、单帧与全窗 buffer、history 和 episode reset mask。构造只依赖 groups 与 batch 数，构造完成即拥有全部观测存储；state 引用 manager.observation，不通过 bind 补依赖，也不接收 reward/terminated、整个 env 或具体 simulator。
+`ObservationManager` 持有观测组、规格、双缓冲和历史。仅当存在多帧历史时分配共享的回合重置掩码。组发布函数按声明顺序执行，共享同一份掩码，由最后一组在图内清零。执行器只传入当前输出槽。
 
-生命周期入口分别表达操作：`begin_step` 切换写入槽，`reset` 标记 episode 行，`publish_reset` 发布首帧，`commit` 提交 control 端点。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。无初始化空值跳过或二次求值协议。
+`seed` 复用首次采样结果发布首帧；`begin_step` 切换写入槽，`reset` 标记回合行，`commit` 在有待发布帧时执行一次全批发布。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。
 
 ManagerEnv 负责这些入口的调用时机，不再持有第二份 spec、buffer、history 或 reset mask。group term 的解析与编译仍由既有 resolver/executor 执行，不另建数值调度器；内部 buffer 容器不扩展成通用框架。
 

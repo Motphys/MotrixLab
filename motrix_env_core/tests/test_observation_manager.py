@@ -29,12 +29,11 @@ def test_observation_manager_owns_commit_reset(history_length: int) -> None:
 
     publisher = manager.group_publisher("policy")
 
-    def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+    def publish(outputs: EnvObs) -> None:
         nonlocal evaluations
         evaluations += 1
         values = source.split(tuple(term.size for term in manager.groups["policy"].terms), dim=-1)
-        publisher(values, outputs.policy, reset_mask)
-        reset_mask.fill_(False)
+        publisher(values, outputs.policy)
 
     manager.bind_observe_kernel(publish)
     initial = manager.observation
@@ -82,10 +81,9 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
 
     publisher = manager.group_publisher("policy")
 
-    def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+    def publish(outputs: EnvObs) -> None:
         values = source.split(tuple(term.size for term in manager.groups["policy"].terms), dim=-1)
-        publisher(values, outputs.policy, reset_mask)
-        reset_mask.fill_(False)
+        publisher(values, outputs.policy)
 
     manager.bind_observe_kernel(publish)
     manager.reset(torch.arange(2))

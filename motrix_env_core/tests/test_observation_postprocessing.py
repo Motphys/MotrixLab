@@ -331,7 +331,7 @@ def test_inductor_fullgraph_group_reuses_graph_for_inplace_source_updates(
     for shift in (0.0, 0.1, -0.3, 0.4):
         source.add_(shift)
         original = source.clone()
-        runtime.observe(output, torch.zeros(env.num_envs, dtype=torch.bool))
+        runtime.observe(output)
         # Inductor RNG is not required to equal eager RNG: protect the transform envelope.
         low = (source - 0.25).clamp(-1.0, 1.0) * -3.0
         high = (source + 0.25).clamp(-1.0, 1.0) * -3.0

@@ -89,8 +89,8 @@ Reset 使用 `compile_writes(writes, reset=True)` 生成的 reset-mode `WritePro
 
 backend 的 model/read/write program 编译与 Manager 的 Torch 数值编译是不同层次。
 Manager 常规 observation commit 按组编译原始项、noise/clip/scale、history append/repeat-fill、
-布局组装与发布复制；reset mask 在最后一组消费后清零。输出槽和 mask 是显式参数，
-不按交替输出槽捕获不同数值图。仅当前帧且布局相同的路径复用发布 buffer，跳过重复的
+布局组装与发布复制。输出槽作为显式参数传入，不按交替输出槽捕获不同数值图。
+有多帧 history 时，各组发布函数捕获共享的 reset mask，最后一组发布后清零。仅当前帧且布局相同的路径复用发布 buffer，跳过重复的
 history 拼接 / 发布复制。显式回合 reset 也复用全批发布路径。
 
 Manager reset 数值图包含 command reset hooks、独立持久 scratch 的紧凑 K 行视图、

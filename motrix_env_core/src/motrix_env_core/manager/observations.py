@@ -383,7 +383,6 @@ class ObservationManager:
         self.groups = groups
         self.num_envs = num_envs
         self.spec = ObservationSpec({name: group.observation_spec for name, group in groups.items()})
-        self._history_reset = torch.ones(num_envs, dtype=torch.bool)
         self._stack_buffer = _SwapObsBuffer((self._zeros(self.spec), self._zeros(self.spec)))
         self._pending = False
         self._history = {
@@ -392,35 +391,36 @@ class ObservationManager:
             for term in group.terms
             if term.history_length > 1
         }
+        self._history_reset = torch.ones(num_envs, dtype=torch.bool) if self._history else None
         self._group_publishers = {name: self._make_group_publisher(name) for name in groups}
 
-    def bind_observe_kernel(self, publish_kernel: Callable[[EnvObs, torch.Tensor], None]) -> None:
+    def bind_observe_kernel(self, publish_kernel: Callable[[EnvObs], None]) -> None:
         """Bind the fused batch sampler and history publisher."""
         self._publish_kernel = publish_kernel
 
     def seed(self, frames: EnvObs) -> None:
-        """Reuse the first samples with the all-rows reset mask, without resampling."""
+        """Publish the first samples without resampling."""
         for name, group in self.groups.items():
             parts = frames[name].split(tuple(term.size for term in group.terms), dim=1)
-            self._group_publishers[name](parts, self.observation[name], self._history_reset)
-        self._history_reset.fill_(False)
+            self._group_publishers[name](parts, self.observation[name])
         self._pending = False
 
-    def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
+    def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Return the static tensor-only publication body for this group."""
         return self._group_publishers[name]
 
-    def _make_group_publisher(
-        self, name: str
-    ) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
+    def _make_group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Build a tensor-only publication body for fusion with raw term evaluation.
 
-        Captured histories are owned, persistent tensors; borrowed output slots
-        and the shared reset mask are explicit inputs, never captured slot views.
+        Capture persistent history and its mask, never alternating output slots.
         """
         entries = tuple((term, self._history.get((name, term.name))) for term in self.groups[name].terms)
 
-        def publish(values: tuple[torch.Tensor, ...], target: torch.Tensor, reset_mask: torch.Tensor) -> None:
+        reset_mask = self._history_reset
+        # The same publisher order is used for initial seeding and compiled steps.
+        clear_reset = name == next(reversed(self.groups))
+
+        def publish(values: tuple[torch.Tensor, ...], target: torch.Tensor) -> None:
             parts = []
             for (term, history), value in zip(entries, values, strict=True):
                 if history is not None:
@@ -430,6 +430,8 @@ class ObservationManager:
                     window = value.unsqueeze(1)
                 parts.append(self._term_output(term, window))
             target.copy_(parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1))
+            if clear_reset and reset_mask is not None:
+                reset_mask.fill_(False)
 
         return publish
 
@@ -453,7 +455,8 @@ class ObservationManager:
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Invalidate only episode-reset histories, not simulator-only resets."""
-        self._history_reset.index_fill_(0, env_ids, True)
+        if self._history_reset is not None:
+            self._history_reset.index_fill_(0, env_ids, True)
         self._pending = True
 
     @staticmethod
@@ -463,5 +466,5 @@ class ObservationManager:
     def commit(self) -> None:
         """Publish exactly one control-step endpoint, repeat-filling new episodes."""
         if self._pending:
-            self._publish_kernel(self.observation, self._history_reset)
+            self._publish_kernel(self.observation)
             self._pending = False

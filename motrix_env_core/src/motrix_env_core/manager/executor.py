@@ -38,7 +38,6 @@ from motrix_env_core.manager.resolver import (
     CommandAdvanceHook,
     CommandUpdateHook,
     MetricTermCall,
-    ObservationTermCall,
     TermCall,
     TerminationTermCall,
 )
@@ -56,7 +55,7 @@ class ManagerKernels:
     """Manager lifecycle kernel entry points and runtime reward weights."""
 
     evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, torch.Tensor], EvaluationOutputs], None]
-    observe_kernel: Callable[[EnvObs, torch.Tensor], None]
+    observe_kernel: Callable[[EnvObs], None]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
 
@@ -130,7 +129,6 @@ class TorchManagerExecutor:
         self.metrics: tuple[MetricTermCall, ...] = program.metrics
         self.terminations: tuple[TerminationTermCall, ...] = program.terminations
         self.command_advances: tuple[CommandAdvanceHook, ...] = program.command_advances
-        self.observations: dict[str, tuple[ObservationTermCall, ...]] = program.observations
         self.reward_weights = reward_weights
 
         self._compiled_kernels = CompiledKernels()
@@ -182,9 +180,9 @@ class TorchManagerExecutor:
         )
         kernel(*evaluation_outputs)
 
-    def observe(self, outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+    def observe(self, outputs: EnvObs) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
-        kernel(outputs, reset_mask)
+        kernel(outputs)
 
     def _build_compiled_evaluate(
         self,
@@ -250,7 +248,7 @@ class TorchManagerExecutor:
             return torch.compile(kernel, dynamic=False, options=compile_options())
         return kernel
 
-    def _build_compiled_observe(self) -> Callable[[EnvObs, torch.Tensor], None]:
+    def _build_compiled_observe(self) -> Callable[[EnvObs], None]:
         ctx = self.ctx
         sim_states = self.sim_states
         # Each term writes a private contiguous buffer; a single fused
@@ -260,7 +258,7 @@ class TorchManagerExecutor:
         # the OpenMP fork/join cost of the fused kernel.
         num_envs = ctx.env_id.numel()
 
-        def make_group_kernel(name: str, clear_reset: bool) -> Callable[[torch.Tensor, torch.Tensor], None]:
+        def make_group_kernel(name: str) -> Callable[[torch.Tensor], None]:
             # Lazy compilation may start inside inference_mode and later run outside it.
             with torch.inference_mode(False):
                 entries = tuple(
@@ -269,26 +267,20 @@ class TorchManagerExecutor:
                 )
             publisher = self._observation_manager.group_publisher(name)
 
-            def group_kernel(target: torch.Tensor, reset_mask: torch.Tensor) -> None:
+            def group_kernel(target: torch.Tensor) -> None:
                 for call, buf in entries:
                     call.observe(ctx, buf, sim_states=sim_states)
-                publisher(tuple(buf for _, buf in entries), target, reset_mask)
-                # Every group must see the same reset rows before clearing the mask.
-                if clear_reset:
-                    reset_mask.fill_(False)
+                publisher(tuple(buf for _, buf in entries), target)
 
             if self.compile_enabled:
                 return torch.compile(group_kernel, dynamic=False, options=compile_options())
             return group_kernel
 
-        group_kernels = {
-            name: make_group_kernel(name, index == len(self.observations) - 1)
-            for index, name in enumerate(self.observations)
-        }
+        group_kernels = {name: make_group_kernel(name) for name in self._observation_manager.groups}
 
-        def kernel(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+        def kernel(outputs: EnvObs) -> None:
             for name, group_kernel in group_kernels.items():
-                group_kernel(outputs[name], reset_mask)
+                group_kernel(outputs[name])
 
         return kernel
 

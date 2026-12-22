@@ -47,9 +47,8 @@ def test_online_history_matches_manager_and_independent_frame_sequence(history_l
     frame = torch.zeros(n, d)
     publisher = manager.group_publisher("policy")
 
-    def publish(output: EnvObs, reset_mask: torch.Tensor) -> None:
-        publisher((frame,), output.policy, reset_mask)
-        reset_mask.fill_(False)
+    def publish(output: EnvObs) -> None:
+        publisher((frame,), output.policy)
 
     manager.bind_observe_kernel(publish)
     history = CollectorHistory(n, manager.spec.policy, torch.device(device))

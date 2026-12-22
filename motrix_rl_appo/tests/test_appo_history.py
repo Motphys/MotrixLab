@@ -67,11 +67,10 @@ class NoisyHistoryEnv:
         for value in output.groups.values():
             value.copy_(torch.randn(value.shape, generator=self.generator))
 
-    def publish(self, output: EnvObs, reset_mask: torch.Tensor) -> None:
+    def publish(self, output: EnvObs) -> None:
         self.observe(self.frames)
         for name, publisher in self.publishers.items():
-            publisher((self.frames[name],), output[name], reset_mask)
-        reset_mask.fill_(False)
+            publisher((self.frames[name],), output[name])
 
     def _make_state(self, done: torch.Tensor) -> ArrayEnvState:
         return ArrayEnvState(

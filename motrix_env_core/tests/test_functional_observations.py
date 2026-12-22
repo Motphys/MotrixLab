@@ -424,7 +424,7 @@ def test_real_inductor_mixed_group_alias_and_inplace_updates_compile_once(
     for shift in (0.0, 0.2, -0.5, 0.7):
         source.add_(shift)
         original = source.clone()
-        runtime.observe(output, torch.zeros(env.num_envs, dtype=torch.bool))
+        runtime.observe(output)
         torch.testing.assert_close(output.policy, torch.cat((source * 2, source.clamp(-1, 1) * -3), dim=1))
         torch.testing.assert_close(source, original, rtol=0, atol=0)
     assert count == 1
