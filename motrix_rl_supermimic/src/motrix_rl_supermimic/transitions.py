@@ -3,8 +3,8 @@
 
 """Typed real transitions shared by transport consumers, learner and replay."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 
 import torch
 
@@ -27,9 +27,10 @@ class Transitions:
     frame: torch.Tensor
     episode_step: torch.Tensor
     done: torch.Tensor
+    perception: Mapping[str, torch.Tensor] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, values: Mapping[str, torch.Tensor]) -> "Transitions":
+    def from_dict(cls, values: Mapping[str, torch.Tensor], *, perception_fields: Iterable[str] = ()) -> "Transitions":
         """Wrap schema-named tensors without copying or converting them."""
         return cls(
             state=values["s"],
@@ -41,6 +42,7 @@ class Transitions:
             frame=values["f"],
             episode_step=values["ep_step"],
             done=values["done"],
+            perception={k: values[k] for k in perception_fields},
         )
 
     def to_dict(self) -> dict[str, torch.Tensor]:
@@ -55,6 +57,7 @@ class Transitions:
             "f": self.frame,
             "ep_step": self.episode_step,
             "done": self.done,
+            **self.perception,
         }
 
     def to(self, device: str | torch.device) -> "Transitions":
@@ -69,4 +72,5 @@ class Transitions:
             frame=self.frame.to(device),
             episode_step=self.episode_step.to(device),
             done=self.done.to(device),
+            perception={key: value.to(device) for key, value in self.perception.items()},
         )

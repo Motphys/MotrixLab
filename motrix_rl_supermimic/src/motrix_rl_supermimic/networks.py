@@ -11,6 +11,9 @@ dimensions come from the assembled task spaces. No robot constants live here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Literal
+
 import torch
 import torch.nn as nn
 
@@ -22,6 +25,7 @@ __all__ = [
     "Critic",
     "NormStatsView",
     "Policy",
+    "PolicyBase",
     "RunningNorm",
     "WorldModel",
     "build_policy",
@@ -107,11 +111,59 @@ def run_mlp(net: nn.Module, x: torch.Tensor, amp_dtype: torch.dtype | None = Non
         return net(x).float()
 
 
+LatentNorm = Literal["none", "running", "ema"]
+
+
+class LatentAdapter(nn.Module):
+    """Normalize input codes and scale increments in the encoder's coordinate system."""
+
+    def __init__(self, dim: int, mode: LatentNorm) -> None:
+        super().__init__()
+        if mode not in ("none", "running", "ema"):
+            raise ValueError(f"Unknown latent_norm {mode!r}")
+        self.mode = mode
+        self.running = RunningNorm(dim) if dim and mode == "running" else None
+        if dim and mode == "ema":
+            self.register_buffer("mean", torch.zeros(dim))
+            self.register_buffer("std", torch.ones(dim))
+            self.register_buffer("increment_scale", torch.ones(dim))
+
+    def observe(self, code: torch.Tensor) -> None:
+        if self.running is not None:
+            self.running.update(code)
+
+    def forward(self, latent: torch.Tensor) -> torch.Tensor:
+        if self.running is not None:
+            return self.running(latent)
+        if self.mode == "ema":
+            return (latent - self.mean) / self.std
+        return latent
+
+    def integrate(self, code: torch.Tensor, increment: torch.Tensor) -> torch.Tensor:
+        return code + (increment * self.increment_scale if self.mode == "ema" else increment)
+
+    @torch.no_grad()
+    def update_window(self, initial: torch.Tensor, targets: torch.Tensor, mask: torch.Tensor) -> None:
+        if self.mode != "ema":
+            return
+        previous = torch.cat((initial[:, None], targets[:, :-1]), 1)
+        weights = mask[..., None]
+        count = weights.sum().clamp_min(1)
+        mean = (targets * weights).sum((0, 1)) / count
+        var = ((targets - mean).square() * weights).sum((0, 1)) / (count - 1).clamp_min(1)
+        rms = (((targets - previous).square() * weights).sum((0, 1)) / count).sqrt()
+        self.mean.lerp_(mean, 0.01)
+        self.std.lerp_(var.sqrt().clamp_min(1e-3), 0.01)
+        self.increment_scale.lerp_(rms.clamp_min(1e-3), 0.01)
+
+
 class WorldModel(nn.Module):
     """Learned dynamics over flat states with task-owned state semantics.
 
     The network predicts normalized codec targets; ``WorldStateManager`` defines feature
     extraction, regression targets, integration and the state-error metric.
+    ``context_dim`` includes the probe widths. Callers pass only the normalized
+    replay context; probes always read the current state inside the model.
     """
 
     def __init__(
@@ -124,23 +176,44 @@ class WorldModel(nn.Module):
         amp_dtype: torch.dtype | None = None,
         *,
         action_dim: int,
+        latent_dim: int = 0,
+        latent_norm: LatentNorm = "running",
+        probes: tuple[Callable[[WorldState], torch.Tensor], ...] = (),
     ) -> None:
         super().__init__()
         self.world_state = world_state
+        self.probes = probes
         self.amp_dtype = amp_dtype
         self.structured, self.dt = structured, dt
-        self.in_dim = world_state.feature_dim + action_dim + context_dim
+        self.latent_dim = latent_dim
+        self.latent = LatentAdapter(latent_dim, latent_norm)
+        self.in_dim = world_state.feature_dim + action_dim + context_dim + latent_dim
         self.out_dim = world_state.prediction_dim
-        self.net = mlp(self.in_dim, list(hidden), self.out_dim, act=nn.SiLU, layer_norm=True)
+        self.net = mlp(self.in_dim, list(hidden), self.out_dim + latent_dim, act=nn.SiLU, layer_norm=True)
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
-        self.in_norm = RunningNorm(self.in_dim)
+        output_norm = []
+        for name, term in world_state.terms.items():
+            rep = term.representation
+            nn.init.constant_(self.net[-1].bias[world_state.prediction_slices[name]], rep.initial_bias)
+            output_norm.extend([rep.needs_output_norm] * rep.prediction_dim)
+        self.register_buffer(
+            "output_norm_mask", None if all(output_norm) else torch.tensor(output_norm), persistent=False
+        )
+        self.in_norm = RunningNorm(self.in_dim - latent_dim)
         self.out_norm = RunningNorm(self.out_dim, eps=1e-4)
         # Plain codec delta scale the loss independently of structured targets.
         self.inc_norm = RunningNorm(self.out_dim, eps=1e-4)
 
+    def _inputs(
+        self, state: WorldState, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor
+    ) -> torch.Tensor:
+        # Use the same feature order for real statistics and each imagined step.
+        return torch.cat((features, action, context, *(probe(state) for probe in self.probes)), -1)
+
     def inputs(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        return torch.cat((self.world_state.features(self.world_state.unpack(state)), action, context), -1)
+        current = self.world_state.unpack(state)
+        return self._inputs(current, self.world_state.features(current), action, context)
 
     def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
         return self.world_state.delta(self.world_state.unpack(state), self.world_state.unpack(next_state))
@@ -157,14 +230,18 @@ class WorldModel(nn.Module):
         next_state: torch.Tensor,
         action: torch.Tensor,
         context: torch.Tensor,
+        latent: torch.Tensor | None = None,
     ) -> None:
         """Share transition decoding across valid dynamics samples."""
+        current = self.world_state.unpack(state)
         statistics = self.world_state.statistics(
-            self.world_state.unpack(state), self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
+            current, self.world_state.unpack(next_state), structured=self.structured, dt=self.dt
         )
-        self.in_norm.update(torch.cat((statistics.features, action, context), -1))
+        self.in_norm.update(self._inputs(current, statistics.features, action, context))
         self.out_norm.update(statistics.targets)
         self.inc_norm.update(statistics.delta)
+        if latent is not None:
+            self.latent.observe(latent)
 
     def compile_norm_updates(self) -> None:
         """Opt this CUDA model into per-transition, full-graph norm updates.
@@ -179,16 +256,38 @@ class WorldModel(nn.Module):
         self.update_norms = torch.compile(self.update_norms, fullgraph=True, dynamic=False)
 
     def predict(self, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        inputs = torch.cat((features, action, context), -1)
-        output = run_mlp(self.net, self.in_norm(inputs), self.amp_dtype)
-        return output * self.out_norm.std() + self.out_norm.mean
+        """Predict physical targets from precomputed features and context."""
+        return self._predict(torch.cat((features, action, context), -1), None)[0]
+
+    def _predict(
+        self, inputs: torch.Tensor, latent: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        inputs = self.in_norm(inputs)
+        if latent is not None:
+            inputs = torch.cat((inputs, self.latent(latent)), -1)
+        out = run_mlp(self.net, inputs, self.amp_dtype)
+        raw = out[..., : self.out_dim]
+        prediction = raw * self.out_norm.std() + self.out_norm.mean
+        if self.output_norm_mask is not None:
+            prediction = torch.where(self.output_norm_mask, prediction, raw)
+        if latent is not None:
+            latent = self.latent.integrate(latent, out[..., self.out_dim :])
+        return prediction, latent, raw
+
+    def transition(
+        self, state: WorldState, action: torch.Tensor, context: torch.Tensor, latent: torch.Tensor | None = None
+    ) -> tuple[WorldState, torch.Tensor | None, torch.Tensor]:
+        """Advance all state terms and the optional code, retaining predictor outputs for supervision."""
+        inputs = self._inputs(state, self.world_state.features(state), action, context)
+        prediction, latent, raw = self._predict(inputs, latent)
+        state = self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
+        return state, latent, raw
 
     def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         return self.world_state.pack(self.advance(self.world_state.unpack(state), action, context))
 
     def advance(self, state: WorldState, action: torch.Tensor, context: torch.Tensor) -> WorldState:
-        prediction = self.predict(self.world_state.features(state), action, context)
-        return self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
+        return self.transition(state, action, context)[0]
 
     def forward(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         return self.step(state, action, context)
@@ -197,7 +296,38 @@ class WorldModel(nn.Module):
         return self.world_state.error(self.world_state.unpack(prediction), self.world_state.unpack(truth))
 
 
-class Policy(nn.Module):
+class PolicyBase(nn.Module):
+    """Policy interface shared by training, snapshot publication and inference.
+
+    The collector receives parameters and declared normalizers. Other policy
+    buffers must be constant and reproducible from the task configuration.
+    """
+
+    # Only policies using Muon need to identify the MLPs whose hidden weights it updates.
+    muon_mlps: tuple[nn.Module, ...] = ()
+
+    def __init__(self, obs_dim: int, goal_dim: int) -> None:
+        super().__init__()
+        self.obs_norm = RunningNorm(obs_dim)
+        self.goal_norm = RunningNorm(goal_dim)
+
+    def normalizers(self) -> dict[str, RunningNorm]:
+        return {"obs_norm": self.obs_norm, "goal_norm": self.goal_norm}
+
+    def encode_goal(self, goal: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    def forward(
+        self,
+        obs_hist: torch.Tensor,
+        goal: torch.Tensor,
+        z: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        raise NotImplementedError
+
+
+class Policy(PolicyBase):
     """a = dec(enc(g), o_{t-h+1:t}); deterministic, latent z bounded by tanh."""
 
     def __init__(
@@ -211,7 +341,7 @@ class Policy(nn.Module):
         reference_action: nn.Module | None = None,
         amp_dtype: torch.dtype | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(obs_dim, goal_dim)
         self.hist = hist
         self.amp_dtype = amp_dtype
         # Task-supplied frozen base-action module; the policy output becomes a
@@ -219,17 +349,21 @@ class Policy(nn.Module):
         self.reference_action = reference_action
         self.enc = mlp(goal_dim, list(hidden), z_dim)
         self.dec = mlp(z_dim + obs_dim * hist, list(hidden), action_dim)
+        self.muon_mlps = (self.enc, self.dec)
         with torch.no_grad():
             self.dec[-1].weight.mul_(0.01)
             self.dec[-1].bias.zero_()
-        self.obs_norm = RunningNorm(obs_dim)
-        self.goal_norm = RunningNorm(goal_dim)
 
     def encode_goal(self, goal: torch.Tensor) -> torch.Tensor:
         """Encode one or many goals; the last axis is the goal feature width."""
         return torch.tanh(run_mlp(self.enc, self.goal_norm(goal), self.amp_dtype))
 
-    def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor, z: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        obs_hist: torch.Tensor,
+        goal: torch.Tensor,
+        z: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """obs_hist: (B, hist, obs_dim) noisy observations, newest last."""
         z = self.encode_goal(goal) if z is None else z
         o = self.obs_norm(obs_hist).flatten(-2)
@@ -250,7 +384,6 @@ def build_policy(
     reference_action: nn.Module | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> Policy:
-    """Build a policy from its dimensions and explicit reference-action dependency."""
     kw = {"hidden": (cfg.hidden,) * 2} if cfg.hidden else {}
     return Policy(
         obs_dim,

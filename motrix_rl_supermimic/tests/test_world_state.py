@@ -197,6 +197,7 @@ def test_composed_euclidean_model_features_dynamics_and_loss_vjp(structured: boo
     increment = torch.randn(5) * 0.1
     with torch.no_grad():
         model.out_norm.mean.copy_(increment)
+    torch.testing.assert_close(model.predict(state, action, context), increment.expand_as(state))
     predicted = model.step(state, action, context)
     torch.testing.assert_close(predicted, state + increment)
     torch.testing.assert_close(model.delta(state, predicted), increment.expand_as(state))

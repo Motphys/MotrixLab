@@ -12,17 +12,27 @@ State/context widths come from their assembled terms and actions from the task s
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import torch
 
 from motrix_rl.transport.schema import TransitionField, TransitionSchema
+from motrix_rl_supermimic.perception import PerceptionCfg
 from motrix_rl_supermimic.transitions import Transitions
 
 __all__ = ["ReplayBuffer", "transition_schema"]
 
 
-def transition_schema(*, state_dim: int, context_dim: int, action_dim: int) -> TransitionSchema:
+def transition_schema(
+    *, state_dim: int, context_dim: int, action_dim: int, perception: PerceptionCfg | None = None
+) -> TransitionSchema:
     """Replay and transport fields derived from the assembled task dimensions."""
+    sensor_fields = []
+    if perception is not None:
+        for field in perception.storage_fields:
+            if field.name in {"policy", "value", "goal", "mask", "index"}:
+                raise ValueError(f"Reserved perception field name {field.name!r}")
+            sensor_fields.extend((field, replace(field, name="next_" + field.name)))
     return TransitionSchema(
         (
             TransitionField("s", (state_dim,), torch.float32),
@@ -34,6 +44,7 @@ def transition_schema(*, state_dim: int, context_dim: int, action_dim: int) -> T
             TransitionField("f", (), torch.long),
             TransitionField("ep_step", (), torch.int32),
             TransitionField("done", (), torch.bool),
+            *sensor_fields,
         )
     )
 
@@ -52,14 +63,20 @@ class ReplayBuffer:
         state_dim: int,
         context_dim: int,
         action_dim: int,
+        perception: PerceptionCfg | None = None,
     ) -> None:
         if T <= 0 or N <= 0:
             raise ValueError("Replay capacity and environment count must be positive")
         self.T, self.N, self.device = T, N, device
         self.data: dict[str, torch.Tensor] = {}
-        schema = transition_schema(state_dim=state_dim, context_dim=context_dim, action_dim=action_dim)
+        schema = transition_schema(
+            state_dim=state_dim, context_dim=context_dim, action_dim=action_dim, perception=perception
+        )
         for field in schema.fields:
             self.data[field.name] = torch.zeros((T,) + schema.slot_shape(field, N), dtype=field.dtype, device=device)
+        self.sensor_fields = () if perception is None else tuple(f.name for f in perception.storage_fields)
+        self.perception_fields = tuple(key for name in self.sensor_fields for key in (name, "next_" + name))
+        self.inference_fields = () if perception is None else perception.inference_fields
         self.ptr, self.size = 0, 0
         self.occupied = torch.zeros((T, N), dtype=torch.bool, device=device)
         # Counts come from compact batch shapes, never device reductions. Even
@@ -90,11 +107,12 @@ class ReplayBuffer:
             for storage in self.data.values():
                 storage[self.ptr].zero_()
         if count:
-            for name, value in transitions.to_dict().items():
+            values = transitions.to_dict()
+            for name, storage in self.data.items():
                 if env_ids is None:
-                    self.data[name][self.ptr].copy_(value)
+                    storage[self.ptr].copy_(values[name])
                 else:
-                    self.data[name][self.ptr, env_ids] = value
+                    storage[self.ptr, env_ids] = values[name]
             if env_ids is None:
                 self.occupied[self.ptr].fill_(True)
             else:
@@ -106,8 +124,13 @@ class ReplayBuffer:
         """Map age-ordered time index (0 = oldest) to the storage row."""
         return (self.ptr - self.size + age) % self.T
 
-    def sample_windows(self, B: int, k: int) -> dict[str, torch.Tensor]:
-        """k-step windows; returns dict of (B, k, ...) tensors and a validity mask (B, k)."""
+    def sample_windows(self, B: int, k: int, *, initial_perception_only: bool = False) -> dict[str, torch.Tensor]:
+        """Sample ``k``-step windows with ``(B, k, ...)`` dynamics tensors.
+
+        With ``initial_perception_only=True``, sensor inputs are returned only for
+        the window's initial frame as ``(B, 1, ...)``; successor sensors always
+        retain their full ``(B, k, ...)`` shape.
+        """
         if B <= 0 or k <= 0 or k > self.size:
             raise ValueError("Need B > 0 and 1 <= k <= the stored replay size")
         count = self.window_start_count(k)
@@ -127,6 +150,10 @@ class ReplayBuffer:
         rows = self._row(ages)
         e = env.unsqueeze(-1).expand_as(rows)
         out = {key: self.data[key][rows, e] for key in ("s", "s1", "a", "xi", "done")}
+        starts = rows[:, :1] if initial_perception_only else rows
+        for key in self.sensor_fields:
+            out[key] = self.data[key][starts, env[:, None]]
+            out["next_" + key] = self.data["next_" + key][rows, e]
         # Ordinary episode endings retain their own target. A missing transition
         # cuts the entire remaining suffix, even if later slots are occupied.
         d = out["done"].float()
@@ -140,6 +167,11 @@ class ReplayBuffer:
         out["s"] = torch.where(valid, out["s"], initial)
         out["a"] = torch.where(valid, out["a"], 0.0)
         out["xi"] = torch.where(valid, out["xi"], 0.0)
+        for key in self.sensor_fields:
+            field_mask = mask.bool().reshape(*mask.shape, *((1,) * (out[key].ndim - 2)))
+            out["next_" + key] = torch.where(field_mask, out["next_" + key], out[key][:, :1])
+            if not initial_perception_only:
+                out[key] = torch.where(field_mask, out[key], out[key][:, :1])
         out["mask"] = mask
         return out
 
@@ -218,7 +250,8 @@ class ReplayBuffer:
         back = hist - 1 - index
         hrows = self._row(age.unsqueeze(-1) - back)
         henv = env.unsqueeze(-1).expand_as(hrows)
-        start = {k: self.data[k][row, env] for k in ("s", "a_prev", "xi", "f")}
-        hist_d = {k: self.data[k][hrows, henv] for k in ("s", "a_prev", "xi", "f")}
+        keys = ("s", "a_prev", "xi", "f")
+        start = {k: self.data[k][row, env] for k in (*keys, *self.inference_fields)}
+        hist_d = {k: self.data[k][hrows, henv] for k in keys}
         hist_d["index"] = index
         return start, hist_d

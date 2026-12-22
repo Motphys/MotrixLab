@@ -3,9 +3,12 @@
 
 """Collector-owned single-copy CPU-to-CUDA inference inputs, not transport."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 import torch
+
+from motrix_rl.transport.schema import TransitionField
 
 
 @dataclass(frozen=True)
@@ -15,12 +18,13 @@ class InferenceInputs:
     frame: torch.Tensor
     goal: torch.Tensor
     episode_reset: torch.Tensor
+    perception: Mapping[str, torch.Tensor] = field(default_factory=dict)
 
 
 def pack_cpu_inputs(
     staging: torch.Tensor, frame: torch.Tensor, goal: torch.Tensor, episode_reset: torch.Tensor
 ) -> None:
-    """Pack float32 CPU features and bool reset into contiguous owned storage.
+    """Pack float32 CPU features and bool reset into the staging prefix.
 
     Staging is [N, frameD + goalD + 1]; bool conversion is exactly float 0/1.
     CPU inputs can be borrowed noncontiguous views and are never modified.
@@ -38,24 +42,61 @@ class CollectorInputs:
     CPU packing and the event guard run outside any CUDA graph capture.
     """
 
-    def __init__(self, num_envs: int, frame_dim: int, goal_dim: int, device: torch.device) -> None:
+    def __init__(
+        self,
+        num_envs: int,
+        frame_dim: int,
+        goal_dim: int,
+        device: torch.device,
+        *,
+        inference_fields: tuple[TransitionField, ...] = (),
+    ) -> None:
         if device.type != "cuda":
             raise ValueError("CollectorInputs requires CUDA inference and CPU endpoint inputs")
         self._device = device
-        self._staging = torch.empty(
-            (num_envs, frame_dim + goal_dim + 1), dtype=torch.float32, device="cpu", pin_memory=True
-        )
-        self._gpu = torch.empty(self._staging.shape, dtype=torch.float32, device=device)
-        self._reset_float = self._gpu[:, -1]
+        goal_end = frame_dim + goal_dim
+        # Align each payload to its own dtype. The float32 prefix keeps the common
+        # policy and goal views directly consumable by the policy.
+        layout = []
+        end = (goal_end + 1) * 4
+        alignment = 4
+        for f in inference_fields:
+            size = f.dtype.itemsize
+            alignment = max(alignment, size)
+            start = (end + size - 1) // size * size
+            end = start + f.per_env_numel * size
+            layout.append((f, start, end))
+        width = (end + alignment - 1) // alignment * alignment
+        self._staging = torch.empty((num_envs, width), dtype=torch.uint8, device="cpu", pin_memory=True)
+        self._gpu = torch.empty_like(self._staging, device=device)
+        self._prefix = self._staging[:, : (goal_end + 1) * 4].view(torch.float32)
+        prefix = self._gpu[:, : (goal_end + 1) * 4].view(torch.float32)
+        self._reset_float = prefix[:, -1]
+
+        def payloads(storage: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {
+                f.name: storage[:, start:end].view(f.dtype).view(num_envs, *f.per_env_shape) for f, start, end in layout
+            }
+
+        self._payloads = payloads(self._staging)
         self._inputs = InferenceInputs(
-            self._gpu[:, :frame_dim],
-            self._gpu[:, frame_dim:-1],
+            prefix[:, :frame_dim],
+            prefix[:, frame_dim:goal_end],
             torch.empty(num_envs, dtype=torch.bool, device=device),
+            payloads(self._gpu),
         )
-        self._copied = torch.cuda.Event(enable_timing=False)
+        with torch.cuda.device(device):
+            self._copied = torch.cuda.Event(enable_timing=False)
         self._pending = False
 
-    def transfer(self, frame: torch.Tensor, goal: torch.Tensor, episode_reset: torch.Tensor) -> InferenceInputs:
+    def transfer(
+        self,
+        frame: torch.Tensor,
+        goal: torch.Tensor,
+        episode_reset: torch.Tensor,
+        *,
+        perception: Mapping[str, torch.Tensor] | None = None,
+    ) -> InferenceInputs:
         """Enqueue one H2D copy after guarding pinned storage against reuse.
 
         The event protects CPU staging, not GPU consumer lifetime: same-stream
@@ -63,7 +104,9 @@ class CollectorInputs:
         """
         if self._pending and not self._copied.query():
             self._copied.synchronize()
-        pack_cpu_inputs(self._staging, frame, goal, episode_reset)
+        pack_cpu_inputs(self._prefix, frame, goal, episode_reset)
+        for key, target in self._payloads.items():
+            target.copy_(perception[key])
         stream = torch.cuda.current_stream(self._device)
         self._gpu.copy_(self._staging, non_blocking=True)
         self._copied.record(stream)

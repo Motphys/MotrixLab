@@ -47,4 +47,4 @@ def ingest_toy_steps(learner, env: SuperMimicEnv, count: int) -> None:
             action = torch.randn(env.num_envs, env.action_space.shape[0]).clamp(-0.5, 0.5)
             result = env.step(action)
             transition = env.snapshot_transition(result)
-        learner.ingest_step(Transitions.from_dict(transition))
+        learner.ingest_step(Transitions.from_dict(transition, perception_fields=learner.buffer.perception_fields))

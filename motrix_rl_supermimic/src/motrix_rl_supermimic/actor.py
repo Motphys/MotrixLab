@@ -15,7 +15,7 @@ from torch import nn
 from motrix_env_core.observations import append_observation
 from motrix_rl_supermimic.config import TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
-from motrix_rl_supermimic.networks import Critic, Policy, WorldModel
+from motrix_rl_supermimic.networks import Critic, PolicyBase, WorldModel
 from motrix_rl_supermimic.survival import SurvivalCumprod
 from motrix_rl_supermimic.world_state import WorldState, stack_states
 
@@ -64,7 +64,7 @@ def process_actor_gradients(
 class ActorRollout:
     """Run the full policy horizon, then evaluate the trajectory as one batch."""
 
-    def __init__(self, pi: Policy, wm: WorldModel, task: ImaginedTask, cfg: TrainerCfg) -> None:
+    def __init__(self, pi: PolicyBase, wm: WorldModel, task: ImaginedTask, cfg: TrainerCfg) -> None:
         self.pi = pi
         self.wm = wm
         self.contexts = task.contexts
@@ -85,13 +85,14 @@ class ActorRollout:
         goal: torch.Tensor,
         previous: torch.Tensor,
         z: torch.Tensor,
-    ) -> tuple[WorldState, torch.Tensor, torch.Tensor, torch.Tensor]:
-        action = self.pi(obs, goal, z)
+        latent: torch.Tensor | None,
+    ) -> tuple[WorldState, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        action = self.pi(obs, goal, z) if latent is None else self.pi(obs, goal, z, latent=latent.detach())
         frame = frame + 1
-        state = self.wm.advance(state, action, context)
+        state, latent, _ = self.wm.transition(state, action, context, latent)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)
         obs = append_observation(obs, self.heads.observation(ctx))
-        return state, action, obs, frame
+        return state, action, obs, frame, latent
 
     def evaluate(
         self,
@@ -126,6 +127,7 @@ class ActorRollout:
         previous: torch.Tensor,
         obs: torch.Tensor,
         goal_sequence: torch.Tensor,
+        latent: torch.Tensor | None = None,
     ) -> RolloutResult:
         state = self.contexts.world_state.unpack(initial_flat)
         context = self.heads.normalize_context(xi)
@@ -133,8 +135,8 @@ class ActorRollout:
         states, frames, actions, previous_actions = [state], [frame], [], []
         for t in range(self.horizon):
             previous_actions.append(previous)
-            state, action, obs, frame = self.step(
-                state, obs, xi, context, frame, goal_sequence[t], previous, encoded_goals[t]
+            state, action, obs, frame, latent = self.step(
+                state, obs, xi, context, frame, goal_sequence[t], previous, encoded_goals[t], latent
             )
             states.append(state)
             frames.append(frame)
@@ -153,7 +155,7 @@ class ActorRollout:
 class ActorLoss(nn.Module):
     """Apply discounted survival and terminal bootstrap; register only the policy."""
 
-    def __init__(self, pi: Policy, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg) -> None:
+    def __init__(self, pi: PolicyBase, models: ActorModels, task: ImaginedTask, cfg: TrainerCfg) -> None:
         super().__init__()
         self.pi = pi
         self.models = models
@@ -168,9 +170,10 @@ class ActorLoss(nn.Module):
         previous: torch.Tensor,
         obs: torch.Tensor,
         goal_sequence: torch.Tensor,
+        latent: torch.Tensor | None = None,
     ) -> ActorUpdate:
         cfg = self.cfg
-        r, d, features = self.rollout(initial_flat, xi, frame, previous, obs, goal_sequence)
+        r, d, features = self.rollout(initial_flat, xi, frame, previous, obs, goal_sequence, latent)
         # Graph-safe survival product: ATen's cumprod backward is not
         # CUDA-graph capturable; this formulation is bit-equal on values and
         # VJP (see tests/test_recipe_contracts.py).

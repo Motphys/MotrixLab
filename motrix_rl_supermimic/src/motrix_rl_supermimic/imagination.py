@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -51,6 +51,9 @@ class ReferenceView:
 class ImaginationTerm(ABC):
     """Simulator-free task derivation owned by one build."""
 
+    # Pure, differentiable features of the current decoded state, in model input order.
+    # Probes borrow task resources and need no replay fields or prediction targets.
+    dynamics_probes: tuple[Callable[[WorldState], torch.Tensor], ...] = ()
     mirror: TaskMirror | None = None
     evaluation_metadata: dict[str, str | int | float] = field(default_factory=dict)
     return_normalizer: float | None = None

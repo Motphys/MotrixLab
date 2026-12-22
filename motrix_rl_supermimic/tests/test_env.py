@@ -731,9 +731,10 @@ def test_inductor_manager_schedule_matches_shared_heads() -> None:
                 )
             ),
         )
+    previous_frame = env.command_terms["reference"].frame[0].item()
     env.reset(torch.tensor([1]))
     env.step(torch.zeros(2, 1))
-    assert env.command_terms["reference"].frame.tolist() == [3, 1]
+    assert env.command_terms["reference"].frame.tolist() == [(previous_frame + 1) % len(TARGETS), 1]
 
 
 @pytest.mark.integration

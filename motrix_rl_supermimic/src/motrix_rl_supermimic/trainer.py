@@ -23,8 +23,9 @@ from queue import Empty
 import torch
 
 from motrix_env_core.perf import Perf
+from motrix_env_core.renderer import create_renderer
 from motrix_env_core.sim.device import execution_device_context
-from motrix_rl import runs
+from motrix_rl import checkpoints, runs
 from motrix_rl.console.boot import BootWorker
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.contracts import TrainerBase, TrainerContext
@@ -47,12 +48,13 @@ from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.learner import Learner
-from motrix_rl_supermimic.networks import NormStatsView, build_policy, resolve_amp_dtype
+from motrix_rl_supermimic.networks import NormStatsView, resolve_amp_dtype
+from motrix_rl_supermimic.perception import sensor_frames
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import transition_schema
 from motrix_rl_supermimic.scheduling import UpdateCredit
 from motrix_rl_supermimic.transitions import Transitions
-from motrix_rl_supermimic.transport import GpuRingConnection
+from motrix_rl_supermimic.transport import EncoderPublication, GpuRingConnection
 
 
 class SuperMimicTrainer(TrainerBase):
@@ -130,24 +132,28 @@ class SuperMimicTrainer(TrainerBase):
                     else None
                 )
                 modules = {"policy": learner.pi}
-                normalizers = {}
-                normalizer_sections = []
-                for name, norm, dim in (
-                    ("obs_norm", learner.pi.obs_norm, task.heads.observation_dim),
-                    ("goal_norm", learner.pi.goal_norm, task.heads.goal_dim),
-                ):
-                    normalizers[name] = NormStatsView(norm)
-                    normalizer_sections.append(NormalizerSection(name, dim))
+                publication = None
+                if learner.perception is not None:
+                    publication = EncoderPublication(learner.perception.encoder)
+                    modules.update(publication.modules)
+                norms = learner.pi.normalizers()
+                normalizers = {k: NormStatsView(norm) for k, norm in norms.items()}
                 bundle_spec = InferenceBundleSpec(
                     modules=tuple(
                         ModuleSection(name, sum(p.numel() for p in policy.parameters()))
                         for name, policy in modules.items()
                     ),
-                    normalizers=tuple(normalizer_sections),
+                    normalizers=tuple(NormalizerSection(k, norm.mean.numel()) for k, norm in norms.items()),
                 )
                 shared = WeightChannelShared(bundle_spec)
                 sender = GpuIpcWeightSender(shared, device_t) if weight_ipc else HostWeightSender(shared)
-                sender.publish(modules, normalizers)
+
+                def publish_weights() -> None:
+                    if publication is not None:
+                        publication.prepare()
+                    sender.publish(modules, normalizers)
+
+                publish_weights()
                 boot.mark_ready("learner")
 
                 ctx = mp.get_context("spawn")
@@ -233,6 +239,7 @@ class SuperMimicTrainer(TrainerBase):
                             state_dim=task.world_state.size,
                             context_dim=task.world_context.size,
                             action_dim=task.heads.action_dim,
+                            perception=task.perception,
                         )
                         if schema.fields != expected_schema.fields:
                             raise ValueError("Real and imagined transition schemas must match")
@@ -295,6 +302,7 @@ class SuperMimicTrainer(TrainerBase):
                                             "Missing SuperMimic collector report for published transition"
                                         ) from exc
                                 rewards = []
+                                staged_release = learner.perception is not None
                                 for step, report in enumerate(reports):
                                     count = (
                                         context.num_envs if report.valid_env_ids is None else len(report.valid_env_ids)
@@ -303,19 +311,33 @@ class SuperMimicTrainer(TrainerBase):
                                     # never exposed as a transition or normalization input.
                                     transitions = Transitions.from_dict(
                                         {
-                                            field.name: views[field.name][step, :count].to(dtype=field.dtype)
+                                            field.name: views[field.name][step, :count]
+                                            .reshape(count, *field.per_env_shape)
+                                            .to(dtype=field.dtype)
                                             for field in schema.fields
-                                        }
+                                        },
+                                        perception_fields=learner.buffer.perception_fields,
                                     )
-                                    rewards.append(learner.ingest_step(transitions, env_ids=report.valid_env_ids))
+
+                                    rewards.append(
+                                        learner.ingest_step(
+                                            transitions,
+                                            env_ids=report.valid_env_ids,
+                                            on_copied=(lambda: ring.commit_reads(1)) if staged_release else None,
+                                        )
+                                    )
                                 span_reward = torch.stack(rewards).mean()
                                 if any(report.valid_env_ids is None or report.valid_env_ids for report in reports):
                                     last_valid_received = time.monotonic()
                                     return_blocks.append(span_reward)
                                 elif time.monotonic() - last_valid_received > col.worker_timeout:
                                     raise TimeoutError(f"No valid collector transitions for {col.worker_timeout}s")
-                                ring.commit_reads(take)
+                                if not staged_release:
+                                    ring.commit_reads(take)
                                 credit.receive(take)
+                                if credit.available and staged_release:
+                                    # Poll completed IPC copies before long updates so the collector can refill.
+                                    _ = ring.read_completed_count
                                 metrics.advance(iterations=0, env_steps=learner.sim_steps - metrics.env_steps)
                                 for report in reports:
                                     metrics.record_episodes(
@@ -339,7 +361,7 @@ class SuperMimicTrainer(TrainerBase):
                                     metrics.advance(env_steps=0)
                                     if learner.iteration % col.snapshot_every == 0:
                                         with perf.scope("weight_publish"):
-                                            sender.publish(modules, normalizers)
+                                            publish_weights()
                                     if learner.iteration % t.log_every == 0:
                                         # One-shot policy-lr decay trigger at log cadence on
                                         # the mean normalized training return of the interval.
@@ -379,8 +401,18 @@ class SuperMimicTrainer(TrainerBase):
                                         )
                                         last_observation = time.monotonic()
                                     if learner.iteration % t.ckpt_every == 0 or learner.iteration == t.iterations:
-                                        learner.save(time.monotonic() - started)
-                                        metrics.checkpoint(str(context.checkpoint_dir / "last.pt"))
+                                        state_path, ema_path = learner.save(time.monotonic() - started)
+                                        checkpoints.record_checkpoint_artifact(
+                                            context.run_dir,
+                                            checkpoints.LATEST_TRAINING_STATE,
+                                            state_path,
+                                            checkpoints.TRAINING_STATE,
+                                        )
+                                        if ema_path is not None:
+                                            checkpoints.record_checkpoint_artifact(
+                                                context.run_dir, checkpoints.BEST_POLICY, ema_path, checkpoints.POLICY
+                                            )
+                                        metrics.checkpoint(str(state_path))
                                     metrics.flush()
                         # Snapshot/reset only after the complete tree has closed.
                         metrics.record_timings(
@@ -414,7 +446,14 @@ class SuperMimicTrainer(TrainerBase):
         if not isinstance(env_cfg, SuperMimicEnvCfg):
             raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
         device = self._device()
-        env = self._env_spec.make(num_envs=self._context.play_num_envs, mode="play")
+        render = self._context.render
+        env = self._env_spec.make(
+            num_envs=self._context.play_num_envs,
+            mode="play",
+            seed=self._context.seed,
+            headless=render.headless if render else False,
+            record=render.record if render else None,
+        )
         with env.device_context():
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
@@ -430,31 +469,44 @@ class SuperMimicTrainer(TrainerBase):
                     f"does not match task goal_frames={env.cfg.goal_frames}"
                 )
             root_seed = checkpoint["root_seed"] if "root_seed" in checkpoint else resolve_seed(self._context.seed)
+            agent = cfg.agent
+            encoder = None
+            sensors = env.cfg.perception
+            inference_fields = sensors.inference_layout if sensors is not None else ()
+            if sensors is not None:
+                with torch.device("cpu"), model_initialization(derive_seed(root_seed, "model/perception")):
+                    encoder = sensors.build_model(agent.perception_latent_dim).encoder.to(device).eval()
+                encoder.load_state_dict(checkpoint["perception_encoder"])
             with torch.device("cpu"), model_initialization(derive_seed(root_seed, "model/policy")):
-                reference_action = env.cfg.reference_action() if cfg.agent.pi_ref_skip else None
-                pi = build_policy(
-                    cfg.agent,
-                    obs_dim,
-                    goal_dim,
-                    action_dim,
-                    "cpu",
-                    observation_spec=observation_spec.policy,
-                    reference_action=reference_action,
-                    amp_dtype=resolve_amp_dtype(cfg.trainer.amp),
+                pi = env.cfg.build_policy(
+                    agent, observation_spec.policy, goal_dim, action_dim, resolve_amp_dtype(cfg.trainer.amp)
                 )
             pi = pi.to(device)
             pi.load_state_dict(checkpoint["pi"])
             pi.eval()
             result = env.state
-            with torch.inference_mode():
-                while True:
-                    obs = (
-                        result.obs["policy"]
-                        .to(device)
-                        .reshape(env.num_envs, observation_spec.policy.history_length, obs_dim)
-                    )
-                    goal = result.obs["goal"].to(device)
-                    with execution_device_context(device):
-                        actions = pi(obs, goal)
-                    result = env.step(actions.to(env.device))
-                    time.sleep(0.02)
+            renderer = create_renderer(env, self._context.render)
+            try:
+                with torch.inference_mode():
+                    while True:
+                        obs = (
+                            result.obs["policy"]
+                            .to(device)
+                            .reshape(env.num_envs, observation_spec.policy.history_length, obs_dim)
+                        )
+                        with execution_device_context(device):
+                            goal = result.obs["goal"].to(device)
+                            if encoder is None:
+                                actions = pi(obs, goal)
+                            else:
+                                raw = sensor_frames(result.obs.groups, inference_fields)
+                                raw = {f.name: raw[f.name].to(device, dtype=f.dtype) for f in inference_fields}
+                                actions = pi(obs, goal, latent=encoder(raw))
+                        result = env.step(actions.to(env.device))
+                        if renderer is not None and renderer.render() is False:
+                            break
+                        if not (self._context.render and self._context.render.record):
+                            time.sleep(env.cfg.ctrl_dt)
+            finally:
+                if renderer is not None:
+                    renderer.close()

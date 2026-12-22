@@ -78,7 +78,21 @@ class StateRepresentation(ABC, Generic[StateT]):
     to the floor.
     """
 
+    needs_output_norm = True
+    initial_bias = 0.0
+
+    def loss(
+        self, predicted: StateT, target: StateT, output: torch.Tensor, scale: torch.Tensor, regression_width: int
+    ) -> torch.Tensor:
+        """Contribution to mean squared error over all continuous coordinates."""
+        return (self.error(predicted, target) / scale).square().sum(-1) / regression_width
+
     size: int
+
+    @property
+    def regression_width(self) -> int:
+        """Coordinates contributing to the shared continuous-error mean."""
+        return self.prediction_dim
 
     @property
     @abstractmethod
@@ -205,6 +219,45 @@ class EuclideanState(StateRepresentation[torch.Tensor]):
         return torch.full((self.size,), self.error_scale, device=device)
 
 
+@dataclass(frozen=True)
+class BernoulliState(EuclideanState):
+    """Binary supervision predicted from the other state terms, never fed back as input."""
+
+    loss_weight: float = 1.0
+    initial_logit: float = 0.0
+
+    needs_output_norm = False
+    regression_width = 0
+
+    @property
+    def initial_bias(self) -> float:
+        return self.initial_logit
+
+    def loss(
+        self,
+        predicted: torch.Tensor,
+        target: torch.Tensor,
+        output: torch.Tensor,
+        scale: torch.Tensor,
+        regression_width: int,
+    ) -> torch.Tensor:
+        return self.loss_weight * torch.nn.functional.binary_cross_entropy_with_logits(
+            output, target, reduction="none"
+        ).sum(-1)
+
+    @property
+    def feature_dim(self) -> int:
+        return 0
+
+    def features(self, state: torch.Tensor) -> torch.Tensor:
+        return state[..., :0]
+
+    def integrate(
+        self, state: torch.Tensor, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+    ) -> torch.Tensor:
+        return prediction.sigmoid()
+
+
 class StateTerm(BaseTerm):
     """Pure capture function, explicit input declarations, and a representation.
 
@@ -244,19 +297,32 @@ class WorldStateManager:
         self.terms = dict(terms)
         self._capture_calls: tuple[FunctionCall, ...] | None = None
         self.slices: dict[str, slice] = {}
-        self._prediction_slices: dict[str, slice] = {}
+        self.prediction_slices: dict[str, slice] = {}
         self.size = 0
         self.feature_dim = 0
         self.prediction_dim = 0
         for name, declaration in self.terms.items():
             term = declaration.representation
-            if min(term.size, term.feature_dim, term.prediction_dim) <= 0:
+            if min(term.size, term.prediction_dim) <= 0 or term.feature_dim < 0:
                 raise ValueError(f"World state term {name!r} requires positive representation widths")
             self.slices[name] = slice(self.size, self.size + term.size)
-            self._prediction_slices[name] = slice(self.prediction_dim, self.prediction_dim + term.prediction_dim)
+            self.prediction_slices[name] = slice(self.prediction_dim, self.prediction_dim + term.prediction_dim)
             self.size += term.size
             self.feature_dim += term.feature_dim
             self.prediction_dim += term.prediction_dim
+
+        self.regression_width = sum(term.representation.regression_width for term in self.terms.values())
+
+    def loss(self, states: WorldState, targets: WorldState, outputs: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        losses = []
+        for name, term in self.terms.items():
+            part = self.prediction_slices[name]
+            losses.append(
+                term.representation.loss(
+                    states[name], targets[name], outputs[..., part], scale[part], self.regression_width
+                )
+            )
+        return sum(losses)
 
     def resolve_capture(self, resolver: ManagerTermResolver) -> None:
         """Prepare capture calls without retaining live simulator maps or query tensors."""
@@ -315,7 +381,7 @@ class WorldStateManager:
     ) -> WorldState:
         return {
             name: term.representation.integrate(
-                state[name], prediction[..., self._prediction_slices[name]], structured=structured, dt=dt
+                state[name], prediction[..., self.prediction_slices[name]], structured=structured, dt=dt
             )
             for name, term in self.terms.items()
         }

@@ -17,9 +17,11 @@ from _helpers import make_toy
 from _supermimic_toy import POSITION, VELOCITY, ToyEnvCfg, _flat_state
 from _supermimic_toy import register as register_toy
 from motrix_rl_supermimic.config import AgentCfg
-from motrix_rl_supermimic.networks import NormStatsView, build_policy
+from motrix_rl_supermimic.networks import NormStatsView, Policy, build_policy
 from motrix_rl_supermimic.randomness import derive_seed
-from motrix_rl_supermimic.replay import transition_schema
+from motrix_rl_supermimic.replay import ReplayBuffer, transition_schema
+from motrix_rl_supermimic.transitions import Transitions
+from motrix_rl_supermimic.transport import CollectorWeights, EncoderPublication
 
 from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnvState
@@ -75,17 +77,20 @@ def _assert_collector_timings(timings: _TimingQueue, successful_pushes: int) -> 
 
 
 @pytest.mark.parametrize(
-    ("policy_device", "weight_ipc"),
+    ("policy_device", "weight_ipc", "clamp"),
     [
-        ("cpu", False),
+        ("cpu", False, False),
+        ("cpu", False, True),
         pytest.param(
             "cuda:0",
+            False,
             False,
             marks=[pytest.mark.integration, pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")],
         ),
         pytest.param(
             "cuda:0",
             True,
+            False,
             marks=[pytest.mark.integration, pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")],
         ),
     ],
@@ -93,10 +98,13 @@ def _assert_collector_timings(timings: _TimingQueue, successful_pushes: int) -> 
 @pytest.mark.parametrize("flatten_history", [True, False])
 @pytest.mark.parametrize("complete_before_gauge_sample", [False, True])
 def test_policy_bundle_and_transition_snapshots(
-    monkeypatch, policy_device, weight_ipc, flatten_history, complete_before_gauge_sample
+    monkeypatch, policy_device, weight_ipc, clamp, flatten_history, complete_before_gauge_sample
 ):
     register_toy()
     cfg = ToyEnvCfg(goal_frames=2)
+    bias = 20.05 if clamp else 0.25
+    if clamp:
+        cfg.terminations.pop("limit")  # Keep episode reporting independent of the larger test actions.
     cfg.observations["policy"].flatten_history_dim = flatten_history
     model_env = make_toy(num_envs=2, cfg=cfg)
     model_env.reset()
@@ -122,7 +130,7 @@ def test_policy_bundle_and_transition_snapshots(
     with torch.no_grad():
         for parameter in live.parameters():
             parameter.zero_()
-        live.dec[-1].bias.fill_(0.25)
+        live.dec[-1].bias.fill_(bias)
         for norm in (live.obs_norm, live.goal_norm):
             norm.mean.fill_(2.0)
             norm.var.fill_(3.0)
@@ -360,9 +368,16 @@ def test_policy_bundle_and_transition_snapshots(
     assert len(push_attempts) == 5
     assert len(snapshots) == 4
     exploration = torch.Generator(device="cpu").manual_seed(derive_seed(0, "exploration", worker_id=0))
-    for action in actions:
-        expected = 0.25 + 0.1 * torch.randn(action.shape, generator=exploration)
-        torch.testing.assert_close(action, expected)
+    replay = ReplayBuffer(
+        4, 2, state_dim=env.world_state.size, context_dim=env.world_context.size, action_dim=action_dim
+    )
+    for action, row in zip(actions, transported, strict=True):
+        expected = bias + 0.1 * torch.randn(action.shape, generator=exploration)
+        torch.testing.assert_close(action, expected.clamp(-20, 20))
+        replay.add(Transitions.from_dict(row))
+    torch.testing.assert_close(replay.data["a"], torch.stack(actions))
+    if clamp:
+        assert (replay.data["a"] == 20).any() and (replay.data["a"] < 20).any()
     assert metadata[0].schema.fields == schema.fields
     assert metadata[0].env_observation_spec.policy.history_length == 1
     torch.testing.assert_close(transported[0]["s"], expected_states[0])
@@ -384,7 +399,7 @@ def test_policy_bundle_and_transition_snapshots(
             torch.zeros(2, policy_input_spec.history_length, obs_dim, device=policy_device),
             torch.zeros(2, goal_dim, device=policy_device),
         )
-    torch.testing.assert_close(output.cpu(), torch.full((2, action_dim), 0.25))
+    torch.testing.assert_close(output.cpu(), torch.full((2, action_dim), bias))
 
 
 def test_collector_run_propagates_failure_and_closes_owned_resources(monkeypatch) -> None:
@@ -579,3 +594,57 @@ def test_collector_preserves_block_and_healthy_episode_on_numerical_failure(monk
     assert env.state.episode_steps.tolist() == (valid.to(torch.int32) + 1).tolist()
     # Startup initializes once; the failed lane's ordinary auto-reset is enough.
     assert len(full_resets) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.no_grad()
+def test_cuda_torn_snapshot_keeps_previous_policy_encoder_and_stats(monkeypatch: pytest.MonkeyPatch) -> None:
+    device = torch.device("cuda:0")
+    policy = Policy(2, 1, 1, hist=1, hidden=(4,)).to(device)
+    encoder = torch.nn.BatchNorm1d(2).to(device).eval()
+    publication = EncoderPublication(encoder)
+    modules = {"policy": policy, **publication.modules}
+    norms = policy.normalizers()
+    shared = WeightChannelShared(
+        InferenceBundleSpec(
+            modules=tuple(ModuleSection(k, sum(p.numel() for p in m.parameters())) for k, m in modules.items()),
+            normalizers=tuple(NormalizerSection(k, n.mean.numel()) for k, n in norms.items()),
+        )
+    )
+    sender = GpuIpcWeightSender(shared, device)
+    receiver = GpuIpcWeightReceiver(shared, sender.params)
+    target = Policy(2, 1, 1, hist=1, hidden=(4,)).to(device)
+    target_encoder = torch.nn.BatchNorm1d(2).to(device).eval()
+    weights = CollectorWeights(receiver, target, target_encoder)
+
+    def publish(value: int) -> None:
+        for module in (policy, encoder):
+            for tensor in module.state_dict().values():
+                tensor.fill_(value)
+        publication.prepare()
+        sender.publish(modules, {k: NormStatsView(n) for k, n in norms.items()})
+
+    def check(value: int) -> None:
+        for module in (target, target_encoder):
+            for tensor in module.state_dict().values():
+                torch.testing.assert_close(tensor, torch.full_like(tensor, value))
+
+    publish(1)
+    weights.load()
+    check(1)
+    publish(2)
+    snapshot = receiver._snapshot
+
+    def interrupt(slot, flat_params, modules):
+        snapshot(slot, flat_params, modules)
+        shared.seq.add_(1)  # Next writer started before the reader could verify its copy.
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receiver, "_snapshot", interrupt)
+        weights.load()
+    assert receiver.loaded_version == 1
+    check(1)
+    shared.seq.sub_(1)
+    weights.load()
+    check(2)

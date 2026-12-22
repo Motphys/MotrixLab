@@ -32,6 +32,18 @@ class AgentCfg:
     # Fraction of WM replay windows replaced by their task-mirror image
     # (batch augmentation; 0 disables).
     wm_mirror: float = 0.5
+    perception_latent_dim: int = 32
+
+
+@dataclass
+class PerceptionTrainerCfg:
+    """Optimization of learned sensor representations."""
+
+    joint_optimizer: bool = False
+    # OmegaConf resolves string-valued modes. The adapter validates none/running/ema.
+    latent_norm: str = "running"
+    normalize_latent_loss: bool = False
+    compile_targets: bool = False
 
 
 @dataclass
@@ -95,6 +107,11 @@ class TrainerCfg:
     # actor update; the actor imagines with the WM of the iteration start
     # Requires CUDA; the async loop drives it.
     overlap_wm: bool = True
+    # Publish the final EMA actor for playback when policy averaging is enabled.
+    save_ema_policy: bool = False
+    compile_value_heads: bool = False
+    compile_policy_observation: bool = False
+    perception: PerceptionTrainerCfg = field(default_factory=PerceptionTrainerCfg)
 
 
 @dataclass

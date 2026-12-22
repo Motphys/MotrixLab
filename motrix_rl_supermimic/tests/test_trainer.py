@@ -4,6 +4,7 @@
 """Async topology smoke: spawned CPU collector feeding the learner ring."""
 
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -18,7 +19,7 @@ from motrix_rl_supermimic.config import AgentCfg, CollectorCfg, SuperMimicCfg, T
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from rich.console import Console
 
-from motrix_rl import runs
+from motrix_rl import checkpoints, runs
 from motrix_rl.config import LoggingConfig
 from motrix_rl.console.panel import TimingNode, TrainingPanelSession, TrainingPanelStats, render_training_panel
 from motrix_rl.log.timing import TimingReport
@@ -66,7 +67,10 @@ def test_trainer_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: b
             snapshot = _run_trainer(tmp_path, warmup_patch, pi_ema=0.995, iterations=5)
         initial_iteration = snapshot["iteration"]
         initial_env_steps = snapshot["sim_steps"]
-        resume_from = str(tmp_path / "ckpt" / "last.pt")
+        policy = checkpoints.best_policy(runs.read_metadata(tmp_path), tmp_path)
+        ema = torch.load(policy, map_location="cpu", weights_only=False)
+        torch.testing.assert_close(ema["pi"], snapshot["pi_avg"])
+        resume_from = str(checkpoints.resolve_resume_checkpoint_path(tmp_path))
 
     from motrix_rl_supermimic.learner import Learner
     from motrix_rl_supermimic.transitions import Transitions
@@ -76,12 +80,16 @@ def test_trainer_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: b
     ingest_step = Learner.ingest_step
 
     def capture_ingest_step(
-        learner: Learner, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None
+        learner: Learner,
+        transitions: Transitions,
+        *,
+        env_ids: tuple[int, ...] | None = None,
+        on_copied: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         # Ring views are borrowed; retain raw inputs before ingest or slot reuse.
         assert env_ids is None
         observed.append((transitions.reward.cpu().clone()[None], transitions.done.cpu().clone()[None]))
-        return ingest_step(learner, transitions, env_ids=env_ids)
+        return ingest_step(learner, transitions, env_ids=env_ids, on_copied=on_copied)
 
     reports: list[TimingReport] = []
     record_timings = TrainingMetrics.record_timings
@@ -345,6 +353,7 @@ def _run_trainer(
         agent=AgentCfg(hidden=32, z_dim=8, pi_ema=pi_ema, wm_hidden=0, pi_ref_skip=False, wm_mirror=0.0),
         trainer=TrainerCfg(
             iterations=iterations,
+            save_ema_policy=True,
             buffer_steps=64,
             utd=0.5,
             horizon=4,
@@ -474,8 +483,8 @@ def _run_trainer(
             epochs["queued"] += 1
             return loss
 
-        def guarded_ingest_step(learner, transitions, *, env_ids=None):
-            result = ingest_step(learner, transitions, env_ids=env_ids)
+        def guarded_ingest_step(learner, transitions, *, env_ids=None, on_copied=None):
+            result = ingest_step(learner, transitions, env_ids=env_ids, on_copied=on_copied)
             assert epochs["waited"] == epochs["queued"], "ingest must wait for pending WM updates"
             epochs["ingest"] += 1
             return result
