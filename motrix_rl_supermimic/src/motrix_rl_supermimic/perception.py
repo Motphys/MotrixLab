@@ -16,10 +16,10 @@ from torch import nn
 from motrix_env_core.config import configclass
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl.transport.schema import TransitionField
+from motrix_rl_supermimic.networks import Activation, build_activation
 
 Raw = Mapping[str, torch.Tensor]
 HistoryMode = Literal["all", "latest"]
-Activation = Literal["elu", "relu"]
 _CHUNK = 1024
 
 
@@ -38,12 +38,20 @@ class PerceptionEncoder(nn.Module, ABC):
         """Preserve leading batch dimensions of the named input fields."""
         raise NotImplementedError
 
-    def encode_history(self, raw: Raw, length: int) -> torch.Tensor:
-        """Encode oldest-first frames with the current inference weights."""
+    def encode_history(self, raw: Raw) -> torch.Tensor:
+        """Encode oldest-first frames with the current inference weights.
+
+        Returns ``(batch, 1, latent_dim)`` when ``history_mode == "latest"`` and
+        ``(batch, time, latent_dim)`` when ``history_mode == "all"``.
+        """
         if self.history_mode == "latest":
-            code = self({k: x[:, -1:] for k, x in raw.items()})
-            return code.expand(-1, length, -1)
+            return self({k: x[:, -1:] for k, x in raw.items()})
         return self(raw)
+
+    @property
+    def framewise_history(self) -> bool:
+        """Whether ``encode_history`` is the default per-frame implementation."""
+        return type(self).encode_history is PerceptionEncoder.encode_history
 
 
 class PerceptionModel(nn.Module):
@@ -73,12 +81,22 @@ class PerceptionModel(nn.Module):
         """Accumulate auxiliary gradients and return detached loss, if applicable."""
         return None
 
+    def needs_window_inputs(self, *, budget: int) -> bool:
+        """Whether representation training reads sensor frames beyond the window start."""
+        return False
+
 
 @configclass
 class PerceptionCfg(ABC):
     """Each replay field names a Manager observation group with the same frame layout."""
 
     queries: tuple[SimDataQuery, ...] = ()
+    history_mode: HistoryMode = "all"
+
+    def history_length(self, policy_history: int) -> int:
+        if self.history_mode not in ("all", "latest"):
+            raise ValueError(f"Unknown perception history mode {self.history_mode!r}")
+        return 1 if self.history_mode == "latest" else policy_history
 
     @property
     @abstractmethod
@@ -115,10 +133,6 @@ def sensor_history(obs: Raw, fields: tuple[TransitionField, ...]) -> dict[str, t
     return {f.name: obs[f.name].reshape(len(obs[f.name]), -1, *f.per_env_shape) for f in fields}
 
 
-def _activation(name: Activation) -> nn.Module:
-    return {"elu": nn.ELU, "relu": nn.ReLU}[name]()
-
-
 class ImageEncoder2D(PerceptionEncoder):
     def __init__(
         self,
@@ -136,12 +150,12 @@ class ImageEncoder2D(PerceptionEncoder):
         self.input_scale = input_scale
         self.net = nn.Sequential(
             nn.Conv2d(in_channels, 32, 3, padding=1),
-            _activation(activation),
+            build_activation(activation),
             nn.Conv2d(32, 32, 3, padding=1),
-            _activation(activation),
+            build_activation(activation),
             nn.Flatten(),
             nn.Linear(32 * math.prod(shape), latent_dim),
-            _activation(activation),
+            build_activation(activation),
             nn.Linear(latent_dim, latent_dim),
         )
 
@@ -163,12 +177,12 @@ class ImageDecoder2D(nn.Module):
     ) -> None:
         super().__init__()
         self.grid = tuple((n + 3) // 4 for n in shape)
-        self.fc = nn.Sequential(nn.Linear(latent_dim, 32 * math.prod(self.grid)), _activation(activation))
+        self.fc = nn.Sequential(nn.Linear(latent_dim, 32 * math.prod(self.grid)), build_activation(activation))
         self.net = nn.Sequential(
             nn.ConvTranspose2d(32, 32, 3, stride=2, padding=1, output_padding=tuple(((n - 1) // 2) % 2 for n in shape)),
-            _activation(activation),
+            build_activation(activation),
             nn.ConvTranspose2d(32, 16, 3, stride=2, padding=1, output_padding=tuple((n - 1) % 2 for n in shape)),
-            _activation(activation),
+            build_activation(activation),
             nn.Conv2d(16, out_channels, 3, padding=1),
             nn.Sigmoid() if bounded_output else nn.Identity(),
         )
@@ -198,14 +212,19 @@ class ImageAutoencoder(PerceptionModel):
             limit = min(budget, len(images)) if budget else len(images)
             for i in range(0, limit, _CHUNK):
                 chunk = slice(i, min(i + _CHUNK, limit))
-                code = self.encode_step({self.input_key: images[chunk]})
-                with torch.autocast("cuda", dtype=autocast_dtype, enabled=code.is_cuda and autocast_dtype is not None):
+                with torch.autocast(
+                    "cuda", dtype=autocast_dtype, enabled=images.is_cuda and autocast_dtype is not None
+                ):
+                    code = self.encode_step({self.input_key: images[chunk]})
                     decoded = self.decoder(code)
                 error = (decoded.float() - targets[chunk].float() * self.target_scale).abs().flatten(1).mean(1)
                 part = (error * weights[chunk]).sum() / count
                 part.backward()
                 loss += part.detach()
         return loss
+
+    def needs_window_inputs(self, *, budget: int) -> bool:
+        return budget == 0
 
 
 @configclass(kw_only=True)
@@ -220,7 +239,6 @@ class ImagePerceptionCfg(PerceptionCfg):
     out_channels: int | None = None
     target_dtype: torch.dtype | None = None
     activation: Activation = "elu"
-    history_mode: HistoryMode = "all"
     bounded_output: bool = False
 
     @property

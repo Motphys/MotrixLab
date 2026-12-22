@@ -9,6 +9,8 @@ from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.collector_inputs import CollectorInputs, pack_cpu_inputs
 from motrix_rl_supermimic.networks import Policy
 
+from motrix_rl.transport.schema import TransitionField
+
 
 def test_cpu_packing_preserves_values_sources_layout_and_rng() -> None:
     staging = torch.empty(4, 9)
@@ -33,6 +35,41 @@ def test_cpu_packing_preserves_values_sources_layout_and_rng() -> None:
 def test_cuda_helper_rejects_cpu_before_allocating() -> None:
     with pytest.raises(ValueError, match="requires CUDA"):
         CollectorInputs(4, 3, 2, torch.device("cpu"))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_mixed_dtype_payloads_preserve_exact_bits() -> None:
+    # Use a non-default device when available to cover the transfer event's device.
+    device = torch.device("cuda", torch.cuda.device_count() - 1)
+    fields = (
+        TransitionField("bytes", (3,), torch.uint8),
+        TransitionField("half", (3,), torch.float16),
+        TransitionField("float", (1,), torch.float32),
+        TransitionField("indices", (2,), torch.int64),
+    )
+    transfer = CollectorInputs(3, 2, 1, device, inference_fields=fields)
+    raw = {
+        "bytes": torch.tensor([[0, 255, 17], [128, 1, 3], [23, 90, 127]], dtype=torch.uint8),
+        "half": torch.tensor([[0.0, -0.0, 0.125], [-1.5, 65504.0, -0.25], [2.0, 3.0, 4.0]], dtype=torch.float16),
+        "float": torch.tensor([[1.0000001192092896], [-0.0], [-123.25]], dtype=torch.float32),
+        "indices": torch.tensor([[2**53 + 1, -(2**53 + 7)], [2**48 + 3, 1], [-1, 2**62 + 1]]),
+    }
+    try:
+        for step in range(3):
+            frame, goal = torch.full((3, 2), float(step)), torch.full((3, 1), float(-step))
+            reset = torch.tensor([True, False, step == 1])
+            result = transfer.transfer(frame, goal, reset, perception=raw)
+            assert torch.equal(result.frame.cpu(), frame)
+            assert torch.equal(result.goal.cpu(), goal)
+            assert torch.equal(result.episode_reset.cpu(), reset)
+            for field in fields:
+                actual = result.perception[field.name].cpu().contiguous().view(torch.uint8)
+                expected = raw[field.name].contiguous().view(torch.uint8)
+                assert torch.equal(actual, expected)
+            raw["indices"].add_(1)
+    finally:
+        transfer.finish()
 
 
 @pytest.mark.integration

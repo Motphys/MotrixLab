@@ -33,7 +33,7 @@ from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
-from motrix_rl_supermimic.collector_history import CollectorHistory
+from motrix_rl_supermimic.collector_history import CollectorHistory, PerceptionHistoryCache
 from motrix_rl_supermimic.collector_inputs import CollectorInputs, InferenceInputs
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
@@ -185,11 +185,10 @@ class CollectorWorker(Worker):
                 current = read_inputs()
                 length = self.policy_input_spec.history_length
                 history = CollectorHistory.from_frame(current.frame, length)
-                histories = {
-                    k: CollectorHistory.from_frame(x, length)
-                    for k, x in current.perception.items()
-                    if encoder.history_mode == "all"
-                }
+                with execution_device_context(inference_dev):
+                    perception_cache = (
+                        PerceptionHistoryCache(encoder, current.perception, length) if encoder is not None else None
+                    )
                 collector_metrics = CollectorMetrics(
                     num_envs=self.num_envs, device=env_device, collect_episode_deltas=True
                 )
@@ -202,17 +201,15 @@ class CollectorWorker(Worker):
                         with perf.scope("collector"):
                             if block_step == 0:
                                 with perf.scope("weight_load"), execution_device_context(inference_dev):
-                                    weights.load()
+                                    if weights.load() and perception_cache is not None:
+                                        perception_cache.invalidate()
                             with perf.scope("policy_inference"), execution_device_context(inference_dev):
                                 obs = history.window
-                                latent = None
-                                if encoder is not None:
-                                    raw = (
-                                        {k: buf.window for k, buf in histories.items()}
-                                        if histories
-                                        else {k: x[:, None] for k, x in current.perception.items()}
-                                    )
-                                    latent = encoder.encode_history(raw, length)
+                                latent = (
+                                    perception_cache.window(current.perception)
+                                    if perception_cache is not None
+                                    else None
+                                )
                                 action = pi(obs, current.goal, latent=latent).to(env_device)
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
@@ -225,8 +222,9 @@ class CollectorWorker(Worker):
                             with perf.scope("input_history"):
                                 current = read_inputs()
                                 history.append(current.frame, current.episode_reset)
-                                for k, buf in histories.items():
-                                    buf.append(current.perception[k], current.episode_reset)
+                                if perception_cache is not None:
+                                    with execution_device_context(inference_dev):
+                                        perception_cache.append(current.perception, current.episode_reset)
                             with perf.scope("publish"):
                                 # Statistics stay on the environment device,
                                 # independent of transition transport.

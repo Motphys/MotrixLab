@@ -101,8 +101,7 @@ class ActorRollout:
         state, successor, _ = self.wm.transition(state, action, context, code)
         if successor is not None:
             if self.history_mode == "latest":
-                # Keep contiguous strides; AOTAutograd backward rejects 0-stride expanded outputs.
-                latent = successor[:, None].repeat(1, latent.shape[1], 1)
+                latent = successor[:, None]
             else:
                 latent = append_observation(latent, successor)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)

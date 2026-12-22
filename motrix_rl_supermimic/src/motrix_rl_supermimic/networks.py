@@ -21,21 +21,40 @@ from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.world_state import WorldState, WorldStateManager
 
 __all__ = [
+    "Activation",
     "Critic",
     "NormStatsView",
     "Policy",
     "PolicyBase",
     "RunningNorm",
     "WorldModel",
+    "build_activation",
     "build_policy",
     "mlp",
     "resolve_amp_dtype",
     "run_mlp",
 ]
 
+Activation = Literal["elu", "relu", "tanh"]
+_ACTIVATIONS: dict[Activation, type[nn.Module]] = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
+
+
+def build_activation(act: Activation | type[nn.Module]) -> nn.Module:
+    """Build an activation from the shared name set or an activation class."""
+    if isinstance(act, str):
+        try:
+            act = _ACTIVATIONS[act]
+        except KeyError as exc:
+            raise ValueError(f"Unknown activation {act!r}; expected 'elu', 'relu' or 'tanh'") from exc
+    return act()
+
 
 def mlp(
-    inp: int, hidden: list[int], out: int, act: type[nn.Module] = nn.ELU, layer_norm: bool = False
+    inp: int,
+    hidden: list[int],
+    out: int,
+    act: Activation | type[nn.Module] = nn.ELU,
+    layer_norm: bool = False,
 ) -> nn.Sequential:
     layers: list[nn.Module] = []
     d = inp
@@ -43,7 +62,7 @@ def mlp(
         layers.append(nn.Linear(d, h))
         if layer_norm:
             layers.append(nn.LayerNorm(h))
-        layers.append(act())
+        layers.append(build_activation(act))
         d = h
     layers.append(nn.Linear(d, out))
     return nn.Sequential(*layers)
@@ -317,15 +336,17 @@ class Policy(PolicyBase):
         reference_action: nn.Module | None = None,
         amp_dtype: torch.dtype | None = None,
         latent_dim: int = 0,
+        latent_hist: int | None = None,
     ) -> None:
         super().__init__(obs_dim, goal_dim, latent_dim=latent_dim)
         self.hist = hist
+        self.latent_hist = (hist if latent_hist is None else latent_hist) if latent_dim else 0
         self.amp_dtype = amp_dtype
         # Task-supplied frozen base-action module; the policy output becomes a
         # residual on top of it. Its buffers follow .to(device/dtype).
         self.reference_action = reference_action
         self.enc = mlp(goal_dim, list(hidden), z_dim)
-        self.dec = mlp(z_dim + (obs_dim + latent_dim) * hist, list(hidden), action_dim)
+        self.dec = mlp(z_dim + obs_dim * hist + latent_dim * self.latent_hist, list(hidden), action_dim)
         with torch.no_grad():
             self.dec[-1].weight.mul_(0.01)
             self.dec[-1].bias.zero_()
@@ -343,11 +364,10 @@ class Policy(PolicyBase):
     ) -> torch.Tensor:
         """obs_hist: (B, hist, obs_dim) noisy observations, newest last."""
         z = self.encode_goal(goal) if z is None else z
-        o = self.obs_norm(obs_hist)
+        parts = [z, self.obs_norm(obs_hist).flatten(-2)]
         if latent is not None:
-            o = torch.cat((o, self.latent_norm(latent)), -1)
-        o = o.flatten(-2)
-        correction = run_mlp(self.dec, torch.cat((z, o), -1), self.amp_dtype)
+            parts.append(self.latent_norm(latent).flatten(-2))
+        correction = run_mlp(self.dec, torch.cat(parts, -1), self.amp_dtype)
         if self.reference_action is None:
             return correction
         return self.reference_action(goal) + correction
@@ -362,6 +382,7 @@ def build_policy(
     *,
     observation_spec: ObservationGroupSpec,
     latent_dim: int = 0,
+    latent_hist: int | None = None,
     reference_action: nn.Module | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> Policy:
@@ -373,6 +394,7 @@ def build_policy(
         hist=observation_spec.history_length,
         z_dim=cfg.z_dim,
         latent_dim=latent_dim,
+        latent_hist=latent_hist,
         reference_action=reference_action,
         amp_dtype=amp_dtype if cfg.policy_autocast else None,
         **kw,

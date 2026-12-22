@@ -78,7 +78,8 @@ class CollectorInputs:
             torch.empty(num_envs, dtype=torch.bool, device=device),
             payloads(self._gpu),
         )
-        self._copied = torch.cuda.Event(enable_timing=False)
+        with torch.cuda.device(device):
+            self._copied = torch.cuda.Event(enable_timing=False)
         self._pending = False
 
     def transfer(

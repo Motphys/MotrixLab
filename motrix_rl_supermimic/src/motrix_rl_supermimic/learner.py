@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -115,7 +115,7 @@ class Learner:
         graphed = t.cuda_graph_wm_loss or t.cuda_graph_actor_loss
         if graphed and not on_cuda:
             raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss require a CUDA device")
-        if graphed and t.compile:
+        if graphed and (t.compile or t.compile_wm):
             raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss are mutually exclusive with compile")
         if sensors is not None:
             if a.wm_mirror:
@@ -156,6 +156,11 @@ class Learner:
         if sensors is not None:
             with model_initialization(derive_seed(self.root_seed, "model/perception")):
                 self.perception = sensors.build_model(latent_dim).to(self.dev)
+            if self.perception.encoder.history_mode != sensors.history_mode:
+                raise ValueError(
+                    f"Perception encoder history_mode={self.perception.encoder.history_mode!r} "
+                    f"does not match config history_mode={sensors.history_mode!r}"
+                )
             self.encoder_trainable = any(p.requires_grad for p in self.perception.encoder.parameters())
             if pc.compile_targets:
                 # The successor targets arrive in fixed-size image chunks that share one graph.
@@ -277,7 +282,13 @@ class Learner:
             self._prepare_critic = torch.compile(self._prepare_critic, fullgraph=True, dynamic=False)
 
     @torch.no_grad()
-    def ingest_step(self, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None) -> torch.Tensor:
+    def ingest_step(
+        self,
+        transitions: Transitions,
+        *,
+        env_ids: tuple[int, ...] | None = None,
+        on_copied: Callable[[], None] | None = None,
+    ) -> torch.Tensor:
         """Consume one collector step: compact valid samples and original lane ids.
 
         An empty batch records a replay gap and advances real environment time,
@@ -287,7 +298,16 @@ class Learner:
             torch.cuda.current_stream(self.dev).wait_stream(self.wm_side)
         row = transitions.to(self.dev)
         ids = None if env_ids is None else torch.tensor(env_ids, dtype=torch.long, device=self.dev)
+        slot = self.buffer.ptr
         self.buffer.add(row, env_ids=ids)
+        if on_copied is not None:
+            if row.reward.numel() > 0:
+                # All subsequent reads must use owned replay storage before the
+                # collector can overwrite the borrowed transport slot.
+                row = Transitions.from_dict(
+                    {k: (v[slot] if ids is None else v[slot, ids]) for k, v in self.buffer.data.items()}
+                )
+            on_copied()
         self.sim_steps += self.buffer.N
         if row.reward.numel() == 0:
             return torch.zeros((), device=self.dev)
@@ -380,7 +400,12 @@ class Learner:
         if self.buffer.window_start_count(cfg.wm_window) == 0:
             return torch.zeros((), device=self.dev)
         batch = self.buffer.sample_windows(
-            cfg.wm_batch, cfg.wm_window, initial_perception_only=bool(cfg.perception.recon_budget)
+            cfg.wm_batch,
+            cfg.wm_window,
+            initial_perception_only=(
+                self.perception is not None
+                and not self.perception.needs_window_inputs(budget=cfg.perception.recon_budget)
+            ),
         )
         if self.cfg.agent.wm_mirror > 0:
             batch = self._mirror_windows(batch, int(cfg.wm_batch * self.cfg.agent.wm_mirror))
@@ -422,8 +447,9 @@ class Learner:
             encoder = self.imag_encoder if self.imag_encoder is not None else self.perception.encoder
             raw = {k: history[k] for k in self.task.perception.inference_fields}
             with _evaluating(encoder):
-                latent = encoder.encode_history(raw, obs.shape[1])
-            latent = latent.gather(1, index.expand_as(latent))
+                latent = encoder.encode_history(raw)
+            if encoder.history_mode == "all" and encoder.framewise_history:
+                latent = latent.gather(1, index.expand_as(latent))
         # Gather after noise so repeated padding shares one noisy realization.
         return obs.gather(1, index.expand_as(obs)), latent
 

@@ -120,7 +120,12 @@ class ReplayBuffer:
         return (self.ptr - self.size + age) % self.T
 
     def sample_windows(self, B: int, k: int, *, initial_perception_only: bool = False) -> dict[str, torch.Tensor]:
-        """k-step windows; returns dict of (B, k, ...) tensors and a validity mask (B, k)."""
+        """Sample ``k``-step windows with ``(B, k, ...)`` dynamics tensors.
+
+        With ``initial_perception_only=True``, sensor inputs are returned only for
+        the window's initial frame as ``(B, 1, ...)``; successor sensors always
+        retain their full ``(B, k, ...)`` shape.
+        """
         if B <= 0 or k <= 0 or k > self.size:
             raise ValueError("Need B > 0 and 1 <= k <= the stored replay size")
         count = self.window_start_count(k)

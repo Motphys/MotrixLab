@@ -44,6 +44,7 @@ from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import GpuIpcWeightSender, HostWeightSender, WeightChannelShared
 from motrix_rl.worker import WorkerHandle, WorkerPlacement, WorkerRuntime
 from motrix_rl_supermimic.collector import CollectorReport, CollectorStartup, CollectorWorker
+from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
@@ -303,6 +304,7 @@ class SuperMimicTrainer(TrainerBase):
                                             "Missing SuperMimic collector report for published transition"
                                         ) from exc
                                 rewards = []
+                                staged_release = learner.perception is not None
                                 for step, report in enumerate(reports):
                                     count = (
                                         context.num_envs if report.valid_env_ids is None else len(report.valid_env_ids)
@@ -317,14 +319,22 @@ class SuperMimicTrainer(TrainerBase):
                                             for field in schema.fields
                                         }
                                     )
-                                    rewards.append(learner.ingest_step(transitions, env_ids=report.valid_env_ids))
+
+                                    rewards.append(
+                                        learner.ingest_step(
+                                            transitions,
+                                            env_ids=report.valid_env_ids,
+                                            on_copied=(lambda: ring.commit_reads(1)) if staged_release else None,
+                                        )
+                                    )
                                 span_reward = torch.stack(rewards).mean()
                                 if any(report.valid_env_ids is None or report.valid_env_ids for report in reports):
                                     last_valid_received = time.monotonic()
                                     return_blocks.append(span_reward)
                                 elif time.monotonic() - last_valid_received > col.worker_timeout:
                                     raise TimeoutError(f"No valid collector transitions for {col.worker_timeout}s")
-                                ring.commit_reads(take)
+                                if not staged_release:
+                                    ring.commit_reads(take)
                                 credit.receive(take)
                                 # Let the collector refill completed slots during long visual updates.
                                 if credit.available and learner.perception is not None:
@@ -471,6 +481,9 @@ class SuperMimicTrainer(TrainerBase):
             bound_action = env.cfg.build_action_clamp(env.action_space, device)
             result = env.state
             renderer = create_renderer(env, self._context.render)
+            cache_play_latents = encoder is not None and encoder.history_mode == "all" and encoder.framewise_history
+            play_latent_history: CollectorHistory | None = None
+            previous_done: torch.Tensor | None = None
             try:
                 with torch.inference_mode():
                     while True:
@@ -484,10 +497,20 @@ class SuperMimicTrainer(TrainerBase):
                             if encoder is not None:
                                 raw = sensor_history(result.obs.groups, inference_fields)
                                 raw = {f.name: raw[f.name].to(device, dtype=f.dtype) for f in inference_fields}
-                                latent = encoder.encode_history(raw, obs.shape[1])
+                                if cache_play_latents:
+                                    if play_latent_history is None:
+                                        play_latent_history = CollectorHistory(encoder(raw))
+                                    else:
+                                        assert previous_done is not None
+                                        latest = {k: v[:, -1] for k, v in raw.items()}
+                                        play_latent_history.append(encoder(latest), previous_done)
+                                    latent = play_latent_history.window
+                                else:
+                                    latent = encoder.encode_history(raw)
                             goal = result.obs["goal"].to(device)
                             actions = bound_action(pi(obs, goal, latent=latent))
                         result = env.step(actions.to(env.device))
+                        previous_done = result.done.to(device)
                         if renderer is not None and renderer.render() is False:
                             break
                         if not (self._context.render and self._context.render.record):

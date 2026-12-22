@@ -46,9 +46,9 @@ def release_reads(ring: HostTransitionRing | GpuIpcTransitionRing) -> None:
     after the whole learner update; the collector then sees a full ring for that entire time.
     """
     if isinstance(ring, GpuIpcTransitionRing):
-        # The commit event was recorded on this stream after the ingest reads.
-        torch.cuda.current_stream(ring.slots.device).synchronize()
-        ring.size()
+        # Poll commit events recorded immediately after replay copies, before
+        # encoder and normalizer work, without draining learner compute.
+        ring.has_next()
 
 
 class EncoderPublication:
@@ -106,12 +106,13 @@ class CollectorWeights:
             else {}
         )
 
-    def load(self) -> None:
+    def load(self) -> bool:
         previous = self.receiver.loaded_version
         version, *_ = self.receiver.maybe_load(self.modules, self.norms, self.staging or self.bound or None)
         if version == previous:
-            return
+            return False
         for name, param in self.staging.items():
             self.bound[name].copy_(param)
         if self.publication is not None:
             self.publication.install()
+        return True

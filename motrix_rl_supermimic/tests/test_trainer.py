@@ -4,6 +4,7 @@
 """Async topology smoke: spawned CPU collector feeding the learner ring."""
 
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -76,12 +77,16 @@ def test_trainer_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: b
     ingest_step = Learner.ingest_step
 
     def capture_ingest_step(
-        learner: Learner, transitions: Transitions, *, env_ids: tuple[int, ...] | None = None
+        learner: Learner,
+        transitions: Transitions,
+        *,
+        env_ids: tuple[int, ...] | None = None,
+        on_copied: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         # Ring views are borrowed; retain raw inputs before ingest or slot reuse.
         assert env_ids is None
         observed.append((transitions.reward.cpu().clone()[None], transitions.done.cpu().clone()[None]))
-        return ingest_step(learner, transitions, env_ids=env_ids)
+        return ingest_step(learner, transitions, env_ids=env_ids, on_copied=on_copied)
 
     reports: list[TimingReport] = []
     record_timings = TrainingMetrics.record_timings
@@ -474,8 +479,8 @@ def _run_trainer(
             epochs["queued"] += 1
             return loss
 
-        def guarded_ingest_step(learner, transitions, *, env_ids=None):
-            result = ingest_step(learner, transitions, env_ids=env_ids)
+        def guarded_ingest_step(learner, transitions, *, env_ids=None, on_copied=None):
+            result = ingest_step(learner, transitions, env_ids=env_ids, on_copied=on_copied)
             assert epochs["waited"] == epochs["queued"], "ingest must wait for pending WM updates"
             epochs["ingest"] += 1
             return result

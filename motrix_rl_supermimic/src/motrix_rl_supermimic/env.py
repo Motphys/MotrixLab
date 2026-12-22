@@ -63,6 +63,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     ) -> PolicyBase:
         """Construct the same actor for learning, collection and playback."""
         latent_dim = agent.perception_latent_dim if self.perception is not None else 0
+        latent_hist = self.perception.history_length(policy.history_length) if self.perception is not None else 0
         return build_policy(
             agent,
             policy.frame_space.shape[0],
@@ -71,6 +72,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
             "cpu",
             observation_spec=policy,
             latent_dim=latent_dim,
+            latent_hist=latent_hist,
             reference_action=self.reference_action() if agent.pi_ref_skip else None,
             amp_dtype=amp_dtype,
         )
@@ -125,10 +127,12 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
                 return lengths.pop()
 
             policy_history = history("policy")
+            expected_history = self.perception.history_length(policy_history)
             for name in self.perception.inference_fields:
-                if history(name) != policy_history:
+                obs_history = history(name)
+                if self.perception.history_mode == "all" and obs_history != expected_history:
                     raise ValueError(
-                        f"Perception observation {name!r} must match policy history_length={policy_history}"
+                        f"Perception observation {name!r} must match policy history_length={expected_history}"
                     )
 
         cfg.observations = {
@@ -285,6 +289,7 @@ class SuperMimicEnv(ManagerEnv):
                 group = self.observation_spec[field.name]
                 if math.prod(group.frame_space.shape) != field.per_env_numel or (
                     field.name in perception.inference_fields
+                    and perception.history_mode == "all"
                     and group.history_length != self.observation_spec.policy.history_length
                 ):
                     raise ValueError(
