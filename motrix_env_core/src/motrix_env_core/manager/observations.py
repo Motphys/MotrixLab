@@ -66,21 +66,31 @@ class ObservationTermCfg(abc.ABC):
         """Assemble the runtime term (dispatch plus static arguments)."""
 
 
+@dataclass(frozen=True)
+class ObservationRuntime(abc.ABC):
+    """Own sensor state; the manager owns the sampled result and observation history."""
+
+    @abc.abstractmethod
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        """Clear private episode state without sampling the first frame."""
+
+    @abc.abstractmethod
+    def compute(self, ctx: ManagerContext, env_ids: torch.Tensor | None, *args: Any, **kwargs: Any) -> torch.Tensor:
+        """Sample once. None samples the full batch (N,D), including auto-reset rows.
+        Only explicit selected resets pass IDs for compact output (K,D). Use private state set
+        by reset, not the presence of IDs, to identify the first sample.
+
+        Declared inputs remain full-batch. A returned tensor may alias owned state.
+        """
+
+
 @dataclass(slots=True, init=False)
-class ObsTerm(BaseTerm[Callable[..., torch.Tensor]]):
-    """Pure batched Tensor-returning observation dispatch.
+class ObsTerm(BaseTerm[Callable[..., torch.Tensor] | ObservationRuntime]):
+    """Bind a pure observation function or the inputs of a stateful observation."""
 
-    Returned tensors may be borrowed views: the executor copies them before
-    postprocessing. Terms must not mutate inputs or advance runtime state.
-    """
-
-    def __init__(
-        self,
-        dispatch: Callable[..., torch.Tensor],
-        *args: Any,
-        kwargs: dict[str, Any] | None = None,
-    ) -> None:
-        BaseTerm.__init__(self, dispatch, *args, kwargs=kwargs)
+    def __post_init__(self) -> None:
+        if not isinstance(self.dispatch, ObservationRuntime):
+            BaseTerm.__post_init__(self)
 
 
 @configclass(kw_only=True)
@@ -208,6 +218,7 @@ def assemble_observation_terms(
 ) -> dict[str, dict[str, ObsTerm]]:
     """Assemble dispatches before simulator queries and output widths are resolved."""
     groups = {}
+    owners: dict[int, str] = {}
     for group_name, term_cfgs in cfg.observation_cfgs().items():
         terms = {}
         for term_name, term_cfg in term_cfgs.items():
@@ -216,6 +227,11 @@ def assemble_observation_terms(
                 created = term_cfg(ctx)
                 if not isinstance(created, ObsTerm):
                     raise TypeError(f"__call__() must return ObsTerm, got {type(created).__name__}.")
+                if isinstance(created.dispatch, ObservationRuntime):
+                    identity = id(created.dispatch)
+                    if identity in owners:
+                        raise ValueError(f"Runtime already bound to {owners[identity]}; create a fresh instance.")
+                    owners[identity] = context
                 terms[term_name] = ObsTerm(
                     created.dispatch,
                     *canonicalize_term_args(created.args, context=context),
@@ -234,16 +250,38 @@ def create_observation_groups(
     *,
     sim_states: Mapping[str, torch.Tensor] | None = None,
 ) -> dict[str, ObservationGroupEntry]:
-    """Probe resolved calls against current simulator states, then assemble groups.
+    """Infer layouts for functional observations without consuming a real frame."""
+    groups, _ = _assemble_groups(cfg, ctx, calls, sim_states=sim_states, sample_initial=False)
+    return groups
 
-    Manager environments call this after their first formal reset and command
-    update; analytic users supply their own valid inference context.
-    """
-    from motrix_env_core.manager.resolver import infer_observation_size
+
+def sample_initial_observations(
+    cfg: ManagerBasedEnvCfg,
+    ctx: ManagerContext,
+    calls: dict[str, dict[str, ObservationTermCall]],
+    *,
+    sim_states: Mapping[str, torch.Tensor],
+) -> tuple[dict[str, ObservationGroupEntry], EnvObs]:
+    """Return the resolved layouts and the first postprocessed frame for publication."""
+    groups, frames = _assemble_groups(cfg, ctx, calls, sim_states=sim_states, sample_initial=True)
+    return groups, EnvObs(frames)
+
+
+def _assemble_groups(
+    cfg: ManagerBasedEnvCfg,
+    ctx: ManagerContext,
+    calls: dict[str, dict[str, ObservationTermCall]],
+    *,
+    sim_states: Mapping[str, torch.Tensor] | None,
+    sample_initial: bool,
+) -> tuple[dict[str, ObservationGroupEntry], dict[str, torch.Tensor]]:
+    from motrix_env_core.manager.resolver import infer_observation_size, observation_width
 
     groups: dict[str, ObservationGroupEntry] = {}
+    initial_frames: dict[str, torch.Tensor] = {}
     for group_name, term_cfgs in cfg.observation_cfgs().items():
         entries = []
+        frames = []
         group_size = 0
         group_cfg = cfg.observation_group_cfgs()[group_name]
         group_history = group_cfg.history_length if isinstance(group_cfg, ManagerObservationGroupCfg) else None
@@ -254,7 +292,6 @@ def create_observation_groups(
             _validate_history_length(group_history, f"Observation group {group_name!r}")
         for term_name, term_cfg in term_cfgs.items():
             call = calls[group_name][term_name]
-            resolved_size = infer_observation_size(call, ctx, sim_states=sim_states)
             history_length = term_cfg.history_length if group_history is None else group_history
             flatten_history_dim = (
                 group_cfg.flatten_history_dim
@@ -266,6 +303,16 @@ def create_observation_groups(
             postprocessing = _create_postprocessing(
                 term_cfg, enable_corruption, f"Observation term {group_name}.{term_name}"
             )
+            if not sample_initial:
+                resolved_size = infer_observation_size(call, ctx, sim_states=sim_states)
+            else:
+                # A stateful sample cannot be replayed after a shape-only probe.
+                with torch.no_grad():
+                    value = call.sample(ctx, None, sim_states=sim_states)
+                    resolved_size = observation_width(call, value, ctx.env_id.numel())
+                    frame = value.to(dtype=torch.float32, copy=True)
+                    postprocessing.apply(ctx, frame)
+                    frames.append(frame)
             entries.append(
                 ObservationTermEntry(
                     term_name,
@@ -284,10 +331,12 @@ def create_observation_groups(
                     f"{[(entry.name, entry.output_shape) for entry in entries]}. "
                     "Use flattened histories or matching non-flattened history lengths."
                 )
+            if sample_initial:
+                initial_frames[group_name] = torch.cat(frames, dim=1)
             groups[group_name] = ObservationGroupEntry(group_name, tuple(entries), group_size)
     if "policy" not in groups:
         raise ValueError("Manager environment config requires a 'policy' observation group.")
-    return groups
+    return groups, initial_frames
 
 
 __all__ = [
@@ -297,11 +346,13 @@ __all__ = [
     "ManagerObservationGroupCfg",
     "ManagerObservationsCfg",
     "ObsTerm",
+    "ObservationRuntime",
     "ObservationGroupEntry",
     "ObservationTermCfg",
     "ObservationTermEntry",
     "assemble_observation_terms",
     "create_observation_groups",
+    "sample_initial_observations",
 ]
 
 
@@ -333,15 +384,9 @@ class ObservationManager:
         self.groups = groups
         self.num_envs = num_envs
         self.spec = ObservationSpec({name: group.observation_spec for name, group in groups.items()})
-        frame_spec = ObservationSpec(
-            {
-                name: ObservationGroupSpec(gym.spaces.Box(-np.inf, np.inf, (group.size,), dtype=np.float32))
-                for name, group in groups.items()
-            }
-        )
         self._history_reset = torch.ones(num_envs, dtype=torch.bool)
         self._stack_buffer = _SwapObsBuffer((self._zeros(self.spec), self._zeros(self.spec)))
-        self._scratch = self._zeros(frame_spec)
+        self._pending = False
         self._history = {
             (name, term.name): torch.zeros((num_envs, term.history_length, term.size), dtype=torch.float32)
             for name, group in groups.items()
@@ -352,16 +397,23 @@ class ObservationManager:
 
     def bind_observe_kernel(
         self,
-        observe_kernel: Callable[[EnvObs], None],
+        reset_kernel: Callable[[torch.Tensor], EnvObs],
         *,
         publish_kernel: Callable[[EnvObs, torch.Tensor], None],
     ) -> None:
-        """Bind raw evaluation and history publication kernels.
+        """Bind selected reset and fused full-batch publication kernels.
 
         Publication updates every group before clearing the shared reset mask.
         """
-        self._observe_kernel = observe_kernel
+        self._reset_kernel = reset_kernel
         self._publish_kernel = publish_kernel
+
+    def seed(self, frames: EnvObs) -> None:
+        """Reuse the first samples with the all-rows reset mask, without resampling."""
+        for name, group in self.groups.items():
+            parts = frames[name].split(tuple(term.size for term in group.terms), dim=1)
+            self._group_publishers[name](parts, self.observation[name], self._history_reset)
+        self._history_reset.fill_(False)
 
     def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
         """Return the static tensor-only publication body for this group."""
@@ -405,29 +457,31 @@ class ObservationManager:
     def begin_step(self) -> EnvObs:
         """Select the next borrowed output without advancing any history."""
         self._stack_buffer.swap()
+        self._pending = True
         return self._stack_buffer.current
 
     def reset(self, env_ids: torch.Tensor) -> None:
         """Invalidate only episode-reset histories, not simulator-only resets."""
         self._history_reset.index_fill_(0, env_ids, True)
 
-    def publish_reset(self, env_ids: torch.Tensor) -> None:
-        """Repeat-fill explicit episode-reset lanes, leaving other rows untouched."""
-        reset = env_ids
-        self._observe_kernel(self._scratch)
-        frame = self._scratch
+    def publish_reset(self, env_ids: torch.Tensor | None = None) -> None:
+        """Publish a fresh batch or backfill only explicitly selected lanes."""
+        if env_ids is None:
+            self._publish_kernel(self.observation, self._history_reset)
+            return
+        frame = self._reset_kernel(env_ids)
         output = self._stack_buffer.current
         for name, group in self.groups.items():
             parts = []
             offset = 0
             for term in group.terms:
-                values = frame[name][reset, offset : offset + term.size]
+                values = frame[name][:, offset : offset + term.size]
                 offset += term.size
                 window = repeat_observation(values, max(1, term.history_length))
                 if term.history_length > 1:
-                    self._history[name, term.name][reset] = window
+                    self._history[name, term.name][env_ids] = window
                 parts.append(self._term_output(term, window))
-            output[name][reset] = torch.cat(parts, dim=-1)
+            output[name][env_ids] = torch.cat(parts, dim=-1)
         self._history_reset.index_fill_(0, env_ids, False)
 
     @staticmethod
@@ -436,4 +490,6 @@ class ObservationManager:
 
     def commit(self) -> None:
         """Publish exactly one control-step endpoint, repeat-filling new episodes."""
-        self._publish_kernel(self.observation, self._history_reset)
+        if self._pending:
+            self._publish_kernel(self.observation, self._history_reset)
+            self._pending = False

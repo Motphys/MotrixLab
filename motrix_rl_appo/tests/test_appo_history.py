@@ -59,9 +59,13 @@ class NoisyHistoryEnv:
         self.generator = torch.Generator().manual_seed(315)
         self.publishers = {name: self.manager.group_publisher(name) for name in groups}
         self.frames = EnvObs({name: torch.empty(self.num_envs, group.size) for name, group in groups.items()})
-        self.manager.bind_observe_kernel(self.observe, publish_kernel=self.publish)
+        self.manager.bind_observe_kernel(self.sample_reset, publish_kernel=self.publish)
         self.index = 0
         self.critic_inputs: list[torch.Tensor] = []
+
+    def sample_reset(self, ids: torch.Tensor) -> EnvObs:
+        self.observe(self.frames)
+        return EnvObs({name: frame[ids] for name, frame in self.frames.groups.items()})
 
     def observe(self, output: EnvObs) -> None:
         for value in output.groups.values():

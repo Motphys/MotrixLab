@@ -199,6 +199,7 @@ def test_observation_postprocessing_matches_real_environment(
         xi=torch.zeros(2, 0),
     )
     rng = torch.random.get_rng_state()
+    env._observation_manager.begin_step()
     env._observation_manager.commit()
     real_rng = torch.random.get_rng_state()
     torch.random.set_rng_state(rng)

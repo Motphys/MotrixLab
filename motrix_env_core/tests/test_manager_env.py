@@ -357,12 +357,11 @@ def test_explicit_sim_only_reset_waits_for_next_control_step(history_length: int
     torch.testing.assert_close(state.episode_steps, steps + 1)
     assert window[1, -1, 1] == pytest.approx(-1.0 + env.cfg.ctrl_dt)
     assert window[1, -1, 0] == pytest.approx(1.6)
-    # Explicit whole-batch publication is an additional frame, not a cache read.
+    # A repeated read reuses the published endpoint.
     snapshot = window.clone()
     env.compute_observation(state)
     updated = _policy_window(state.obs.policy, history_length)
-    torch.testing.assert_close(updated[:, :-1], snapshot[:, 1:])
-    torch.testing.assert_close(updated[:, -1], snapshot[:, -1])
+    torch.testing.assert_close(updated, snapshot)
 
 
 def test_history_with_episode_and_sim_only_reset() -> None:
@@ -599,8 +598,9 @@ def test_multiple_action_terms_concatenate_spaces_and_receive_ordered_slices() -
     np.testing.assert_array_equal(env.action_terms["test"].current(), actions[:, :1])
     np.testing.assert_array_equal(env.action_terms["second"].current(), actions[:, 1:])
     env._refresh_sim_reads()
+    env._observation_manager.begin_step()
     env._observation_manager.commit()
-    np.testing.assert_array_equal(state.obs.policy, actions)
+    np.testing.assert_array_equal(env.state.obs.policy, actions)
     assert [(term.name, term.input_slice) for term in env.manager_layout.actions] == [
         ("test", slice(0, 1)),
         ("second", slice(1, 3)),
@@ -766,7 +766,7 @@ def test_manager_context_is_injected_once_and_reused_across_all_term_kinds() -> 
     env._action_manager.process_actions(env._manager_context, torch.tensor([0.25, 0.75])[:, None])
     env.compute_transition(state)
     # Exercise dispatch independently of the cached normal-publication lifecycle.
-    env._manager_kernels.observe_kernel(state.obs)
+    env._manager_kernels.observe_kernel(state.obs, torch.zeros(env.num_envs, dtype=torch.bool))
 
     assert env.action_terms["test"] is action
     assert env.command_terms["counter"] is command
@@ -826,13 +826,13 @@ def test_command_evaluation_updates_state_only_in_evaluate_kernel() -> None:
     derived.fill_(-1.0)
 
     env._refresh_sim_reads()
-    env._manager_kernels.observe_kernel(state.obs)
+    env._manager_kernels.observe_kernel(state.obs, torch.zeros(env.num_envs, dtype=torch.bool))
     np.testing.assert_array_equal(derived[:, 0], [-1.0, -1.0])
     np.testing.assert_array_equal(state.obs.policy[:, 2], [-1.0, -1.0])
 
     env._execute_evaluate_kernel()
     np.testing.assert_allclose(derived[:, 0], [2.0, 4.0])
-    env._manager_kernels.observe_kernel(state.obs)
+    env._manager_kernels.observe_kernel(state.obs, torch.zeros(env.num_envs, dtype=torch.bool))
     np.testing.assert_allclose(state.obs.policy[:, 2], [2.0, 4.0])
 
 
@@ -1101,7 +1101,7 @@ def test_post_reset_observation_does_not_run_command_evaluation() -> None:
     np.testing.assert_array_equal(state.obs.policy[:, 2], 0.0)
     env._refresh_sim_reads()
     env._execute_evaluate_kernel()
-    env._manager_kernels.observe_kernel(state.obs)
+    env._manager_kernels.observe_kernel(state.obs, torch.zeros(env.num_envs, dtype=torch.bool))
 
     np.testing.assert_allclose(state.obs.policy[:, 2], [0.5, 1.0, 1.5])
 

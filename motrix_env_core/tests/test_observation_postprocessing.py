@@ -75,12 +75,12 @@ def test_noise_then_clip_then_scale_without_mutating_source(cheap_compile: None)
     draws = torch.rand_like(source)
     expected = (source + (draws * 2 - 1) * 0.8).clamp(-0.5, 0.5) * -3.0
     torch.manual_seed(seed)
-    env.compute_observation(env.state)
+    env.step(torch.zeros(2, 1))
     torch.testing.assert_close(env.state.obs.policy, expected)
     torch.testing.assert_close(source, original, rtol=0, atol=0)
     first = env.state.obs.policy.clone()
     env.compute_observation(env.state)
-    assert not torch.equal(first, env.state.obs.policy)
+    assert torch.equal(first, env.state.obs.policy)
     torch.testing.assert_close(source, original, rtol=0, atol=0)
 
 
@@ -254,7 +254,7 @@ def test_fused_history_publication_reuses_fullgraph_across_slots_and_resets(
         event_manager=env._event_manager,
         observation_manager=env._observation_manager,
     )
-    manager.bind_observe_kernel(runtime.observe, publish_kernel=runtime.publish_observation)
+    manager.bind_observe_kernel(runtime.sample_reset, publish_kernel=runtime.observe)
     long = source[:, None].expand(-1, 3, -1).clone()
     short = source[:, None, :1].expand(-1, 1 if flatten else 3, -1).clone()
     for step in range(4):
@@ -330,7 +330,7 @@ def test_inductor_fullgraph_group_reuses_graph_for_inplace_source_updates(
     for shift in (0.0, 0.1, -0.3, 0.4):
         source.add_(shift)
         original = source.clone()
-        runtime.observe(output)
+        runtime.observe(output, torch.zeros(env.num_envs, dtype=torch.bool))
         # Inductor RNG is not required to equal eager RNG: protect the transform envelope.
         low = (source - 0.25).clamp(-1.0, 1.0) * -3.0
         high = (source + 0.25).clamp(-1.0, 1.0) * -3.0

@@ -27,10 +27,10 @@ def test_observation_manager_owns_commit_reset(history_length: int) -> None:
     source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     evaluations = 0
 
-    def observe(outputs: EnvObs) -> None:
+    def observe(ids: torch.Tensor) -> EnvObs:
         nonlocal evaluations
         evaluations += 1
-        outputs.policy.copy_(source)
+        return EnvObs({"policy": source[ids]})
 
     publisher = manager.group_publisher("policy")
 
@@ -82,8 +82,8 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
     assert spec.space.shape == (history_length, 3)
     source = torch.tensor([[1.0, 2.0, 100.0], [3.0, 4.0, 200.0]])
 
-    def observe(outputs: EnvObs) -> None:
-        outputs.policy.copy_(source)
+    def observe(ids: torch.Tensor) -> EnvObs:
+        return EnvObs({"policy": source[ids]})
 
     publisher = manager.group_publisher("policy")
 

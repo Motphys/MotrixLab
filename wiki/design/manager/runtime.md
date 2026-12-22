@@ -29,7 +29,7 @@ ArrayEnv lifecycle
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
 - term dispatch 只接收固定的 `ManagerContext` 视图和 flat tensor/scalar leaves（整批张量）。
 
-`ManagerKernels` 汇集 prephysics、evaluate、observe 和观测发布入口及运行期 reward weights；回合和仿真重置的数值阶段由 `ResetManager` 分别执行。
+`ManagerKernels` 汇集 prephysics、evaluate、常规观测和重置观测发布入口及运行期 reward weights；回合和仿真重置的数值阶段由 `ResetManager` 分别执行。
 `TorchManagerExecutor.kernels()` 构造该集合，环境通过 `_manager_kernels` 持有。
 它不同于 resolver 输出的 `ResolvedManagerProgram`，后者描述已解析的 context、布局与 term 调度。
 
@@ -100,7 +100,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 ### 初始化
 
-`ResetManager` 统一持有两个独立的编译入口、持久写入 buffers 和 backend reset program。`reset_episode(episode_ids)` 执行回合事件、奖励状态重置和指标归约，`reset_sim(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
+`ResetManager` 持有回合重置和仿真重置两个编译入口、持久写入 buffers 和 backend reset program。`reset_episode(episode_ids)` 执行回合事件、奖励与观测私有状态重置和指标归约，`reset_sim(env_ids, episode_reset)` 按 command hooks → 紧凑 term 输出 → scatter → backend 提交执行，不接收整个环境或外部 kernel，不负责 action/observation history 或回合计数。首次 command 派生数据更新由环境的 command 调度阶段执行，不属于 ResetManager。
 
 观测布局不参与状态 reset 的依赖链。构造只准备 terms、与观测宽度无关的 context、command hooks 和 sim-reset calls；首次 `env.reset()` 全量重置环境、刷新 simulator reads 并更新 command 派生数据，再真实调用原始观测函数推导 `(N, D)`。布局建立后分配输出与 history、装配完整数值执行路径并发布首帧。不增加额外 reset。后续 `env.reset()` 复用观测规格、buffers 和 kernel。
 
@@ -110,10 +110,10 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 观测构建分为四步：`assemble_observation_terms()` 创建原始 `ObsTerm`；
 `resolve_observation_calls()` 使用 Query 路由与 `sim_model_params` 解析参数，得到 `ObservationTermCall`，不执行 dispatch；
-`create_observation_groups()` 只接收已解析 calls 和当前 `sim_states`，推导维度、校验 history 与后处理配置，并组装条目；
+`sample_initial_observations()` 使用已解析 calls 和当前 `sim_states` 采样首帧，推导维度、校验 history 与后处理配置，返回条目和首帧；独立的纯布局推导使用 `create_observation_groups()`；
 program resolver 根据条目生成布局并复用 `entry.call`，不重复解析参数。
 
-形状探测在 `no_grad` 和 Torch RNG 保存/恢复范围内执行，不运行公共 noise/clip/scale，不推进 history。观测函数必须只读输入、返回固定 `(N, D)`，其 Python 或外部副作用不由框架回滚；不要求 FakeTensor 支持。正常 step、auto-reset 和已构建 kernel 的调度、buffer 身份保持不变。
+环境首次采样在 `no_grad` 中进行，按实际帧消费随机数并执行 noise/clip/scale，复用该帧发布首帧。仅需推导布局的独立调用方可在保存/恢复 Torch RNG 的范围内探测无状态函数，不支持对有状态观测做纯形状探测。
 
 1. backend 构造并完成 scene 编译，在 model 编译前读取、复制并校验一次各 `ActionCfg.simbinding` 声明快照，不构造 Action runtime；
 2. 从快照与函数式 params 收集模型依赖并编译 model；
@@ -137,6 +137,14 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
    reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
 6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，再处理 done/sim-only reset；
 7. 切换观测 buffer，求值并发布一次整批观测；结束行发布新回合首帧。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
+
+### 有状态观测
+
+`ObservationTermCfg` 为每个声明独立创建冻结的 `ObservationRuntime` dataclass，返回 `ObsTerm(runtime, kwargs=...)`。`reset(ctx, env_ids)` 只清理私有状态或重采样标定值。`compute(ctx, env_ids, ...)` 接收全批输入：全量 `env.reset()` 和正常步（含自动重置）传 `None`，采样并返回 `(N, D)`；仅显式 `env.reset(env_ids)` 传原始行号，只更新选中行并返回 `(K, D)`。是否为首帧由 `reset` 初始化的私有状态决定，不能靠行号参数判断。普通函数项仍用 `FuncObservationCfg`，不接收行号。
+
+- 首次全量重置在仿真读回和 Command 派生更新后采样，直接用该结果推导布局并回填历史。重复读取已发布结果不再执行采样或后处理。
+- `ObservationManager` 在自动重置和仿真读回之后只发布一次全批观测。新回合行用首帧回填历史，其他行追加一帧。仅重置仿真不清除私有状态或回填历史。显式局部重置时，函数项仍按全批求值后选行，公共后处理只作用于选中行。
+- SuperMimic 的 imagined task 无法从单帧重建观测私有状态，构建时拒绝这类配置。
 
 ### Independent metrics
 
@@ -270,9 +278,9 @@ sim-only reset 不改变 deadline。随机数沿用 Torch 默认随机流，由�
 2. `mode="sim_reset"` 在 command reset hooks 之后执行，覆盖所有重置行，包括仅重置仿真的行。
    仿真写入按 `env_ids` 顺序绑定紧凑 K 行输出，K 为本次仿真重置行数。
 
-配置了 `episode_reset` 事件或 `RewardRuntime` 时，回合事件 → `RewardRuntime.reset` → 指标归约与清零
-共用一个 `torch.compile(dynamic=True)` 函数，只接收回合行号，不含 sim-only 行。两者均无时直接执行指标重置。
-Interval 时钟重采样、观测历史失效标记和动作重置保持在两个编译阶段之间，由宿主按顺序执行。
+配置了回合事件或有状态奖励、观测时，回合事件 → `RewardRuntime.reset` → `ObservationRuntime.reset` → 指标归约与清零
+共用一个 `torch.compile(dynamic=True)` 函数，只接收回合行号，不含 sim-only 行。没有回合回调时直接执行指标重置。
+Interval 时钟重采样和动作重置在两个编译阶段之间执行。观测私有状态重置时尚未写入新仿真状态；首帧采样在仿真读回后执行，根据回合重置掩码回填历史。
 
 `sim_reset` 事件在构造时由 runtime lowering 转换为内部 `SimResetTerm`，并入 `ResetManager`；
 command reset hooks 与全部 `sim_reset` 事件共用一个 `torch.compile(dynamic=True)` kernel 和一个 `WriteProgram(reset=True)`，
@@ -554,7 +562,7 @@ per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `
 
 内置 `JointPositionActionCfg` 在构建时从 `model` 读取名义控制范围和按配置声明的默认姿态、增益与力范围，计算 `action_offsets`、`action_scales` 和动作空间。`JointPositionActionTerm.process` 将 `actions * action_scales + action_offsets` 按执行器名义控制范围裁剪，原地写入 `self.sim["ctrl"]`。关节限位由需要它们的 reward/reset 自行声明。具体声明和公式见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
 
-Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``env.reset()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The probe runs without autograd and preserves Torch RNG, but functions remain responsible for avoiding input mutation and external side effects. Observation functions are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, functional rewards and terminations.
+Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` form and return an ``(N, D)`` Tensor. During the first ``env.reset()``, after the real reset, simulator refresh and command update, a raw invocation infers the fixed width ``D`` and stores it in the internal layout; users do not declare a size. Observation metadata and public state are unavailable before initialization. The manager reuses the first real sample for publication without a second draw. Functional observations are pure tensor computations with a ``torch.Tensor`` return annotation. The executor copies returned values into owned output buffers before applying noise, clip and scale, so borrowed input views remain unchanged. Termination terms use ``TerminationTerm(dispatch, *args, metrics=...)``; metrics are optional per-environment outputs exposed to the dispatch through ``ctx.metrics``. The resolver validates these values into the static execution metadata, and the Torch executor calls ``dispatch(ctx, *args, **kwargs)`` for observations, functional rewards and terminations.
 
 ### 有状态奖励
 
