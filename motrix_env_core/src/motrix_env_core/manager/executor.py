@@ -57,7 +57,6 @@ class ManagerKernels:
 
     evaluate_kernel: Callable[[torch.Tensor, tuple[torch.Tensor, torch.Tensor], EvaluationOutputs], None]
     observe_kernel: Callable[[EnvObs, torch.Tensor], None]
-    reset_observation_kernel: Callable[[torch.Tensor], EnvObs]
     reward_weights: torch.Tensor
     prephysics_kernel: Callable[[torch.Tensor], None]
 
@@ -142,7 +141,6 @@ class TorchManagerExecutor:
         return ManagerKernels(
             evaluate_kernel=self.evaluate,
             observe_kernel=self.observe,
-            reset_observation_kernel=self.sample_reset,
             reward_weights=self.reward_weights,
             prephysics_kernel=self.prephysics,
         )
@@ -187,32 +185,6 @@ class TorchManagerExecutor:
     def observe(self, outputs: EnvObs, reset_mask: torch.Tensor) -> None:
         kernel = self._compiled_kernels.get_or_build("observe", self._build_compiled_observe)
         kernel(outputs, reset_mask)
-
-    def sample_reset(self, ids: torch.Tensor) -> EnvObs:
-        kernel = self._compiled_kernels.get_or_build("reset_observation", self._build_reset_observation)
-        ids = ids.detach()
-        if self.compile_enabled:
-            torch._dynamo.maybe_mark_dynamic(ids, 0)
-        return kernel(ids)
-
-    def _build_reset_observation(self) -> Callable[[torch.Tensor], EnvObs]:
-        ctx, sim_states, plan = self.ctx, self.sim_states, self.observations
-
-        def kernel(ids: torch.Tensor) -> EnvObs:
-            frames = {}
-            for name, calls in plan.items():
-                values = []
-                for call in calls:
-                    sample = call.sample(ctx, ids, sim_states=sim_states)
-                    value = sample.to(dtype=torch.float32, copy=True)
-                    call.postprocessing.apply(ctx, value)
-                    values.append(value)
-                frames[name] = torch.cat(values, dim=1)
-            return EnvObs(frames)
-
-        if self.compile_enabled:
-            return torch.compile(kernel, dynamic=True, options=compile_options())
-        return kernel
 
     def _build_compiled_evaluate(
         self,

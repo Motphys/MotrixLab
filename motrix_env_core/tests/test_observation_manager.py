@@ -27,21 +27,19 @@ def test_observation_manager_owns_commit_reset(history_length: int) -> None:
     source = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
     evaluations = 0
 
-    def observe(ids: torch.Tensor) -> EnvObs:
-        nonlocal evaluations
-        evaluations += 1
-        return EnvObs({"policy": source[ids]})
-
     publisher = manager.group_publisher("policy")
 
     def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
+        nonlocal evaluations
+        evaluations += 1
         values = source.split(tuple(term.size for term in manager.groups["policy"].terms), dim=-1)
         publisher(values, outputs.policy, reset_mask)
         reset_mask.fill_(False)
 
-    manager.bind_observe_kernel(observe, publish_kernel=publish)
+    manager.bind_observe_kernel(publish)
     initial = manager.observation
-    manager.publish_reset(torch.arange(2))
+    manager.reset(torch.arange(2))
+    manager.commit()
     expected = source[:, None].expand(-1, history_length, -1).clone()
     torch.testing.assert_close(initial.policy.reshape(2, history_length, 2), expected)
     assert evaluations == 1
@@ -82,9 +80,6 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
     assert spec.space.shape == (history_length, 3)
     source = torch.tensor([[1.0, 2.0, 100.0], [3.0, 4.0, 200.0]])
 
-    def observe(ids: torch.Tensor) -> EnvObs:
-        return EnvObs({"policy": source[ids]})
-
     publisher = manager.group_publisher("policy")
 
     def publish(outputs: EnvObs, reset_mask: torch.Tensor) -> None:
@@ -92,8 +87,9 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
         publisher(values, outputs.policy, reset_mask)
         reset_mask.fill_(False)
 
-    manager.bind_observe_kernel(observe, publish_kernel=publish)
-    manager.publish_reset(torch.arange(2))
+    manager.bind_observe_kernel(publish)
+    manager.reset(torch.arange(2))
+    manager.commit()
     expected = source[:, None].expand(-1, history_length, -1).clone()
     initial = manager.observation.policy
     torch.testing.assert_close(initial, expected)
@@ -109,8 +105,10 @@ def test_uniform_unflattened_terms_publish_chronological_frames(history_length: 
     torch.testing.assert_close(manager.observation.policy.flatten(1), expected.flatten(1))
     held = manager.observation.policy.clone()
     source.add_(10)
-    manager.publish_reset(torch.tensor([1]))
-    torch.testing.assert_close(manager.observation.policy[0], held[0])
+    manager.reset(torch.tensor([1]))
+    manager.commit()
+    torch.testing.assert_close(manager.observation.policy[0, :-1], held[0, 1:])
+    torch.testing.assert_close(manager.observation.policy[0, -1], source[0])
     torch.testing.assert_close(manager.observation.policy[1], source[1].expand(history_length, -1))
     manager.begin_step()
     manager.commit()

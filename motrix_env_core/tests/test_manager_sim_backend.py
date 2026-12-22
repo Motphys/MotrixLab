@@ -700,10 +700,9 @@ class _PositionSum(ObservationRuntime):
     def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
         self.total[env_ids] = env_ids[:, None].float() + 1.0
 
-    def compute(self, ctx: ManagerContext, env_ids: torch.Tensor | None, *, position: torch.Tensor) -> torch.Tensor:
-        rows = slice(None) if env_ids is None else env_ids
-        self.total[rows] += position[rows, :1]
-        return self.total[rows]
+    def compute(self, ctx: ManagerContext, *, position: torch.Tensor) -> torch.Tensor:
+        self.total.add_(position[:, :1])
+        return self.total
 
 
 @configclass(kw_only=True)
@@ -732,7 +731,7 @@ def test_observation_runtime_reads_reset_positions_and_preserves_sim_only_state(
     # new episodes seed their accumulator and repeat-fill their history.
     ids = torch.tensor([3, 1])
     state = env.reset(ids, sim_reset_ids=torch.tensor([2]))
-    expected = torch.cat((initial, first), dim=1)
+    expected = torch.cat((first, first + env.sim.dof_pos[:, :1]), dim=1)
     expected[ids] = initial[ids].expand(-1, 2)
     torch.testing.assert_close(state.obs.policy, expected)
 
@@ -745,31 +744,6 @@ def test_observation_runtime_reads_reset_positions_and_preserves_sim_only_state(
     torch.testing.assert_close(state.obs.policy, torch.cat((current, current + env.sim.dof_pos[:, :1]), dim=1))
     state = env.reset()
     torch.testing.assert_close(state.obs.policy, initial.expand(-1, 2))
-
-
-def test_full_resets_and_steps_share_full_batch_sampling() -> None:
-    @dataclass(frozen=True)
-    class BatchSensor(ObservationRuntime):
-        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
-            pass
-
-        def compute(self, ctx: ManagerContext, env_ids: torch.Tensor | None) -> torch.Tensor:
-            if env_ids is None:
-                return ctx.env_id[:, None].float()
-            return env_ids[:, None].float() + 10
-
-    @configclass(kw_only=True)
-    class BatchSensorCfg(ObservationTermCfg):
-        def __call__(self, ctx: BuildContext) -> ObsTerm:
-            return ObsTerm(BatchSensor())
-
-    cfg = _FakeManagerCfg(observations={"policy": {"sensor": BatchSensorCfg(history_length=2)}})
-    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
-    full = torch.tensor([[0.0, 0.0], [1.0, 1.0]])
-    torch.testing.assert_close(env.reset().obs.policy, full)
-    torch.testing.assert_close(env.reset(torch.tensor([1])).obs.policy[1], torch.tensor([11.0, 11.0]))
-    torch.testing.assert_close(env.step(torch.zeros(2, 1)).obs.policy[1], torch.tensor([11.0, 1.0]))
-    torch.testing.assert_close(env.reset().obs.policy, full)
 
 
 def test_observation_runtime_samples_once_after_auto_reset() -> None:
@@ -835,7 +809,7 @@ def test_cached_observation_preserves_noise_and_rng_on_repeated_reads() -> None:
     torch.testing.assert_close(state.obs.policy, published, rtol=0, atol=0)
     assert torch.equal(rng, torch.get_rng_state())
     state = env.reset(torch.tensor([1]))
-    torch.testing.assert_close(state.obs.policy[[0, 2]], published[[0, 2]], rtol=0, atol=0)
+    torch.testing.assert_close(state.obs.policy[[0, 2], 0], published[[0, 2], 1], rtol=0, atol=0)
     torch.testing.assert_close(state.obs.policy[1, 0], state.obs.policy[1, 1])
 
 

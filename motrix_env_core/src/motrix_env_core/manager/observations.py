@@ -20,7 +20,7 @@ from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation, repeat_observation
+from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.env import ManagerBasedEnvCfg
@@ -75,12 +75,11 @@ class ObservationRuntime(abc.ABC):
         """Clear private episode state without sampling the first frame."""
 
     @abc.abstractmethod
-    def compute(self, ctx: ManagerContext, env_ids: torch.Tensor | None, *args: Any, **kwargs: Any) -> torch.Tensor:
-        """Sample once. None samples the full batch (N,D), including auto-reset rows.
-        Only explicit selected resets pass IDs for compact output (K,D). Use private state set
-        by reset, not the presence of IDs, to identify the first sample.
+    def compute(self, ctx: ManagerContext, *args: Any, **kwargs: Any) -> torch.Tensor:
+        """Sample the full batch (N, D) once per step or explicit episode reset.
 
-        Declared inputs remain full-batch. A returned tensor may alias owned state.
+        Use private state set by reset to identify first frames. A returned
+        tensor may alias owned state; the manager copies it before processing.
         """
 
 
@@ -308,7 +307,7 @@ def _assemble_groups(
             else:
                 # A stateful sample cannot be replayed after a shape-only probe.
                 with torch.no_grad():
-                    value = call.sample(ctx, None, sim_states=sim_states)
+                    value = call.invoke(ctx, sim_states=sim_states)
                     resolved_size = observation_width(call, value, ctx.env_id.numel())
                     frame = value.to(dtype=torch.float32, copy=True)
                     postprocessing.apply(ctx, frame)
@@ -395,17 +394,8 @@ class ObservationManager:
         }
         self._group_publishers = {name: self._make_group_publisher(name) for name in groups}
 
-    def bind_observe_kernel(
-        self,
-        reset_kernel: Callable[[torch.Tensor], EnvObs],
-        *,
-        publish_kernel: Callable[[EnvObs, torch.Tensor], None],
-    ) -> None:
-        """Bind selected reset and fused full-batch publication kernels.
-
-        Publication updates every group before clearing the shared reset mask.
-        """
-        self._reset_kernel = reset_kernel
+    def bind_observe_kernel(self, publish_kernel: Callable[[EnvObs, torch.Tensor], None]) -> None:
+        """Bind the fused batch sampler and history publisher."""
         self._publish_kernel = publish_kernel
 
     def seed(self, frames: EnvObs) -> None:
@@ -414,6 +404,7 @@ class ObservationManager:
             parts = frames[name].split(tuple(term.size for term in group.terms), dim=1)
             self._group_publishers[name](parts, self.observation[name], self._history_reset)
         self._history_reset.fill_(False)
+        self._pending = False
 
     def group_publisher(self, name: str) -> Callable[[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor], None]:
         """Return the static tensor-only publication body for this group."""
@@ -463,26 +454,7 @@ class ObservationManager:
     def reset(self, env_ids: torch.Tensor) -> None:
         """Invalidate only episode-reset histories, not simulator-only resets."""
         self._history_reset.index_fill_(0, env_ids, True)
-
-    def publish_reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Publish a fresh batch or backfill only explicitly selected lanes."""
-        if env_ids is None:
-            self._publish_kernel(self.observation, self._history_reset)
-            return
-        frame = self._reset_kernel(env_ids)
-        output = self._stack_buffer.current
-        for name, group in self.groups.items():
-            parts = []
-            offset = 0
-            for term in group.terms:
-                values = frame[name][:, offset : offset + term.size]
-                offset += term.size
-                window = repeat_observation(values, max(1, term.history_length))
-                if term.history_length > 1:
-                    self._history[name, term.name][env_ids] = window
-                parts.append(self._term_output(term, window))
-            output[name][env_ids] = torch.cat(parts, dim=-1)
-        self._history_reset.index_fill_(0, env_ids, False)
+        self._pending = True
 
     @staticmethod
     def _term_output(term: ObservationTermEntry, window: torch.Tensor) -> torch.Tensor:

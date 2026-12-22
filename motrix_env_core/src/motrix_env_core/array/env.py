@@ -216,7 +216,8 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         Call without IDs for the first reset or a fresh batch. A full reset
         starts a new metrics boundary and reports any nonempty prior episodes.
         After initialization, passing a 1-D integer tensor of row IDs restarts just those episodes,
-        publishing their first observations without advancing other rows.
+        publishing their first observations. Manager environments also resample
+        continuing rows without advancing physics or episode clocks.
         Selected resets retain reward and done flags, and accumulate
         episode metrics at the current boundary. Neither form advances time.
         """

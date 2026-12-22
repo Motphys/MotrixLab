@@ -296,26 +296,11 @@ class ObservationTermCall(TermCall):
     name: str
     postprocessing: ObservationPostprocessing = ObservationPostprocessing()
 
-    def sample(
-        self, ctx: ManagerContext, env_ids: torch.Tensor | None, *, sim_states: Mapping[str, torch.Tensor] | None
-    ) -> torch.Tensor:
-        value = self.invoke(ctx, sim_states=sim_states)
-        return value if env_ids is None else value[env_ids]
-
     def observe(
         self, ctx: ManagerContext, out: torch.Tensor, *, sim_states: Mapping[str, torch.Tensor] | None = None
     ) -> None:
-        out.copy_(self.sample(ctx, None, sim_states=sim_states))
+        out.copy_(self.invoke(ctx, sim_states=sim_states))
         self.postprocessing.apply(ctx, out)
-
-
-class RuntimeObservationCall(ObservationTermCall):
-    """A sensor samples compact reset rows itself instead of slicing a full projection."""
-
-    def sample(
-        self, ctx: ManagerContext, env_ids: torch.Tensor | None, *, sim_states: Mapping[str, torch.Tensor] | None
-    ) -> torch.Tensor:
-        return self.invoke(ctx, env_ids, sim_states=sim_states)
 
 
 def infer_observation_size(
@@ -328,7 +313,7 @@ def infer_observation_size(
     Postprocessing and history publication are deliberately not executed.
     """
     label = f"Manager observation {call.group}.{call.name}"
-    if isinstance(call, RuntimeObservationCall):
+    if inspect.ismethod(call.function) and isinstance(call.function.__self__, ObservationRuntime):
         raise ValueError(f"{label} needs a real initial sample for shape inference.")
     devices: set[int] = set()
     visited: set[int] = set()
@@ -480,32 +465,25 @@ class ManagerTermResolver:
         label = f"{group}.{name}"
         dispatch = term.dispatch
         if isinstance(dispatch, ObservationRuntime):
-            call_type = RuntimeObservationCall
             context = f"Manager observation {label}"
             validate_kernel_data(dispatch, context=context)
-            function = dispatch.compute
-            compute = tuple(inspect.signature(function).parameters.values())
-            for hook, params, ids_type in (
-                (function, compute[:2], torch.Tensor | None),
-                (dispatch.reset, tuple(inspect.signature(dispatch.reset).parameters.values()), torch.Tensor),
+            params = tuple(inspect.signature(dispatch.reset).parameters.values())
+            hints = get_type_hints(dispatch.reset, include_extras=True)
+            if tuple(hints.get(p.name) for p in params) != (ManagerContext, torch.Tensor) or any(
+                p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for p in params
             ):
-                hints = get_type_hints(hook, include_extras=True)
-                if tuple(hints.get(p.name) for p in params) != (ManagerContext, ids_type) or any(
-                    p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-                    for p in params
-                ):
-                    raise TypeError(f"{context} {hook.__name__} requires (ctx: ManagerContext, env_ids: {ids_type}).")
-            args = self._resolve_function_args(function, compute[2:], term.args, term.kwargs, context=context)
+                raise TypeError(f"{context} reset requires (ctx: ManagerContext, env_ids: torch.Tensor).")
+            function = dispatch.compute
         else:
-            call_type = ObservationTermCall
             function = dispatch
-            args = self._resolve_dispatch_args("observation", label, function, term)
+        args = self._resolve_dispatch_args("observation", label, function, term)
         kwargs = {
             key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in term.kwargs.items()
         }
         if get_type_hints(function, include_extras=True).get("return") is not torch.Tensor:
             raise TypeError(f"Manager observation {label} must annotate its return as torch.Tensor.")
-        return call_type(
+        return ObservationTermCall(
             function=function,
             args=args,
             kwargs=kwargs,

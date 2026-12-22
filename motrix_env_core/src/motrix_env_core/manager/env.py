@@ -545,8 +545,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             hook.invoke(self._manager_context)
         if not self._observations_ready:
             self._initialize_observations()
-        else:
-            self._observation_manager.publish_reset()
 
     def _initialize_observations(self) -> None:
         """Sample once, build the observation kernels and publish the first frame."""
@@ -558,10 +556,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         )
         self._observation_manager = ObservationManager(groups, self.num_envs)
         self._manager_kernels = self._build_manager_kernels()
-        self._observation_manager.bind_observe_kernel(
-            self._manager_kernels.reset_observation_kernel,
-            publish_kernel=self._manager_kernels.observe_kernel,
-        )
+        self._observation_manager.bind_observe_kernel(self._manager_kernels.observe_kernel)
         self._observation_manager.seed(frames)
         self._kernel_buffers = self._make_kernel_buffers()
         self._metrics = self._make_metrics_view()
@@ -684,10 +679,10 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         change any state. Both sets join one reset-kernel run: command
         ``reset`` hooks (with ``episode_reset`` marking episode lanes)
         resample lane state, the configured sim reset terms rewrite simulator
-        rows, and kernel inputs are reread once for the union. Simulator-only
-        resets do not publish a new observation at the same control time;
-        ordinary compute calls retain the published window until the next step
-        appends its endpoint. Episode-reset lanes publish their first frame before returning.
+        rows, and kernel inputs are reread once for the union. A simulator-only
+        call does not publish. Any episode reset samples the full batch once:
+        new episodes repeat-fill history, while other rows append a sample
+        without advancing their physics or episode clocks.
 
         Nonempty current episodes finish before their reductions are cleared;
         zero-step resets produce no samples. Read ``state.episode_metrics``
@@ -778,9 +773,8 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             self._sim_reads.execute(env_ids)
 
     def _publish_reset_observation(self, env_ids: torch.Tensor) -> None:
-        """Repeat-fill explicit episode-reset rows without advancing other lanes."""
-        with self.perf.scope("observe"):
-            self._observation_manager.publish_reset(env_ids)
+        """Sample all lanes once; only episode-reset rows repeat-fill history."""
+        self.compute_observation(self.state)
 
     # -- Program assembly and state views ----------
 

@@ -329,13 +329,12 @@ def test_history_terms_oldest_to_newest_and_partial_episode_reset(policy_h: int,
         frames.append(_policy_window(env.state.obs.policy, policy_h)[:, -1].clone())
         expected = ([frames[0]] * policy_h + frames[1:])[-policy_h:]
         torch.testing.assert_close(_policy_window(state.obs.policy, policy_h), torch.stack(expected, dim=1))
-    untouched = state.obs.policy[1].clone()
-    frame_untouched = _policy_window(env.state.obs.policy, policy_h)[:, -1][1].clone()
+    previous = _policy_window(state.obs.policy, policy_h)[1].clone()
     env.reset(torch.tensor([0]))
     current = _policy_window(env.state.obs.policy, policy_h)[:, -1]
     torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[0], current[0].expand(policy_h, -1))
-    torch.testing.assert_close(env.state.obs.policy[1], untouched)
-    torch.testing.assert_close(current[1], frame_untouched)
+    torch.testing.assert_close(_policy_window(env.state.obs.policy, policy_h)[1, :-1], previous[1:])
+    torch.testing.assert_close(current[1], previous[-1])
 
 
 @pytest.mark.parametrize("history_length", [1, 3])
@@ -420,9 +419,11 @@ def test_named_goal_group_history_reset(history_length: int) -> None:
     goal = _policy_window(state.obs["goal"], history_length)
     torch.testing.assert_close(goal[0], goal[0, -1:].expand(history_length, -1))
     torch.testing.assert_close(goal[1, :-1], prefix[1, 1:])
-    untouched = state.obs["goal"][1].clone()
+    previous = goal[1].clone()
     env.reset(torch.tensor([0]))
-    torch.testing.assert_close(env.state.obs["goal"][1], untouched)
+    updated = _policy_window(env.state.obs["goal"], history_length)
+    torch.testing.assert_close(updated[1, :-1], previous[1:])
+    torch.testing.assert_close(updated[1, -1], previous[-1])
 
 
 def test_action_and_command_terms_are_environment_owned() -> None:
