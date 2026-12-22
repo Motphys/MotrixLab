@@ -31,8 +31,10 @@ from motrix_env_core.manager.observations import (
     FuncObservationCfg,
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
+    ObservationRuntime,
     ObservationTermCfg,
     ObsTerm,
+    UniformNoiseCfg,
 )
 from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.shared import SharedDataCfg
@@ -689,6 +691,160 @@ def test_reward_runtime_updates_before_scoring_and_resets_only_episode_rows(
     second = env.step(actions)
     expected[1] += position
     torch.testing.assert_close(second.reward_terms["score"], 2.0 * expected * cfg.ctrl_dt)
+
+
+@dataclass(frozen=True)
+class _PositionSum(ObservationRuntime):
+    total: torch.Tensor
+
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        self.total[env_ids] = env_ids[:, None].float() + 1.0
+
+    def compute(self, ctx: ManagerContext, *, position: torch.Tensor) -> torch.Tensor:
+        self.total.add_(position[:, :1])
+        return self.total
+
+
+@configclass(kw_only=True)
+class _PositionSumCfg(ObservationTermCfg):
+    def __call__(self, ctx: BuildContext) -> ObsTerm:
+        return ObsTerm(
+            _PositionSum(torch.zeros(ctx.num_envs, 1)),
+            kwargs={"position": BodyJointPositionQuery(selection=BodySelector("robot"))},
+        )
+
+
+def test_observation_runtime_reads_reset_positions_and_preserves_sim_only_state() -> None:
+    cfg = _FakeManagerCfg(observations={"policy": {"sum": _PositionSumCfg(history_length=2)}})
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    state = env.reset()
+    initial = env.sim.dof_pos[:, :1] + torch.arange(1, 5)[:, None]
+    torch.testing.assert_close(state.obs.policy, initial.expand(-1, 2))
+
+    env.sim.dof_pos[:, 0] += torch.arange(4)
+    actions = torch.zeros(4, 1)
+    state = env.step(actions)
+    first = initial + env.sim.dof_pos[:, :1]
+    torch.testing.assert_close(state.obs.policy, torch.cat((initial, first), dim=1))
+
+    # The fake backend restores positions for rows 1, 2 and 3. Only the two
+    # new episodes seed their accumulator and repeat-fill their history.
+    ids = torch.tensor([3, 1])
+    state = env.reset(ids, sim_reset_ids=torch.tensor([2]))
+    expected = torch.cat((first, first + env.sim.dof_pos[:, :1]), dim=1)
+    expected[ids] = initial[ids].expand(-1, 2)
+    torch.testing.assert_close(state.obs.policy, expected)
+
+    # Reading a published frame neither samples again nor appends another history entry.
+    current = expected[:, -1:]
+    env.compute_observation(state)
+    env.compute_observation(state)
+    torch.testing.assert_close(state.obs.policy, expected)
+    state = env.step(actions)
+    torch.testing.assert_close(state.obs.policy, torch.cat((current, current + env.sim.dof_pos[:, :1]), dim=1))
+    state = env.reset()
+    torch.testing.assert_close(state.obs.policy, initial.expand(-1, 2))
+
+
+def test_observation_runtime_samples_once_after_auto_reset() -> None:
+    cfg = _FakeManagerCfg(
+        observations={"policy": {"sum": _PositionSumCfg(history_length=2, scale=2.0)}},
+        terminations={"timeout": FuncTerminationCfg(func=_selected_metric_termination, time_out=True)},
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    env.reset()
+    initial = env.sim.dof_pos[:, :1] + torch.arange(1, 5)[:, None]
+    env.sim.dof_pos[:, 0] += torch.arange(4)
+    endpoint = env.sim.dof_pos[:, :1] + 0.25 * cfg.sim_substeps
+    state = env.step(torch.zeros(4, 1))
+    window = 2.0 * torch.cat((initial, initial + endpoint), dim=1)
+    done = torch.tensor([0, 2])
+    window[done] = 2.0 * initial[done].expand(-1, 2)
+    torch.testing.assert_close(state.obs.policy, window)
+
+
+@pytest.mark.parametrize("flatten", [True, False])
+def test_mixed_auto_reset_samples_refreshed_sim_rows_without_clearing_history(flatten: bool) -> None:
+    def request_reset(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.sim_reset_requested[1, 0] = True
+
+    group = ManagerObservationGroupCfg(
+        terms={"sum": _PositionSumCfg(), "position": _SimReadingObservationCfg()},
+        history_length=2,
+        flatten_history_dim=flatten,
+    )
+    cfg = _FakeManagerCfg(
+        observations={"policy": group},
+        events={"request": FuncEventCfg(mode="post_physics", func=request_reset)},
+        terminations={"timeout": FuncTerminationCfg(func=_selected_metric_termination, time_out=True)},
+    )
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    env.reset()
+    initial = env.sim.dof_pos[1].clone()
+    env.sim.dof_pos[1, 0] += 4
+    state = env.step(torch.zeros(4, 1))
+    first = initial[0] + 2
+    sensor = torch.stack((first, first + initial[0]))
+    position = initial.expand(2, -1)
+    expected = torch.cat((sensor[:, None], position), dim=1)
+    if flatten:
+        expected = torch.cat((sensor, position.flatten()))
+    torch.testing.assert_close(state.obs.policy[1], expected)
+
+
+def test_cached_observation_preserves_noise_and_rng_on_repeated_reads() -> None:
+    group = ManagerObservationGroupCfg(
+        terms={"sum": _PositionSumCfg(history_length=2, noise=UniformNoiseCfg(amplitude=0.2))},
+        enable_corruption=True,
+    )
+    env = ManagerEnv(_FakeManagerCfg(observations={"policy": group}), num_envs=3, backend="fake-manager")
+    state = env.reset()
+    first = state.obs.policy.clone()
+    torch.testing.assert_close(first[:, 0], first[:, 1])
+    state = env.step(torch.zeros(3, 1))
+    published = state.obs.policy.clone()
+    torch.testing.assert_close(published[:, 0], first[:, 1])
+    rng = torch.get_rng_state()
+    env.compute_observation(state)
+    torch.testing.assert_close(state.obs.policy, published, rtol=0, atol=0)
+    assert torch.equal(rng, torch.get_rng_state())
+    state = env.reset(torch.tensor([1]))
+    torch.testing.assert_close(state.obs.policy[[0, 2], 0], published[[0, 2], 1], rtol=0, atol=0)
+    torch.testing.assert_close(state.obs.policy[1, 0], state.obs.policy[1, 1])
+
+
+def test_observation_runtime_samples_derived_command_after_full_reset() -> None:
+    @dataclass(frozen=True)
+    class Derived(CommandTerm):
+        def update(self, ctx: ManagerContext) -> None:
+            self.command.copy_(ctx.common_steps.float() + 2.0)
+
+        def advance(self, ctx: ManagerContext) -> None:
+            pass
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+            self.command[env_ids] = 0.0
+
+    @configclass
+    class DerivedCfg(CommandCfg):
+        def __call__(self, ctx: BuildContext) -> CommandTerm:
+            return Derived(torch.zeros(ctx.num_envs, 1))
+
+    @configclass(kw_only=True)
+    class CommandSumCfg(ObservationTermCfg):
+        def __call__(self, ctx: BuildContext) -> ObsTerm:
+            return ObsTerm(
+                _PositionSum(torch.zeros(ctx.num_envs, 1)), kwargs={"position": ctx.commands["target"].command}
+            )
+
+    cfg = _FakeManagerCfg(commands={"target": DerivedCfg()}, observations={"policy": {"sum": CommandSumCfg()}})
+    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    for _ in range(2):
+        state = env.reset()
+        target = env.command_terms["target"].command
+        assert (target > 0).all()
+        torch.testing.assert_close(state.obs.policy, target + torch.tensor([[1.0], [2.0]]))
+        env.step(torch.zeros(2, 1))
 
 
 def test_manager_env_steps_on_fake_backend() -> None:

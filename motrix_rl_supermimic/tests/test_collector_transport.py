@@ -4,6 +4,7 @@
 """Collector snapshots preserve policy bundles and reset boundaries."""
 
 import math
+import random
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from dataclasses import field as dataclass_field
 from threading import Event
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from _helpers import make_toy
@@ -301,31 +303,53 @@ def test_policy_bundle_and_transition_snapshots(
     monkeypatch.setattr(collector, "connect_producer", connect_producer)
     monkeypatch.setattr(manager, "step", step)
 
+    sentinel_torch_state: torch.Tensor
+    sentinel_python_state: object
+    sentinel_numpy_state: tuple
+
     def make(**kwargs):
         environment_seed = derive_seed(0, "environment", worker_id=0)
         assert kwargs["seed"] == environment_seed
-        expected_rng = torch.Generator(device="cpu").manual_seed(environment_seed)
-        torch.testing.assert_close(torch.get_rng_state(), expected_rng.get_state())
+        # WorkerRuntime(seed=...) owns global RNG initialization; collector.run() must not overwrite it.
+        torch.testing.assert_close(torch.get_rng_state(), sentinel_torch_state)
+        assert random.getstate() == sentinel_python_state
+        actual_np = np.random.get_state()
+        assert actual_np[0] == sentinel_numpy_state[0]
+        np.testing.assert_array_equal(actual_np[1], sentinel_numpy_state[1])
+        assert actual_np[2:] == sentinel_numpy_state[2:]
         return manager
 
     monkeypatch.setattr(registry.EnvBuildSpec, "make", lambda self, **kwargs: make(**kwargs))
     timings = _TimingQueue()
-    collector.CollectorWorker(
-        env_spec=registry.resolve("supermimic-toy"),
-        num_envs=2,
-        seed=0,
-        action_noise=0.1,
-        action_limit=20.0,
-        block_steps=3,  # Stop partway through the second block; reports still own one step.
-        agent=agent,
-        policy_input_spec=policy_input_spec,
-        policy_device=policy_device,
-        weight_shared=shared,
-        weight_params=sender.params,
-        stop=stop,
-        startup=Startup(),
-        timings=timings,
-    ).run(WorkerContext(CpuSchedulingSession(CpuPlacement(0, (), (0,)))))
+    saved_py = random.getstate()
+    saved_np = np.random.get_state()
+    with torch.random.fork_rng(devices=[]):
+        random.seed(98765)
+        np.random.seed(98765)
+        torch.manual_seed(98765)
+        sentinel_python_state = random.getstate()
+        sentinel_numpy_state = np.random.get_state()
+        sentinel_torch_state = torch.get_rng_state().clone()
+        try:
+            collector.CollectorWorker(
+                env_spec=registry.resolve("supermimic-toy"),
+                num_envs=2,
+                seed=0,
+                action_noise=0.1,
+                action_limit=20.0,
+                block_steps=3,  # Stop partway through the second block; reports still own one step.
+                agent=agent,
+                policy_input_spec=policy_input_spec,
+                policy_device=policy_device,
+                weight_shared=shared,
+                weight_params=sender.params,
+                stop=stop,
+                startup=Startup(),
+                timings=timings,
+            ).run(WorkerContext(CpuSchedulingSession(CpuPlacement(0, (), (0,)))))
+        finally:
+            random.setstate(saved_py)
+            np.random.set_state(saved_np)
     assert timings.reports[0].env_metrics.episodes["pending"].total == 1.0
     assert timings.reports[3].env_metrics.episodes["pending"].total == (7.0 if complete_before_gauge_sample else 9.0)
     episode_samples = [

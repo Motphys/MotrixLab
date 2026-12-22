@@ -347,7 +347,7 @@ def test_state_only_reset_event_runs_for_compact_selected_rows(compile_reset: bo
     terms = manager.sim_reset_terms()
     resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
     program = resolver.resolve_reset_program(
-        context=ctx, episode_reset_calls=(), sim_reset_terms=terms, reward_terms={}
+        context=ctx, episode_reset_calls=(), sim_reset_terms=terms, reward_terms={}, observation_terms={}
     )
     reset = ResetManager(
         terms,

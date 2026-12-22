@@ -29,9 +29,15 @@ from motrix_env_core.manager.actions import ActionTermLayout
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.kernel_data import (
     is_kernel_data,
+    validate_kernel_data,
 )
 from motrix_env_core.manager.metrics import MetricTerm
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObservationPostprocessing, ObsTerm
+from motrix_env_core.manager.observations import (
+    ObservationGroupEntry,
+    ObservationPostprocessing,
+    ObservationRuntime,
+    ObsTerm,
+)
 from motrix_env_core.manager.parameter_tree import parameter_path
 from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.terminations import TerminationTerm
@@ -261,7 +267,7 @@ class TermCall(FunctionCall):
     def invoke(
         self,
         ctx: ManagerContext,
-        *outputs: torch.Tensor | Mapping[str, torch.Tensor],
+        *outputs: torch.Tensor | Mapping[str, torch.Tensor] | None,
         sim_states: Mapping[str, torch.Tensor] | None = None,
         sim_writes: Mapping[str, torch.Tensor] | None = None,
     ) -> Any:
@@ -307,6 +313,8 @@ def infer_observation_size(
     Postprocessing and history publication are deliberately not executed.
     """
     label = f"Manager observation {call.group}.{call.name}"
+    if inspect.ismethod(call.function) and isinstance(call.function.__self__, ObservationRuntime):
+        raise ValueError(f"{label} needs a real initial sample for shape inference.")
     devices: set[int] = set()
     visited: set[int] = set()
 
@@ -333,12 +341,15 @@ def infer_observation_size(
             value = call.invoke(ctx, sim_states=sim_states)
     except Exception as error:
         raise ValueError(f"{label} cannot probe a fixed (N, D) shape: {error}") from error
+    return observation_width(call, value, ctx.env_id.shape[0])
+
+
+def observation_width(call: ObservationTermCall, value: torch.Tensor, rows: int) -> int:
+    label = f"Manager observation {call.group}.{call.name}"
     if not isinstance(value, torch.Tensor):
         raise TypeError(f"{label} must return a torch.Tensor, got {type(value).__name__}.")
-    if value.ndim != 2 or value.shape[0] != ctx.env_id.shape[0] or value.shape[1] <= 0:
-        raise ValueError(
-            f"{label} must return shape (N, D) with N={ctx.env_id.shape[0]} and D > 0, got {tuple(value.shape)}."
-        )
+    if value.ndim != 2 or value.shape[0] != rows or value.shape[1] <= 0:
+        raise ValueError(f"{label} must return shape (N, D) with N={rows} and D > 0, got {tuple(value.shape)}.")
     return value.shape[1]
 
 
@@ -451,16 +462,31 @@ class ManagerTermResolver:
         *,
         postprocessing: ObservationPostprocessing = ObservationPostprocessing(),
     ) -> ObservationTermCall:
-        args = self._resolve_dispatch_args("observation", f"{group}.{name}", term.dispatch, term)
-        if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
-            raise TypeError(f"Manager observation {group}.{name} must annotate its return as torch.Tensor.")
+        label = f"{group}.{name}"
+        dispatch = term.dispatch
+        if isinstance(dispatch, ObservationRuntime):
+            context = f"Manager observation {label}"
+            validate_kernel_data(dispatch, context=context)
+            params = tuple(inspect.signature(dispatch.reset).parameters.values())
+            hints = get_type_hints(dispatch.reset, include_extras=True)
+            if tuple(hints.get(p.name) for p in params) != (ManagerContext, torch.Tensor) or any(
+                p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for p in params
+            ):
+                raise TypeError(f"{context} reset requires (ctx: ManagerContext, env_ids: torch.Tensor).")
+            function = dispatch.compute
+        else:
+            function = dispatch
+        args = self._resolve_dispatch_args("observation", label, function, term)
+        kwargs = {
+            key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in term.kwargs.items()
+        }
+        if get_type_hints(function, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"Manager observation {label} must annotate its return as torch.Tensor.")
         return ObservationTermCall(
-            function=term.dispatch,
+            function=function,
             args=args,
-            kwargs={
-                key: self._resolve_term_arg(value, path=parameter_path("params", key))
-                for key, value in term.kwargs.items()
-            },
+            kwargs=kwargs,
             group=group,
             name=name,
             postprocessing=postprocessing,
@@ -559,6 +585,7 @@ class ManagerTermResolver:
             self.validate_input_annotation(
                 value, annotations.get(parameter_name), context=f"{context}.{parameter_name}"
             )
+
         return tuple(self._resolve_term_arg(value, path=f"args[{index}]") for index, value in enumerate(args))
 
     def validate_input_annotation(
@@ -687,17 +714,24 @@ class ManagerProgramResolver:
         episode_reset_calls: tuple[TermCall, ...],
         sim_reset_terms: dict[str, SimResetTerm],
         reward_terms: Mapping[str, RewardTerm],
+        observation_terms: Mapping[str, Mapping[str, ObsTerm]],
     ) -> ResolvedResetProgram:
         reward_resets = tuple(
             TermCall(term.dispatch.reset, ())
             for term in reward_terms.values()
             if isinstance(term.dispatch, RewardRuntime)
         )
+        observation_resets = tuple(
+            TermCall(term.dispatch.reset, ())
+            for group in observation_terms.values()
+            for term in group.values()
+            if isinstance(term.dispatch, ObservationRuntime)
+        )
         return ResolvedResetProgram(
             context=context,
             sim_states=self._readviews,
             command_updates=self._resolve_command_updates(context),
-            episode_reset_calls=episode_reset_calls + reward_resets,
+            episode_reset_calls=episode_reset_calls + reward_resets + observation_resets,
             command_reset_hooks=self._resolve_command_resets(context),
             sim_reset_terms=self._resolve_sim_resets(sim_reset_terms),
         )

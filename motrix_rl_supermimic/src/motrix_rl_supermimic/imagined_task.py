@@ -30,7 +30,11 @@ from gymnasium.spaces import Box
 from motrix_env_core.manager.actions import build_action, collect_action_simbindings
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.observations import assemble_observation_terms, create_observation_groups
+from motrix_env_core.manager.observations import (
+    ObservationRuntime,
+    assemble_observation_terms,
+    create_observation_groups,
+)
 from motrix_env_core.manager.resolver import (
     ManagerTermResolver,
     ObservationTermCall,
@@ -241,6 +245,10 @@ class ImaginedTask:
                 imagination, world_state, world_context, action_slices, cfg.ctrl_dt, cfg.reference_command
             )
             terms = assemble_observation_terms(cfg, context)
+            for group_name, group_terms in terms.items():
+                for name, term in group_terms.items():
+                    if isinstance(term.dispatch, ObservationRuntime):
+                        raise ValueError(f"MBRL cannot reconstruct private observation state: {group_name}.{name}")
             initial_frame = torch.zeros(1, dtype=torch.long)
             initial_state = imagination.initial_state(initial_frame)
             self.dynamics_context_dim = world_context.dynamics_size
