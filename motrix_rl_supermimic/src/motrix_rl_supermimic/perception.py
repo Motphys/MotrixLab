@@ -62,16 +62,12 @@ class PerceptionModel(nn.Module):
         self.encoder = encoder
         self.latent_dim = encoder.latent_dim
 
-    def encode_step(self, raw: Raw) -> torch.Tensor:
-        return self.encoder(raw)
-
     @torch.no_grad()
     def encode_targets(self, next_raw: Raw) -> torch.Tensor:
         batch, window = next(iter(next_raw.values())).shape[:2]
         frames = {k: x.flatten(0, 1) for k, x in next_raw.items()}
         codes = [
-            self.encode_step({k: x[i : i + _CHUNK] for k, x in frames.items()})
-            for i in range(0, batch * window, _CHUNK)
+            self.encoder({k: x[i : i + _CHUNK] for k, x in frames.items()}) for i in range(0, batch * window, _CHUNK)
         ]
         return torch.cat(codes).reshape(batch, window, self.latent_dim)
 
@@ -107,11 +103,6 @@ class PerceptionCfg(ABC):
     @abstractmethod
     def inference_fields(self) -> tuple[str, ...]:
         raise NotImplementedError
-
-    @property
-    def target_fields(self) -> tuple[str, ...]:
-        """Override for a target encoder that consumes privileged sensor fields."""
-        return self.inference_fields
 
     @property
     def inference_layout(self) -> tuple[TransitionField, ...]:
@@ -215,7 +206,7 @@ class ImageAutoencoder(PerceptionModel):
                 with torch.autocast(
                     "cuda", dtype=autocast_dtype, enabled=images.is_cuda and autocast_dtype is not None
                 ):
-                    code = self.encode_step({self.input_key: images[chunk]})
+                    code = self.encoder({self.input_key: images[chunk]})
                     decoded = self.decoder(code)
                 error = (decoded.float() - targets[chunk].float() * self.target_scale).abs().flatten(1).mean(1)
                 part = (error * weights[chunk]).sum() / count

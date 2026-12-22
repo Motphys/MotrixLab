@@ -186,7 +186,7 @@ def test_image_channels_and_history(channels: int, dtype: torch.dtype) -> None:
     raw = {"camera": images}
     encoded = model.encoder.encode_history(raw)
     assert encoded.shape == (2, 1, 7)
-    torch.testing.assert_close(encoded, model.encode_step({"camera": images[:, -1:]}))
+    torch.testing.assert_close(encoded, model.encoder({"camera": images[:, -1:]}))
     codes = model.encode_targets(raw)
     assert codes.shape == (2, 3, 7) and not codes.requires_grad
     assert model.decoder(codes[:, 0]).shape == images[:, 0].shape
@@ -374,7 +374,7 @@ def test_denoising_chunks_match_full_clean_target_gradients(monkeypatch: pytest.
     mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
     batch = {"next_noisy": noisy, "next_clean": clean, "mask": mask}
     loss = actual.backward_representation(batch, budget=4, autocast_dtype=None)
-    prediction = reference.decoder(reference.encode_step({"noisy": noisy.flatten(0, 1)[:4]}))
+    prediction = reference.decoder(reference.encoder({"noisy": noisy.flatten(0, 1)[:4]}))
     error = (prediction - clean.flatten(0, 1)[:4]).abs().flatten(1).mean(1)
     weights = mask.flatten()[:4]
     expected = (error * weights).sum() / weights.sum()

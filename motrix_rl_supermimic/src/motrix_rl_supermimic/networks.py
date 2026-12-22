@@ -209,7 +209,7 @@ class WorldModel(nn.Module):
         output_norm = []
         for name, term in world_state.terms.items():
             rep = term.representation
-            nn.init.constant_(self.net[-1].bias[world_state.prediction_slice(name)], rep.initial_bias)
+            nn.init.constant_(self.net[-1].bias[world_state.prediction_slices[name]], rep.initial_bias)
             output_norm.extend([rep.needs_output_norm] * rep.prediction_dim)
         self.register_buffer(
             "output_norm_mask", None if all(output_norm) else torch.tensor(output_norm), persistent=False

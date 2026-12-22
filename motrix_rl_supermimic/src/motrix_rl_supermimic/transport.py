@@ -38,19 +38,6 @@ def connect_producer(connection: RingConnection) -> HostTransitionRing | GpuIpcT
     )
 
 
-def release_reads(ring: HostTransitionRing | GpuIpcTransitionRing) -> None:
-    """Publish consumed slots so the collector refills the ring while the learner trains.
-
-    A host ring releases slots on commit. A CUDA-IPC ring releases them only when this endpoint
-    flushes its completed commit events, which otherwise happens at the next ``has_next`` poll,
-    after the whole learner update; the collector then sees a full ring for that entire time.
-    """
-    if isinstance(ring, GpuIpcTransitionRing):
-        # Poll commit events recorded immediately after replay copies, before
-        # encoder and normalizer work, without draining learner compute.
-        ring.has_next()
-
-
 class EncoderPublication:
     """Expose encoder weights and buffers to the existing parameter-only snapshot channel.
 

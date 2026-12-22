@@ -326,7 +326,7 @@ class Learner:
         if self.perception is not None:
             inputs = {k: row.perception[k] for k in self.task.perception.inference_fields}
             with _evaluating(self.perception):
-                code = self.perception.encode_step(inputs)
+                code = self.perception.encoder(inputs)
             if self.pi.latent_norm is not None:
                 self.pi.latent_norm.update(code)
         self.pi.obs_norm.update(obs)
@@ -385,11 +385,11 @@ class Learner:
             self.opt_representation.step()
         raw = {k: batch[k][:, 0] for k in self.task.perception.inference_fields}
         # Without an auxiliary objective a trainable online encoder learns through dynamics.
-        latent = self.perception.encode_step(raw) if auxiliary is None and self.encoder_trainable else None
-        next_raw = {k: batch["next_" + k] for k in self.task.perception.target_fields}
+        latent = self.perception.encoder(raw) if auxiliary is None and self.encoder_trainable else None
+        next_raw = {k: batch["next_" + k] for k in self.task.perception.inference_fields}
         with _evaluating(self.perception):
             if latent is None:
-                latent = self.perception.encode_step(raw)
+                latent = self.perception.encoder(raw)
             with torch.autocast("cuda", dtype=torch.float16, enabled=cfg.target_encoder_fp16 and latent.is_cuda):
                 targets = self.perception.encode_targets(next_raw).float()
         self.wm.latent.update_window(latent, targets, batch["mask"])

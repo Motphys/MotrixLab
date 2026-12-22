@@ -65,7 +65,3 @@ class Transitions:
     def to(self, device: str | torch.device) -> "Transitions":
         """Move tensors to a device, reusing storage when already on that device."""
         return Transitions.from_dict({k: x.to(device) for k, x in self.to_dict().items()})
-
-    def at_step(self, index: int) -> "Transitions":
-        """Select one time step of a batch, retaining the environment dimension."""
-        return Transitions.from_dict({k: x[index] for k, x in self.to_dict().items()})

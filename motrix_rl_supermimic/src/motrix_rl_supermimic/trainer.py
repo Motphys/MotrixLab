@@ -55,7 +55,7 @@ from motrix_rl_supermimic.randomness import derive_seed, model_initialization, r
 from motrix_rl_supermimic.replay import transition_schema
 from motrix_rl_supermimic.scheduling import UpdateCredit
 from motrix_rl_supermimic.transitions import Transitions
-from motrix_rl_supermimic.transport import EncoderPublication, GpuRingConnection, release_reads
+from motrix_rl_supermimic.transport import EncoderPublication, GpuRingConnection
 
 
 class SuperMimicTrainer(TrainerBase):
@@ -336,9 +336,9 @@ class SuperMimicTrainer(TrainerBase):
                                 if not staged_release:
                                     ring.commit_reads(take)
                                 credit.receive(take)
-                                # Let the collector refill completed slots during long visual updates.
-                                if credit.available and learner.perception is not None:
-                                    release_reads(ring)
+                                if credit.available and staged_release:
+                                    # Poll completed IPC copies before long updates so the collector can refill.
+                                    _ = ring.read_completed_count
                                 metrics.advance(iterations=0, env_steps=learner.sim_steps - metrics.env_steps)
                                 for report in reports:
                                     metrics.record_episodes(

@@ -319,6 +319,4 @@ class ImaginedTask:
             self.world_state = world_state
             self.world_context = world_context
             self.imagination = imagination
-            # Construct modules later inside the learner's initialization seed scope.
-            self.reference_action = cfg.reference_action
             self.bound_policy_action = cfg.build_action_clamp(action_space, device)

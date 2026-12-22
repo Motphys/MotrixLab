@@ -297,7 +297,7 @@ class WorldStateManager:
         self.terms = dict(terms)
         self._capture_calls: tuple[FunctionCall, ...] | None = None
         self.slices: dict[str, slice] = {}
-        self._prediction_slices: dict[str, slice] = {}
+        self.prediction_slices: dict[str, slice] = {}
         self.size = 0
         self.feature_dim = 0
         self.prediction_dim = 0
@@ -306,7 +306,7 @@ class WorldStateManager:
             if min(term.size, term.prediction_dim) <= 0 or term.feature_dim < 0:
                 raise ValueError(f"World state term {name!r} requires positive representation widths")
             self.slices[name] = slice(self.size, self.size + term.size)
-            self._prediction_slices[name] = slice(self.prediction_dim, self.prediction_dim + term.prediction_dim)
+            self.prediction_slices[name] = slice(self.prediction_dim, self.prediction_dim + term.prediction_dim)
             self.size += term.size
             self.feature_dim += term.feature_dim
             self.prediction_dim += term.prediction_dim
@@ -316,17 +316,13 @@ class WorldStateManager:
     def loss(self, states: WorldState, targets: WorldState, outputs: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
         losses = []
         for name, term in self.terms.items():
-            part = self._prediction_slices[name]
+            part = self.prediction_slices[name]
             losses.append(
                 term.representation.loss(
                     states[name], targets[name], outputs[..., part], scale[part], self.regression_width
                 )
             )
         return sum(losses)
-
-    def prediction_slice(self, name: str) -> slice:
-        """Prediction offsets can differ from the flat replay offsets."""
-        return self._prediction_slices[name]
 
     def resolve_capture(self, resolver: ManagerTermResolver) -> None:
         """Prepare capture calls without retaining live simulator maps or query tensors."""
@@ -385,7 +381,7 @@ class WorldStateManager:
     ) -> WorldState:
         return {
             name: term.representation.integrate(
-                state[name], prediction[..., self._prediction_slices[name]], structured=structured, dt=dt
+                state[name], prediction[..., self.prediction_slices[name]], structured=structured, dt=dt
             )
             for name, term in self.terms.items()
         }
