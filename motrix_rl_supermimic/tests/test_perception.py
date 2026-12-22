@@ -15,12 +15,14 @@ from _supermimic_toy import register as register_toy
 from motrix_rl_supermimic.collector_inputs import CollectorInputs
 from motrix_rl_supermimic.config import AgentCfg, PerceptionTrainerCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.env import SuperMimicEnv
+from motrix_rl_supermimic.imagination import ContextProbe, bind_dynamics_probe
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.networks import PolicyBase, WorldModel, mlp
 from motrix_rl_supermimic.perception import PerceptionCfg, PerceptionEncoder, PerceptionModel, Raw, sensor_frames
 from motrix_rl_supermimic.trainer import SuperMimicTrainer
 from motrix_rl_supermimic.transitions import Transitions
 from motrix_rl_supermimic.wm_graph import FlattenFullLoss, WMLossGraph
+from motrix_rl_supermimic.world_context import WorldContextTerm, WorldContextTermCfg
 from motrix_rl_supermimic.world_state import BernoulliState, EuclideanState, StateTerm, WorldStateManager
 
 from motrix_env_core.config import configclass
@@ -343,6 +345,88 @@ def test_nonvisual_conditioning_and_perception_option_guard(tmp_path: Path) -> N
     bad.trainer.perception.joint_optimizer = True
     with pytest.raises(ValueError, match="perception"):
         Learner(bad, task, 4, cfg.ctrl_dt, "cpu", tmp_path)
+
+
+@configclass
+class _EpisodeLayoutContextCfg(WorldContextTermCfg):
+    dynamics: bool = False
+    value: float = 3.0
+
+    def __call__(self, ctx: BuildContext) -> WorldContextTerm:
+        def capture(runtime: ManagerContext, out: torch.Tensor) -> None:
+            del runtime
+            out.fill_(self.value)
+
+        return WorldContextTerm(1, capture, (0.0,), (1.0,), dynamics=self.dynamics)
+
+
+@configclass
+class _ContextDerived(ToyImaginationCfg):
+    def __call__(self, ctx: BuildContext) -> ToyImaginationTerm:
+        return ToyImaginationTerm(
+            dynamics_probes=(
+                lambda s: s["joint"][..., :1].square(),
+                ContextProbe(lambda s, context: s["joint"][..., 1:] * context[..., :1]),
+            )
+        )
+
+
+def test_context_dynamics_probes_and_episode_only_context(tmp_path: Path) -> None:
+    cfg = ToyEnvCfg(
+        goal_frames=2,
+        imagination=_ContextDerived(),
+        world_model_context={
+            "layout": _EpisodeLayoutContextCfg(dynamics=False, value=3.0),
+            "sim": _EpisodeLayoutContextCfg(dynamics=True, value=5.0),
+        },
+    )
+    config = _config()
+    env = make_toy(4, cfg.for_collection())
+    env.reset()
+    task = make_toy_task(cfg=cfg)
+    assert task.world_context.size == 2
+    assert task.world_context.dynamics_size == 1
+    assert task.dynamics_context_dim == 1 + 2
+    learner = Learner(config, task, 4, cfg.ctrl_dt, "cpu", tmp_path)
+    ingest_toy_steps(learner, env, 8)
+    loss, policy = learner.train_iteration()
+    assert all(torch.isfinite(v) for v in (loss, *policy))
+
+    state = torch.tensor([[2.0, -1.0]], requires_grad=True)
+    context = torch.tensor([[3.0, 5.0]])
+    inputs = learner.wm.inputs(state, torch.zeros(1, task.heads.action_dim), context)
+    # Only the dynamics=True column (5.0) plus the two probes (4.0, -3.0) follow state+action.
+    torch.testing.assert_close(inputs[:, -3:], torch.tensor([[5.0, 4.0, -3.0]]))
+    inputs[:, -2:].sum().backward()
+    torch.testing.assert_close(state.grad, torch.tensor([[4.0, 3.0]]))
+
+    class _SingleArgModule(torch.nn.Module):
+        def forward(self, s: Mapping[str, torch.Tensor]) -> torch.Tensor:
+            return s["joint"][..., :1] + 1.0
+
+    class _ContextModule(torch.nn.Module):
+        def forward(self, s: Mapping[str, torch.Tensor], ctx: torch.Tensor) -> torch.Tensor:
+            return s["joint"][..., :1] + ctx[..., :1]
+
+    def _default_arg_probe(s: Mapping[str, torch.Tensor], scale: float = 2.0) -> torch.Tensor:
+        return s["joint"][..., :1] * scale
+
+    def _optional_context_probe(s: Mapping[str, torch.Tensor], ctx: torch.Tensor | None = None) -> torch.Tensor:
+        x = s["joint"][..., :1]
+        return x if ctx is None else x * ctx[..., :1]
+
+    unpacked = task.world_state.unpack(state.detach())
+    other_context = torch.tensor([[5.0, 5.0]])
+    torch.testing.assert_close(bind_dynamics_probe(_SingleArgModule())(unpacked, context), torch.tensor([[3.0]]))
+    torch.testing.assert_close(
+        bind_dynamics_probe(ContextProbe(_ContextModule()))(unpacked, context), torch.tensor([[5.0]])
+    )
+    torch.testing.assert_close(bind_dynamics_probe(_default_arg_probe)(unpacked, context), torch.tensor([[4.0]]))
+    torch.testing.assert_close(bind_dynamics_probe(_default_arg_probe)(unpacked, other_context), torch.tensor([[4.0]]))
+
+    bound_optional = bind_dynamics_probe(ContextProbe(_optional_context_probe))
+    torch.testing.assert_close(bound_optional(unpacked, context), torch.tensor([[6.0]]))
+    torch.testing.assert_close(bound_optional(unpacked, other_context), torch.tensor([[10.0]]))
 
 
 @pytest.mark.integration

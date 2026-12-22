@@ -30,7 +30,7 @@ During imagination, the task recomputes observations, rewards and soft terminati
 
 ### Extending world model inputs
 
-- **Features computed from state** can use differentiable functions in [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py). For example, given a terrain map, a probe can query nearby heights from the robot pose. The world model recomputes these features at each step without storing them in replay or predicting them.
+- **Features computed from state** can use differentiable functions in [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py), wrapping functions that also read episode context in `ContextProbe`. For example, given a static or per-episode terrain layout, a probe can recompute geometric features from the robot pose at each step without storing them in replay or predicting them.
 - **Learned sensor representations** use [`PerceptionCfg`](src/motrix_rl_supermimic/perception.py). The task defines single-frame observations, inference inputs and an encoder model. It can also provide training-only targets. The world model predicts the next physical state and sensor code together.
 
 A task can use both approaches. For a learned encoder, override `SuperMimicEnvCfg.build_policy()` to return a [`PolicyBase`](src/motrix_rl_supermimic/networks.py) subclass that combines the current code with proprioceptive history and reference goals. The framework synchronizes the encoder and policy. See the [sensor task example](tests/test_perception.py).

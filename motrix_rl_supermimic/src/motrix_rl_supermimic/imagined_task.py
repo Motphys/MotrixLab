@@ -46,7 +46,12 @@ from motrix_env_core.manager.rewards import RewardRuntime, create_reward_terms
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
-from motrix_rl_supermimic.imagination import ImaginationContextFactory, ImaginationTerm, ImaginedExecution
+from motrix_rl_supermimic.imagination import (
+    ImaginationContextFactory,
+    ImaginationTerm,
+    ImaginedExecution,
+    bind_dynamics_probe,
+)
 from motrix_rl_supermimic.world_context import WorldContext
 from motrix_rl_supermimic.world_state import WorldStateManager
 
@@ -153,7 +158,7 @@ class TaskHeads:
         return self.value_call.invoke(execution.context, sim_states=execution.sim_states)
 
     def goal(self, execution: ImaginedExecution) -> torch.Tensor:
-        """Evaluate reference-only goals without constructing physical inputs."""
+        """Evaluate goals from the supplied imagined execution context."""
         return self.goal_call.invoke(execution.context, sim_states=execution.sim_states)
 
     def normalize_context(self, context: torch.Tensor) -> torch.Tensor:
@@ -246,10 +251,12 @@ class ImaginedTask:
                         raise ValueError(f"MBRL cannot reconstruct private observation state: {group_name}.{name}")
             initial_frame = torch.zeros(1, dtype=torch.long)
             initial_state = imagination.initial_state(initial_frame)
-            self.dynamics_context_dim = world_context.size
+            self.dynamics_context_dim = world_context.dynamics_size
             if imagination.dynamics_probes:
                 initial = world_state.unpack(initial_state)
-                self.dynamics_context_dim += sum(probe(initial).shape[-1] for probe in imagination.dynamics_probes)
+                initial_context = torch.zeros(1, world_context.size)
+                bound_probes = tuple(bind_dynamics_probe(probe) for probe in imagination.dynamics_probes)
+                self.dynamics_context_dim += sum(probe(initial, initial_context).shape[-1] for probe in bound_probes)
             inference_context = contexts.context(
                 initial_frame,
                 state=initial_state,

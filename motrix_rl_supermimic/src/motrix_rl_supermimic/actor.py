@@ -70,6 +70,7 @@ class ActorRollout:
         self.contexts = task.contexts
         self.heads = task.heads
         self.horizon = cfg.horizon
+        self.state_dependent_goal = task.imagination.state_dependent_goal
         if cfg.compile_actor_kernel:
             self.step = torch.compile(self.step, dynamic=False)
             # Bound fusion across shared trajectory and endpoint backward reductions.
@@ -84,15 +85,24 @@ class ActorRollout:
         frame: torch.Tensor,
         goal: torch.Tensor,
         previous: torch.Tensor,
-        z: torch.Tensor,
+        z: torch.Tensor | None,
         latent: torch.Tensor | None,
-    ) -> tuple[WorldState, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        action = self.pi(obs, goal, z) if latent is None else self.pi(obs, goal, z, latent=latent.detach())
+    ) -> tuple[
+        WorldState,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor,
+    ]:
+        action, aux_loss = self.pi.forward_with_aux(obs, goal, z, None if latent is None else latent.detach())
         frame = frame + 1
         state, latent, _ = self.wm.transition(state, action, context, latent)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)
         obs = append_observation(obs, self.heads.observation(ctx))
-        return state, action, obs, frame, latent
+        next_goal = self.heads.goal(ctx) if self.state_dependent_goal else None
+        return state, action, obs, frame, latent, next_goal, aux_loss
 
     def evaluate(
         self,
@@ -128,16 +138,25 @@ class ActorRollout:
         obs: torch.Tensor,
         goal_sequence: torch.Tensor,
         latent: torch.Tensor | None = None,
-    ) -> RolloutResult:
+    ) -> tuple[RolloutResult, torch.Tensor]:
         state = self.contexts.world_state.unpack(initial_flat)
         context = self.heads.normalize_context(xi)
-        encoded_goals = self.pi.encode_goal(goal_sequence)
-        states, frames, actions, previous_actions = [state], [frame], [], []
+        encoded_goals = None if self.state_dependent_goal else self.pi.encode_goal(goal_sequence)
+        goal = goal_sequence[0]
+        aux_total = obs.new_zeros(())
+        states, frames, goals, actions, previous_actions = [state], [frame], [goal], [], []
         for t in range(self.horizon):
             previous_actions.append(previous)
-            state, action, obs, frame, latent = self.step(
-                state, obs, xi, context, frame, goal_sequence[t], previous, encoded_goals[t], latent
+            z = None if encoded_goals is None else encoded_goals[t]
+            state, action, obs, frame, latent, next_goal, aux_loss = self.step(
+                state, obs, xi, context, frame, goal, previous, z, latent
             )
+            aux_total = aux_total + aux_loss
+            if next_goal is not None:
+                goal = next_goal
+                goals.append(goal)
+            else:
+                goal = goal_sequence[t + 1]
             states.append(state)
             frames.append(frame)
             actions.append(action)
@@ -147,8 +166,10 @@ class ActorRollout:
             return torch.stack(xs).flatten(0, 1)
 
         all_states = stack_states(states, dim=0)
-        return self.evaluate(
-            all_states, flat(frames), flat(actions), flat(previous_actions), xi, context, goal_sequence
+        all_goals = torch.stack(goals) if self.state_dependent_goal else goal_sequence
+        return (
+            self.evaluate(all_states, flat(frames), flat(actions), flat(previous_actions), xi, context, all_goals),
+            aux_total,
         )
 
 
@@ -173,7 +194,7 @@ class ActorLoss(nn.Module):
         latent: torch.Tensor | None = None,
     ) -> ActorUpdate:
         cfg = self.cfg
-        r, d, features = self.rollout(initial_flat, xi, frame, previous, obs, goal_sequence, latent)
+        (r, d, features), aux_loss = self.rollout(initial_flat, xi, frame, previous, obs, goal_sequence, latent)
         # Graph-safe survival product: ATen's cumprod backward is not
         # CUDA-graph capturable; this formulation is bit-equal on values and
         # VJP (see tests/test_recipe_contracts.py).
@@ -182,7 +203,7 @@ class ActorLoss(nn.Module):
         discounts = (cfg.gamma ** torch.arange(cfg.horizon, device=r.device))[:, None]
         objective = (discounts * before * r).sum(0)
         objective = objective + cfg.gamma**cfg.horizon * survival[-1] * self.models.critic(features[-1])
-        loss = -objective.mean()
+        loss = -objective.mean() + aux_loss
         return ActorUpdate(
             loss,
             features.detach(),

@@ -11,7 +11,6 @@ dimensions come from the assembled task spaces. No robot constants live here.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Literal
 
 import torch
@@ -19,6 +18,7 @@ import torch.nn as nn
 
 from motrix_env_core.observations import ObservationGroupSpec
 from motrix_rl_supermimic.config import AgentCfg
+from motrix_rl_supermimic.imagination import DynamicsProbe, bind_dynamics_probe
 from motrix_rl_supermimic.world_state import WorldState, WorldStateManager
 
 __all__ = [
@@ -178,11 +178,23 @@ class WorldModel(nn.Module):
         action_dim: int,
         latent_dim: int = 0,
         latent_norm: LatentNorm = "running",
-        probes: tuple[Callable[[WorldState], torch.Tensor], ...] = (),
+        probes: tuple[DynamicsProbe, ...] = (),
+        context_indices: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
         self.world_state = world_state
         self.probes = probes
+        self._probes = tuple(bind_dynamics_probe(probe) for probe in probes)
+        self._context_slice: slice | None = None
+        context_index: torch.Tensor | None = None
+        if context_indices is not None:
+            if not context_indices:
+                self._context_slice = slice(0, 0)
+            elif context_indices == tuple(range(context_indices[0], context_indices[-1] + 1)):
+                self._context_slice = slice(context_indices[0], context_indices[-1] + 1)
+            else:
+                context_index = torch.tensor(context_indices, dtype=torch.long)
+        self.register_buffer("context_index", context_index, persistent=False)
         self.amp_dtype = amp_dtype
         self.structured, self.dt = structured, dt
         self.latent_dim = latent_dim
@@ -205,11 +217,19 @@ class WorldModel(nn.Module):
         # Plain codec delta scale the loss independently of structured targets.
         self.inc_norm = RunningNorm(self.out_dim, eps=1e-4)
 
+    def _select_context(self, context: torch.Tensor) -> torch.Tensor:
+        if self._context_slice is not None:
+            return context[..., self._context_slice]
+        if self.context_index is not None:
+            return context.index_select(-1, self.context_index)
+        return context
+
     def _inputs(
         self, state: WorldState, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor
     ) -> torch.Tensor:
         # Use the same feature order for real statistics and each imagined step.
-        return torch.cat((features, action, context, *(probe(state) for probe in self.probes)), -1)
+        direct = self._select_context(context)
+        return torch.cat((features, action, direct, *(probe(state, context) for probe in self._probes)), -1)
 
     def inputs(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
         current = self.world_state.unpack(state)
@@ -316,6 +336,17 @@ class PolicyBase(nn.Module):
 
     def encode_goal(self, goal: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
+
+    def forward_with_aux(
+        self,
+        obs_hist: torch.Tensor,
+        goal: torch.Tensor,
+        z: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return ``(actions, auxiliary_loss)`` for one imagined policy step."""
+        action = self(obs_hist, goal, z) if latent is None else self(obs_hist, goal, z, latent=latent)
+        return action, obs_hist.new_zeros(())
 
     def forward(
         self,

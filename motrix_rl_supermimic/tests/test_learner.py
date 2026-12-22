@@ -13,6 +13,7 @@ from _supermimic_toy import ToyEnvCfg
 from motrix_rl_supermimic.config import AgentCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.learner import Learner
+from motrix_rl_supermimic.networks import PolicyBase
 from motrix_rl_supermimic.transitions import Transitions
 
 
@@ -323,3 +324,194 @@ def test_extension_data_controls_return_scale_and_checkpoint_metadata(tmp_path, 
             assert checkpoint["args"]["goal_frames"] == task.heads.goal_frames
         else:
             assert "args" not in checkpoint
+
+
+class _AuxBufferPolicy(PolicyBase):
+    def __init__(self, obs_dim: int, goal_dim: int, action_dim: int, hist: int) -> None:
+        super().__init__(obs_dim, goal_dim)
+        self.dec = torch.nn.Linear(obs_dim * hist + goal_dim, action_dim)
+        self.aux_param = torch.nn.Parameter(torch.tensor([0.5, -0.25]))
+        self.register_buffer("index_table", torch.tensor([3, 7], dtype=torch.long))
+
+    def encode_goal(self, goal: torch.Tensor) -> torch.Tensor:
+        return self.goal_norm(goal)
+
+    def forward(
+        self,
+        obs_hist: torch.Tensor,
+        goal: torch.Tensor,
+        z: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        del latent
+        g = self.encode_goal(goal) if z is None else z
+        return torch.tanh(self.dec(torch.cat((self.obs_norm(obs_hist).flatten(-2), g), -1)))
+
+    def forward_with_aux(
+        self,
+        obs_hist: torch.Tensor,
+        goal: torch.Tensor,
+        z: torch.Tensor | None = None,
+        latent: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return self(obs_hist, goal, z, latent), 0.2 * self.aux_param.square().sum()
+
+
+def _make_state_dependent_aux_cfg():
+    from _supermimic_toy import TARGETS, ToyImaginationCfg, ToyImaginationTerm
+
+    from motrix_env_core.config import configclass
+    from motrix_env_core.manager.context import BuildContext, ManagerContext
+    from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
+    from motrix_env_core.observations import ObservationGroupSpec
+    from motrix_env_core.sim.read import DofPositionQuery
+
+    @configclass
+    class _RelativeGoalCfg(ObservationTermCfg):
+        def __call__(self, ctx: BuildContext) -> ObsTerm:
+            targets = ctx.commands["reference"].targets
+
+            def observe(runtime: ManagerContext, position: torch.Tensor) -> torch.Tensor:
+                target = targets[runtime.commands["reference"].frame % len(TARGETS)][:, None]
+                return target - position
+
+            return ObsTerm(observe, DofPositionQuery())
+
+    @configclass
+    class _RelativeImaginationCfg(ToyImaginationCfg):
+        def __call__(self, ctx: BuildContext) -> ToyImaginationTerm:
+            return ToyImaginationTerm(state_dependent_goal=True)
+
+    @configclass
+    class _RelativeToyCfg(ToyEnvCfg):
+        goal_frames: int = 1
+        imagination: ToyImaginationCfg = _RelativeImaginationCfg()
+
+        def __post_init__(self) -> None:
+            super().__post_init__()
+            self.observations["goal"] = {"relative": _RelativeGoalCfg()}
+
+        def build_policy(
+            self,
+            agent: AgentCfg,
+            policy: ObservationGroupSpec,
+            goal_dim: int,
+            action_dim: int,
+            amp_dtype: torch.dtype | None,
+        ) -> PolicyBase:
+            del agent, amp_dtype
+            return _AuxBufferPolicy(policy.frame_space.shape[0], goal_dim, action_dim, policy.history_length)
+
+    return _RelativeToyCfg()
+
+
+def test_state_dependent_goal_aux_loss_and_nonfloat_ema(tmp_path) -> None:
+    torch.manual_seed(3)
+    env_cfg = _make_state_dependent_aux_cfg()
+    env = make_toy(num_envs=4, cfg=env_cfg.for_collection())
+    env.reset()
+    cfg = SuperMimicCfg(
+        agent=AgentCfg(hidden=8, wm_hidden=8, pi_ema=0.9, pi_ref_skip=False, wm_mirror=0.0),
+        trainer=TrainerCfg(
+            pi_opt="adam",
+            buffer_steps=16,
+            horizon=3,
+            wm_window=2,
+            wm_batch=4,
+            pi_batch=4,
+            lr=1e-2,
+            amp="none",
+            compile_wm_norms=False,
+            compile_actor_kernel=False,
+            compile_wm_kernel=False,
+            cuda_graph_wm_loss=False,
+            cuda_graph_actor_loss=False,
+            cuda_graph_critic_step=False,
+            overlap_wm=False,
+        ),
+    )
+    task = make_toy_task(cfg=env_cfg)
+    learner = Learner(cfg, task, env.num_envs, env.cfg.ctrl_dt, "cpu", tmp_path)
+    with torch.no_grad():
+        # Give the world model nonzero weights so predicted positions move across steps.
+        for p in learner.wm.net.parameters():
+            p.uniform_(-0.2, 0.2)
+    ingest_toy_steps(learner, env, 8)
+
+    # Verify per-step relative goals reflect predicted state movement during rollout.
+    initial = torch.tensor([[0.0, 0.2], [1.0, -0.3]])
+    xi = torch.zeros(2, 0)
+    frame = torch.zeros(2, dtype=torch.long)
+    previous = torch.zeros(2, 1)
+    obs = torch.zeros(2, 2, task.heads.observation_dim)
+    ctx0 = task.contexts.policy_context(task.world_state.unpack(initial), frame, xi, previous, previous)
+    goal0 = task.heads.goal(ctx0).unsqueeze(0)
+    update = learner.actor(initial, xi, frame, previous, obs, goal0)
+    # In ToyEnvCfg, critic observation starts with position (col 0) and ends with goal (last col).
+    predicted_positions = update.critic_features[:, :, 0]
+    evaluated_goals = update.critic_features[:, :, -1]
+    step_targets = torch.tensor([0.0, 0.5, -0.5, 1.0])[:, None].expand(-1, 2)
+    torch.testing.assert_close(evaluated_goals, step_targets - predicted_positions)
+
+    # Verify auxiliary loss drives aux_param and non-float buffers copy cleanly under EMA.
+    aux_before = learner.pi.aux_param.detach().clone()
+    learner._apply_lr()
+    learner.policy_update()
+    assert not torch.allclose(learner.pi.aux_param, aux_before)
+
+    learner.pi.index_table.copy_(torch.tensor([11, 13], dtype=torch.long))
+    learner.policy_update()
+    assert torch.equal(learner.pi_avg.module.index_table, torch.tensor([11, 13], dtype=torch.long))
+    assert not torch.allclose(learner.pi_avg.module.aux_param, learner.pi.aux_param)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_state_dependent_goal_and_aux_loss_match_cuda_actor_graph() -> None:
+    from motrix_rl_supermimic.actor import ActorLoss, ActorModels
+    from motrix_rl_supermimic.actor_graph import ActorLossGraph
+    from motrix_rl_supermimic.networks import Critic, WorldModel
+
+    torch.manual_seed(11)
+    env_cfg = _make_state_dependent_aux_cfg()
+    task = make_toy_task("cuda", cfg=env_cfg)
+    cfg = TrainerCfg(horizon=2, pi_batch=4, cuda_graph_actor_loss=True, compile_actor_kernel=True)
+    pi = env_cfg.build_policy(
+        AgentCfg(),
+        task.heads.observation_spec.policy,
+        task.heads.goal_dim,
+        task.heads.action_dim,
+        None,
+    ).cuda()
+    wm = WorldModel(task.world_state, task.dynamics_context_dim, hidden=(8,), action_dim=task.heads.action_dim).cuda()
+    critic = Critic(task.heads.critic_observation_dim + task.heads.goal_dim, hidden=(8,)).cuda()
+    wm.requires_grad_(False)
+    critic.requires_grad_(False)
+    models = ActorModels(wm, critic)
+
+    state = torch.zeros(4, task.world_state.size, device="cuda")
+    xi = torch.zeros(4, 0, device="cuda")
+    frame = torch.zeros(4, dtype=torch.long, device="cuda")
+    previous = torch.zeros(4, task.heads.action_dim, device="cuda")
+    obs = torch.randn(4, task.heads.observation_spec.policy.history_length, task.heads.observation_dim, device="cuda")
+    goals = torch.randn(1, 4, task.heads.goal_dim, device="cuda")
+    args = (state, xi, frame, previous, obs, goals)
+
+    direct_pi = copy.deepcopy(pi)
+    direct = ActorLoss(direct_pi, models, task, TrainerCfg(horizon=2, pi_batch=4))
+    graph = ActorLossGraph(pi, models, task, cfg, nonfinite=torch.zeros((), device="cuda"))
+
+    torch.cuda.manual_seed(19)
+    expected = direct(*args)
+    expected.loss.backward()
+    torch.nn.utils.clip_grad_norm_(direct_pi.parameters(), 1.0)
+    torch.nn.utils.clip_grad_value_(direct_pi.parameters(), 0.1)
+
+    torch.cuda.manual_seed(19)
+    actual = graph(*args)
+    graph.backward(actual.loss)
+
+    torch.testing.assert_close(actual.loss, expected.loss)
+    assert pi.aux_param.grad is not None and pi.aux_param.grad.abs().sum() > 0
+    for p_graph, p_direct in zip(pi.parameters(), direct_pi.parameters(), strict=True):
+        torch.testing.assert_close(p_graph.grad, p_direct.grad)

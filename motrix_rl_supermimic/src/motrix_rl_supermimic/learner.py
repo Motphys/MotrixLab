@@ -27,6 +27,7 @@ from motrix_rl_supermimic.critic_graph import CriticFitGraph
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.networks import (
     Critic,
+    PolicyBase,
     WorldModel,
     resolve_amp_dtype,
     run_mlp,
@@ -139,6 +140,7 @@ class Learner:
                 task.world_state,
                 task.dynamics_context_dim,
                 probes=task.imagination.dynamics_probes,
+                context_indices=task.world_context.dynamics_indices,
                 latent_dim=latent_dim,
                 latent_norm=pc.latent_norm,
                 structured=a.wm_structured,
@@ -263,6 +265,8 @@ class Learner:
                 self.wm_imag.transition = torch.compile(self.wm_imag.transition)
         if t.compile:
             self.pi.forward = torch.compile(self.pi.forward)
+            if type(self.pi).forward_with_aux is not PolicyBase.forward_with_aux:
+                self.pi.forward_with_aux = torch.compile(self.pi.forward_with_aux)
         task.heads.compile_heads(
             all_heads=t.compile, value_heads=t.compile_value_heads, policy_observation=t.compile_policy_observation
         )
@@ -493,13 +497,20 @@ class Learner:
                 encoder = self.imag_encoder if self.imag_encoder is not None else self.perception.encoder
                 with _evaluating(encoder):
                     latent = encoder({k: start[k] for k in self.task.perception.inference_fields})
-        # Goals depend only on reference frames; query the complete sequence once
-        # and share it with both eager and graphed actor execution.
-        step_offsets = torch.arange(cfg.horizon + 1, device=frame.device)
-        reference_frames = frame[None, :] + step_offsets[:, None]
-        goal_sequence = self.task.heads.goal(self.task.contexts.reference_context(reference_frames)).reshape(
-            *reference_frames.shape, self.goal_dim
-        )
+        if self.task.imagination.state_dependent_goal:
+            # Robot-relative targets must be recomputed after each predicted step.
+            ctx = self.task.contexts.policy_context(
+                self.task.world_state.unpack(initial), frame, xi, previous, previous
+            )
+            goal_sequence = self.task.heads.goal(ctx).unsqueeze(0)
+        else:
+            # Reference-only goals; query the complete sequence once and share it
+            # with both eager and graphed actor execution.
+            step_offsets = torch.arange(cfg.horizon + 1, device=frame.device)
+            reference_frames = frame[None, :] + step_offsets[:, None]
+            goal_sequence = self.task.heads.goal(self.task.contexts.reference_context(reference_frames)).reshape(
+                *reference_frames.shape, self.goal_dim
+            )
         _requires_grad(self.wm, False)
         _requires_grad(self.critic, False)
         try:
@@ -519,7 +530,14 @@ class Learner:
                 with torch.no_grad():
                     live = list(self.pi.parameters()) + list(self.pi.buffers())
                     avg = list(self.pi_avg.module.parameters()) + list(self.pi_avg.module.buffers())
-                    torch._foreach_lerp_(avg, [x.detach() for x in live], 1 - self.pi_ema)
+                    float_avg = [a for a, x in zip(avg, live, strict=True) if x.is_floating_point()]
+                    float_live = [x.detach() for x in live if x.is_floating_point()]
+                    if float_avg:
+                        torch._foreach_lerp_(float_avg, float_live, 1 - self.pi_ema)
+                    other_avg = [a for a, x in zip(avg, live, strict=True) if not x.is_floating_point()]
+                    other_live = [x.detach() for x in live if not x.is_floating_point()]
+                    if other_avg:
+                        torch._foreach_copy_(other_avg, other_live)
                     self.pi_avg.n_averaged.add_(1)
         finally:
             _requires_grad(self.wm, True)
