@@ -201,6 +201,22 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         """
         return self._common_steps
 
+    def set_common_steps(self, steps: int) -> None:
+        """Restore the completed control-step counter in place.
+
+        Call before the first :meth:`reset` when resuming training so startup
+        events, initial reset hooks, and initial observations observe the
+        restored progress without rebinding tensor views (such as
+        ``ctx.common_steps``).
+        """
+        if isinstance(steps, bool) or not isinstance(steps, int):
+            raise TypeError(f"common_steps must be an int, got {type(steps).__name__}.")
+        if steps < 0:
+            raise ValueError(f"common_steps must be non-negative, got {steps}.")
+        if steps > torch.iinfo(torch.int64).max:
+            raise ValueError(f"common_steps exceeds int64 range, got {steps}.")
+        self._common_steps.fill_(steps)
+
     def device_context(self) -> AbstractContextManager[object]:
         """Run initialization, rollout, reset and renderer cleanup on the simulation device."""
         return execution_device_context(self.device)

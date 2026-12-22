@@ -198,10 +198,18 @@ class _SyncEnv:
         self.num_envs = num_envs
         self._t = 0
         self._diverge_at = diverge_at
+        self._common_steps = torch.zeros((), dtype=torch.long)
 
     @property
     def env(self):
         return self
+
+    @property
+    def common_steps(self) -> torch.Tensor:
+        return self._common_steps
+
+    def set_common_steps(self, steps: int) -> None:
+        self._common_steps.fill_(steps)
 
     @property
     def state(self):
@@ -226,6 +234,7 @@ class _SyncEnv:
 
     def step(self, actions):
         self._t += 1
+        self._common_steps.add_(1)
         n = self.num_envs
         diverged = self._diverge_at is not None and self._t >= self._diverge_at
         return FastSacStepResult(

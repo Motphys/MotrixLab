@@ -136,6 +136,57 @@ def test_control_clock_survives_resets_and_reset_reads_completed_lengths() -> No
     assert clock == 3
 
 
+def test_set_common_steps_restores_in_place_before_initial_reset() -> None:
+    seen: list[tuple[str, int]] = []
+
+    class ProgressEnv(_CounterEnv):
+        def _init_owned_state(self) -> None:
+            seen.append(("init", int(self.common_steps.item())))
+            super()._init_owned_state()
+
+        def _execute_reset(self, env_ids: torch.Tensor) -> None:
+            seen.append(("reset", int(self.common_steps.item())))
+            super()._execute_reset(env_ids)
+
+        def compute_observation(self, state: ArrayEnvState) -> None:
+            seen.append(("obs", int(self.common_steps.item())))
+            state.obs.policy[:, 0] = self.common_steps.float()
+
+    env = ProgressEnv()
+    clock = env.common_steps
+    env.set_common_steps(100_000)
+    assert env.common_steps is clock
+    assert clock.item() == 100_000
+
+    initial = env.reset()
+    assert seen == [("init", 100_000), ("reset", 100_000), ("obs", 100_000)]
+    assert initial.episode_steps.tolist() == [0, 0, 0, 0]
+    assert initial.obs.policy[:, 0].tolist() == [100_000.0] * 4
+
+    stepped = _step(env)
+    assert clock.item() == 100_001
+    assert stepped.episode_steps.tolist() == [1, 1, 1, 1]
+    assert stepped.obs.policy[:, 0].tolist() == [100_001.0] * 4
+
+    partial = env.reset(torch.tensor([1]))
+    assert clock.item() == 100_001
+    assert partial.episode_steps.tolist() == [1, 0, 1, 1]
+
+
+@pytest.mark.parametrize("bad_value", [True, False, 1.5, "10"])
+def test_set_common_steps_rejects_non_int(bad_value: object) -> None:
+    env = _CounterEnv()
+    with pytest.raises(TypeError, match="common_steps must be an int"):
+        env.set_common_steps(bad_value)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_value", [-1, 1 << 63])
+def test_set_common_steps_rejects_out_of_range(bad_value: int) -> None:
+    env = _CounterEnv()
+    with pytest.raises(ValueError, match="common_steps"):
+        env.set_common_steps(bad_value)
+
+
 def test_array_env_does_not_impose_a_step_limit() -> None:
     env = _CounterEnv()
     env.reset()
