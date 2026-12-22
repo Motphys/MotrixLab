@@ -87,13 +87,11 @@ class ActorRollout:
         z: torch.Tensor,
         latent: torch.Tensor | None,
     ) -> tuple[WorldState, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        policy_code = latent.detach() if latent is not None else None
-        action = self.pi(obs, goal, z, latent=policy_code)
+        action = self.pi(obs, goal, z) if latent is None else self.pi(obs, goal, z, latent=latent.detach())
         frame = frame + 1
         state, latent, _ = self.wm.transition(state, action, context, latent)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)
-        observation = self.heads.observation(ctx)
-        obs = append_observation(obs, observation)
+        obs = append_observation(obs, self.heads.observation(ctx))
         return state, action, obs, frame, latent
 
     def evaluate(

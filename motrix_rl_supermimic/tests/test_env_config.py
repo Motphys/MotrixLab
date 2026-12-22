@@ -220,6 +220,7 @@ def test_task_program_builds_without_physics_and_exposes_extensions_explicitly(
 
     monkeypatch.setattr(ManagerEnv, "__init__", forbidden)
     task = ImaginedTask(make_cfg().for_imagined(), "cpu")
+    assert task.reference_action() is None
     state = torch.zeros(5, 2, requires_grad=True)
     result = task.heads.reward(
         task.contexts.context(

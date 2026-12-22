@@ -110,17 +110,17 @@ class CollectorWorker(Worker):
             torch.manual_seed(env_seed)
             if not isinstance(self.env_spec.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-            sensors = self.env_spec.env_cfg.perception
-            env = self.env_spec.make(num_envs=self.num_envs, mode="train", seed=env_seed)
+            build = replace(self.env_spec, env_cfg=self.env_spec.env_cfg.for_collection())
+            env = build.make(num_envs=self.num_envs, mode="train", seed=env_seed)
             if not isinstance(env, SuperMimicEnv):
                 raise TypeError("SuperMimic requires an environment inheriting SuperMimicEnv")
             env.reset()
             observation_spec = env.observation_spec
-            published = replace(self.policy_input_spec, history_length=1)
-            if not same_observation_group(observation_spec.policy, published):
-                raise ValueError("Collector environment must publish frames matching the policy input schema")
+            if not same_observation_group(observation_spec.policy, replace(self.policy_input_spec, history_length=1)):
+                raise ValueError("Collector environment must publish single frames matching the policy input schema")
             obs_dim = self.policy_input_spec.frame_space.shape[0]
             action_dim = env.action_space.shape[0]
+            sensors = env.cfg.perception
             schema = transition_schema(
                 state_dim=env.world_state.size,
                 context_dim=env.world_context.size,
@@ -144,7 +144,7 @@ class CollectorWorker(Worker):
                 with model_initialization(derive_seed(root_seed, "model/perception")), torch.device("cpu"):
                     encoder = sensors.build_model(self.agent.perception_latent_dim).encoder
             inference_dev = torch.device(self.policy_device)
-            pi = pi.to(inference_dev)
+            pi = pi.to(inference_dev).eval()
             receiver = weight_receiver_for(self.weight_shared, self.weight_params)
             if encoder is not None:
                 encoder = encoder.to(inference_dev).eval()
@@ -154,7 +154,6 @@ class CollectorWorker(Worker):
                 derive_seed(root_seed, "exploration", worker_id=0)
             )
             result = env.state
-
             with execution_device_context(inference_dev):
                 weights.load()
             affinity_active = False
@@ -200,8 +199,11 @@ class CollectorWorker(Worker):
                                     weights.load()
                             with perf.scope("policy_inference"), execution_device_context(inference_dev):
                                 obs = history.window
-                                latent = encoder(current.perception) if encoder is not None else None
-                                action = pi(obs, current.goal, latent=latent).to(env_device)
+                                if encoder is None:
+                                    action = pi(obs, current.goal)
+                                else:
+                                    action = pi(obs, current.goal, latent=encoder(current.perception))
+                                action = action.to(env_device)
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
                                 )
@@ -213,6 +215,8 @@ class CollectorWorker(Worker):
                                 result = env.step(action, capture_final_obs=False)
                             env_timings = perf_window.snapshot()
                             with perf.scope("input_history"):
+                                # The endpoint is already post-auto-reset. Sim-only resets
+                                # preserve history; terminated and truncated lanes repeat-fill.
                                 current = read_inputs()
                                 history.append(current.frame, current.episode_reset)
                             with perf.scope("publish"):

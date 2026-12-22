@@ -27,23 +27,26 @@ def transition_schema(
     *, state_dim: int, context_dim: int, action_dim: int, perception: PerceptionCfg | None = None
 ) -> TransitionSchema:
     """Replay and transport fields derived from the assembled task dimensions."""
-    fields = (
-        TransitionField("s", (state_dim,), torch.float32),
-        TransitionField("s1", (state_dim,), torch.float32),
-        TransitionField("a", (action_dim,), torch.float32),
-        TransitionField("a_prev", (action_dim,), torch.float32),
-        TransitionField("xi", (context_dim,), torch.float32),
-        TransitionField("r", (), torch.float32),
-        TransitionField("f", (), torch.long),
-        TransitionField("ep_step", (), torch.int32),
-        TransitionField("done", (), torch.bool),
-    )
+    sensor_fields = []
     if perception is not None:
         for field in perception.storage_fields:
             if field.name in {"policy", "value", "goal", "mask", "index"}:
                 raise ValueError(f"Reserved perception field name {field.name!r}")
-            fields += (field, replace(field, name="next_" + field.name))
-    return TransitionSchema(fields)
+            sensor_fields.extend((field, replace(field, name="next_" + field.name)))
+    return TransitionSchema(
+        (
+            TransitionField("s", (state_dim,), torch.float32),
+            TransitionField("s1", (state_dim,), torch.float32),
+            TransitionField("a", (action_dim,), torch.float32),
+            TransitionField("a_prev", (action_dim,), torch.float32),
+            TransitionField("xi", (context_dim,), torch.float32),
+            TransitionField("r", (), torch.float32),
+            TransitionField("f", (), torch.long),
+            TransitionField("ep_step", (), torch.int32),
+            TransitionField("done", (), torch.bool),
+            *sensor_fields,
+        )
+    )
 
 
 class ReplayNotReady(RuntimeError):
@@ -72,6 +75,7 @@ class ReplayBuffer:
         for field in schema.fields:
             self.data[field.name] = torch.zeros((T,) + schema.slot_shape(field, N), dtype=field.dtype, device=device)
         self.sensor_fields = () if perception is None else tuple(f.name for f in perception.storage_fields)
+        self.perception_fields = tuple(key for name in self.sensor_fields for key in (name, "next_" + name))
         self.inference_fields = () if perception is None else perception.inference_fields
         self.ptr, self.size = 0, 0
         self.occupied = torch.zeros((T, N), dtype=torch.bool, device=device)
@@ -103,11 +107,12 @@ class ReplayBuffer:
             for storage in self.data.values():
                 storage[self.ptr].zero_()
         if count:
-            for name, value in transitions.to_dict().items():
+            values = transitions.to_dict()
+            for name, storage in self.data.items():
                 if env_ids is None:
-                    self.data[name][self.ptr].copy_(value)
+                    storage[self.ptr].copy_(values[name])
                 else:
-                    self.data[name][self.ptr, env_ids] = value
+                    storage[self.ptr, env_ids] = values[name]
             if env_ids is None:
                 self.occupied[self.ptr].fill_(True)
             else:
@@ -144,8 +149,7 @@ class ReplayBuffer:
         ages = t0.unsqueeze(-1) + torch.arange(k, device=self.device)
         rows = self._row(ages)
         e = env.unsqueeze(-1).expand_as(rows)
-        keys = ("s", "s1", "a", "xi", "done")
-        out = {key: self.data[key][rows, e] for key in keys}
+        out = {key: self.data[key][rows, e] for key in ("s", "s1", "a", "xi", "done")}
         starts = rows[:, :1] if initial_perception_only else rows
         for key in self.sensor_fields:
             out[key] = self.data[key][starts, env[:, None]]

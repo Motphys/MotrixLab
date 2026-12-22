@@ -3,12 +3,10 @@
 
 """Typed real transitions shared by transport consumers, learner and replay."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 import torch
-
-_BASE_FIELDS = {"s", "s1", "a", "a_prev", "xi", "r", "f", "ep_step", "done"}
 
 
 @dataclass(frozen=True)
@@ -32,7 +30,7 @@ class Transitions:
     perception: Mapping[str, torch.Tensor] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, values: Mapping[str, torch.Tensor]) -> "Transitions":
+    def from_dict(cls, values: Mapping[str, torch.Tensor], *, perception_fields: Iterable[str] = ()) -> "Transitions":
         """Wrap schema-named tensors without copying or converting them."""
         return cls(
             state=values["s"],
@@ -44,7 +42,7 @@ class Transitions:
             frame=values["f"],
             episode_step=values["ep_step"],
             done=values["done"],
-            perception={k: x for k, x in values.items() if k not in _BASE_FIELDS},
+            perception={k: values[k] for k in perception_fields},
         )
 
     def to_dict(self) -> dict[str, torch.Tensor]:
@@ -64,4 +62,15 @@ class Transitions:
 
     def to(self, device: str | torch.device) -> "Transitions":
         """Move tensors to a device, reusing storage when already on that device."""
-        return Transitions.from_dict({k: x.to(device) for k, x in self.to_dict().items()})
+        return Transitions(
+            state=self.state.to(device),
+            next_state=self.next_state.to(device),
+            action=self.action.to(device),
+            previous_action=self.previous_action.to(device),
+            context=self.context.to(device),
+            reward=self.reward.to(device),
+            frame=self.frame.to(device),
+            episode_step=self.episode_step.to(device),
+            done=self.done.to(device),
+            perception={key: value.to(device) for key, value in self.perception.items()},
+        )

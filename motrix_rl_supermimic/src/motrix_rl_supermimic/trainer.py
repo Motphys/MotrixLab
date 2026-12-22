@@ -106,7 +106,6 @@ class SuperMimicTrainer(TrainerBase):
                 env_cfg = self._env_spec.env_cfg
                 if not isinstance(env_cfg, SuperMimicEnvCfg):
                     raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
-                collection_cfg = env_cfg.for_collection()
                 task = ImaginedTask(env_cfg.for_imagined(), device)
                 learner = Learner(
                     cfg, task, context.num_envs, float(env_cfg.ctrl_dt), device, context.checkpoint_dir, seed=root_seed
@@ -166,7 +165,7 @@ class SuperMimicTrainer(TrainerBase):
                 resources.callback(timings_queue.join_thread)
                 resources.callback(timings_queue.close)
                 collector = CollectorWorker(
-                    env_spec=replace(self._env_spec, env_cfg=collection_cfg, requested_sim_device=str(sim_device)),
+                    env_spec=replace(self._env_spec, requested_sim_device=str(sim_device)),
                     num_envs=context.num_envs,
                     seed=learner.root_seed,
                     action_noise=t.action_noise,
@@ -316,7 +315,8 @@ class SuperMimicTrainer(TrainerBase):
                                             .reshape(count, *field.per_env_shape)
                                             .to(dtype=field.dtype)
                                             for field in schema.fields
-                                        }
+                                        },
+                                        perception_fields=learner.buffer.perception_fields,
                                     )
 
                                     rewards.append(
@@ -446,8 +446,6 @@ class SuperMimicTrainer(TrainerBase):
         if not isinstance(env_cfg, SuperMimicEnvCfg):
             raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
         device = self._device()
-        checkpoint = torch.load(policy, map_location=device, weights_only=False)
-        agent = cfg.agent
         render = self._context.render
         env = self._env_spec.make(
             num_envs=self._context.play_num_envs,
@@ -464,12 +462,14 @@ class SuperMimicTrainer(TrainerBase):
             obs_dim = observation_spec.policy.frame_space.shape[0]
             action_dim = env.action_space.shape[0]
             goal_dim = observation_spec["goal"].space.shape[0]
+            checkpoint = torch.load(policy, map_location=device, weights_only=False)
             if checkpoint["goal_frames"] != env.cfg.goal_frames:
                 raise ValueError(
                     f"Checkpoint goal_frames={checkpoint['goal_frames']} "
                     f"does not match task goal_frames={env.cfg.goal_frames}"
                 )
             root_seed = checkpoint["root_seed"] if "root_seed" in checkpoint else resolve_seed(self._context.seed)
+            agent = cfg.agent
             encoder = None
             sensors = env.cfg.perception
             inference_fields = sensors.inference_layout if sensors is not None else ()
@@ -495,13 +495,13 @@ class SuperMimicTrainer(TrainerBase):
                             .reshape(env.num_envs, observation_spec.policy.history_length, obs_dim)
                         )
                         with execution_device_context(device):
-                            latent = None
-                            if encoder is not None:
+                            goal = result.obs["goal"].to(device)
+                            if encoder is None:
+                                actions = pi(obs, goal)
+                            else:
                                 raw = sensor_frames(result.obs.groups, inference_fields)
                                 raw = {f.name: raw[f.name].to(device, dtype=f.dtype) for f in inference_fields}
-                                latent = encoder(raw)
-                            goal = result.obs["goal"].to(device)
-                            actions = pi(obs, goal, latent=latent)
+                                actions = pi(obs, goal, latent=encoder(raw))
                         result = env.step(actions.to(env.device))
                         if renderer is not None and renderer.render() is False:
                             break

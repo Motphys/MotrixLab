@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Collector-owned single-copy CPU-to-CUDA inference inputs."""
+"""Collector-owned single-copy CPU-to-CUDA inference inputs, not transport."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -24,16 +24,23 @@ class InferenceInputs:
 def pack_cpu_inputs(
     staging: torch.Tensor, frame: torch.Tensor, goal: torch.Tensor, episode_reset: torch.Tensor
 ) -> None:
-    """Pack policy features, goal and an exact float reset bit into the row prefix."""
+    """Pack float32 CPU features and bool reset into the staging prefix.
+
+    Staging is [N, frameD + goalD + 1]; bool conversion is exactly float 0/1.
+    CPU inputs can be borrowed noncontiguous views and are never modified.
+    """
     frame_dim = frame.shape[1]
-    end = frame_dim + goal.shape[1]
     staging[:, :frame_dim].copy_(frame)
-    staging[:, frame_dim:end].copy_(goal)
-    staging[:, end].copy_(episode_reset)
+    staging[:, frame_dim:-1].copy_(goal)
+    staging[:, -1].copy_(episode_reset)
 
 
 class CollectorInputs:
-    """Own typed views of one pinned staging allocation and one persistent CUDA output."""
+    """Own pinned staging and persistent CUDA output on the caller's stream.
+
+    All GPU consumers and subsequent transfers must use the same current stream.
+    CPU packing and the event guard run outside any CUDA graph capture.
+    """
 
     def __init__(
         self,
@@ -90,18 +97,25 @@ class CollectorInputs:
         *,
         perception: Mapping[str, torch.Tensor] | None = None,
     ) -> InferenceInputs:
+        """Enqueue one H2D copy after guarding pinned storage against reuse.
+
+        The event protects CPU staging, not GPU consumer lifetime: same-stream
+        ordering protects output reuse. Do not rely on action.to(CPU) as a fence.
+        """
         if self._pending and not self._copied.query():
             self._copied.synchronize()
         pack_cpu_inputs(self._prefix, frame, goal, episode_reset)
         for key, target in self._payloads.items():
             target.copy_(perception[key])
+        stream = torch.cuda.current_stream(self._device)
         self._gpu.copy_(self._staging, non_blocking=True)
-        self._copied.record(torch.cuda.current_stream(self._device))
+        self._copied.record(stream)
         self._pending = True
         torch.gt(self._reset_float, 0, out=self._inputs.episode_reset)
         return self._inputs
 
     def finish(self) -> None:
+        """Complete the final H2D reader before releasing owned pinned storage."""
         if self._pending:
             self._copied.synchronize()
             self._pending = False

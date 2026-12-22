@@ -14,7 +14,7 @@ def test_transition_views_and_replay_ownership() -> None:
         field.name: torch.full((3, 2, *field.per_env_shape), index + 1, dtype=field.dtype)
         for index, field in enumerate(schema.fields)
     }
-    batch = Transitions.from_dict(values)
+    batch = Transitions.from_dict({**values, "obs": values["s"], "goal": values["xi"]})
     assert batch.state is values["s"]
     assert batch.next_state is values["s1"]
     assert batch.previous_action is values["a_prev"]

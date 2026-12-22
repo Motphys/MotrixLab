@@ -35,7 +35,7 @@ from motrix_rl_supermimic.optim import MuonAdam, policy_multiplier
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import ReplayBuffer, ReplayNotReady
 from motrix_rl_supermimic.transitions import Transitions
-from motrix_rl_supermimic.wm_graph import WMLoss, WMLossGraph
+from motrix_rl_supermimic.wm_graph import FlattenFullLoss, WMLossGraph
 
 __all__ = ["Learner"]
 
@@ -66,15 +66,13 @@ def _make_optimizer(
     lr: float,
     betas: tuple[float, float] = (0.9, 0.95),
     device: str = "cpu",
-) -> torch.optim.Adam | torch.optim.AdamW | MuonAdam:
+) -> torch.optim.Adam | MuonAdam:
     on_cuda = torch.device(device).type == "cuda"
     if opt == "muon":
         return MuonAdam(model, mlps, lr=lr, betas=betas, fused=on_cuda)
     if opt == "adam":
         return torch.optim.Adam(model.parameters(), lr=lr, betas=betas, fused=on_cuda)
-    if opt == "adamw":
-        return torch.optim.AdamW(model.parameters(), lr=lr, betas=betas, weight_decay=0, fused=on_cuda)
-    raise ValueError(f"Unknown optimizer {opt!r}; expected 'adam', 'adamw' or 'muon'")
+    raise ValueError(f"Unknown optimizer {opt!r}; expected 'adam' or 'muon'")
 
 
 def _lambda_returns(
@@ -110,22 +108,12 @@ class Learner:
             raise ValueError("SuperMimic critic requires value history_length=1; value history is not supported")
         a, t = cfg.agent, cfg.trainer
         on_cuda = torch.device(device).type == "cuda"
-        sensors = task.perception
-        pc = t.perception
-        graphed = t.cuda_graph_wm_loss or t.cuda_graph_actor_loss
-        if graphed and not on_cuda:
+        if (t.cuda_graph_wm_loss or t.cuda_graph_actor_loss) and not on_cuda:
             raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss require a CUDA device")
-        if graphed and (t.compile or t.compile_wm):
-            raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss are mutually exclusive with compile")
-        if sensors is not None:
-            if a.wm_mirror:
-                raise ValueError("Sensor-conditioned SuperMimic does not support mirroring")
-            if a.perception_latent_dim <= 0:
-                raise ValueError("perception_latent_dim must be positive")
+        if (t.cuda_graph_wm_loss or t.cuda_graph_actor_loss) and (t.compile or t.compile_wm):
+            raise ValueError("cuda_graph_wm_loss/cuda_graph_actor_loss are mutually exclusive with compile/compile_wm")
         if t.cuda_graph_critic_step and not on_cuda:
             raise ValueError("cuda_graph_critic_step requires a CUDA device")
-        if sensors is None and pc != PerceptionTrainerCfg():
-            raise ValueError("trainer.perception options require a perception task")
         amp_dtype = resolve_amp_dtype(t.amp)
         if t.overlap_wm and not on_cuda:
             raise ValueError("overlap_wm requires a CUDA device")
@@ -133,8 +121,15 @@ class Learner:
             raise ValueError("compile_actor_kernel requires cuda_graph_actor_loss")
         if t.compile_wm_kernel and not t.cuda_graph_wm_loss:
             raise ValueError("compile_wm_kernel requires cuda_graph_wm_loss")
-        if pc.recon_budget < 0:
-            raise ValueError("perception.recon_budget must be nonnegative")
+        sensors = task.perception
+        pc = t.perception
+        if sensors is not None:
+            if a.wm_mirror:
+                raise ValueError("Sensor-conditioned SuperMimic does not support mirroring")
+            if a.perception_latent_dim <= 0:
+                raise ValueError("perception_latent_dim must be positive")
+        elif pc != PerceptionTrainerCfg():
+            raise ValueError("trainer.perception options require a perception task")
         latent_dim = a.perception_latent_dim if sensors is not None else 0
         self.goal_dim = task.heads.goal_dim
         wm_width = a.wm_hidden or a.hidden
@@ -159,7 +154,7 @@ class Learner:
                 self.perception = sensors.build_model(latent_dim).to(self.dev)
             self.encoder_trainable = any(p.requires_grad for p in self.perception.encoder.parameters())
             if pc.compile_targets:
-                # The successor targets arrive in fixed-size image chunks that share one graph.
+                # The successor targets arrive in fixed-size chunks that share one graph.
                 self.perception.encode_targets = torch.compile(self.perception.encode_targets, dynamic=False)
             trainable = [p for p in self.perception.parameters() if p.requires_grad]
             if trainable and not pc.joint_optimizer:
@@ -182,7 +177,7 @@ class Learner:
         self.opt_pi = _make_optimizer(
             t.pi_opt,
             self.pi,
-            [self.pi.enc, self.pi.dec],
+            list(self.pi.muon_mlps),
             lr=t.lr * t.pi_lr_mult,
             device=device,
         )
@@ -230,15 +225,26 @@ class Learner:
         self.return_normalizer = action_dt if normalizer is None else normalizer
         if a.wm_mirror > 0 and self.mirror is None:
             raise ValueError("agent.wm_mirror requires the task's mirror extension")
-        objective = WMLoss(
-            self.wm,
-            self.err_floor,
-            task.heads.normalize_context,
-            normalize_latent_loss=pc.normalize_latent_loss,
-        )
-        if t.compile_wm_kernel:
-            objective.forward = torch.compile(objective.forward, dynamic=False)
-        self.wm_loss = WMLossGraph(objective) if t.cuda_graph_wm_loss else objective
+        self.wm_loss: FlattenFullLoss | WMLossGraph
+        if t.cuda_graph_wm_loss:
+            self.wm_loss = WMLossGraph(
+                self.wm,
+                self.err_floor,
+                self.task.heads.normalize_context,
+                t.wm_window,
+                t.wm_batch,
+                compile_kernel=t.compile_wm_kernel,
+                normalize_latent_loss=pc.normalize_latent_loss,
+            )
+        else:
+            self.wm_loss = FlattenFullLoss(
+                self.wm,
+                self.err_floor,
+                t.wm_window,
+                t.wm_batch,
+                self.task.heads.normalize_context,
+                normalize_latent_loss=pc.normalize_latent_loss,
+            )
         self._nonfinite_actor = torch.zeros((), device=device)
         actor_models = ActorModels(self.wm_imag, self.critic)
         self.actor: ActorLoss | ActorLossGraph
@@ -291,7 +297,8 @@ class Learner:
                 # All subsequent reads must use owned replay storage before the
                 # collector can overwrite the borrowed transport slot.
                 row = Transitions.from_dict(
-                    {k: (v[slot] if ids is None else v[slot, ids]) for k, v in self.buffer.data.items()}
+                    {k: (v[slot] if ids is None else v[slot, ids]) for k, v in self.buffer.data.items()},
+                    perception_fields=self.buffer.perception_fields,
                 )
             on_copied()
         self.sim_steps += self.buffer.N
@@ -308,12 +315,10 @@ class Learner:
         obs = self.task.heads.observation(ctx)
         conditioning = self.task.heads.normalize_context(row.context)
         code = None
-        if self.perception is not None:
+        if self.wm.latent.running is not None:
             inputs = {k: row.perception[k] for k in self.task.perception.inference_fields}
             with _evaluating(self.perception):
                 code = self.perception.encoder(inputs)
-            if self.pi.latent_norm is not None:
-                self.pi.latent_norm.update(code)
         self.pi.obs_norm.update(obs)
         self.pi.goal_norm.update(self.task.heads.goal(ctx))
         if env_ids is None:
@@ -357,14 +362,9 @@ class Learner:
         return result
 
     def _perception_targets(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        cfg = self.cfg.trainer.perception
         if self.opt_representation is not None:
             self.opt_representation.zero_grad(set_to_none=True)
-        auxiliary = self.perception.backward_representation(
-            batch,
-            budget=cfg.recon_budget,
-            autocast_dtype=self.wm.amp_dtype if cfg.recon_autocast else None,
-        )
+        auxiliary = self.perception.backward_representation(batch, autocast_dtype=self.wm.amp_dtype)
         if auxiliary is not None and self.opt_representation is not None:
             nn.utils.clip_grad_norm_((p for p in self.perception.parameters() if p.requires_grad), 1.0)
             self.opt_representation.step()
@@ -375,8 +375,7 @@ class Learner:
         with _evaluating(self.perception):
             if latent is None:
                 latent = self.perception.encoder(raw)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=cfg.target_encoder_fp16 and latent.is_cuda):
-                targets = self.perception.encode_targets(next_raw).float()
+            targets = self.perception.encode_targets(next_raw).float()
         self.wm.latent.update_window(latent, targets, batch["mask"])
         return latent, targets
 
@@ -387,10 +386,7 @@ class Learner:
         batch = self.buffer.sample_windows(
             cfg.wm_batch,
             cfg.wm_window,
-            initial_perception_only=(
-                self.perception is not None
-                and not self.perception.needs_window_inputs(budget=cfg.perception.recon_budget)
-            ),
+            initial_perception_only=(self.perception is not None and not self.perception.needs_window_inputs),
         )
         if self.cfg.agent.wm_mirror > 0:
             batch = self._mirror_windows(batch, int(cfg.wm_batch * self.cfg.agent.wm_mirror))

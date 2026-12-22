@@ -16,12 +16,11 @@ from motrix_rl_supermimic.collector_inputs import CollectorInputs
 from motrix_rl_supermimic.config import AgentCfg, PerceptionTrainerCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.env import SuperMimicEnv
 from motrix_rl_supermimic.learner import Learner
-from motrix_rl_supermimic.networks import WorldModel
-from motrix_rl_supermimic.perception import ImagePerceptionCfg, PerceptionEncoder, PerceptionModel, sensor_frames
-from motrix_rl_supermimic.replay import ReplayBuffer, transition_schema
+from motrix_rl_supermimic.networks import PolicyBase, WorldModel, mlp
+from motrix_rl_supermimic.perception import PerceptionCfg, PerceptionEncoder, PerceptionModel, Raw, sensor_frames
 from motrix_rl_supermimic.trainer import SuperMimicTrainer
 from motrix_rl_supermimic.transitions import Transitions
-from motrix_rl_supermimic.wm_graph import WMLoss, WMLossGraph
+from motrix_rl_supermimic.wm_graph import FlattenFullLoss, WMLossGraph
 from motrix_rl_supermimic.world_state import BernoulliState, EuclideanState, StateTerm, WorldStateManager
 
 from motrix_env_core.config import configclass
@@ -30,6 +29,7 @@ from motrix_env_core.manager.observations import ManagerObservationGroupCfg, Obs
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl.contracts import TrainerContext
+from motrix_rl.transport.schema import TransitionField
 
 
 def _image(position: torch.Tensor, offset: float) -> torch.Tensor:
@@ -47,12 +47,50 @@ class _ImageTerm(ObservationTermCfg):
         return ObsTerm(observe, POSITION)
 
 
+class _RangeEncoder(PerceptionEncoder):
+    def __init__(self, latent_dim: int) -> None:
+        super().__init__(latent_dim)
+        self.projection = torch.nn.Linear(15, latent_dim)
+
+    def forward(self, raw: Raw) -> torch.Tensor:
+        return self.projection(raw["range"].float().flatten(-3))
+
+
+class _RangeModel(PerceptionModel):
+    """Small auxiliary objective independent of the task's actor architecture."""
+
+    def __init__(self, latent_dim: int, needs_window_inputs: bool) -> None:
+        super().__init__(_RangeEncoder(latent_dim))
+        self.needs_window_inputs = needs_window_inputs
+        self.decoder = torch.nn.Linear(latent_dim, 15)
+
+    def backward_representation(self, batch: Raw, *, autocast_dtype: torch.dtype | None) -> torch.Tensor:
+        prefix = "" if self.needs_window_inputs else "next_"
+        frames = batch[prefix + "range"].flatten(0, 1)
+        targets = batch[prefix + "clean"].flatten(0, 1)
+        mask = batch["mask"].flatten()
+        with torch.autocast("cuda", dtype=autocast_dtype, enabled=frames.is_cuda and autocast_dtype is not None):
+            prediction = self.decoder(self.encoder({"range": frames}))
+        loss = ((prediction.float() - targets.flatten(1)).square().mean(1) * mask).sum() / mask.sum().clamp_min(1)
+        loss.backward()
+        return loss.detach()
+
+
 @configclass
-class _Depth(ImagePerceptionCfg):
-    shape: tuple[int, int] = (3, 5)
-    input_key: str = "range"
-    target_key: str = "clean"
+class _Depth(PerceptionCfg):
+    needs_window_inputs: bool = False
     queries: tuple[SimDataQuery, ...] = (POSITION,)
+
+    @property
+    def storage_fields(self) -> tuple[TransitionField, ...]:
+        return tuple(TransitionField(k, (1, 3, 5), torch.float16) for k in ("range", "clean"))
+
+    @property
+    def inference_fields(self) -> tuple[str, ...]:
+        return ("range",)
+
+    def build_model(self, latent_dim: int) -> PerceptionModel:
+        return _RangeModel(latent_dim, self.needs_window_inputs)
 
     def capture_rows(
         self, sim_views: Mapping[SimDataQuery, torch.Tensor], env_ids: torch.Tensor
@@ -61,24 +99,33 @@ class _Depth(ImagePerceptionCfg):
         return {k: _image(position, offset).reshape(-1, 1, 3, 5) for k, offset in (("range", 0.1), ("clean", 0.0))}
 
 
-class _FrozenEncoder(PerceptionEncoder):
-    def __init__(self, latent_dim: int) -> None:
-        super().__init__(latent_dim)
-        self.projection = torch.nn.Linear(15, latent_dim).requires_grad_(False)
-
-    def forward(self, raw: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        return self.projection(raw["range"].float().flatten(-3))
-
-
 @configclass
 class _Frozen(_Depth):
     def build_model(self, latent_dim: int) -> PerceptionModel:
-        return PerceptionModel(_FrozenEncoder(latent_dim))
+        return PerceptionModel(_RangeEncoder(latent_dim).requires_grad_(False))
+
+
+class _SensorPolicy(PolicyBase):
+    def __init__(self, policy, goal_dim, action_dim, latent_dim):
+        super().__init__(policy.frame_space.shape[0], goal_dim)
+        width = policy.history_length * policy.frame_space.shape[0] + goal_dim + latent_dim
+        self.actor = mlp(width, [16, 16], action_dim)
+        self.muon_mlps = (self.actor,)
+
+    def encode_goal(self, goal):
+        return self.goal_norm(goal)
+
+    def forward(self, obs_hist, goal, z=None, latent=None):
+        command = self.encode_goal(goal) if z is None else z
+        return self.actor(torch.cat((self.obs_norm(obs_hist).flatten(-2), command, latent), -1))
 
 
 @configclass
 class _Sensors(ToyEnvCfg):
     perception: _Depth = _Depth()
+
+    def build_policy(self, agent, policy, goal_dim, action_dim, amp_dtype):
+        return _SensorPolicy(policy, goal_dim, action_dim, agent.perception_latent_dim)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -139,11 +186,9 @@ def test_training_and_resume(tmp_path: Path, joint: bool, mode: str) -> None:
     env = make_toy(4, cfg.for_collection())
     env.reset()
     config = _config()
-    config.trainer.perception = PerceptionTrainerCfg(joint_optimizer=joint, latent_norm=mode, recon_budget=3)
+    config.trainer.perception = PerceptionTrainerCfg(joint_optimizer=joint, latent_norm=mode)
     config.trainer.save_ema_policy = True
     config.trainer.iterations = 1
-    if joint:
-        config.trainer.wm_opt = "adamw"
     task = make_toy_task(cfg=cfg)
     learner = Learner(config, task, 4, cfg.ctrl_dt, "cpu", tmp_path)
     ingest_toy_steps(learner, env, 8)
@@ -169,41 +214,26 @@ def test_training_and_resume(tmp_path: Path, joint: bool, mode: str) -> None:
     assert learner.pi.obs_norm.mean.numel() == task.heads.observation_dim
 
 
-@pytest.mark.parametrize("channels,dtype", [(3, torch.uint8), (4, torch.float16)])
-def test_image_channels_and_dynamics_targets(channels: int, dtype: torch.dtype) -> None:
-    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="camera", in_channels=channels, dtype=dtype)
+def test_sensor_targets_preserve_batch_and_window() -> None:
+    cfg = _Depth()
     model = cfg.build_model(7)
-    images = torch.arange(2 * 3 * channels * 15).reshape(2, 3, channels, 3, 5).to(dtype)
-    schema = transition_schema(state_dim=1, context_dim=0, action_dim=1, perception=cfg)
-    replay = ReplayBuffer(2, 2, state_dim=1, context_dim=0, action_dim=1, perception=cfg)
-    row = {f.name: torch.zeros(schema.slot_shape(f, 2), dtype=f.dtype) for f in schema.fields}
-    row.update(camera=images[:, 0], next_camera=images[:, 1])
-    replay.add(Transitions.from_dict(row))
-    torch.testing.assert_close(replay.data["camera"][0], images[:, 0])
-    sample = replay.sample_windows(2, 1)
-    assert sample["next_camera"].shape == (2, 1, channels, 3, 5)
-    raw = {"camera": images}
-    codes = model.encode_targets(raw)
+    frames = torch.randn(2, 3, 1, 3, 5).half()
+    codes = model.encode_targets({"range": frames})
     assert codes.shape == (2, 3, 7) and not codes.requires_grad
-    torch.testing.assert_close(codes[:, -1], model.encoder({"camera": images[:, -1]}))
-    assert model.decoder(codes[:, 0]).shape == images[:, 0].shape
-    loss = model.backward_representation(
-        {**raw, "next_camera": images, "mask": torch.ones(2, 3)}, budget=2, autocast_dtype=None
-    )
-    assert loss.isfinite() and any(p.grad is not None for p in model.encoder.parameters())
+    torch.testing.assert_close(codes[:, -1], model.encoder({"range": frames[:, -1]}))
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_only_inference_fields_cross_to_collector_device() -> None:
-    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="rgb", in_channels=3, dtype=torch.uint8, target_key="clean")
+    cfg = _Depth()
     transfer = CollectorInputs(2, 4, 1, torch.device("cuda"), inference_fields=cfg.inference_layout)
-    rgb = torch.randint(256, (2, 3, 3, 5), dtype=torch.uint8)
-    raw = sensor_frames({"rgb": rgb, "clean": torch.empty_like(rgb)}, cfg.inference_layout)
-    assert set(raw) == {"rgb"}
+    frames = torch.randn(2, 1, 3, 5).half()
+    raw = sensor_frames({"range": frames, "clean": torch.empty_like(frames)}, cfg.inference_layout)
+    assert set(raw) == {"range"}
     result = transfer.transfer(torch.zeros(2, 4), torch.zeros(2, 1), torch.zeros(2, dtype=torch.bool), perception=raw)
-    assert set(result.perception) == {"rgb"}
-    torch.testing.assert_close(result.perception["rgb"].cpu(), rgb)
+    assert set(result.perception) == {"range"}
+    torch.testing.assert_close(result.perception["range"].cpu(), frames)
     transfer.finish()
 
 
@@ -273,7 +303,7 @@ def test_binary_blocks_have_independent_losses_and_biases(latent_dim: int) -> No
     wm.out_norm.mean[1:3].zero_()
     initial = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
     codes = (torch.zeros(1, 2), torch.zeros(1, 1, 2)) if latent_dim else ()
-    loss = WMLoss(wm, world.error_floor("cpu"), lambda x: x)(
+    loss = FlattenFullLoss(wm, world.error_floor("cpu"), 1, 1, lambda x: x)(
         initial, torch.zeros(1, 1, 1), torch.empty(1, 1, 0), initial[:, None], torch.ones(1, 1), *codes
     )
     logits = torch.tensor([-1.0, 2.0])
@@ -311,16 +341,9 @@ def test_nonvisual_conditioning_and_perception_option_guard(tmp_path: Path) -> N
     inputs[:, -2:].sum().backward()
     torch.testing.assert_close(state.grad, torch.tensor([[4.0, 3.0]]))
     bad = deepcopy(config)
-    bad.trainer.perception.recon_budget = 2
+    bad.trainer.perception.joint_optimizer = True
     with pytest.raises(ValueError, match="perception"):
         Learner(bad, task, 4, cfg.ctrl_dt, "cpu", tmp_path)
-
-
-def test_native_camera_vector_channels_match_the_published_frame() -> None:
-    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="normal", in_channels=3, queries=(POSITION,))
-    hwc = torch.arange(2 * 3 * 5 * 3).reshape(2, 3, 5, 3)
-    frame = cfg.capture_rows({POSITION: hwc}, torch.tensor([1]))["normal"]
-    torch.testing.assert_close(frame[0, 2], hwc[1, :, :, 2])
 
 
 @pytest.mark.integration
@@ -336,10 +359,7 @@ def test_perception_compiled_graph_replay_with_overlap(tmp_path: Path, mode: str
     t.perception = PerceptionTrainerCfg(
         joint_optimizer=True,
         latent_norm=mode,
-        recon_autocast=True,
-        recon_budget=3,
         normalize_latent_loss=True,
-        target_encoder_fp16=True,
         compile_targets=True,
     )
     env = make_toy(4, cfg.for_collection())
@@ -361,28 +381,6 @@ def test_perception_compiled_graph_replay_with_overlap(tmp_path: Path, mode: str
         learner.actor.capture.norms.sync()
         torch.testing.assert_close(snapshot.mean, live.mean)
         assert snapshot.mean.data_ptr() == address
-
-
-def test_denoising_chunks_match_full_clean_target_gradients(monkeypatch: pytest.MonkeyPatch) -> None:
-    from motrix_rl_supermimic import perception
-
-    monkeypatch.setattr(perception, "_CHUNK", 2)
-    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="noisy", target_key="clean")
-    actual = cfg.build_model(4)
-    reference = deepcopy(actual)
-    noisy = torch.rand(2, 3, 1, 3, 5)
-    clean = torch.zeros_like(noisy)
-    mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
-    batch = {"next_noisy": noisy, "next_clean": clean, "mask": mask}
-    loss = actual.backward_representation(batch, budget=4, autocast_dtype=None)
-    prediction = reference.decoder(reference.encoder({"noisy": noisy.flatten(0, 1)[:4]}))
-    error = (prediction - clean.flatten(0, 1)[:4]).abs().flatten(1).mean(1)
-    weights = mask.flatten()[:4]
-    expected = (error * weights).sum() / weights.sum()
-    expected.backward()
-    torch.testing.assert_close(loss, expected.detach())
-    for p, q in zip(actual.parameters(), reference.parameters(), strict=True):
-        torch.testing.assert_close(p.grad, q.grad)
 
 
 def test_buffer_only_pretrained_encoder_snapshot_roundtrip() -> None:
@@ -425,6 +423,16 @@ def test_sensor_group_must_publish_one_frame() -> None:
         make_toy(cfg=cfg.for_collection()).reset()
 
 
+def test_flattened_term_histories_cannot_impersonate_a_sensor_frame() -> None:
+    cfg = _Sensors(goal_frames=2)
+    # Three frames of two terms (3 + 2) have the same width as one 15-element image.
+    cfg.observations["range"] = ManagerObservationGroupCfg(
+        history_length=3, terms={**cfg.observations["value"], **cfg.observations["goal"]}
+    )
+    with pytest.raises(ValueError, match="range.*one frame"):
+        make_toy(cfg=cfg.for_collection()).reset()
+
+
 def test_replay_uses_current_sensor_frame_with_proprioceptive_history(tmp_path: Path) -> None:
     cfg = _Sensors(goal_frames=2)
     cfg.observations["policy"].history_length = 4
@@ -438,20 +446,6 @@ def test_replay_uses_current_sensor_frame_with_proprioceptive_history(tmp_path: 
     torch.testing.assert_close(start["range"].flatten(1), _image(start["s"][:, :1], 0.1).half())
     learner.wm_update()
     learner.policy_update()
-
-
-def test_shared_activation_builder_supports_appo_set_and_rejects_unknown() -> None:
-    from motrix_rl_supermimic.networks import build_activation, mlp
-
-    for name, expected in (("elu", torch.nn.ELU), ("relu", torch.nn.ReLU), ("tanh", torch.nn.Tanh)):
-        assert isinstance(build_activation(name), expected)
-        assert isinstance(build_activation(expected), expected)
-    net = mlp(4, [8], 2, act="tanh")
-    assert isinstance(net[1], torch.nn.Tanh)
-    model = ImagePerceptionCfg(shape=(3, 5), input_key="camera", activation="tanh").build_model(4)
-    assert any(isinstance(m, torch.nn.Tanh) for m in model.modules())
-    with pytest.raises(ValueError, match="Unknown activation"):
-        build_activation("swish")  # type: ignore[arg-type]
 
 
 class _PlayFinished(Exception):
@@ -475,8 +469,8 @@ def test_play_encodes_current_frame_across_resets(tmp_path: Path, monkeypatch: p
     with torch.no_grad():
         learner.perception.encoder.projection.weight.fill_(0.125)
         learner.perception.encoder.projection.bias.fill_(0.25)
-        learner.pi.dec[-1].weight.zero_()
-        learner.pi.dec[-1].bias.fill_(0.2)
+        learner.pi.actor[-1].weight.zero_()
+        learner.pi.actor[-1].bias.fill_(0.2)
     learner.save(0.0)
 
     spec = EnvBuildSpec(SuperMimicEnv, cfg)
@@ -536,7 +530,9 @@ def test_ingest_keeps_owned_inputs_after_transport_release(tmp_path: Path, env_i
     borrowed = {k: v.clone() if env_ids is None else v[list(env_ids)].clone() for k, v in snapshot.items()}
     reference = Learner(_config(), make_toy_task(cfg=cfg), 3, cfg.ctrl_dt, "cpu", tmp_path, seed=11)
     learner = Learner(_config(), make_toy_task(cfg=cfg), 3, cfg.ctrl_dt, "cpu", tmp_path, seed=11)
-    expected = reference.ingest_step(Transitions.from_dict(borrowed), env_ids=env_ids)
+    expected = reference.ingest_step(
+        Transitions.from_dict(borrowed, perception_fields=reference.buffer.perception_fields), env_ids=env_ids
+    )
     released = []
 
     def release() -> None:
@@ -545,7 +541,11 @@ def test_ingest_keeps_owned_inputs_after_transport_release(tmp_path: Path, env_i
         for value in borrowed.values():
             value.zero_()
 
-    actual = learner.ingest_step(Transitions.from_dict(borrowed), env_ids=env_ids, on_copied=release)
+    actual = learner.ingest_step(
+        Transitions.from_dict(borrowed, perception_fields=learner.buffer.perception_fields),
+        env_ids=env_ids,
+        on_copied=release,
+    )
     assert released == [True]
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(learner.buffer.data, reference.buffer.data)
@@ -561,18 +561,18 @@ def test_compile_wm_rejects_cuda_graph_loss(tmp_path: Path) -> None:
         Learner(config, make_toy_task(), 1, 0.01, "cuda", tmp_path)
 
 
-@pytest.mark.parametrize("decoder,budget,initial_only", [(False, 0, True), (True, 0, False), (True, 3, True)])
+@pytest.mark.parametrize(
+    "sensors,initial_only", [(_Frozen(), True), (_Depth(needs_window_inputs=True), False), (_Depth(), True)]
+)
 def test_representation_declares_replay_window_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoder: bool, budget: int, initial_only: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sensors: PerceptionCfg, initial_only: bool
 ) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_Depth() if decoder else _Frozen())
+    cfg = _Sensors(goal_frames=2, perception=sensors)
     config = _config()
-    config.trainer.perception.recon_budget = budget
     env = make_toy(4, cfg.for_collection())
     env.reset()
     learner = Learner(config, make_toy_task(cfg=cfg), 4, cfg.ctrl_dt, "cpu", tmp_path)
     ingest_toy_steps(learner, env, 4)
-    assert learner.perception.needs_window_inputs(budget=budget) is (not initial_only)
     sample_windows = learner.buffer.sample_windows
     sampled = []
 
@@ -623,7 +623,6 @@ def test_reconstruction_autocast_covers_encoder_and_decoder(tmp_path: Path) -> N
     cfg = _Sensors(goal_frames=2)
     config = _config()
     config.trainer.amp = "bf16"
-    config.trainer.perception = PerceptionTrainerCfg(recon_autocast=True, recon_budget=3)
     env = make_toy(4, cfg.for_collection())
     env.reset()
     learner = Learner(config, make_toy_task("cuda", cfg=cfg), 4, cfg.ctrl_dt, "cuda", tmp_path)

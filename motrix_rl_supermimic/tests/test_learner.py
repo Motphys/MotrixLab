@@ -16,6 +16,12 @@ from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.transitions import Transitions
 
 
+def test_positional_agent_config_preserves_residual_and_mirror_options():
+    agent = AgentCfg(0, 32, 0.995, True, 1024, False, 0.0)
+    assert agent.pi_ref_skip is False
+    assert agent.wm_mirror == 0.0
+
+
 def test_critic_history_is_rejected_at_assembly_boundary(tmp_path):
     from dataclasses import replace
 
@@ -64,6 +70,8 @@ def test_observe_consumes_selected_steps_and_advances_normalizers(tmp_path):
         "f": torch.zeros(steps, n, dtype=torch.long),
         "ep_step": torch.zeros(steps, n, dtype=torch.int32),
         "done": torch.zeros(steps, n, dtype=torch.bool),
+        "obs": torch.randn(steps, n, 4),
+        "goal": torch.randn(steps, n, 2),
     }
     span_reward = torch.stack(
         [

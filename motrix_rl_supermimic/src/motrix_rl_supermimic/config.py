@@ -26,28 +26,23 @@ class AgentCfg:
     wm_structured: bool = True
     # Dedicated world-model MLP width; 0 falls back to ``hidden``.
     wm_hidden: int = 1024
-    perception_latent_dim: int = 32
-    policy_autocast: bool = True
     # Reference-action residual policy: the task's ``reference_action`` module
     # supplies the base action from the goal and the policy outputs a residual.
     pi_ref_skip: bool = True
     # Fraction of WM replay windows replaced by their task-mirror image
     # (batch augmentation; 0 disables).
     wm_mirror: float = 0.5
+    perception_latent_dim: int = 32
 
 
 @dataclass
 class PerceptionTrainerCfg:
-    """Optimization and precision of learned sensor representations."""
+    """Optimization of learned sensor representations."""
 
     joint_optimizer: bool = False
     # OmegaConf resolves string-valued modes. The adapter validates none/running/ema.
     latent_norm: str = "running"
-    recon_autocast: bool = False
-    # Frames per auxiliary update; zero includes both endpoints of every window.
-    recon_budget: int = 0
     normalize_latent_loss: bool = False
-    target_encoder_fp16: bool = False
     compile_targets: bool = False
 
 
@@ -74,8 +69,6 @@ class TrainerCfg:
     critic_minibatches: int = 4
     log_every: int = 50
     ckpt_every: int = 500
-    # Publish the final EMA actor for playback when policy averaging is enabled.
-    save_ema_policy: bool = False
     # Policy-lr cosine anneal from x1 to pi_anneal_min after the decay ramp,
     # over pi_anneal_len updates. 0 disables this post-ignition anneal.
     pi_anneal_len: int = 1000
@@ -97,14 +90,13 @@ class TrainerCfg:
     compile_wm: bool = False
     # Fuse per-transition WM statistics and norm updates; requires CUDA.
     compile_wm_norms: bool = True
-    compile_value_heads: bool = False
-    compile_policy_observation: bool = False
     # Compile tensor-only kernels for each CUDA graph path; actor compilation
     # also fuses critic feature/target preparation outside the loss graph.
     # Each option requires its corresponding cuda_graph_*_loss flag.
     compile_actor_kernel: bool = True
     compile_wm_kernel: bool = True
-    # Capture WM/actor losses on CUDA. Use the kernel flags for compilation inside capture.
+    # CUDA-graph capture of the WM/actor loss kernels (mutually exclusive with
+    # compile/compile_wm; requires CUDA).
     cuda_graph_wm_loss: bool = True
     cuda_graph_actor_loss: bool = True
     # Capture one critic MSE/backward/clip/Adam step; requires CUDA.
@@ -115,6 +107,10 @@ class TrainerCfg:
     # actor update; the actor imagines with the WM of the iteration start
     # Requires CUDA; the async loop drives it.
     overlap_wm: bool = True
+    # Publish the final EMA actor for playback when policy averaging is enabled.
+    save_ema_policy: bool = False
+    compile_value_heads: bool = False
+    compile_policy_observation: bool = False
     perception: PerceptionTrainerCfg = field(default_factory=PerceptionTrainerCfg)
 
 

@@ -59,7 +59,8 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
         amp_dtype: torch.dtype | None,
     ) -> PolicyBase:
         """Construct the same actor for learning, collection and playback."""
-        latent_dim = agent.perception_latent_dim if self.perception is not None else 0
+        if self.perception is not None:
+            raise ValueError("Tasks with perception must override build_policy to consume the sensor latent")
         return build_policy(
             agent,
             policy.frame_space.shape[0],
@@ -67,7 +68,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
             action_dim,
             "cpu",
             observation_spec=policy,
-            latent_dim=latent_dim,
             reference_action=self.reference_action() if agent.pi_ref_skip else None,
             amp_dtype=amp_dtype,
         )
@@ -200,17 +200,16 @@ class SuperMimicEnv(ManagerEnv):
         self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
 
     def _additional_simulator_inputs(self) -> tuple[SimDataQuery, ...]:
-        return (
-            tuple(
-                leaf
-                for term in self.world_state.terms.values()
-                for value in (*term.args, term.kwargs)
-                for _, leaf in iter_parameter_leaves(value, path="world_state")
-                if isinstance(leaf, SimDataQuery)
-            )
-            + tuple(query for term in self.world_context.terms.values() for query in term.sim_queries.values())
-            + (self.cfg.perception.queries if self.cfg.perception is not None else ())
-        )
+        queries = tuple(
+            leaf
+            for term in self.world_state.terms.values()
+            for value in (*term.args, term.kwargs)
+            for _, leaf in iter_parameter_leaves(value, path="world_state")
+            if isinstance(leaf, SimDataQuery)
+        ) + tuple(query for term in self.world_context.terms.values() for query in term.sim_queries.values())
+        if self.cfg.perception is not None:
+            queries += self.cfg.perception.queries
+        return queries
 
     @property
     def world_state(self) -> WorldStateManager:
@@ -226,8 +225,10 @@ class SuperMimicEnv(ManagerEnv):
         self._sensor_fields = perception.storage_fields if perception is not None else ()
         if perception is not None:
             for field in self._sensor_fields:
-                group = self.observation_spec[field.name]
-                if group.history_length != 1 or math.prod(group.frame_space.shape) != field.per_env_numel:
+                # Flattened term-major histories can look like one wide frame in the group spec.
+                terms = self._observation_manager.groups[field.name].terms
+                size = math.prod(self.observation_spec[field.name].frame_space.shape)
+                if size != field.per_env_numel or any(term.history_length > 1 for term in terms):
                     raise ValueError(
                         f"Perception observation {field.name!r} requires one frame of shape {field.per_env_shape}"
                     )

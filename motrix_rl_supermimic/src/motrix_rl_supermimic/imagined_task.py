@@ -188,6 +188,7 @@ class ImaginedTask:
             names = {field.name for field in self.perception.storage_fields}
             cfg = copy(cfg)
             cfg.observations = {k: group for k, group in cfg.observation_group_cfgs().items() if k not in names}
+        self.reference_action = cfg.reference_action
         self.build_policy = cfg.build_policy
         with torch.device(device):
             if cfg.shared_cfgs():

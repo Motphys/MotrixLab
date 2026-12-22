@@ -22,40 +22,21 @@ from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.world_state import WorldState, WorldStateManager
 
 __all__ = [
-    "Activation",
     "Critic",
     "NormStatsView",
     "Policy",
     "PolicyBase",
     "RunningNorm",
     "WorldModel",
-    "build_activation",
     "build_policy",
     "mlp",
     "resolve_amp_dtype",
     "run_mlp",
 ]
 
-Activation = Literal["elu", "relu", "tanh"]
-_ACTIVATIONS: dict[Activation, type[nn.Module]] = {"elu": nn.ELU, "relu": nn.ReLU, "tanh": nn.Tanh}
-
-
-def build_activation(act: Activation | type[nn.Module]) -> nn.Module:
-    """Build an activation from the shared name set or an activation class."""
-    if isinstance(act, str):
-        try:
-            act = _ACTIVATIONS[act]
-        except KeyError as exc:
-            raise ValueError(f"Unknown activation {act!r}; expected 'elu', 'relu' or 'tanh'") from exc
-    return act()
-
 
 def mlp(
-    inp: int,
-    hidden: list[int],
-    out: int,
-    act: Activation | type[nn.Module] = nn.ELU,
-    layer_norm: bool = False,
+    inp: int, hidden: list[int], out: int, act: type[nn.Module] = nn.ELU, layer_norm: bool = False
 ) -> nn.Sequential:
     layers: list[nn.Module] = []
     d = inp
@@ -63,7 +44,7 @@ def mlp(
         layers.append(nn.Linear(d, h))
         if layer_norm:
             layers.append(nn.LayerNorm(h))
-        layers.append(build_activation(act))
+        layers.append(act())
         d = h
     layers.append(nn.Linear(d, out))
     return nn.Sequential(*layers)
@@ -274,11 +255,14 @@ class WorldModel(nn.Module):
             raise ValueError("Compiled world-model normalizer updates require CUDA")
         self.update_norms = torch.compile(self.update_norms, fullgraph=True, dynamic=False)
 
-    def transition(
-        self, state: WorldState, action: torch.Tensor, context: torch.Tensor, latent: torch.Tensor | None = None
-    ) -> tuple[WorldState, torch.Tensor | None, torch.Tensor]:
-        """Advance all state terms and the optional code, retaining predictor outputs for supervision."""
-        inputs = self.in_norm(self._inputs(state, self.world_state.features(state), action, context))
+    def predict(self, features: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        """Predict physical targets from precomputed features and context."""
+        return self._predict(torch.cat((features, action, context), -1), None)[0]
+
+    def _predict(
+        self, inputs: torch.Tensor, latent: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        inputs = self.in_norm(inputs)
         if latent is not None:
             inputs = torch.cat((inputs, self.latent(latent)), -1)
         out = run_mlp(self.net, inputs, self.amp_dtype)
@@ -286,9 +270,17 @@ class WorldModel(nn.Module):
         prediction = raw * self.out_norm.std() + self.out_norm.mean
         if self.output_norm_mask is not None:
             prediction = torch.where(self.output_norm_mask, prediction, raw)
-        state = self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
         if latent is not None:
             latent = self.latent.integrate(latent, out[..., self.out_dim :])
+        return prediction, latent, raw
+
+    def transition(
+        self, state: WorldState, action: torch.Tensor, context: torch.Tensor, latent: torch.Tensor | None = None
+    ) -> tuple[WorldState, torch.Tensor | None, torch.Tensor]:
+        """Advance all state terms and the optional code, retaining predictor outputs for supervision."""
+        inputs = self._inputs(state, self.world_state.features(state), action, context)
+        prediction, latent, raw = self._predict(inputs, latent)
+        state = self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
         return state, latent, raw
 
     def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
@@ -305,22 +297,22 @@ class WorldModel(nn.Module):
 
 
 class PolicyBase(nn.Module):
-    """Policy interface shared by training, snapshot publication and inference."""
+    """Policy interface shared by training, snapshot publication and inference.
 
-    enc: nn.Module
-    dec: nn.Module
+    The collector receives parameters and declared normalizers. Other policy
+    buffers must be constant and reproducible from the task configuration.
+    """
 
-    def __init__(self, obs_dim: int, goal_dim: int, *, latent_dim: int = 0) -> None:
+    # Only policies using Muon need to identify the MLPs whose hidden weights it updates.
+    muon_mlps: tuple[nn.Module, ...] = ()
+
+    def __init__(self, obs_dim: int, goal_dim: int) -> None:
         super().__init__()
         self.obs_norm = RunningNorm(obs_dim)
         self.goal_norm = RunningNorm(goal_dim)
-        self.latent_norm = RunningNorm(latent_dim) if latent_dim else None
 
     def normalizers(self) -> dict[str, RunningNorm]:
-        norms = {"obs_norm": self.obs_norm, "goal_norm": self.goal_norm}
-        if self.latent_norm is not None:
-            norms["latent_norm"] = self.latent_norm
-        return norms
+        return {"obs_norm": self.obs_norm, "goal_norm": self.goal_norm}
 
     def encode_goal(self, goal: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
@@ -348,16 +340,16 @@ class Policy(PolicyBase):
         hidden: tuple[int, ...] = (2048, 1024, 512, 256),
         reference_action: nn.Module | None = None,
         amp_dtype: torch.dtype | None = None,
-        latent_dim: int = 0,
     ) -> None:
-        super().__init__(obs_dim, goal_dim, latent_dim=latent_dim)
+        super().__init__(obs_dim, goal_dim)
         self.hist = hist
         self.amp_dtype = amp_dtype
         # Task-supplied frozen base-action module; the policy output becomes a
         # residual on top of it. Its buffers follow .to(device/dtype).
         self.reference_action = reference_action
         self.enc = mlp(goal_dim, list(hidden), z_dim)
-        self.dec = mlp(z_dim + obs_dim * hist + latent_dim, list(hidden), action_dim)
+        self.dec = mlp(z_dim + obs_dim * hist, list(hidden), action_dim)
+        self.muon_mlps = (self.enc, self.dec)
         with torch.no_grad():
             self.dec[-1].weight.mul_(0.01)
             self.dec[-1].bias.zero_()
@@ -371,14 +363,11 @@ class Policy(PolicyBase):
         obs_hist: torch.Tensor,
         goal: torch.Tensor,
         z: torch.Tensor | None = None,
-        latent: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """obs_hist: (B, hist, obs_dim) noisy observations, newest last."""
         z = self.encode_goal(goal) if z is None else z
-        parts = [z, self.obs_norm(obs_hist).flatten(-2)]
-        if latent is not None:
-            parts.append(self.latent_norm(latent))
-        correction = run_mlp(self.dec, torch.cat(parts, -1), self.amp_dtype)
+        o = self.obs_norm(obs_hist).flatten(-2)
+        correction = run_mlp(self.dec, torch.cat((z, o), -1), self.amp_dtype)
         if self.reference_action is None:
             return correction
         return self.reference_action(goal) + correction
@@ -392,7 +381,6 @@ def build_policy(
     device: str,
     *,
     observation_spec: ObservationGroupSpec,
-    latent_dim: int = 0,
     reference_action: nn.Module | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> Policy:
@@ -403,9 +391,8 @@ def build_policy(
         action_dim,
         hist=observation_spec.history_length,
         z_dim=cfg.z_dim,
-        latent_dim=latent_dim,
         reference_action=reference_action,
-        amp_dtype=amp_dtype if cfg.policy_autocast else None,
+        amp_dtype=amp_dtype,
         **kw,
     ).to(device)
 
