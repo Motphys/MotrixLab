@@ -44,13 +44,12 @@ from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import GpuIpcWeightSender, HostWeightSender, WeightChannelShared
 from motrix_rl.worker import WorkerHandle, WorkerPlacement, WorkerRuntime
 from motrix_rl_supermimic.collector import CollectorReport, CollectorStartup, CollectorWorker
-from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.config import SuperMimicCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.networks import NormStatsView, resolve_amp_dtype
-from motrix_rl_supermimic.perception import sensor_history
+from motrix_rl_supermimic.perception import sensor_frames
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import transition_schema
 from motrix_rl_supermimic.scheduling import UpdateCredit
@@ -487,9 +486,6 @@ class SuperMimicTrainer(TrainerBase):
             pi.eval()
             result = env.state
             renderer = create_renderer(env, self._context.render)
-            cache_play_latents = encoder is not None and encoder.history_mode == "all" and encoder.framewise_history
-            play_latent_history: CollectorHistory | None = None
-            previous_done: torch.Tensor | None = None
             try:
                 with torch.inference_mode():
                     while True:
@@ -501,22 +497,12 @@ class SuperMimicTrainer(TrainerBase):
                         with execution_device_context(device):
                             latent = None
                             if encoder is not None:
-                                raw = sensor_history(result.obs.groups, inference_fields)
+                                raw = sensor_frames(result.obs.groups, inference_fields)
                                 raw = {f.name: raw[f.name].to(device, dtype=f.dtype) for f in inference_fields}
-                                if cache_play_latents:
-                                    if play_latent_history is None:
-                                        play_latent_history = CollectorHistory(encoder(raw))
-                                    else:
-                                        assert previous_done is not None
-                                        latest = {k: v[:, -1] for k, v in raw.items()}
-                                        play_latent_history.append(encoder(latest), previous_done)
-                                    latent = play_latent_history.window
-                                else:
-                                    latent = encoder.encode_history(raw)
+                                latent = encoder(raw)
                             goal = result.obs["goal"].to(device)
                             actions = pi(obs, goal, latent=latent)
                         result = env.step(actions.to(env.device))
-                        previous_done = result.done.to(device)
                         if renderer is not None and renderer.render() is False:
                             break
                         if not (self._context.render and self._context.render.record):

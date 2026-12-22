@@ -192,7 +192,6 @@ class ReplayBuffer:
         hist: int,
         *,
         valid_frames: Callable[[torch.Tensor], torch.Tensor] | None = None,
-        latest_perception_only: bool = False,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         """Select valid starts before gathering their oldest-first observation histories.
 
@@ -248,9 +247,7 @@ class ReplayBuffer:
         hrows = self._row(age.unsqueeze(-1) - back)
         henv = env.unsqueeze(-1).expand_as(hrows)
         keys = ("s", "a_prev", "xi", "f")
-        start = {k: self.data[k][row, env] for k in keys}
+        start = {k: self.data[k][row, env] for k in (*keys, *self.inference_fields)}
         hist_d = {k: self.data[k][hrows, henv] for k in keys}
-        for k in self.inference_fields:
-            hist_d[k] = self.data[k][row, env].unsqueeze(1) if latest_perception_only else self.data[k][hrows, henv]
         hist_d["index"] = index
         return start, hist_d

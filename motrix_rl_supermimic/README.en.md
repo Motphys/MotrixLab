@@ -36,7 +36,7 @@ The real environment and imagined task reuse numerical terms but do not share mu
 
 Tasks can start with proprioception alone. For features such as local terrain heights that can be computed from the current predicted state, provide differentiable functions in [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py). The world model recomputes these inputs in order at every step without storing or predicting them.
 
-Sensor-conditioned tasks connect through `SuperMimicEnvCfg.perception` and may provide custom encoders for multimodal inputs; see the [perception implementation](src/motrix_rl_supermimic/perception.py) and [tests](tests/test_perception.py).
+Sensor-conditioned tasks connect through `SuperMimicEnvCfg.perception`. The policy uses the current sensor code alongside proprioceptive history. The world model predicts the next code at each step. See the [perception implementation](src/motrix_rl_supermimic/perception.py) and [tests](tests/test_perception.py).
 
 A minimal task that requires no physics engine is available as a [test example](tests/_supermimic_toy.py). It illustrates task assembly and validation and is not distributed with the runtime package.
 

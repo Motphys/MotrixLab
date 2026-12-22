@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Literal
 
 import torch
 from torch import nn
@@ -19,39 +18,20 @@ from motrix_rl.transport.schema import TransitionField
 from motrix_rl_supermimic.networks import Activation, build_activation
 
 Raw = Mapping[str, torch.Tensor]
-HistoryMode = Literal["all", "latest"]
 _CHUNK = 1024
 
 
 class PerceptionEncoder(nn.Module, ABC):
     """Deployable mapping from named sensor tensors to one code per frame."""
 
-    def __init__(self, latent_dim: int, history_mode: HistoryMode = "all") -> None:
+    def __init__(self, latent_dim: int) -> None:
         super().__init__()
-        if history_mode not in ("all", "latest"):
-            raise ValueError(f"Unknown perception history mode {history_mode!r}")
         self.latent_dim = latent_dim
-        self.history_mode = history_mode
 
     @abstractmethod
     def forward(self, raw: Raw) -> torch.Tensor:
         """Preserve leading batch dimensions of the named input fields."""
         raise NotImplementedError
-
-    def encode_history(self, raw: Raw) -> torch.Tensor:
-        """Encode oldest-first frames with the current inference weights.
-
-        Returns ``(batch, 1, latent_dim)`` when ``history_mode == "latest"`` and
-        ``(batch, time, latent_dim)`` when ``history_mode == "all"``.
-        """
-        if self.history_mode == "latest":
-            return self({k: x[:, -1:] for k, x in raw.items()})
-        return self(raw)
-
-    @property
-    def framewise_history(self) -> bool:
-        """Whether ``encode_history`` is the default per-frame implementation."""
-        return type(self).encode_history is PerceptionEncoder.encode_history
 
 
 class PerceptionModel(nn.Module):
@@ -84,15 +64,9 @@ class PerceptionModel(nn.Module):
 
 @configclass
 class PerceptionCfg(ABC):
-    """Each replay field names a Manager observation group with the same frame layout."""
+    """Each replay field names a single-frame Manager observation group."""
 
     queries: tuple[SimDataQuery, ...] = ()
-    history_mode: HistoryMode = "all"
-
-    def history_length(self, policy_history: int) -> int:
-        if self.history_mode not in ("all", "latest"):
-            raise ValueError(f"Unknown perception history mode {self.history_mode!r}")
-        return 1 if self.history_mode == "latest" else policy_history
 
     @property
     @abstractmethod
@@ -119,9 +93,9 @@ class PerceptionCfg(ABC):
         raise NotImplementedError
 
 
-def sensor_history(obs: Raw, fields: tuple[TransitionField, ...]) -> dict[str, torch.Tensor]:
-    """Restore (batch, time, *field_shape) from published Manager observations."""
-    return {f.name: obs[f.name].reshape(len(obs[f.name]), -1, *f.per_env_shape) for f in fields}
+def sensor_frames(obs: Raw, fields: tuple[TransitionField, ...]) -> dict[str, torch.Tensor]:
+    """Restore (batch, *field_shape) from single-frame Manager observations."""
+    return {f.name: obs[f.name].reshape(len(obs[f.name]), *f.per_env_shape) for f in fields}
 
 
 class ImageEncoder2D(PerceptionEncoder):
@@ -133,10 +107,9 @@ class ImageEncoder2D(PerceptionEncoder):
         in_channels: int,
         input_key: str,
         activation: Activation = "elu",
-        history_mode: HistoryMode = "all",
         input_scale: float = 1.0,
     ) -> None:
-        super().__init__(latent_dim, history_mode)
+        super().__init__(latent_dim)
         self.input_key = input_key
         self.input_scale = input_scale
         self.net = nn.Sequential(
@@ -269,7 +242,6 @@ class ImagePerceptionCfg(PerceptionCfg):
             in_channels=self.in_channels,
             input_key=self.input_key,
             activation=self.activation,
-            history_mode=self.history_mode,
             input_scale=1 / 255 if self.dtype == torch.uint8 else 1,
         )
         decoder = ImageDecoder2D(

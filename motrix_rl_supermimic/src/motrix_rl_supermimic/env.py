@@ -26,7 +26,7 @@ from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg
 from motrix_rl_supermimic.networks import PolicyBase, build_policy
-from motrix_rl_supermimic.perception import PerceptionCfg, Raw, sensor_history
+from motrix_rl_supermimic.perception import PerceptionCfg, Raw, sensor_frames
 from motrix_rl_supermimic.recorder import TransitionRecorder
 from motrix_rl_supermimic.reference_command import ReferenceCommand
 from motrix_rl_supermimic.world_context import WorldContext, WorldContextTermCfg
@@ -60,7 +60,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
     ) -> PolicyBase:
         """Construct the same actor for learning, collection and playback."""
         latent_dim = agent.perception_latent_dim if self.perception is not None else 0
-        latent_hist = self.perception.history_length(policy.history_length) if self.perception is not None else 0
         return build_policy(
             agent,
             policy.frame_space.shape[0],
@@ -69,7 +68,6 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
             "cpu",
             observation_spec=policy,
             latent_dim=latent_dim,
-            latent_hist=latent_hist,
             reference_action=self.reference_action() if agent.pi_ref_skip else None,
             amp_dtype=amp_dtype,
         )
@@ -94,68 +92,32 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
         """
         cfg = copy(self)
         groups = self.observation_group_cfgs()
-        term_groups = self.observation_cfgs()
-        if self.perception is not None:
-            # Projection erases the history that Manager will publish during play.
-            def history(name: str) -> int:
-                group = groups[name]
-                terms = term_groups[name]
-                if isinstance(group, ManagerObservationGroupCfg) and group.history_length is not None:
-                    layouts = {(group.history_length, group.flatten_history_dim)}
-                else:
-                    layouts = {(term.history_length, term.flatten_history_dim) for term in terms.values()}
-                if len(terms) > 1 and any(length > 1 and flat for length, flat in layouts):
-                    raise ValueError(f"Observation group {name!r} requires frame-major history")
-                lengths = {max(1, length) for length, _ in layouts}
-                if len(lengths) != 1:
-                    raise ValueError(f"Observation group {name!r} requires a uniform history length")
-                return lengths.pop()
-
-            policy_history = history("policy")
-            expected_history = self.perception.history_length(policy_history)
-            for name in self.perception.inference_fields:
-                obs_history = history(name)
-                if self.perception.history_mode == "all" and obs_history != expected_history:
-                    raise ValueError(
-                        f"Perception observation {name!r} must match policy history_length={expected_history}"
-                    )
-
-        cfg.observations = {
-            "policy": self._collector_frame_group(groups["policy"], term_groups["policy"]),
-            "goal": groups["goal"],
-        }
-        if self.perception is not None:
-            for field in self.perception.storage_fields:
-                name = field.name
-                cfg.observations[name] = self._collector_frame_group(groups[name], term_groups[name])
-        return cfg
-
-    @staticmethod
-    def _collector_frame_group(
-        source: ManagerObservationGroupCfg | dict[str, ObservationTermCfg],
-        terms: dict[str, ObservationTermCfg],
-    ) -> ManagerObservationGroupCfg | dict[str, ObservationTermCfg]:
+        source = groups["policy"]
+        policy: ManagerObservationGroupCfg | dict[str, ObservationTermCfg]
         if isinstance(source, ManagerObservationGroupCfg):
-            frames = copy(source)
-            frames.terms = source.terms.copy()
-            if source.history_length is not None:
-                frames.history_length = 1
-                if source.history_length == 0:
-                    frames.flatten_history_dim = True
-                return frames
+            policy = copy(source)
+            policy.terms = source.terms.copy()
         else:
-            frames = {}
-
-        for name, term in terms.items():
-            frame = copy(term)
-            frame.history_length = 1
-            # Match the published layout of terms that originally had no time axis.
-            frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
-            if isinstance(frames, ManagerObservationGroupCfg):
-                frames.terms[name] = frame
-            else:
-                frames[name] = frame
-        return frames
+            policy = {}
+        if isinstance(source, ManagerObservationGroupCfg) and source.history_length is not None:
+            policy.history_length = 1
+            if source.history_length == 0:
+                policy.flatten_history_dim = True
+        else:
+            for name, term in self.observation_cfgs()["policy"].items():
+                frame = copy(term)
+                frame.history_length = 1
+                # History-free terms publish flat features even when their
+                # otherwise-unused flatten_history_dim setting is False.
+                frame.flatten_history_dim = term.flatten_history_dim if term.history_length else True
+                if isinstance(policy, ManagerObservationGroupCfg):
+                    policy.terms[name] = frame
+                else:
+                    policy[name] = frame
+        cfg.observations = {"policy": policy, "goal": groups["goal"]}
+        if self.perception is not None:
+            cfg.observations.update({f.name: groups[f.name] for f in self.perception.storage_fields})
+        return cfg
 
     def for_imagined(self) -> SuperMimicEnvCfg:
         """Return the config variant used to assemble the imagined program."""
@@ -265,13 +227,9 @@ class SuperMimicEnv(ManagerEnv):
         if perception is not None:
             for field in self._sensor_fields:
                 group = self.observation_spec[field.name]
-                if math.prod(group.frame_space.shape) != field.per_env_numel or (
-                    field.name in perception.inference_fields
-                    and perception.history_mode == "all"
-                    and group.history_length != self.observation_spec.policy.history_length
-                ):
+                if group.history_length != 1 or math.prod(group.frame_space.shape) != field.per_env_numel:
                     raise ValueError(
-                        f"Perception observation {field.name!r} does not match its frame or history layout"
+                        f"Perception observation {field.name!r} requires one frame of shape {field.per_env_shape}"
                     )
         goal = self.observation_spec["goal"]
         if len(goal.space.shape) != 1 or any(
@@ -314,8 +272,8 @@ class SuperMimicEnv(ManagerEnv):
     def _pre_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
         self._transition_capture.begin()
         if self._frames:
-            for key, frames in sensor_history(state.obs.groups, self._sensor_fields).items():
-                self._frames[key].copy_(frames[:, -1])
+            for key, frame in sensor_frames(state.obs.groups, self._sensor_fields).items():
+                self._frames[key].copy_(frame)
         self._recorder.episode_step.copy_(state.episode_steps)
 
     def _post_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
@@ -331,8 +289,8 @@ class SuperMimicEnv(ManagerEnv):
             rows = env_ids
             if self._final_obs is not None:
                 final = self._final_obs
-                frames = sensor_history(final.obs.groups, self._sensor_fields)
-                self._reset_frames.append((final.env_ids, {k: x[:, -1] for k, x in frames.items()}))
+                frames = sensor_frames(final.obs.groups, self._sensor_fields)
+                self._reset_frames.append((final.env_ids, frames))
                 rows = env_ids[~self._truncated[env_ids]]
             if rows.numel():
                 captured = self.cfg.perception.capture_rows(self._sensor_views, rows)
@@ -349,9 +307,9 @@ class SuperMimicEnv(ManagerEnv):
     def compute_observation(self, state: ArrayEnvState) -> None:
         super().compute_observation(state)
         if self._reset_frames is not None:
-            for k, x in sensor_history(state.obs.groups, self._sensor_fields).items():
+            for k, x in sensor_frames(state.obs.groups, self._sensor_fields).items():
                 target = self._next_frames[k]
-                target.copy_(x[:, -1])
+                target.copy_(x)
                 for rows, terminal in self._reset_frames:
                     target[rows] = terminal[k].to(target.dtype)
             self._reset_frames = None

@@ -12,13 +12,12 @@ import torch
 from _helpers import ingest_toy_steps, make_toy, make_toy_task
 from _supermimic_toy import POSITION, ToyEnvCfg, ToyImaginationCfg, ToyImaginationTerm
 from _supermimic_toy import register as register_toy
-from motrix_rl_supermimic.collector_history import PerceptionHistoryCache
 from motrix_rl_supermimic.collector_inputs import CollectorInputs
 from motrix_rl_supermimic.config import AgentCfg, PerceptionTrainerCfg, SuperMimicCfg, TrainerCfg
 from motrix_rl_supermimic.env import SuperMimicEnv
 from motrix_rl_supermimic.learner import Learner
 from motrix_rl_supermimic.networks import WorldModel
-from motrix_rl_supermimic.perception import ImagePerceptionCfg, PerceptionEncoder, PerceptionModel, sensor_history
+from motrix_rl_supermimic.perception import ImagePerceptionCfg, PerceptionEncoder, PerceptionModel, sensor_frames
 from motrix_rl_supermimic.replay import ReplayBuffer, transition_schema
 from motrix_rl_supermimic.trainer import SuperMimicTrainer
 from motrix_rl_supermimic.transitions import Transitions
@@ -85,7 +84,7 @@ class _Sensors(ToyEnvCfg):
         super().__post_init__()
         for k, offset in (("range", 0.1), ("clean", 0.0)):
             self.observations[k] = ManagerObservationGroupCfg(
-                history_length=2, terms={"image": _ImageTerm(offset=offset)}
+                history_length=1, terms={"image": _ImageTerm(offset=offset)}
             )
 
 
@@ -171,8 +170,8 @@ def test_training_and_resume(tmp_path: Path, joint: bool, mode: str) -> None:
 
 
 @pytest.mark.parametrize("channels,dtype", [(3, torch.uint8), (4, torch.float16)])
-def test_image_channels_and_history(channels: int, dtype: torch.dtype) -> None:
-    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="camera", in_channels=channels, dtype=dtype, history_mode="latest")
+def test_image_channels_and_dynamics_targets(channels: int, dtype: torch.dtype) -> None:
+    cfg = ImagePerceptionCfg(shape=(3, 5), input_key="camera", in_channels=channels, dtype=dtype)
     model = cfg.build_model(7)
     images = torch.arange(2 * 3 * channels * 15).reshape(2, 3, channels, 3, 5).to(dtype)
     schema = transition_schema(state_dim=1, context_dim=0, action_dim=1, perception=cfg)
@@ -184,11 +183,9 @@ def test_image_channels_and_history(channels: int, dtype: torch.dtype) -> None:
     sample = replay.sample_windows(2, 1)
     assert sample["next_camera"].shape == (2, 1, channels, 3, 5)
     raw = {"camera": images}
-    encoded = model.encoder.encode_history(raw)
-    assert encoded.shape == (2, 1, 7)
-    torch.testing.assert_close(encoded, model.encoder({"camera": images[:, -1:]}))
     codes = model.encode_targets(raw)
     assert codes.shape == (2, 3, 7) and not codes.requires_grad
+    torch.testing.assert_close(codes[:, -1], model.encoder({"camera": images[:, -1]}))
     assert model.decoder(codes[:, 0]).shape == images[:, 0].shape
     loss = model.backward_representation(
         {**raw, "next_camera": images, "mask": torch.ones(2, 3)}, budget=2, autocast_dtype=None
@@ -202,11 +199,9 @@ def test_only_inference_fields_cross_to_collector_device() -> None:
     cfg = ImagePerceptionCfg(shape=(3, 5), input_key="rgb", in_channels=3, dtype=torch.uint8, target_key="clean")
     transfer = CollectorInputs(2, 4, 1, torch.device("cuda"), inference_fields=cfg.inference_layout)
     rgb = torch.randint(256, (2, 3, 3, 5), dtype=torch.uint8)
-    raw = sensor_history({"rgb": rgb, "clean": torch.empty_like(rgb)}, cfg.inference_layout)
+    raw = sensor_frames({"rgb": rgb, "clean": torch.empty_like(rgb)}, cfg.inference_layout)
     assert set(raw) == {"rgb"}
-    result = transfer.transfer(
-        torch.zeros(2, 4), torch.zeros(2, 1), torch.zeros(2, dtype=torch.bool), perception={"rgb": raw["rgb"][:, 0]}
-    )
+    result = transfer.transfer(torch.zeros(2, 4), torch.zeros(2, 1), torch.zeros(2, dtype=torch.bool), perception=raw)
     assert set(result.perception) == {"rgb"}
     torch.testing.assert_close(result.perception["rgb"].cpu(), rgb)
     transfer.finish()
@@ -254,7 +249,7 @@ def test_decoder_free_training_clips_gradients_and_owns_batch_norm_updates(tmp_p
     encoder = learner.perception.encoder
     ingest_toy_steps(learner, env, 8)
     assert encoder.norm.num_batches_tracked.item() == 0
-    learner.observation_history(learner.starts()[1])
+    learner.policy_update()
     assert encoder.norm.num_batches_tracked.item() == 0
 
     learner.wm_update()
@@ -330,9 +325,9 @@ def test_native_camera_vector_channels_match_the_published_frame() -> None:
 
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize(("mode", "history_mode"), [("ema", "latest"), ("running", "all")])
-def test_perception_compiled_graph_replay_with_overlap(tmp_path: Path, mode: str, history_mode: str) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_Depth(history_mode=history_mode))
+@pytest.mark.parametrize("mode", ["ema", "running"])
+def test_perception_compiled_graph_replay_with_overlap(tmp_path: Path, mode: str) -> None:
+    cfg = _Sensors(goal_frames=2, perception=_Depth())
     config = _config()
     t = config.trainer
     t.amp = "bf16"
@@ -423,61 +418,24 @@ def test_buffer_only_pretrained_encoder_snapshot_roundtrip() -> None:
         assert torch.equal(target.encoder.indices, model.indices)
 
 
-def test_training_rejects_mismatched_sensor_history_before_projection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from motrix_rl_supermimic.trainer import SuperMimicTrainer
-
-    from motrix_env_core.registry import EnvBuildSpec
-    from motrix_rl.contracts import TrainerContext
-
+def test_sensor_group_must_publish_one_frame() -> None:
     cfg = _Sensors()
-    env = make_toy(cfg=cfg)
-    cfg.observations["range"].history_length = None  # single frame from the term
-    spec = EnvBuildSpec(type(env), cfg)
-    monkeypatch.setattr(TrainerContext, "resolve_env", lambda self: spec)
-    algo = _config()
-    algo.device = "cpu"
-    context = TrainerContext(
-        run=None,
-        env_name="supermimic-toy",
-        run_dir=tmp_path,
-        checkpoint_dir=tmp_path,
-        sim=None,
-        checkpoint_format="pt",
-        num_envs=1,
-        play_num_envs=1,
-        seed=0,
-        rl_cfg=algo,
-        logging=None,
-        checkpoint=None,
-    )
-    with pytest.raises(ValueError, match="range.*policy history_length=2"):
-        SuperMimicTrainer(context=context).train()
-
-    cfg.observations["range"].terms["image"].history_length = 2
-    cfg.observations["clean"].history_length = 0  # training-only targets need no history
-    projected = cfg.for_collection()
-    assert projected.observation_cfgs()["range"]["image"].history_length == 1
-    make_toy(cfg=cfg).reset()
+    cfg.observations["range"].history_length = 2
+    with pytest.raises(ValueError, match="range.*one frame"):
+        make_toy(cfg=cfg.for_collection()).reset()
 
 
-def test_latest_policy_decouples_latent_history_from_obs_history(tmp_path: Path) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_Depth(history_mode="latest"))
+def test_replay_uses_current_sensor_frame_with_proprioceptive_history(tmp_path: Path) -> None:
+    cfg = _Sensors(goal_frames=2)
     cfg.observations["policy"].history_length = 4
-    cfg.observations["range"].history_length = 1
     env = make_toy(4, cfg.for_collection())
     env.reset()
     learner = Learner(_config(), make_toy_task(cfg=cfg), 4, cfg.ctrl_dt, "cpu", tmp_path)
-    assert learner.pi.hist == 4
-    assert learner.pi.latent_hist == 1
-    obs_dim = learner.task.heads.observation_dim
-    expected_in = learner.cfg.agent.z_dim + obs_dim * 4 + learner.cfg.agent.perception_latent_dim * 1
-    assert learner.pi.dec[0].in_features == expected_in
     ingest_toy_steps(learner, env, 10)
-    obs, latent = learner.observation_history(learner.starts()[1])
+    start, history = learner.starts()
+    obs = learner.observation_history(history)
     assert obs.shape[1] == 4
-    assert latent is not None and latent.shape[1] == 1
+    torch.testing.assert_close(start["range"].flatten(1), _image(start["s"][:, :1], 0.1).half())
     learner.wm_update()
     learner.policy_update()
 
@@ -496,52 +454,20 @@ def test_shared_activation_builder_supports_appo_set_and_rejects_unknown() -> No
         build_activation("swish")  # type: ignore[arg-type]
 
 
-class _HistoryEncoder(PerceptionEncoder):
-    def __init__(self, latent_dim: int, history_mode: str) -> None:
-        super().__init__(latent_dim, history_mode)
-        self.projection = torch.nn.Linear(15, latent_dim)
-
-    def forward(self, raw: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        return self.projection(raw["range"].float().flatten(-3))
-
-
-class _TemporalEncoder(_HistoryEncoder):
-    def encode_history(self, raw: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        # Repeated raw padding has distinct temporal codes: gathering the output
-        # a second time would incorrectly repeat the last cumulative value.
-        return self(raw).cumsum(dim=1)
-
-
-@configclass
-class _HistoryPerception(_Depth):
-    temporal: bool = False
-
-    def build_model(self, latent_dim: int) -> PerceptionModel:
-        encoder = _TemporalEncoder if self.temporal else _HistoryEncoder
-        return PerceptionModel(encoder(latent_dim, self.history_mode))
-
-
 class _PlayFinished(Exception):
     pass
 
 
-@pytest.mark.parametrize("mode", ["latest", "all", "temporal"])
-def test_direct_env_and_play_match_learner_and_collector_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
+def test_play_encodes_current_frame_across_resets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     register_toy()
     history_length = 4
-    sensors = _HistoryPerception(history_mode="latest" if mode == "latest" else "all", temporal=mode == "temporal")
-    cfg = _Sensors(goal_frames=2, perception=sensors)
+    cfg = _Sensors(goal_frames=2, perception=_Frozen())
     cfg.max_episode_seconds = 2 * cfg.ctrl_dt
     cfg.observations["policy"].history_length = history_length
-    cfg.observations["range"].history_length = 1 if mode == "latest" else history_length
-    cfg.observations["clean"].history_length = 1
-    # This exercises finalization without the collector's observation projection.
     env = SuperMimicEnv(cfg)
     env.reset()
     assert env.observation_spec.policy.history_length == history_length
-    assert env.observation_spec["range"].history_length == (1 if mode == "latest" else history_length)
+    assert env.observation_spec["range"].history_length == 1
     algo = _config()
     algo.device = "cpu"
     learner = Learner(algo, make_toy_task(cfg=cfg), 1, cfg.ctrl_dt, "cpu", tmp_path, seed=17)
@@ -574,54 +500,13 @@ def test_direct_env_and_play_match_learner_and_collector_history(
         logging=None,
         checkpoint=None,
     )
-    cache = None
     episode_steps = []
-    encoded_shapes = []
-    encoder_forward = _HistoryEncoder.forward
-
-    def record_encoding(encoder: _HistoryEncoder, raw: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        encoded_shapes.append(raw["range"].shape)
-        return encoder_forward(encoder, raw)
-
-    monkeypatch.setattr(_HistoryEncoder, "forward", record_encoding)
     policy_forward = type(learner.pi).forward
 
     def compare_latents(policy, obs, goal, *, latent=None):
-        nonlocal cache
-        # Capture only the production play encoder's work before reference calculations.
-        play_shapes = list(encoded_shapes)
-        encoded_shapes.clear()
-        step = int(env.state.episode_steps[0])
-        episode_steps.append(step)
-        raw = sensor_history(env.state.obs.groups, sensors.inference_layout)
-        raw = {f.name: raw[f.name].to(dtype=f.dtype) for f in sensors.inference_layout}
-        current = {k: x[:, -1] for k, x in raw.items()}
-        if cache is None:
-            cache = PerceptionHistoryCache(learner.perception.encoder, current, history_length)
-        else:
-            cache.append(current, env.state.done)
-        expected = learner.perception.encoder.encode_history(raw)
-        torch.testing.assert_close(latent, expected)
-        torch.testing.assert_close(cache.window(current), expected)
-        positions = torch.arange(history_length)[None]
-        history = {
-            "s": torch.zeros(1, history_length, learner.task.world_state.size),
-            "a_prev": torch.zeros(1, history_length, 1),
-            "xi": torch.zeros(1, history_length, learner.task.world_context.size),
-            "f": torch.zeros(1, history_length, dtype=torch.long),
-            "index": positions.clamp_min(max(0, history_length - 1 - step)),
-            **raw,
-        }
-        _, imagined_latent = learner.observation_history(history)
-        torch.testing.assert_close(imagined_latent, latent)
-        # Default all-history encoding caches subsequent steps as single frames.
-        if mode == "all":
-            assert play_shapes == [(1, history_length, 1, 3, 5) if len(episode_steps) == 1 else (1, 1, 3, 5)]
-        if mode == "temporal":
-            assert not learner.perception.encoder.framewise_history
-            assert step < history_length - 1
-            assert not torch.equal(latent[:, 0], latent[:, -1])
-        encoded_shapes.clear()
+        episode_steps.append(int(env.state.episode_steps[0]))
+        current = env.state.obs["range"].half().reshape(1, 1, 3, 5)
+        torch.testing.assert_close(latent, learner.perception.encoder({"range": current}))
         return policy_forward(policy, obs, goal, latent=latent)
 
     monkeypatch.setattr(type(learner.pi), "forward", compare_latents)
@@ -643,7 +528,7 @@ def test_direct_env_and_play_match_learner_and_collector_history(
 
 @pytest.mark.parametrize("env_ids", [None, (2, 0), ()])
 def test_ingest_keeps_owned_inputs_after_transport_release(tmp_path: Path, env_ids: tuple[int, ...] | None) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_HistoryPerception())
+    cfg = _Sensors(goal_frames=2, perception=_Frozen())
     env = make_toy(3, cfg.for_collection())
     env.reset()
     result = env.step(torch.tensor([[0.1], [0.2], [0.3]]))
@@ -680,7 +565,7 @@ def test_compile_wm_rejects_cuda_graph_loss(tmp_path: Path) -> None:
 def test_representation_declares_replay_window_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoder: bool, budget: int, initial_only: bool
 ) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_Depth() if decoder else _HistoryPerception())
+    cfg = _Sensors(goal_frames=2, perception=_Depth() if decoder else _Frozen())
     config = _config()
     config.trainer.perception.recon_budget = budget
     env = make_toy(4, cfg.for_collection())
@@ -706,7 +591,7 @@ def test_representation_declares_replay_window_inputs(
 @pytest.mark.integration
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_decoder_free_cuda_graph_trains_online_encoder(tmp_path: Path) -> None:
-    cfg = _Sensors(goal_frames=2, perception=_HistoryPerception())
+    cfg = _Sensors(goal_frames=2, perception=_BatchSensors())
     config = _config()
     config.trainer.cuda_graph_wm_loss = True
     env = make_toy(4, cfg.for_collection())

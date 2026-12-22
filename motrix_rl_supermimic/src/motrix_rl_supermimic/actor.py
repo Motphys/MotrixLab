@@ -90,10 +90,7 @@ class ActorRollout:
         policy_code = latent.detach() if latent is not None else None
         action = self.pi(obs, goal, z, latent=policy_code)
         frame = frame + 1
-        code = latent[:, -1] if latent is not None else None
-        state, successor, _ = self.wm.transition(state, action, context, code)
-        if successor is not None:
-            latent = successor[:, None] if latent.shape[1] == 1 else append_observation(latent, successor)
+        state, latent, _ = self.wm.transition(state, action, context, latent)
         ctx = self.contexts.policy_context(state, frame, xi, action, previous)
         observation = self.heads.observation(ctx)
         obs = append_observation(obs, observation)

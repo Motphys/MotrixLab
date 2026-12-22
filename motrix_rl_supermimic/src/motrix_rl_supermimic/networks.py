@@ -349,17 +349,15 @@ class Policy(PolicyBase):
         reference_action: nn.Module | None = None,
         amp_dtype: torch.dtype | None = None,
         latent_dim: int = 0,
-        latent_hist: int | None = None,
     ) -> None:
         super().__init__(obs_dim, goal_dim, latent_dim=latent_dim)
         self.hist = hist
-        self.latent_hist = (hist if latent_hist is None else latent_hist) if latent_dim else 0
         self.amp_dtype = amp_dtype
         # Task-supplied frozen base-action module; the policy output becomes a
         # residual on top of it. Its buffers follow .to(device/dtype).
         self.reference_action = reference_action
         self.enc = mlp(goal_dim, list(hidden), z_dim)
-        self.dec = mlp(z_dim + obs_dim * hist + latent_dim * self.latent_hist, list(hidden), action_dim)
+        self.dec = mlp(z_dim + obs_dim * hist + latent_dim, list(hidden), action_dim)
         with torch.no_grad():
             self.dec[-1].weight.mul_(0.01)
             self.dec[-1].bias.zero_()
@@ -379,7 +377,7 @@ class Policy(PolicyBase):
         z = self.encode_goal(goal) if z is None else z
         parts = [z, self.obs_norm(obs_hist).flatten(-2)]
         if latent is not None:
-            parts.append(self.latent_norm(latent).flatten(-2))
+            parts.append(self.latent_norm(latent))
         correction = run_mlp(self.dec, torch.cat(parts, -1), self.amp_dtype)
         if self.reference_action is None:
             return correction
@@ -395,7 +393,6 @@ def build_policy(
     *,
     observation_spec: ObservationGroupSpec,
     latent_dim: int = 0,
-    latent_hist: int | None = None,
     reference_action: nn.Module | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> Policy:
@@ -407,7 +404,6 @@ def build_policy(
         hist=observation_spec.history_length,
         z_dim=cfg.z_dim,
         latent_dim=latent_dim,
-        latent_hist=latent_hist,
         reference_action=reference_action,
         amp_dtype=amp_dtype if cfg.policy_autocast else None,
         **kw,

@@ -78,9 +78,7 @@ def test_collection_projection_preserves_inference_rng_and_transition_contract(e
         action_dim=task.heads.action_dim,
     )
 
-    history = CollectorHistory.from_frame(
-        collector.state.obs.policy.reshape(2, -1), full.observation_spec.policy.history_length
-    )
+    history = CollectorHistory(2, full.observation_spec.policy, torch.device("cpu"))
 
     def compare(operation: Callable[[SuperMimicEnv], ArrayEnvState]) -> None:
         rng = torch.get_rng_state()

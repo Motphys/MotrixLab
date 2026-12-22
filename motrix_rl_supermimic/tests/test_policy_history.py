@@ -83,7 +83,7 @@ def test_multiterm_frame_history_matches_replay_and_rolls_during_imagination(tmp
     # A replay start owns raw state/action frames, not pre-flattened term windows.
     ingest_toy_steps(learner, env, 5)
     _, history = learner.starts()
-    reconstructed, _ = learner.observation_history(history)
+    reconstructed = learner.observation_history(history)
     state, action = history["s"], history["a_prev"]
     expected = torch.cat((state[..., :1].sin(), state[..., :1].cos(), state[..., 1:], action), -1)
     torch.testing.assert_close(reconstructed, expected.gather(1, history["index"][..., None].expand_as(expected)))

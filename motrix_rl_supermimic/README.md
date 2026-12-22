@@ -36,7 +36,7 @@ SuperMimic 训练依赖 CUDA。任务包负责环境注册与训练配置，CLI 
 
 默认任务可只使用本体观测。若能从当前预测状态直接计算额外信息，例如机器人附近的地形高度，可在 [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py) 中按顺序提供可微函数。世界模型在每步重新计算这些输入，无需存储或预测它们。
 
-相机等传感器任务通过 `SuperMimicEnvCfg.perception` 接入采集与策略推理，并可用自定义编码器处理多模态输入；接口与示例见[感知实现](src/motrix_rl_supermimic/perception.py)和[测试](tests/test_perception.py)。
+相机等传感器任务通过 `SuperMimicEnvCfg.perception` 接入采集与策略推理。策略使用当前帧的感知编码和本体观测历史，世界模型逐步预测下一帧编码。接口与示例见[感知实现](src/motrix_rl_supermimic/perception.py)和[测试](tests/test_perception.py)。
 
 一个不依赖物理引擎的最小任务见[测试示例](tests/_supermimic_toy.py)。它用于说明任务组装与验证接口，不随运行时包分发。
 

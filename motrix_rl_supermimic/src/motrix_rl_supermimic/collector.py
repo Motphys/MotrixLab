@@ -33,10 +33,11 @@ from motrix_rl.log.timing import TimingReport, TimingScope
 from motrix_rl.transport.schema import TransitionSchema
 from motrix_rl.transport.weight_channel import WeightChannelShared, weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
-from motrix_rl_supermimic.collector_history import CollectorHistory, PerceptionHistoryCache
+from motrix_rl_supermimic.collector_history import CollectorHistory
 from motrix_rl_supermimic.collector_inputs import CollectorInputs, InferenceInputs
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.env import SuperMimicEnv, SuperMimicEnvCfg
+from motrix_rl_supermimic.perception import sensor_frames
 from motrix_rl_supermimic.randomness import derive_seed, model_initialization, resolve_seed
 from motrix_rl_supermimic.replay import transition_schema
 from motrix_rl_supermimic.transport import CollectorWeights, connect_producer
@@ -171,7 +172,7 @@ class CollectorWorker(Worker):
                 def read_inputs() -> InferenceInputs:
                     frame = result.obs["policy"].reshape(self.num_envs, obs_dim)
                     goal = result.obs["goal"]
-                    raw = {f.name: result.obs[f.name].reshape(self.num_envs, *f.per_env_shape) for f in fields}
+                    raw = sensor_frames(result.obs.groups, fields)
                     if inputs is not None:
                         return inputs.transfer(frame, goal, result.done, perception=raw)
                     return InferenceInputs(
@@ -182,12 +183,8 @@ class CollectorWorker(Worker):
                     )
 
                 current = read_inputs()
-                length = self.policy_input_spec.history_length
-                history = CollectorHistory.from_frame(current.frame, length)
-                with execution_device_context(inference_dev):
-                    perception_cache = (
-                        PerceptionHistoryCache(encoder, current.perception, length) if encoder is not None else None
-                    )
+                history = CollectorHistory(self.num_envs, self.policy_input_spec, inference_dev)
+                history.initialize(current.frame)
                 collector_metrics = CollectorMetrics(
                     num_envs=self.num_envs, device=env_device, collect_episode_deltas=True
                 )
@@ -200,15 +197,10 @@ class CollectorWorker(Worker):
                         with perf.scope("collector"):
                             if block_step == 0:
                                 with perf.scope("weight_load"), execution_device_context(inference_dev):
-                                    if weights.load() and perception_cache is not None:
-                                        perception_cache.invalidate()
+                                    weights.load()
                             with perf.scope("policy_inference"), execution_device_context(inference_dev):
                                 obs = history.window
-                                latent = (
-                                    perception_cache.window(current.perception)
-                                    if perception_cache is not None
-                                    else None
-                                )
+                                latent = encoder(current.perception) if encoder is not None else None
                                 action = pi(obs, current.goal, latent=latent).to(env_device)
                                 noise = torch.randn(
                                     action.shape, dtype=action.dtype, device=env_device, generator=exploration
@@ -223,9 +215,6 @@ class CollectorWorker(Worker):
                             with perf.scope("input_history"):
                                 current = read_inputs()
                                 history.append(current.frame, current.episode_reset)
-                                if perception_cache is not None:
-                                    with execution_device_context(inference_dev):
-                                        perception_cache.append(current.perception, current.episode_reset)
                             with perf.scope("publish"):
                                 # Statistics stay on the environment device,
                                 # independent of transition transport.

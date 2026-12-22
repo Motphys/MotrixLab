@@ -157,11 +157,6 @@ class Learner:
         if sensors is not None:
             with model_initialization(derive_seed(self.root_seed, "model/perception")):
                 self.perception = sensors.build_model(latent_dim).to(self.dev)
-            if self.perception.encoder.history_mode != sensors.history_mode:
-                raise ValueError(
-                    f"Perception encoder history_mode={self.perception.encoder.history_mode!r} "
-                    f"does not match config history_mode={sensors.history_mode!r}"
-                )
             self.encoder_trainable = any(p.requires_grad for p in self.perception.encoder.parameters())
             if pc.compile_targets:
                 # The successor targets arrive in fixed-size image chunks that share one graph.
@@ -417,10 +412,9 @@ class Learner:
             cfg.pi_batch,
             self.observation_spec.policy.history_length,
             valid_frames=self._valid_start_frames,
-            latest_perception_only=self.perception is not None and self.perception.encoder.history_mode == "latest",
         )
 
-    def observation_history(self, history: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def observation_history(self, history: dict[str, torch.Tensor]) -> torch.Tensor:
         """Reconstruct noisy frames, then repeat the actual episode first frame."""
         previous = history["a_prev"].flatten(0, 1)
         ctx = self.task.contexts.policy_context(
@@ -431,17 +425,8 @@ class Learner:
             previous,
         )
         obs = self.task.heads.observation(ctx).reshape(*history["f"].shape, self.task.heads.observation_dim)
-        index = history["index"][..., None]
-        latent = None
-        if self.perception is not None:
-            encoder = self.imag_encoder if self.imag_encoder is not None else self.perception.encoder
-            raw = {k: history[k] for k in self.task.perception.inference_fields}
-            with _evaluating(encoder):
-                latent = encoder.encode_history(raw)
-            if encoder.history_mode == "all" and encoder.framewise_history:
-                latent = latent.gather(1, index.expand_as(latent))
         # Gather after noise so repeated padding shares one noisy realization.
-        return obs.gather(1, index.expand_as(obs)), latent
+        return obs.gather(1, history["index"][..., None].expand_as(obs))
 
     def _apply_lr(self) -> float:
         """Base cosine on every optimizer; the policy additionally carries the
@@ -506,7 +491,12 @@ class Learner:
         initial = start["s"]
         xi, frame, previous = start["xi"], start["f"], start["a_prev"]
         with torch.no_grad():
-            obs, latent = self.observation_history(history)
+            obs = self.observation_history(history)
+            latent = None
+            if self.perception is not None:
+                encoder = self.imag_encoder if self.imag_encoder is not None else self.perception.encoder
+                with _evaluating(encoder):
+                    latent = encoder({k: start[k] for k in self.task.perception.inference_fields})
         # Goals depend only on reference frames; query the complete sequence once
         # and share it with both eager and graphed actor execution.
         step_offsets = torch.arange(cfg.horizon + 1, device=frame.device)

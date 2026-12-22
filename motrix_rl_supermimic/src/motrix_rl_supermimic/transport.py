@@ -93,13 +93,12 @@ class CollectorWeights:
             else {}
         )
 
-    def load(self) -> bool:
+    def load(self) -> None:
         previous = self.receiver.loaded_version
         version, *_ = self.receiver.maybe_load(self.modules, self.norms, self.staging or self.bound or None)
         if version == previous:
-            return False
+            return
         for name, param in self.staging.items():
             self.bound[name].copy_(param)
         if self.publication is not None:
             self.publication.install()
-        return True
