@@ -26,6 +26,9 @@ class WorldContextTerm:
     # Capture parameter names map to their simulator queries; tensors remain
     # per-execution inputs rather than persistent term constants.
     sim_queries: Mapping[str, SimDataQuery] = field(default_factory=dict)
+    # Episode-only metadata (e.g. terrain IDs or sensor calibration) stays in
+    # replay for imagined heads and dynamics probes without entering the WM MLP raw.
+    dynamics: bool = True
 
 
 @configclass
@@ -49,6 +52,7 @@ class WorldContext:
         self.size = 0
         centers: list[float] = []
         scales: list[float] = []
+        dynamics_cols: list[int] = []
         for name, term in self.terms.items():
             if term.size <= 0:
                 raise ValueError(f"World context term {name!r} requires a positive size")
@@ -58,10 +62,17 @@ class WorldContext:
                 raise ValueError(f"World context term {name!r} requires finite center values")
             if not all(isfinite(value) and value > 0 for value in term.scale):
                 raise ValueError(f"World context term {name!r} requires finite positive scale values")
-            self.slices[name] = slice(self.size, self.size + term.size)
+            span = slice(self.size, self.size + term.size)
+            self.slices[name] = span
+            if term.dynamics:
+                dynamics_cols.extend(range(span.start, span.stop))
             self.size += term.size
             centers.extend(term.center)
             scales.extend(term.scale)
+        self.dynamics_size = len(dynamics_cols)
+        self.dynamics_indices: tuple[int, ...] | None = (
+            None if self.dynamics_size == self.size else tuple(dynamics_cols)
+        )
         self.center = torch.tensor(centers, dtype=torch.float32)
         self.scale = torch.tensor(scales, dtype=torch.float32)
 

@@ -30,7 +30,7 @@ SuperMimic 训练依赖 CUDA。任务包负责环境注册与训练配置，CLI 
 
 ### 扩展世界模型的输入
 
-- **从状态计算特征**。已知地形时，可在 [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py) 中注册可微函数，按机器人位姿查询附近的地形高度。世界模型每步重新计算这些特征，无需为它们分配回放缓冲区或预测目标。
+- **从状态计算特征**。已知地形或回合布局时，可在 [`ImaginationTerm.dynamics_probes`](src/motrix_rl_supermimic/imagination.py) 中注册可微函数（需要读取回合上下文时用 `ContextProbe` 显式包装），例如按机器人位姿与当前回合地形查询几何特征。世界模型每步重新计算这些特征，无需为它们分配回放缓冲区或预测目标。
 - **学习传感器表示**。任务通过 [`PerceptionCfg`](src/motrix_rl_supermimic/perception.py) 声明单帧观测、推理输入和编码模型，也可以提供仅用于训练的监督信号。世界模型联合预测下一步的物理状态和传感器编码。
 
 两种方式可以组合使用。接入编码器时，任务重写 `SuperMimicEnvCfg.build_policy()`，返回 [`PolicyBase`](src/motrix_rl_supermimic/networks.py) 子类，在策略中融合当前帧编码、本体观测历史和参考目标。框架负责同步编码器与策略。参见[传感器任务示例](tests/test_perception.py)。
