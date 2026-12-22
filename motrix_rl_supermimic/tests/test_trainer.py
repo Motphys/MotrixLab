@@ -261,16 +261,21 @@ def test_trainer_starts_cuda_ipc_transport_after_collector_metadata(tmp_path, mo
 
 def test_trainer_closes_panel_when_collector_start_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from motrix_rl_supermimic.collector import CollectorWorker
+    from motrix_rl_supermimic.randomness import derive_seed
 
     session, _, _ = _capture_training_panel(monkeypatch)
     failure = RuntimeError("collector startup failed")
-    monkeypatch.setattr(CollectorWorker, "start", Mock(side_effect=failure))
+    start_mock = Mock(side_effect=failure)
+    monkeypatch.setattr(CollectorWorker, "start", start_mock)
 
     with pytest.raises(RuntimeError) as caught:
         _run_trainer(tmp_path, monkeypatch, pi_ema=0.995)
 
     assert caught.value is failure
     assert session._closed
+    runtime = start_mock.call_args.kwargs["runtime"]
+    assert runtime.seed == derive_seed(0, "environment", worker_id=0)
+    assert runtime.log_path == tmp_path / "logs" / "collector.log"
 
 
 def test_trainer_preserves_spawned_collector_failure_detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

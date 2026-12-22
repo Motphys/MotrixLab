@@ -106,8 +106,8 @@ class CollectorWorker(Worker):
         try:
             root_seed = resolve_seed(self.seed)
             env_seed = derive_seed(root_seed, "environment", worker_id=0)
-            # Manager numerical terms share the process-default Torch stream.
-            torch.manual_seed(env_seed)
+            # Process-default Python/NumPy/Torch RNGs are initialized by WorkerRuntime(seed=...)
+            # before run(); avoid re-seeding global RNG state here.
             if not isinstance(self.env_spec.env_cfg, SuperMimicEnvCfg):
                 raise TypeError("SuperMimic requires a Manager task configuration inheriting SuperMimicEnvCfg")
             build = replace(self.env_spec, env_cfg=self.env_spec.env_cfg.for_collection())
