@@ -48,7 +48,7 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
 
     Initialize sensor samples and history for selected rows in ``_reset_idx``.
     Advance them once per control step in ``compute_transition``, before
-    terminal observations are captured. Neither hook writes ``state.obs``.
+    automatic resets. Neither hook writes ``state.obs``.
     ``compute_observation`` may run again for the same control time, including
     when only another row resets. Fill the supplied observation groups from
     cached inputs without drawing randomness or mutating any other state.
@@ -86,7 +86,7 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
 
     @property
     def has_truncation(self) -> bool:
-        """Whether collectors should reserve storage for possible truncations.
+        """Whether the configured step limit can truncate episodes.
 
         Override when truncation is not governed by the default step limit.
         Use the step result, not this capability, for individual transitions.
@@ -156,7 +156,6 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
             episode_steps=self._episode_steps,
             reward_terms=self._reward_terms,
             metrics=self._metrics,
-            final_obs=self._final_obs,
         )
 
     @property

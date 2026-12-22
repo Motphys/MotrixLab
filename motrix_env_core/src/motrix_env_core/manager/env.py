@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvCfgType, FinalObs
+from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvCfgType
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
@@ -459,7 +459,6 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             reward_terms=self._reward_manager.reward_terms,
             metrics=self._metrics,
             episode_metrics=MappingProxyType(self._metrics_manager.episode_metrics),
-            final_obs=self._final_obs,
         )
 
     def _begin_step_metrics(self) -> None:
@@ -671,10 +670,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         with self.perf.scope("observe"):
             self._observation_manager.commit()
 
-    # -- Final observations and reset ----------
-
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        return self._observation_manager.preview(env_ids)
+    # -- Reset ----------
 
     def reset(self, env_ids: torch.Tensor | None = None, sim_reset_ids: torch.Tensor | None = None) -> ArrayEnvState:
         """Reset episode lanes fully and sim-reset the rest in one pass.
@@ -716,7 +712,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
     def _clear_failed_rewards(self) -> None:
         self._reward_manager.clear_failed_rewards(self.engine_error_mask)
 
-    def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
+    def _reset_done_envs(self) -> None:
         """Reset done lanes and requested sim-reset lanes in one pass.
 
         Sim-reset requests (command terms setting ``ctx.sim_reset_requested``
@@ -733,7 +729,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         if not env_ids.numel() and not sim_reset_ids.numel():
             return
         if env_ids.numel():
-            self._prepare_episode_reset(env_ids, capture_final_obs)
+            self._clear_engine_error_rewards()
         with self.perf.scope("reset_envs"):
             self._execute_reset(
                 env_ids,

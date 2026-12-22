@@ -586,26 +586,7 @@ def test_truncation_keeps_endpoint_and_resets_episode(dynamo_eager: None) -> Non
     assert bool((env.snapshot_transition(env.state)["s1"][:, 0] > 0).all())
     assert env.state.episode_steps.tolist() == [0, 0]
     assert env.command_terms["reference"].frame.tolist() == [0, 0]
-    assert result.final_obs is not None
     torch.testing.assert_close(result.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[0]))
-    torch.testing.assert_close(result.final_obs.obs["goal"], torch.full((2, cfg.goal_frames), TARGETS[2]))
-    imagined = ImaginedTask(env.cfg.for_imagined(), "cpu")
-    torch.testing.assert_close(
-        result.final_obs.obs.value,
-        imagined.heads.critic_observation(
-            imagined.contexts.context(
-                torch.full((2,), 2, dtype=torch.long),
-                state=env.snapshot_transition(env.state)["s1"],
-                action=(env.snapshot_transition(env.state)["s1"]).new_zeros(
-                    (*(torch.ones(2, dtype=torch.long)).shape, imagined.heads.action_dim)
-                ),
-                previous=(env.snapshot_transition(env.state)["s1"]).new_zeros(
-                    (*(torch.ones(2, dtype=torch.long)).shape, imagined.heads.action_dim)
-                ),
-                xi=env.command_terms["reference"].context,
-            )
-        ),
-    )
 
 
 def test_soft_termination_is_not_the_hard_environment_boundary(env: SuperMimicEnv) -> None:

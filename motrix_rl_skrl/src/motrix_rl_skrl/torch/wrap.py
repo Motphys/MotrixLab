@@ -57,12 +57,6 @@ class SkrlTorchEnvWrap(SkrlWrapper):
             "metrics": state.process_metrics(),
             "episode_metrics": state.episode_metrics,
         }
-        if state.final_obs is not None:
-            infos["final_obs"] = (
-                state.final_obs.env_ids.to(device=self.device, dtype=torch.long),
-                state.final_obs.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32),
-                state.final_obs.obs.value_or_policy.flatten(1).to(device=self.device, dtype=torch.float32),
-            )
         return (
             state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32),
             state.reward.reshape(-1, 1).to(device=self.device, dtype=torch.float32),

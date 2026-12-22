@@ -52,7 +52,7 @@ from collections.abc import Mapping
 
 import torch
 
-from motrix_rl.transport.ring import RingCursors, SlotPayloadStore
+from motrix_rl.transport.ring import RingCursors
 from motrix_rl.transport.schema import TransitionSchema
 
 # A slot-boundary event and the cursor value it certifies once complete:
@@ -83,7 +83,6 @@ class GpuIpcTransitionRing:
         schema: TransitionSchema,
         capacity: int,
         num_envs: int,
-        payload_store: SlotPayloadStore | None = None,
     ):
         if not slots.is_cuda:
             raise ValueError(f"IPC transition ring requires CUDA slots, got device {slots.device}")
@@ -97,7 +96,6 @@ class GpuIpcTransitionRing:
         self.schema = schema
         self.capacity = capacity
         self.num_envs = num_envs
-        self.payload_store = payload_store
         # Field layout along the fused last dimension, in schema order.
         self._offsets: dict[str, tuple[int, int]] = {}
         offset = 0
@@ -163,13 +161,9 @@ class GpuIpcTransitionRing:
         # writes, so a burst of pushes can never exceed capacity. The flush
         # publishes completed slots, mirroring the collector's every-step poll.
         self._flush_writes()
-        completed_reads = self.read_completed_count
-        if self._write_issued_count - completed_reads >= self.capacity:
-            return True
-        store = self.payload_store
-        return store is not None and not store.can_write_rows(self.num_envs, completed_reads)
+        return self._write_issued_count - self.read_completed_count >= self.capacity
 
-    def push(self, batch: Mapping[str, torch.Tensor], payload=None) -> bool:
+    def push(self, batch: Mapping[str, torch.Tensor]) -> bool:
         """Enqueue one batch from CPU staging or directly from this GPU.
 
         Sources must all be CPU tensors or all reside on the slots' CUDA device.
@@ -195,11 +189,6 @@ class GpuIpcTransitionRing:
                 )
         if self.is_full():
             return False
-        store = self.payload_store
-        if payload is not None and store is None:
-            raise ValueError("slot payload requires a payload store")
-        if store is not None and not store.can_write(payload, self.cursors.read_completed_count):
-            return False
         issued = self._write_issued_count
         slot = issued % self.capacity
         stream = torch.cuda.current_stream(self.slots.device)
@@ -217,8 +206,6 @@ class GpuIpcTransitionRing:
             self.slots[slot].copy_(self._staging, non_blocking=True)
             self._staging_event.record(stream)
             self._staging_used = True
-        if store is not None:
-            store.write(issued, payload)
         event = torch.cuda.Event()
         event.record(stream)
         self._write_events.append(_PendingEvent(issued + 1, event))
@@ -263,12 +250,6 @@ class GpuIpcTransitionRing:
             else:
                 views[field.name] = run[:, :, begin:end]
         return count, views
-
-    def read_payload_span(self, count: int) -> list:
-        """Copy host payloads belonging to the next issued read span."""
-        if self.payload_store is None:
-            return [None] * count
-        return self.payload_store.read(self._read_issued_count, count)
 
     def commit_reads(self, n: int) -> None:
         """Release ``n`` slots of a consumed run once their reads completed.

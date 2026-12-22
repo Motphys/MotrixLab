@@ -121,7 +121,7 @@ def test_noise_switch_is_local_to_each_group(cheap_compile: None) -> None:
     torch.testing.assert_close(source, original, rtol=0, atol=0)
 
 
-def test_groups_transform_independently_and_history_preview_partial_reset(cheap_compile: None) -> None:
+def test_groups_transform_independently_and_history_partial_reset(cheap_compile: None) -> None:
     source = torch.tensor([[-2.0, 0.25], [0.5, 2.0]])
     term = _SourceCfg(source=source, clip=(-1.0, 1.0), scale=-3.0)
     env = _env(
@@ -136,18 +136,13 @@ def test_groups_transform_independently_and_history_preview_partial_reset(cheap_
     torch.testing.assert_close(env.state.obs["value"], -source)
     source.copy_(torch.tensor([[0.25, -0.5], [-0.25, 0.5]]))
     second = torch.tensor([[-0.75, 1.5], [0.75, -1.5]])
-    preview = env._observation_manager.preview(torch.tensor([1]))
-    torch.testing.assert_close(preview.obs.policy, torch.stack((first[1], first[1], second[1]))[None])
-    torch.testing.assert_close(env.state.obs.policy, expected)
     state = env.step(torch.zeros(2, 1))
     expected = torch.stack((first, first, second), dim=1)
     torch.testing.assert_close(state.obs.policy, expected)
-    held_preview = preview.obs.policy.clone()
     source[0].copy_(torch.tensor([3.0, -3.0]))
     env.reset(torch.tensor([0]))
     expected[0] = torch.tensor([-3.0, 3.0]).expand(3, -1)
     torch.testing.assert_close(env.state.obs.policy, expected)
-    torch.testing.assert_close(preview.obs.policy, held_preview)
     torch.testing.assert_close(source, torch.tensor([[3.0, -3.0], [-0.25, 0.5]]))
     published = env.state.obs.policy.clone()
     env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=torch.tensor([1]))

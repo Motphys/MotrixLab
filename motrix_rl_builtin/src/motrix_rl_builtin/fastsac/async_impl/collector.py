@@ -26,7 +26,6 @@ from motrix_rl.log.perf_timing import PerfTimingWindow
 from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsPayload,
     GpuIpcTransitionRing,
     HostTransitionRing,
     WeightReceiver,
@@ -214,7 +213,7 @@ class Collector:
 
     # ------------------------------------------------------------------ step
     def step_once(self) -> bool:
-        """Publish one step after checking slot and worst-case final-row capacity.
+        """Publish one step after checking ring capacity.
 
         The SPSC producer is the only allocator and the consumer only frees
         capacity, so the pre-step check guarantees this step can be published.
@@ -237,15 +236,6 @@ class Collector:
         frame = self.env.stage_frames(self.obs, self.critic_obs)
         result = self.env.step(actions)
         t_payload = time.perf_counter()
-        final_payload = None
-        if self.ring.payload_store is not None:
-            final = self.env.final_frames(result)
-            if final is not None:
-                final_payload = FinalObsPayload(
-                    final.env_ids,
-                    final.obs.policy,
-                    final.obs.value_or_policy,
-                )
         rewards = result.reward.detach()
         terminated = result.terminated.detach().long()
         truncated = result.truncated.detach().long()
@@ -260,7 +250,6 @@ class Collector:
                 "dones": terminated,
                 "truncations": truncated,
             },
-            payload=final_payload,
         )
         t_bookkeep = time.perf_counter()
 

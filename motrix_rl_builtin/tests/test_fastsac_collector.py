@@ -10,7 +10,6 @@ import torch
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsStorage,
     HostTransitionRing,
     HostWeightReceiver,
     HostWeightSender,
@@ -22,7 +21,7 @@ from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization
 from motrix_rl_builtin.fastsac.networks import Actor
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
-from motrix_env_core.array.env import EnvObs, FinalObs
+from motrix_env_core.array.env import EnvObs
 from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.perf import Perf
 
@@ -57,9 +56,6 @@ class _CpuEnv:
     def stage_frames(self, obs, critic_obs):
         return EnvObs({"policy": obs.clone(), "value": critic_obs.clone()})
 
-    def final_frames(self, result):
-        return result.final_obs
-
     def reset(self):
         return torch.zeros(_NUM_ENVS, _OBS_DIM), torch.zeros(_NUM_ENVS, _CRITIC_OBS_DIM)
 
@@ -72,7 +68,6 @@ class _CpuEnv:
             reward=torch.ones(_NUM_ENVS),
             terminated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
             truncated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
-            final_obs=None,
             info={},
         )
 
@@ -486,7 +481,6 @@ class _BackpressureEnv(_CpuEnv):
             reward=torch.tensor([1.0, 2.0]),
             terminated=torch.zeros(2, dtype=torch.bool),
             truncated=torch.tensor([False, True]),
-            final_obs=FinalObs(torch.tensor([1]), EnvObs({"policy": torch.full((1, 3), 7.0)})),
             info={"Reward": {"alive": torch.ones(2)}, "metrics": {"error": 1.0}},
         )
         return self.outputs
@@ -514,8 +508,7 @@ def _backpressure_collector(*, capacity=16):
         ),
     )
     env, control = _BackpressureEnv(), Control()
-    store = FinalObsStorage(capacity, env.num_envs, 3, 3)
-    ring = HostTransitionRing(fastsac_transition_schema(3, 3, 1), capacity, env.num_envs, payload_store=store)
+    ring = HostTransitionRing(fastsac_transition_schema(3, 3, 1), capacity, env.num_envs)
     collector = Collector(
         env,
         cfg,
@@ -535,7 +528,7 @@ def _backpressure_collector(*, capacity=16):
     return collector, env, ring, control, actions, calls
 
 
-def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_steps(monkeypatch):
+def test_ring_backpressure_gates_before_actions_and_resumes_without_dropped_steps(monkeypatch):
     collector, env, ring, control, _, calls = _backpressure_collector()
     original_step = env.step
 
@@ -543,7 +536,6 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
         result = original_step(actions)
         result.obs.fill_(env.steps)
         result.critic_obs.fill_(100 + env.steps)
-        result.final_obs.obs.policy.fill_(1000 + env.steps)
         return result
 
     monkeypatch.setattr(env, "step", tagged_step)
@@ -555,12 +547,10 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
         return pushes[-1]
 
     monkeypatch.setattr(ring, "push", push_once)
-    # Each result owns one terminal row. Leave fewer than num_envs rows free:
-    # even though this env would fit, the next step may truncate every env.
-    published = ring.payload_store.capacity - env.num_envs + 1
+    published = ring.capacity
     for _ in range(published):
         assert collector.step_once()
-    assert ring.size() < ring.capacity
+    assert ring.size() == ring.capacity
     assert ring.is_full()
     obs_before = collector.obs.clone()
     stats = collector.snapshot_stats()
@@ -580,7 +570,6 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     torch.testing.assert_close(collector.obs, obs_before)
 
     count, fields = ring.read_span()
-    payloads = ring.read_payload_span(count)
     assert count == published
     torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(published, dtype=torch.float32))
     ring.commit_reads(1)
@@ -595,16 +584,16 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert resumed_stats.mean_episode_length == 1.0
     assert resumed_stats.reward_terms == {"alive": 1.0}
     count, fields = ring.read_span()
-    assert count == published
-    torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(1, published + 1, dtype=torch.float32))
-    resumed_payloads = ring.read_payload_span(count)
-    for offset, payload in enumerate(resumed_payloads, start=2):
-        torch.testing.assert_close(payload.obs, torch.full((1, 3), float(1000 + offset)))
-    # Previously read owned snapshots survive acknowledgement and publication.
-    torch.testing.assert_close(payloads[0].obs, torch.full((1, 3), 1001.0))
+    assert count == published - 1
+    torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(1, published, dtype=torch.float32))
+    ring.commit_reads(count)
+    count, fields = ring.read_span()
+    assert count == 1
+    assert fields["obs"][0, 0, 0] == published
+    assert fields["critic_obs"][0, 0, 0] == 100 + published
 
 
-def test_published_step_owns_transition_and_final_payload_buffers():
+def test_published_step_owns_transition_buffers():
     collector, env, ring, control, actions, calls = _backpressure_collector()
     initial_obs, initial_critic = collector.obs, collector.critic_obs
     assert collector.step_once()
@@ -625,8 +614,6 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     result = env.outputs
     for tensor in (result.obs, result.critic_obs, result.reward, result.terminated, result.truncated):
         tensor.fill_(True if tensor.dtype == torch.bool else 99)
-    result.final_obs.env_ids.fill_(0)
-    result.final_obs.obs.policy.fill_(99)
     count, fields = ring.read_span()
     assert count == 1
     expected = (
@@ -639,10 +626,6 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     )
     for actual, wanted in zip(fields.values(), expected):
         torch.testing.assert_close(actual[0], wanted)
-    payload = ring.read_payload_span(count)[0]
-    assert payload.env_ids.tolist() == [1]
-    torch.testing.assert_close(payload.obs, torch.full((1, 3), 7.0))
-    torch.testing.assert_close(payload.critic_obs, torch.full((1, 3), 7.0))
 
 
 def test_transition_ring_full_gates_before_actions_and_resumes():

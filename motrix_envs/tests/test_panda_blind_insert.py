@@ -95,38 +95,20 @@ def test_partial_reset_does_not_advance_other_rows() -> None:
     torch.testing.assert_close(current[:, -1], state.obs["value"][:, : current.shape[-1]])
 
 
-def test_truncation_preserves_final_policy_history_and_refills_reset_row() -> None:
+def test_truncation_refills_only_reset_row() -> None:
     env = _make()
-    without_capture = _make()
     history_len = env.observation_spec.policy.history_length
-    for task in (env, without_capture):
-        state = task.step(torch.full((2, 7), 0.5))
-        state.episode_steps[0] = task.cfg.max_episode_steps - 1
+    state = env.step(torch.full((2, 7), 0.5))
+    state.episode_steps[0] = env.cfg.max_episode_steps - 1
     previous = env.state.obs.policy.unflatten(1, (history_len, -1)).clone()
     actions = torch.zeros(2, 7)
     state = env.step(actions)
-    skipped = without_capture.step(actions, capture_final_obs=False)
 
-    assert state.truncated.tolist() == skipped.truncated.tolist() == [True, False]
-    assert skipped.final_obs is None
-    assert state.final_obs is not None
-    assert state.final_obs.env_ids.tolist() == [0]
-    snapshot = state.final_obs.obs
-    final = snapshot.policy.unflatten(1, (history_len, -1))[0]
+    assert state.truncated.tolist() == [True, False]
     current = state.obs.policy.unflatten(1, (history_len, -1))
-    torch.testing.assert_close(final[:-1], previous[0, 1:])
-    assert not torch.equal(final[-1], previous[0, -1])
-    torch.testing.assert_close(final[-1], snapshot["value"][0, : final.shape[-1]])
     torch.testing.assert_close(current[0], current[0, -1].expand_as(current[0]))
     torch.testing.assert_close(current[1, :-1], previous[1, 1:])
-    saved = {name: value.clone() for name, value in snapshot.groups.items()}
-    for name in saved:
-        torch.testing.assert_close(skipped.obs[name], state.obs[name])
-    state = env.step(actions)
-    skipped = without_capture.step(actions)
-    for name in saved:
-        torch.testing.assert_close(snapshot[name], saved[name])
-        torch.testing.assert_close(skipped.obs[name], state.obs[name])
+    torch.testing.assert_close(current[:, -1], state.obs["value"][:, : current.shape[-1]])
 
 
 def test_wall_contact_detects_square_peg_overlap_before_success() -> None:

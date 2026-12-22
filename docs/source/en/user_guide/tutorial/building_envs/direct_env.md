@@ -165,8 +165,6 @@ once the hook returns.
 
 In `_reset_idx(env_ids)`, initialize sensor samples, delay queues, and observation history
 only for the selected rows. Update them once per control step in `compute_transition(state)`.
-If the task captures `final_obs` before a timeout reset, read the updated history without
-appending the current frame again.
 
 In `compute_observation(state)`, use cached inputs to fill every group in the supplied
 `state.obs`. An explicit partial reset may recompute the full batch but publish only the
@@ -177,7 +175,8 @@ Semantics:
 
 - `terminated` marks episode-ending conditions such as task failure; `truncated` marks
   the time limit at `max_episode_steps`. `ArrayEnv` combines both into `done` and
-  triggers auto-reset.
+  triggers auto-reset. For rows that reset automatically, `step()` returns the new episode's
+  initial observation in `state.obs`, not the previous episode's final observation.
 - Actions, observations, rewards, termination flags, and reset indices all use `torch.Tensor`.
   Use batched Torch tensor operations over the environment dimension; plain loops are only
   allowed over a fixed number of joints, feet, or terms. NumPy in the example only declares

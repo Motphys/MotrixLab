@@ -234,7 +234,6 @@ class _SyncEnv:
             reward=torch.full((n,), math.nan if diverged else 1.0),
             terminated=torch.full((n,), self._t % 2 == 0),
             truncated=torch.zeros(n, dtype=torch.bool),
-            final_obs=None,
             info={"Reward": {"alive": torch.full((n,), 0.5)}, "metrics": {"height": 0.9}},
         )
 
@@ -248,7 +247,7 @@ class _SyncAgent:
         self.num_envs = num_envs
         self.act_dim = 1
         self.actor = SimpleNamespace(action_scale=torch.ones(1), action_bias=torch.zeros(1))
-        self.rb = SimpleNamespace(extend=lambda *columns: None, num_stored=0, buffer_size=4, _final_slot=None)
+        self.rb = SimpleNamespace(extend=lambda *columns: None, num_stored=0, buffer_size=4)
         self.global_step = 0
         self.window_metrics = SimpleNamespace(stats_and_reset=lambda: {"qf_loss": 0.25, "actor_loss": -1.5})
 
@@ -429,7 +428,6 @@ class _ProbeEnv:
     env = SimpleNamespace(
         observation_spec=observation_spec,
         action_space=gym.spaces.Box(-1.0, 1.0, (1,)),
-        has_truncation=False,
     )
 
     def reset(self) -> tuple[torch.Tensor, torch.Tensor]:

@@ -52,7 +52,6 @@ from motrix_rl_builtin.fastsac.async_impl.stats import (
 from motrix_rl_builtin.fastsac.async_impl.topology import with_fastsac_transports
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsStorage,
     HostTransitionRing,
     RingCursors,
     WeightChannelShared,
@@ -76,7 +75,6 @@ torch.set_float32_matmul_precision("high")
 @dataclass(frozen=True)
 class _EnvMetadata:
     observation_spec: ObservationSpec
-    final_obs_enabled: bool
     action_space: gym.spaces.Box
 
 
@@ -84,7 +82,7 @@ def _probe_metadata(spec: EnvBuildSpec, seed: int | None) -> _EnvMetadata:
     with execution_device_context(torch.device(spec.sim_device)), closing(build_env(spec, 1, seed=seed)) as env:
         env.reset()
         # The original Gym bounds are already on the host and safe to send through the pipe.
-        return _EnvMetadata(env.observation_spec, env.env.has_truncation, env.env.action_space)
+        return _EnvMetadata(env.observation_spec, env.env.action_space)
 
 
 @dataclass(frozen=True)
@@ -261,7 +259,6 @@ class Trainer(TrainerBase):
             sim_device=sim_devices[0],
             collector_sim_devices=sim_devices,
         )
-        final_obs_enabled = probe.final_obs_enabled
         transition_schema = fastsac_transition_schema(frame_dim, value_frame_dim, act_dim)
         rings: list[HostTransitionRing | RingCursors] = [
             RingCursors()
@@ -270,11 +267,6 @@ class Trainer(TrainerBase):
                 transition_schema,
                 async_options.ring_capacity,
                 shard,
-                payload_store=(
-                    FinalObsStorage(async_options.ring_capacity, shard, frame_dim, value_frame_dim)
-                    if final_obs_enabled
-                    else None
-                ),
             )
             for ipc, shard in zip(ring_ipc, env_shards)
         ]
@@ -392,7 +384,6 @@ class Trainer(TrainerBase):
                     for i in range(num_collectors)
                     if transition_channels[i].consumer_id == rank
                 ],
-                final_obs_enabled=final_obs_enabled,
             )
             for rank in range(num_learners)
         ]

@@ -155,8 +155,7 @@ class CartPoleEnv(DirectEnv):
 钩子可以从 `self.state.episode_steps[env_ids]` 读取原回合长度。返回后，框架只清零选中行的步数。
 
 在 `_reset_idx(env_ids)` 中只为选中行初始化传感器样本、延迟队列和观测历史，
-在 `compute_transition(state)` 中每个控制步更新一次。若任务提供超时重置前的 `final_obs`，
-应读取已更新的历史，不要再次追加当前帧。
+在 `compute_transition(state)` 中每个控制步更新一次。
 
 `compute_observation(state)` 只从缓存组装观测，完整写入传入的 `state.obs`。
 显式重置部分环境时，框架可能重新计算全批观测，但只发布选中行。
@@ -166,6 +165,7 @@ class CartPoleEnv(DirectEnv):
 
 - `terminated` 表示任务失败等回合终止条件；`truncated` 表示达到 `max_episode_steps`
   的时间截断。两者由 `ArrayEnv` 合成 `done` 并触发 auto-reset。
+  对于自动重置的行，`step()` 返回的 `state.obs` 是新回合的初始观测，不是上一回合的终点观测。
 - 动作、观测、奖励、终止标志与 reset 索引均使用 `torch.Tensor`；环境维度必须使用 Torch 批量张量操作，
   只有遍历固定数量的关节、脚或 term 时才允许普通循环。示例中的 NumPy 仅用于声明 Gym space 的 dtype 与无穷边界，
   不代表环境运行时使用 NumPy 前端。

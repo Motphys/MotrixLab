@@ -160,8 +160,7 @@ def _config() -> SuperMimicCfg:
     )
 
 
-@pytest.mark.parametrize("preview", [False, True])
-def test_owned_terminal_and_truncation_frames(preview: bool) -> None:
+def test_owned_terminal_and_truncation_frames() -> None:
     cfg = _Sensors()
     cfg.max_episode_seconds = cfg.ctrl_dt * 2
     env = make_toy(3, cfg.for_collection())
@@ -170,7 +169,7 @@ def test_owned_terminal_and_truncation_frames(preview: bool) -> None:
     env.state.episode_steps[0] = 0
     env.state.episode_steps[2] = 0
     env.sim.position[2] = 3.0
-    result = env.step(torch.tensor([[0.1], [0.2], [0.3]]), capture_final_obs=preview)
+    result = env.step(torch.tensor([[0.1], [0.2], [0.3]]))
     assert result.terminated.tolist() == [False, False, True]
     assert result.truncated.tolist() == [False, True, False]
     transition = env.snapshot_transition(result)

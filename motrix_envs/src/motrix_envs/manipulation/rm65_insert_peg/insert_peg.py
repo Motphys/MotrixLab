@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
@@ -274,26 +274,20 @@ class PegInsertEnv(DirectEnv):
         return None
 
     def compute_observation(self, state: ArrayEnvState) -> None:
-        state.obs.policy.copy_(self._policy_observation(slice(None)))
-
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        return FinalObs(env_ids, EnvObs({"policy": self._policy_observation(env_ids)}))
-
-    def _policy_observation(self, rows: slice | torch.Tensor) -> torch.Tensor:
-        dof_pos = self.get_dof_pos(rows)
-        dof_vel = self.get_dof_vel(rows)
+        dof_pos = self.get_dof_pos(slice(None))
+        dof_vel = self.get_dof_vel(slice(None))
         dof_pos_rel = dof_pos[:, : self._num_dof_pos] - self._init_dof_pos
         dof_vel_rel = dof_vel[:, : self._num_dof_vel]
 
         inputs = self.sim_data
-        peg_pos = inputs["peg_pos"][:, 0][rows]
-        peg_axis = _rotate_vector(inputs["peg_quat"][:, 0][rows], self._z_axis)
+        peg_pos = inputs["peg_pos"][:, 0]
+        peg_axis = _rotate_vector(inputs["peg_quat"][:, 0], self._z_axis)
 
-        socket_pos = self._socket_pos[rows]
+        socket_pos = self._socket_pos
 
-        hand_pos = inputs["hand_pos"][:, 0][rows]
-        left_finger_pos = inputs["left_finger_pos"][:, 0][rows]
-        right_finger_pos = inputs["right_finger_pos"][:, 0][rows]
+        hand_pos = inputs["hand_pos"][:, 0]
+        left_finger_pos = inputs["left_finger_pos"][:, 0]
+        right_finger_pos = inputs["right_finger_pos"][:, 0]
         finger_midpoint = 0.5 * (left_finger_pos + right_finger_pos)
 
         hand_to_peg = peg_pos - hand_pos
@@ -315,8 +309,8 @@ class PegInsertEnv(DirectEnv):
         peg_to_socket_dist = torch.linalg.norm(peg_to_socket, dim=-1, keepdim=True)
         peg_to_socket_dir = peg_to_socket / (peg_to_socket_dist + 1e-6)
 
-        gripper_state = self._current_gripper_action[rows]
-        grasp_success = self._grasp_success[rows].to(torch.float32)
+        gripper_state = self._current_gripper_action
+        grasp_success = self._grasp_success.to(torch.float32)
         peg_to_socket_dir = peg_to_socket_dir * grasp_success.unsqueeze(-1)
         peg_to_socket_dist = peg_to_socket_dist * grasp_success.unsqueeze(-1)
 
@@ -348,7 +342,7 @@ class PegInsertEnv(DirectEnv):
         obs = torch.where(obs.isnan().any(), torch.nan_to_num(obs, nan=0.0, posinf=1.0, neginf=-1.0), obs)
 
         assert obs.shape == (peg_pos.shape[0], self._obs_dim), f"Expected {self._obs_dim}, got {obs.shape}"
-        return obs
+        state.obs.policy.copy_(obs)
 
     def compute_transition(self, state: ArrayEnvState):
         """Update reward and termination from the refreshed simulator cache.

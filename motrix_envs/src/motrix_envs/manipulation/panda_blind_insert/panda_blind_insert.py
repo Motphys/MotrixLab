@@ -9,7 +9,7 @@ import gymnasium as gym
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation
@@ -391,12 +391,6 @@ class PandaBlindInsertEnv(DirectEnv):
                 self._grasped[rows, None],
             ],
             dim=-1,
-        )
-
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        # The transition already appended the terminal frame. Tensor indexing owns both snapshots.
-        return FinalObs(
-            env_ids, EnvObs({"policy": self._history[env_ids].flatten(1), "value": self._value_frame[env_ids]})
         )
 
     def compute_observation(self, state: ArrayEnvState) -> None:

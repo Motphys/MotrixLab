@@ -45,11 +45,11 @@ SuperMimic learner checkpoint 保存并恢复自身的 CPU/CUDA 默认 RNG、res
 
 若要续接远端 collector 随机流，需要独立的控制快照通道和明确的异步采样位置；不能由 learner 伪造远端状态，也不逐 transition 将 RNG 状态写入 ring。当前实现保持 warm resume 边界。
 
-## 终态 Preview 与随机消耗
+## 观测发布与随机消耗
 
-Task evaluate、command/reset、正常 observe 与终态 observation preview 均通过当前 context 的随机入口消费默认流；observe 不替换独立 stream。终态 preview 不备份或恢复 RNG，额外抽样可以改变同设备上后续正常观测噪声以及 command/reset 的随机样本。不承诺 preview 与正常观测噪声相同或完全独立。
+Task evaluate、command/reset 和 observe 通过当前 context 的随机入口消费同一设备的默认流。控制步在自动重置后统一求值一次观测，截断不会触发额外的重置前观测噪声抽样。重置本身仍可能消耗随机数，因此不同的回合边界可能改变后续观测和命令序列。
 
-Observation term 不得借观察过程推进 command、历史或其他每步只应提交一次的任务状态。即使 term 不写任务状态，额外噪声抽样仍有共享 RNG 消耗副作用。见[终态观测契约](./array-env-final-observation.md)与[观测历史](./manager/observation-history.md)。
+Observation term 不得借观察过程推进 command、历史或其他每步只应提交一次的任务状态。即使 term 不写任务状态，额外噪声抽样仍有共享 RNG 消耗副作用。见[回合边界契约](./array-env-episode-boundaries.md)与[观测历史](./manager/observation-history.md)。
 
 ## Torch 编译与验证范围
 

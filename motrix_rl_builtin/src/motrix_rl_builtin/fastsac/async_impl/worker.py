@@ -43,7 +43,6 @@ from motrix_rl_builtin.fastsac.async_impl.learner import CollectorEndpoint, Lear
 from motrix_rl_builtin.fastsac.async_impl.learner_stats import LearnerStatsPublisher
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsStorage,
     GpuIpcTransitionRing,
     GpuIpcWeightSender,
     HostTransitionRing,
@@ -98,7 +97,6 @@ def build_agent(
     action_scale: torch.Tensor | None,
     action_bias: torch.Tensor | None,
     world_size: int = 1,
-    final_obs_bootstrap: bool = False,
     observation_spec: ObservationSpec | None = None,
 ) -> FastSacAgent:
     """Build the learner's ``FastSacAgent``.
@@ -106,8 +104,6 @@ def build_agent(
     ``dims`` is ``(obs_dim, critic_obs_dim, act_dim)``. ``action_scale`` /
     ``action_bias`` map the tanh-squashed policy output to the env action
     range (``None`` = identity). ``world_size`` is the DDP learner-rank count.
-    ``final_obs_bootstrap`` enables the replay buffer's terminal-observation
-    storage for time-limit-truncated bootstrapping.
     """
     obs_dim, critic_obs_dim, act_dim = dims
     return FastSacAgent(
@@ -120,7 +116,6 @@ def build_agent(
         action_scale=action_scale,
         action_bias=action_bias,
         world_size=world_size,
-        final_obs_bootstrap=final_obs_bootstrap,
         observation_spec=observation_spec,
     )
 
@@ -209,7 +204,6 @@ class CollectorWorker(Worker):
             if isinstance(ring, RingCursors):
                 if ring_slots is None:
                     raise RuntimeError("the learner shipped no transition-ring slots for the IPC ring handshake")
-                ring_slots, final_store = ring_slots
                 ring = GpuIpcTransitionRing(
                     ring,
                     ring_slots,
@@ -220,7 +214,6 @@ class CollectorWorker(Worker):
                     ),
                     opts.ring_capacity,
                     self.num_envs,
-                    payload_store=final_store,
                 )
             collector = Collector(
                 env,
@@ -303,8 +296,6 @@ class LearnerWorker(Worker):
     """One learner process; ``rank 0`` additionally owns stats aggregation,
     logging and checkpointing.
 
-    ``final_obs_enabled`` requests truncation bootstrapping and learner-owned
-    CUDA final-observation buffers for IPC rings.
     ``collector_ids`` gives the global collector ID for each local ring/weight
     endpoint, preserving channel identity when ownership is non-contiguous.
 
@@ -341,7 +332,6 @@ class LearnerWorker(Worker):
     rendezvous_file: str | None = None
     learner_device: torch.device
     report_topology: AsyncTrainerTopology | None = None
-    final_obs_enabled: bool = False
     notify_checkpoints: bool = False
     observation_spec: ObservationSpec | None = None
 
@@ -390,7 +380,6 @@ class LearnerWorker(Worker):
                 self.action_scale,
                 self.action_bias,
                 world_size=self.num_learners,
-                final_obs_bootstrap=self.final_obs_enabled,
                 observation_spec=self.observation_spec,
             )
             if self.resume_from:
@@ -444,22 +433,13 @@ class LearnerWorker(Worker):
                         dtype=torch.float32,
                         device=device,
                     )
-                    final_store = (
-                        FinalObsStorage(
-                            opts.ring_capacity, per_collector_envs, agent.rb.n_obs, agent.rb.n_critic_obs, device=device
-                        )
-                        if self.final_obs_enabled
-                        else None
-                    )
                     self.rings[j] = GpuIpcTransitionRing(
                         ring,
                         ring_slots,
                         schema,
                         opts.ring_capacity,
                         per_collector_envs,
-                        payload_store=final_store,
                     )
-                    ring_slots = (ring_slots, final_store)
                 self.handshake.ship_ring_slots(collector_id, ring_slots)
 
             endpoints = [

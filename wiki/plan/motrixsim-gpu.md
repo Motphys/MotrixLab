@@ -15,7 +15,7 @@
 | 项目 | 执行与判定 |
 | --- | --- |
 | 安装与设备 | 仅装 CPU 依赖时完成 CPU 矩阵。另在 NVIDIA 主机安装可选依赖并运行真实仿真。分别验证显式请求缺依赖、不可用卡号和缺少场景能力时的诊断。 |
-| 任务与回合 | CPU 验证所有内置任务；Warp 对状态和控制任务验证构造、初始化、step 和局部 reset，对需要接触查询或物理参数覆盖的任务验证编译期拒绝。核对终止、截断及自动 reset 前的终态观测。代表性短训按后端支持范围选择任务。 |
+| 任务与回合 | CPU 验证所有内置任务；Warp 对状态和控制任务验证构造、初始化、step 和局部 reset，对需要接触查询或物理参数覆盖的任务验证编译期拒绝。核对终止、截断及自动 reset 后的新回合首帧，确保截断补值不读取新回合观测。代表性短训按后端支持范围选择任务。 |
 | 局部 reset | 在多行接触场景复位部分行，对照目标行与保留行的物理状态和回合计数。分别检查复位后、下一物理步和下一次传感器采样的可观察结果。 |
 | 训练与回放 | 用原有配方运行 SKRL、RSLRL 和 FastSAC 的适用组合；核对 learner 更新、记录的仿真设备、默认回放和显式 CPU 覆盖。异步 FastSAC 在 CPU 多 NUMA 和 CUDA 多卡上另验分片归属、实际推进与样本摄入。 |
 | CPU 扩展 | 在同一主机用相同任务与配方对照基线和候选提交。分别增加物理核与 NUMA 节点数，比对吞吐、近线性区间及饱和点。 |
@@ -29,7 +29,7 @@
 - [x] 验证单卡 Warp 后端仿真、局部接触复位、三类 Torch provider 短训与回放。
 - [x] 记录逐任务通过和受限项，保留原配方的摩擦与传感器语义。
 - [x] 核对 GPU 1.0.0 的碰撞查询、传感器、接触力、执行器增益与逐世界数值状态。
-- [x] 修复插销任务自然截断缺少终态观测（CPU 基线上的独立缺陷，由单独的 fix PR 修复）。
+- [x] 核验 CPU 基线插销任务在首次自然截断处的训练失败与对应修复。
 - [x] 接入 nightly 的逐世界状态码并验证插销场景的有限步进。
 - [ ] 验证高接触场景的长程训练和数值失败后的恢复。
 - [ ] 自碰撞人形（`k1-walk-flat`、`k1-walk-rough`、`dex-evt-walk-flat`）在随机动作下第 3–26 步出现非有限状态，CPU 全程有限，依赖上游引擎。根因已定位为 GPU 凸几何窄相接触返回不可能的深度/接触点（K1：腿部圆柱 × 手部凸包；DEX-EVT：凸包 × 凸包），原版 SDK 可复现，对应上游 `Motphys/motrixsim#43`（OPEN）；证据在 `runs/benchmarks/3090-train-ok5zCd/divergence/FINDINGS.md`。
@@ -92,12 +92,12 @@ RTX 3090 默认训练配方的 32 个构造期失败，按首个失败接口统�
 
 | 后端 | 结果 | 依据 |
 | --- | --- | --- |
-| CPU，基线 `upstream/main@4998ebbd` | 第 300 步首次自然截断时失败 | `final_obs` 为 `None`，learner 抛出 `FastSAC truncation bootstrap requires pre-reset final observations` |
+| CPU，基线 `upstream/main@4998ebbd` | 第 300 步首次自然截断时失败 | 当时的 FastSAC 要求环境提供重置前观测，插销任务未提供 |
 | CPU，补上终态观测捕获后 | 通过 | 两个注册名的默认配方在 RTX 3090 上完成 1,000 次迭代，退出码 0，loss 有限；稳态吞吐 44,723 与 44,792 env-steps/s，UTD 中位数 6.73 与 6.77（iter 312–1000 与 300–1000） |
 | Warp | 保持失败 | 引擎发散使奖励非有限；learner 的分布式价值目标投影把非有限目标转成越界的原子下标，触发 device-side assert（`index out of bounds: 0 <= idx < 1646592`，即 8192×201 的支持集） |
 | Warp，默认 SKRL PPO | loss 非有限 | RTX 3090 上 2,400 步跑完，从第 100 步起 `Loss / Policy loss`、`Value loss` 与 `Reward Total/ total` 为 NaN |
 
-插销环境复用观测构造函数。正常观测发布整批，`_capture_final_obs` 按原始 `env_ids` 返回独立的 reset 前快照，见 [ArrayEnv 终态观测结果契约](../design/array-env-final-observation.md)。Warp 侧不清洗奖励、不夹紧投影下标；修复点在引擎，配方保持失败直到上游解决数值状态一节的三项要求。
+表中 CPU 测量对应当时使用重置前观测的版本，不能作为[动作前价值近似](../design/array-env-episode-boundaries.md)的验收结果。Warp 侧不清洗奖励、不夹紧投影下标；修复点在引擎，配方保持失败直到上游解决数值状态一节的三项要求。
 
 ## 官方文档同步与逐步主机审计
 
@@ -144,7 +144,7 @@ RTX 3090 默认训练配方的 32 个构造期失败，按首个失败接口统�
 
 去掉的四类都在适配器里：reset 的两次标量清零（各一次主机上传加同步）、写程序与读程序对同一个 `env_ids` 的第二次校验、以及地形采样对同一张量的重复校验。剩下的阻塞点及其归属：
 
-- 核心生命周期：`ArrayEnv.step` 对截断行和结束行各做一次 `torch.nonzero`（每次 3 个内核加一次同步），Manager 还有 sim-reset 行的一次。
+- 核心生命周期：该次审计的版本对截断行和结束行各做一次 `torch.nonzero`（每次 3 个内核加一次同步），Manager 另选 sim-reset 行。现行[行选择规则](../design/motrixsim-gpu.md)用同一掩码选择结束行。
 - 核心参数缓存用于 CPU 后端。Warp 直接读设备数组。
 - 任务代码：四足 Direct 任务的 `_advance_phase` 每步用 `bool(torch.any(...))` 校验配置（等待约 17 µs）；`_reward_base_height` 每步新建 `torch.arange` 并调用 `sample_terrain_height`，适配器为它校验一次；Manager 人形的 `_resample_command` 在物理步之后立刻 `nonzero`，把整个物理时长都算作等待。
 - 引擎包装：`is_colliding` 每次整批读取同步整卡一次，主机侧约 50 µs。

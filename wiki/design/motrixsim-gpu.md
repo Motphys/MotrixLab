@@ -135,7 +135,7 @@ GPU 1.0.0 的逐步主机审计与测量条件见[实施与验收](../plan/motri
 
 ### 3.2 异步 FastSAC 拓扑与进程隔离
 
-- **父进程零 CUDA 上下文不变量**：父进程先解析 worker 放置，再用首个 collector 的后端与设备探测环境规格。CUDA 探测在短生命周期的 spawn worker 中执行，只向父进程返回环境元数据。CUDA 上下文、Warp 流、`GpuIpcTransitionRing` 槽位和 `FinalObsStorage` 设备缓冲均在各自子进程中分配，训练 worker 通过 `StartupHandshake` 交换所需句柄。[FastSAC 异步训练设计](./fastsac-async-heterogeneous-trainer.md)
+- **父进程零 CUDA 上下文不变量**：父进程先解析 worker 放置，再用首个 collector 的后端与设备探测环境规格。CUDA 探测在短生命周期的 spawn worker 中执行，只向父进程返回环境元数据。CUDA 上下文、Warp 流和 `GpuIpcTransitionRing` 槽位均在各自子进程中分配，训练 worker 通过 `StartupHandshake` 交换所需句柄。[FastSAC 异步训练设计](./fastsac-async-heterogeneous-trainer.md)
 - **统一设备拓扑求解**：`resolve_async_trainer_topology` 同时接收 `learner_devices`、`collector_inference_device` 与 `sim_device`，确定每个 Collector 的 `(sim_device, infer_device, owner_learner)`。探测环境规格后，FastSAC 在同一拓扑上确定各通道的传输策略。
 
 | 仿真设备请求 | 拓扑放置与传输行为 |
@@ -165,7 +165,7 @@ GPU 1.0.0 的逐步主机审计与测量条件见[实施与验收](../plan/motri
 
 | 操作 | 归属 | 代价 |
 | --- | --- | --- |
-| 每步用 `torch.nonzero` 选择结束行，Manager 还会选择仅重置仿真的行 | 核心生命周期 | Direct 每步 1 次，Manager 每步 2 次。存在结束行且需要捕获终态观测时，才额外选择截断行 |
+| 每步用 `torch.nonzero` 选择结束行，Manager 还会选择仅重置仿真的行 | 核心生命周期 | Direct 每步 1 次，Manager 每步 2 次；终止和截断共用结束行掩码 |
 | 奖励、终止、观测的逐算子主机工作 | 任务代码 | anymalc 每步 160+ 次立即模式启动；`k1` 命令项的 `nonzero` 紧跟物理步，站稳时等待 6.7 ms |
 | 四足 Direct 版本的 `_advance_phase` 每步校验配置 | 任务代码 | 每步 1 次同步、约 17 µs |
 | reset 写程序约 50 个逐算子内核；按行 reset 也刷新整批 FK | 适配器 | 每个 reset 步约 0.2–0.3 ms；K 每步不同，未录 Graph |

@@ -40,7 +40,6 @@ class FastSacAgent:
         action_scale: torch.Tensor | None = None,
         action_bias: torch.Tensor | None = None,
         world_size: int = 1,
-        final_obs_bootstrap: bool = False,
         observation_spec: ObservationSpec | None = None,
     ):
         """Build the actor, twin distributional critics, optimizers and replay buffer.
@@ -55,8 +54,6 @@ class FastSacAgent:
         across ranks manually after each backward and splits ``batch_size``
         across ranks; the all-reduce stays in the eager orchestrator so the
         compiled halves remain CUDA-graph capturable (see _update_main).
-        ``final_obs_bootstrap`` enables the replay buffer's terminal-observation
-        storage for time-limit-truncated bootstrapping.
         """
         self.cfg = cfg
         self.device = device
@@ -87,7 +84,6 @@ class FastSacAgent:
                 "actor_loss": "mean",
                 "batch_reward_max": "range",
                 "batch_reward_mean": "mean",
-                "final_obs_events": "mean",
             }
         )
 
@@ -161,7 +157,6 @@ class FastSacAgent:
             n_steps=cfg.num_steps,
             gamma=cfg.gamma,
             device=device,
-            final_obs_bootstrap=final_obs_bootstrap,
         )
 
         # AMP / autocast setup: auto-disabled on CPU. dtype resolved from cfg.amp_dtype.

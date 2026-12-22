@@ -6,7 +6,7 @@
 
 本文定义 core 的 history 契约。`policy` 必须存在，`value` 可选，任务可声明其他命名 group；各组独立配置整帧 history，统一采用旧到新的时间顺序和 time-major flatten。provider 显式选择消费的组，不由 core 推断网络输入。
 
-本文限定架构、接口与行为不变量，具体实施计划单独维护。基础生命周期见 [Manager Runtime](./runtime.md)，终态快照见 [ArrayEnv 终态观测结果契约](../array-env-final-observation.md)。本文针对当前 Torch 张量前端；相关旧文档中遗留的 NumPy 描述不作为本文接口依据。
+本文限定架构、接口与行为不变量，具体实施计划单独维护。基础生命周期见 [Manager Runtime](./runtime.md)，回合边界见 [ArrayEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。本文针对当前 Torch 张量前端；相关旧文档中遗留的 NumPy 描述不作为本文接口依据。
 
 ## 1. 目标与非目标
 
@@ -28,7 +28,7 @@
 
 ## 2. 职责划分
 
-Manager 的 `ObsTerm` 声明单帧宽度，执行器计算各 term 后沿特征维拼接，生命周期层按 group 配置组装 history。`EnvObs` 按组名提供最终 observation，`FinalObs` 提供 truncated 行的 reset 前 owned 全窗快照。
+Manager 的 `ObsTerm` 声明单帧宽度，执行器计算各 term 后沿特征维拼接，生命周期层按 group 配置组装 history。`EnvObs` 按组名提供下一次决策的完整观测窗口。
 
 ## 3. 配置与静态描述
 
@@ -96,25 +96,23 @@ env.observation_spec: ObservationSpec
 
 ### 4.2 从既有结果提取单帧
 
-环境仅增加静态 `env.observation_spec` 描述，不新增 `observation_frame()` 或 `final_observation_frame()` 方法。固定整帧 time-major 布局下，最后 D 个元素就是参与 stack 的实际当前帧，RL adapter 如需单帧，可按各组 spec 提取：
+固定整帧 time-major 布局下，最后 D 个元素就是参与 stack 的实际当前帧，RL adapter 如需单帧，可按各组 spec 提取：
 
 ```python
 frame = result.obs.policy[..., -spec.policy.frame_space.shape[0]:]
 # value 独立使用 spec.value_or_policy 的单帧宽度
-final_frame = result.final_obs.obs.policy[..., -spec.policy.frame_space.shape[0]:]
+value_frame = result.obs.value_or_policy[..., -spec.value_or_policy.frame_space.shape[0]:]
 ```
 
-这里 final 提取仅在 `result.final_obs` 存在时进行。切片不重新计算、不重新抽噪、不推进 history；正常与终态分别对应各自实际追加的那一帧。H=1 时整个 observation 就是单帧。
+切片不重新计算、不重新抽噪、不推进 history。H=1 时整个 observation 就是单帧。
 
 这一能力依赖固定布局，以及环境不在 stack 后执行混合整个窗口的不可逆变换。provider running normalization 属于模型路径，原始单帧在其之前提取。DirectEnv 的显式 spec 将整个单帧 observation 描述为 H=1，provider 不另设无 spec fallback，也不能猜测隐含 history。Manager 内部单帧 buffer 仅为实现细节，不向 provider 暴露。
 
-### 4.3 生命周期与快照
+### 4.3 借用窗口的生命周期
 
-正常 obs 是环境拥有的只读借用结果，从其切出的 frame 共享同一 storage，有效期至少到下一次会改写 observation 的环境调用开始；不承诺跨 step/reset 保持数值。若 collector 选择单帧优化，需在调用 step 前将起点 frame 保存到自有 staging，step 后再读取下一帧与 final frame；环境不为 transport 额外保留上一动作、reward 或起点 frame。异步设备拷贝完成前，源 buffer 不得被复用，不能依赖当前双缓冲偶然延长的寿命。
+`obs` 是环境拥有的只读借用结果，从其切出的 frame 共享同一 storage。collector 必须在环境复用 buffer 前将动作前输入保存到自有存储，或完成传输。异步设备拷贝完成前，源 buffer 不得被复用。
 
-`result.final_obs` 仍是最终 stacked observation 的 owned 稀疏快照，其尾帧切片引用同一份 owned storage，与原快照使用同一行序，可跨 step 保留；无需另外保存或发布 final 单帧缓存。
-
-不扩展本阶段的捕获范围：仍按现有约定捕获 truncated 行，不要求纯 terminated 行额外观测。需要终态 bootstrap 的 provider 必须在缺失必要 final 数据时明确报错或使用其已声明的非-bootstrap 模式，不能拿 reset 后观测替代终点。
+发生自动重置时，`step` 返回的新窗口只描述下一次决策。需要截断补值的 provider 应保留或从已有记录重建动作前输入，不从重置后的窗口反推旧回合状态。
 
 ## 5. History 生命周期
 
@@ -127,44 +125,29 @@ final_frame = result.final_obs.obs.policy[..., -spec.policy.frame_space.shape[0]
 
 Observation term 始终只计算单帧。初始化和 step 末尾统一调用 `compute_observation(state)`，由 ObservationManager 提交一帧：episode-reset 行 repeat-fill，其余行 append。不增加 step 专用 compute hook，也不使用 pending/stepflag 判断调用来源。普通读取直接访问已发布的 state.obs；显式调用 compute 是一次发布，会重新求值并推进窗口，不承诺重复调用缓存。
 
-显式调用 `env.reset(env_ids)` 时，框架在返回全批状态前通过 `ObservationManager.publish_reset(env_ids)` 为选中的回合行初始化窗口，不推进其他行。终态 preview 独立求值且不提交历史。外部直接编辑 simulator/task 状态后，须通过 episode reset 与显式目标行发布开始新轨迹，不悄悄替换既有帧。
+显式调用 `env.reset(env_ids)` 时，框架在返回全批状态前通过 `ObservationManager.publish_reset(env_ids)` 为选中的回合行初始化窗口，不推进其他行。外部直接编辑 simulator/task 状态后，须通过 episode reset 与显式目标行发布开始新轨迹，不悄悄替换既有帧。
 
 ### 局部 episode reset 与 sim-reset-only
 
 - episode reset 标记目标行窗口待初始化；下一次发布用该 episode 的首帧填满，不混入旧 episode。
 - 显式 episode reset 在返回前发布新回合首帧，不推进 control 时间。
 - sim-reset-only 不构成 episode 边界，保留已有历史；step 内触发的 sim-reset 在本控制步最终追加 reset 后实际观测。独立调用公共 reset 的 sim-only 行不会额外发布；读取 state.obs 仍是原值，下一次普通 compute/step 才追加新实际观测，不对这些行调用 episode 初始化入口。
-- 无关行窗口不受影响；多次查询或终态捕获不增加其他行历史。
-
-### Truncation 终态窗口
-
-令 `W_t` 为决策时已经发布的窗口，`x_final` 为执行动作后、reset 前的终点单帧：
-
-```text
-final.obs = flatten(append(W_t, x_final))
-final.obs[..., -D:] = x_final
-
-正常返回的 reset 行：
-obs = flatten(repeat(x_reset, H))
-obs[..., -D:] = x_reset
-```
-
-终态 append 是非提交的 preview，不能覆盖正常窗口。该 preview 和正常发布分别有自己的单帧计算；只保证各自 stacked obs 的尾帧来自该次单帧计算，不要求终态噪声与 reset 后噪声相同。RNG 消耗沿用终态捕获既有契约，本设计不额外承诺 RNG 备份/恢复。
+- 无关行窗口不受影响；多次查询不增加其他行历史。
 
 ## 6. Core 与 RL 的实现边界
 
 core 提供无 simulator 依赖的窗口组装张量操作，以及 Manager 的有状态窗口管理：
 
 - repeat-fill、按 reset mask append、flatten/reshape 的固定规则。
-- 正常运行允许预分配与原地写，维护正常 stacked obs 与 final 快照的所有权。
+- 允许预分配与原地写，环境拥有发布的 stacked obs。
 - 另有可组合的函数式 append，使 imagined rollout 保留 autograd；不将 detach 或环境原地 buffer 强加给 learner。
 - 静态 spec 是唯一长度来源；不在多个 provider 配置里重复维护 H。
 
 ### ObservationManager 所有权
 
-`ObservationManager` 持有 observation groups/spec、单帧与全窗 buffer、history、episode reset mask 和独立 preview scratch。构造只依赖 groups 与 batch 数，构造完成即拥有全部观测存储；state 引用 manager.observation，不通过 bind 补依赖，也不接收 reward/terminated、整个 env 或具体 simulator。
+`ObservationManager` 持有 observation groups/spec、单帧与全窗 buffer、history 和 episode reset mask。构造只依赖 groups 与 batch 数，构造完成即拥有全部观测存储；state 引用 manager.observation，不通过 bind 补依赖，也不接收 reward/terminated、整个 env 或具体 simulator。
 
-生命周期入口分别表达操作：`begin_step` 切换写入槽，`reset` 标记 episode 行，`publish_reset` 发布首帧，`commit` 提交 control 端点，`preview` 构造 owned 终态窗口。需要求值的入口在调用时显式接收 observe callable，数值 observe 仅接收 `EnvObs` 输出。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。无初始化空值跳过或二次求值协议。
+生命周期入口分别表达操作：`begin_step` 切换写入槽，`reset` 标记 episode 行，`publish_reset` 发布首帧，`commit` 提交 control 端点。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。无初始化空值跳过或二次求值协议。
 
 ManagerEnv 负责这些入口的调用时机，不再持有第二份 spec、buffer、history 或 reset mask。group term 的解析与编译仍由既有 resolver/executor 执行，不另建数值调度器；内部 buffer 容器不扩展成通用框架。
 
@@ -180,9 +163,9 @@ RL 负责 trajectory 顺序、存储与采样，不由 core 实现通用 replay�
         └→ 单帧 transition → ring → replay → gather history → learner
 ```
 
-RL collector/adapter 负责组装 training transition，不由 env 生成 ring payload。通用观测路径在 step 前按 spec 保存当前 stacked obs 的尾帧及起点 episode 步号，step 后关联本步 action、reward、terminated/truncated，再读取下一帧及稀疏 final frame。adapter 按 provider schema 选择字段；ring 只负责已组装记录的存储、同步与传输，不重复计算 observation，也不维护另一份在线 history。
+RL collector/adapter 负责组装 training transition，不由 env 生成 ring payload。通用观测路径在 step 前按 spec 保存当前 stacked obs 的尾帧及起点 episode 步号，step 后关联本步 action、reward、terminated/truncated。adapter 按 provider schema 选择字段；ring 只负责已组装记录的存储、同步与传输，不重复计算 observation，也不维护另一份在线 history。
 
-每步按需要传 policy/value 实际单帧、action、reward、terminated/truncated 和轨迹边界信息；稀疏 final payload 传终态单帧。是否显式传 next frame 或利用下一条记录去重由 transport/replay 决定，不改变 auto-reset 后 next frame 与 reset 前 final frame 的区别。H 不进入常规 observation payload 的宽度。配置/spec 在启动时传递并校验，不逐 transition 重复发送。
+每步按需要传 policy/value 实际单帧、action、reward、terminated/truncated 和轨迹边界信息。自动重置后发布的帧是下一回合的首帧，不能接到旧回合历史上。H 不进入常规 observation payload 的宽度。配置/spec 在启动时传递并校验，不逐 transition 重复发送。
 
 这一分层服务当前 ring 路径，同步 replay 可复用相同采集逻辑，但不为假设性消费者新增完整环境 transition 协议。不同 provider 不强制使用相同 payload；共享的是 schema、发布/回收、背压与所有权基础设施。
 
@@ -198,8 +181,7 @@ RL collector/adapter 负责组装 training transition，不由 env 生成 ring p
 - replay 覆盖、collector 重启、传输断点导致前缀缺失：不是 episode 开头，不冒充 repeat-fill；排除无法完整重建的采样起点。
 - 为有效训练区保留至多 `H_max-1` 帧额外前缀，或缩小可采样区。环形物理索引相邻不等于逻辑时间连续。
 - 使用 n-step return 时，历史长度和 return horizon 独立；样本需要完整起点 history、有效 reward 区间、bootstrap endpoint history，并按算法规则在 episode 边界停止。
-- 普通非终止 next window 从后续单帧得到；truncation next window 从该步起点窗口追加 final frame，不能使用新 episode 的首帧。n-step endpoint 同理。
-- 不因简化终态处理而对所有 transition 存完整窗口。稀疏 final 单帧与必要前缀需在样本有效期内保留。
+- FastSAC 以最后一个有效转移 `k` 为准：普通步用 `k+1` 的窗口；纯截断用 `k` 的动作前 policy/value 窗口近似补值，不追加新回合的首帧，也不回退到多步采样起点。终止（含同时截断）不补值。
 
 低内存单帧路径是本设计要求；不把“缓存每步全窗”作为默认或静默降级。若某 provider 暂只支持全窗存储，应显式声明支持范围，不宣称已经完成增量接入。
 
@@ -208,7 +190,7 @@ RL collector/adapter 负责组装 training transition，不由 env 生成 ring p
 ### FastSAC
 
 - actor 在线使用最终 `obs.policy`，critic 使用最终 `obs.value_or_policy`；两者网络宽度来自最终 space。
-- adapter 必须保留 frame、spec、episode 边界及 final frame，而不是只暴露原有 obs/critic_obs 二元组。
+- adapter 按 spec 提取动作前的 policy/value 尾帧，并保留独立的终止和截断标记。
 - collector/ring/replay 的持久字段按单帧 space 分配。现有相邻 slot 复用 next observation 的方式可保留，但最新记录在 next frame 就绪前不可采样。
 - replay 在采样时组装当前和 bootstrap history；同步训练与异步训练复用相同语义。
 - actor、critic 是否需要历史由 group 配置决定；critic 多了 action 输入，不代表它自动获得缺失的时序信息。privileged 单帧 critic 是任务/算法选择，不由框架假定其必然 Markov。
@@ -227,7 +209,7 @@ RL collector/adapter 负责组装 training transition，不由 env 生成 ring p
 
 ### 当前传输边界
 
-FastSAC ring 暂保持固定的 obs/critic_obs 双字段：没有独立 value 时仍传两份相同单帧，但不会随 H 扩张。replay 及 final 稀疏表共享 policy/value storage，避免重复持久存储；ring 字段去重不作为本次 schema 改造范围。
+FastSAC ring 暂保持固定的 obs/critic_obs 双字段：没有独立 value 时仍传两份相同单帧，但不会随 H 扩张。此时 replay 共享 policy/value storage，避免重复持久存储；ring 字段去重不作为本次 schema 改造范围。
 
 ### 其他 provider 与部署
 
@@ -241,14 +223,14 @@ core 契约以低成本张量/假后端测试验证，provider 的传输与采�
 
 1. H=1 输出和原单帧行为等价，允许 alias；policy/value 不同 H 的 space、shape、内容正确。
 2. 多 term 使用整帧 time-major 顺序；实际 frame 等于最终窗口最后一帧，同一次噪声计算。
-3. 生命周期每 control step 只调用一次普通 compute；读取 state.obs、warmup、终态 preview 不推进窗口，额外显式 compute 按发布契约推进。
+3. 生命周期每 control step 只调用一次普通 compute；读取 state.obs、warmup 不推进窗口，额外显式 compute 按发布契约推进。
 4. 局部 episode reset repeat-fill，其他行不变；sim-reset-only 保留前缀。
-5. final stacked obs 是 reset 前结果且 owned；正常 stacked obs 对应 reset 后结果；终态窗口内容正确。
+5. 部分行截断时仍只求值一次整批观测；重置行只含新首帧，继续行仅追加一帧。
 6. 单帧 replay 重建结果与 collector 在线窗口逐值相同，包括 episode 首帧重复噪声；SuperMimic 的重加噪路径单独验证其声明的分布语义。
 7. replay wrap、episode 边界、n-step endpoint、最新未完成样本和缺失前缀均正确处理，不串轨迹。
 8. FastSAC 同步/异步语义一致，ring observation slot 与 replay 每步持久字段维度不随 H 放大；learner 的 H 倍 observation 数据仅在网络 batch 组装时出现，环境在线窗口的存储开销另计。
 9. 函数式 imagined append 的梯度能够回传至前序预测 observation，不被环境 buffer/detach 切断。
-10. collector 在 borrowed buffer 失效前完成保留/传输；稀疏 final payload 和跨设备异步生命周期不回归。
+10. collector 在 borrowed buffer 失效前完成保留或传输，跨设备异步拷贝完成后才复用源存储。
 
 ## 10. 支持与验证边界
 

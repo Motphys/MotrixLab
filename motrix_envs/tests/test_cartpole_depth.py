@@ -41,9 +41,6 @@ def test_depth_frames_shift_with_20ms_lag_and_refresh_only_reset_rows():
     assert not state.terminated.any()
     torch.testing.assert_close(state.obs.policy[0, 0], state.obs.policy[0, 1])
     torch.testing.assert_close(state.obs.policy[1, 0], step2[1, 1])
-    assert state.final_obs is not None
-    assert state.final_obs.env_ids.tolist() == [0]
-    torch.testing.assert_close(state.final_obs.obs.policy[0, 0], step2[0, 1])
 
     # Next step after reset: row 0 keeps its new initial frame in channel 0; row 1 shifts to f2.
     step5 = env.step(torch.zeros(2, 1)).obs.policy.clone()

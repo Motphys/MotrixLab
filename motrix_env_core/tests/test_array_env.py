@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnv, ArrayEnvState
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.direct.env import DirectEnv
@@ -49,7 +49,6 @@ class _CounterEnv(ArrayEnv):
             episode_steps=self._episode_steps,
             reward_terms=self._reward_terms,
             metrics=self._metrics,
-            final_obs=self._final_obs,
         )
 
     def _clear_failed_rewards(self) -> None:
@@ -154,25 +153,6 @@ class _TruncatingCounterEnv(_CounterEnv):
 
     def _update_truncate(self) -> None:
         self._truncated.copy_(self._episode_steps >= 3)
-
-
-class _FinalCounterEnv(_TruncatingCounterEnv):
-    def __init__(self, *, with_value: bool = False):
-        super().__init__(with_value=with_value)
-        self.capture_rows: list[torch.Tensor] = []
-        self.capture_episode_steps: list[torch.Tensor] = []
-        self.capture_rewards: list[torch.Tensor] = []
-
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs:
-        self.capture_rows.append(env_ids.clone())
-        self.capture_episode_steps.append(self.state.episode_steps[env_ids].clone())
-        self.capture_rewards.append(self.state.reward[env_ids].clone())
-        policy = torch.from_numpy(self.counters[env_ids.numpy(), None].copy())
-        value = torch.cat((policy, -policy), dim=1) if self.observation_spec.value is not None else None
-        groups = {"policy": policy}
-        if value is not None:
-            groups["value"] = value
-        return FinalObs(env_ids=env_ids.clone(), obs=EnvObs(groups))
 
 
 def _step(env: _CounterEnv) -> ArrayEnvState:
@@ -312,7 +292,7 @@ def test_physics_error_clears_nonfinite_reward_without_changing_healthy_rows(fai
 
 
 def test_physics_error_preserves_time_limit_truncation() -> None:
-    env = _FinalCounterEnv()
+    env = _TruncatingCounterEnv()
     env.reset()
     env.state.episode_steps[1] = 2
     env.next_errors[1] = 7
@@ -321,8 +301,6 @@ def test_physics_error_preserves_time_limit_truncation() -> None:
 
     assert bool(state.terminated[1])
     assert bool(state.truncated[1])
-    assert state.final_obs is not None
-    assert state.final_obs.env_ids.tolist() == [1]
     assert state.reward[1] == 0
 
 
@@ -357,21 +335,18 @@ def test_manager_env_is_array_env_sibling_of_direct_env() -> None:
 
 
 @pytest.mark.parametrize("with_value", [False, True])
-def test_final_obs_absent_on_init_and_nontruncated_step(with_value: bool) -> None:
-    env = _FinalCounterEnv(with_value=with_value)
+def test_single_publication_on_init_and_nontruncated_step(with_value: bool) -> None:
+    env = _TruncatingCounterEnv(with_value=with_value)
     env.reset()
     initial = env.state
 
-    assert initial.final_obs is None
     np.testing.assert_array_equal(initial.obs.policy, np.zeros((4, 1)))
     np.testing.assert_array_equal(env.reset_rows[0], np.arange(4))
     assert env.physics_steps == 0
     assert env.observation_calls == 1
-    assert env.capture_rows == []
 
     state = _step(env)
 
-    assert state.final_obs is None
     assert not state.truncated.any()
     assert not state.terminated.any()
     np.testing.assert_array_equal(state.episode_steps, np.ones(4))
@@ -379,12 +354,11 @@ def test_final_obs_absent_on_init_and_nontruncated_step(with_value: bool) -> Non
     assert env.physics_steps == 1
     assert env.observation_calls == 2
     assert len(env.reset_rows) == 1
-    assert env.capture_rows == []
 
 
 @pytest.mark.parametrize("with_value", [False, True])
-def test_final_obs_contains_only_truncated_rows_before_auto_reset(with_value: bool) -> None:
-    env = _FinalCounterEnv(with_value=with_value)
+def test_auto_reset_publishes_once_and_preserves_continuing_rows(with_value: bool) -> None:
+    env = _TruncatingCounterEnv(with_value=with_value)
     env.reset()
     env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
     env.counters[:] = [10, 20, 30, 40]
@@ -392,143 +366,16 @@ def test_final_obs_contains_only_truncated_rows_before_auto_reset(with_value: bo
 
     state = _step(env)
 
-    final = state.final_obs
-    assert isinstance(final, FinalObs)
-    assert isinstance(final.obs, EnvObs)
     np.testing.assert_array_equal(state.truncated, [True, False, True, False])
     np.testing.assert_array_equal(state.terminated, [False, True, False, False])
-    np.testing.assert_array_equal(final.env_ids, [0, 2])
-    np.testing.assert_array_equal(final.obs.policy, [[11], [31]])
-    np.testing.assert_array_equal(env.capture_rows[0], [0, 2])
-    np.testing.assert_array_equal(env.capture_episode_steps[0], [3, 3])
-    np.testing.assert_array_equal(env.capture_rewards[0], [11, 31])
     np.testing.assert_array_equal(env.reset_rows[-1], [0, 1, 2])
     np.testing.assert_array_equal(state.episode_steps, [0, 0, 0, 1])
     np.testing.assert_array_equal(state.obs.policy, [[0], [0], [0], [41]])
     assert env.observation_calls == 2
-    assert not np.shares_memory(final.obs.policy, env.counters)
-    assert not np.shares_memory(final.obs.policy, state.obs.policy)
     if with_value:
-        np.testing.assert_array_equal(final.obs.value, [[11, -11], [31, -31]])
         np.testing.assert_array_equal(state.obs.value, [[0, 0], [0, 0], [0, 0], [41, -41]])
-        assert final.obs.value_or_policy is final.obs.value
-        assert not np.shares_memory(final.obs.value, state.obs.value)
     else:
-        assert final.obs.value is None
         assert state.obs.value is None
-        assert final.obs.value_or_policy is final.obs.policy
-
-
-@pytest.mark.parametrize("with_value", [False, True])
-def test_retained_final_obs_survives_later_steps_and_full_reset(with_value: bool) -> None:
-    env = _FinalCounterEnv(with_value=with_value)
-    env.reset()
-    env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
-    env.counters[:] = [10, 20, 30, 40]
-    retained = _step(env)
-    final = retained.final_obs
-    assert final is not None
-
-    current = _step(env)
-    assert current is not retained
-    assert current.final_obs is None
-    assert retained.final_obs is final
-    assert len(env.capture_rows) == 1
-
-    # A subsequent capture must not overwrite the first transition's snapshot.
-    env.state.episode_steps[1] = 2
-    later = _step(env)
-    assert later.final_obs is not None
-    assert later.final_obs is not final
-    np.testing.assert_array_equal(later.final_obs.env_ids, [1, 3])
-    np.testing.assert_array_equal(later.final_obs.obs.policy, [[23], [43]])
-
-    env.reset()
-
-    reinitialized = env.state
-    assert reinitialized.final_obs is None
-    assert retained.final_obs is final
-    np.testing.assert_array_equal(final.env_ids, [0, 2])
-    np.testing.assert_array_equal(final.obs.policy, [[11], [31]])
-    if with_value:
-        np.testing.assert_array_equal(final.obs.value, [[11, -11], [31, -31]])
-    else:
-        assert final.obs.value is None
-
-
-@pytest.mark.parametrize("capture", [True, False])
-@pytest.mark.parametrize("with_value", [False, True])
-def test_capture_request_preserves_truncation_and_reset(capture: bool, with_value: bool) -> None:
-    env = _FinalCounterEnv(with_value=with_value)
-    env.reset()
-    env.state.episode_steps[:] = torch.tensor([2, 0, 2, 0])
-    env.next_terminated[1] = True
-    state = env.step(torch.zeros((env.num_envs, 1)), capture_final_obs=capture)
-    assert state.truncated.tolist() == [True, False, True, False]
-    assert state.terminated.tolist() == [False, True, False, False]
-    assert state.episode_steps.tolist() == [0, 0, 0, 1]
-    assert env.reset_rows[-1].tolist() == [0, 1, 2]
-    torch.testing.assert_close(state.obs.policy, torch.tensor([[0.0], [0.0], [0.0], [1.0]]))
-    assert state.obs.policy.shape == (4, 1)
-    if with_value:
-        assert state.obs.value.shape == (4, 2)
-    assert (state.final_obs is not None) is capture
-    assert len(env.capture_rows) == int(capture)
-    env.next_terminated[:] = False
-    assert _step(env).final_obs is None
-    assert len(env.capture_rows) == int(capture)
-
-
-def test_capture_request_can_toggle_without_stale_final_obs_or_mutating_owned_snapshot() -> None:
-    env = _FinalCounterEnv(with_value=True)
-    env.reset()
-    action = torch.zeros((env.num_envs, 1))
-    env.state.episode_steps[0] = 2
-    env.counters[0] = 10
-    retained = env.step(action, capture_final_obs=True)
-    final = retained.final_obs
-    assert final is not None
-    saved_policy = final.obs.policy.clone()
-    saved_value = final.obs.value.clone()
-
-    env.state.episode_steps[0] = 2
-    skipped = env.step(action, capture_final_obs=False)
-    assert skipped.final_obs is None
-    assert len(env.capture_rows) == 1
-    assert skipped.truncated.tolist() == [True, False, False, False]
-    assert skipped.episode_steps.tolist() == [0, 2, 2, 2]
-    assert env.reset_rows[-1].tolist() == [0]
-    torch.testing.assert_close(skipped.obs.policy[:, 0], torch.tensor([0.0, 2.0, 2.0, 2.0]))
-
-    env.state.episode_steps[0] = 2
-    resumed = env.step(action, capture_final_obs=True)
-    assert resumed.final_obs is not None
-    assert resumed.final_obs is not final
-    assert len(env.capture_rows) == 2
-    assert bool(resumed.truncated.all())
-    assert not bool(resumed.episode_steps.any())
-    torch.testing.assert_close(resumed.obs.policy, torch.zeros(4, 1))
-    torch.testing.assert_close(resumed.final_obs.obs.policy, torch.tensor([[1.0], [3.0], [3.0], [3.0]]))
-    assert retained.final_obs is final
-    torch.testing.assert_close(final.env_ids, torch.tensor([0]))
-    torch.testing.assert_close(final.obs.policy, saved_policy)
-    torch.testing.assert_close(final.obs.value, saved_value)
-    assert skipped.final_obs is None
-
-
-def test_default_final_obs_hook_is_unsupported_on_truncation() -> None:
-    env = _TruncatingCounterEnv()
-    env.reset()
-    env.state.episode_steps[2] = 2
-    env.counters[2] = 10.0
-
-    state = _step(env)
-
-    assert state.final_obs is None
-    np.testing.assert_array_equal(state.truncated, [False, False, True, False])
-    np.testing.assert_array_equal(env.reset_rows[-1], [2])
-    np.testing.assert_array_equal(state.obs.policy, [[1], [1], [0], [1]])
-    np.testing.assert_array_equal(state.episode_steps, [1, 1, 0, 1])
 
 
 def test_metric_snapshots_preserve_scalar_counter_and_sum_precision() -> None:

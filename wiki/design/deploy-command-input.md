@@ -291,7 +291,7 @@ command、standing、重采样时钟与步态状态，不持有 input device 或
 采样使用 `ctx.rand`，按 uniform、hard-case 覆盖、standing 覆盖的顺序生成速度。reset 只写选中行，
 整回合 standing 与逐命令 standing 按配置择一；全局 curriculum 控制时钟不随局部 reset 清零。
 step event 仅为刚 reset 的行初始化物理步前历史。command `update` 刷新足端状态，reward 使用本步动作对应的命令和相位；`advance` 在 reward 后提交历史、推进重采样与 gait/phase，供下一步观察使用。
-初始化、正常 observe 和 final observation 不推进 command 或 phase。
+初始化和观测发布不推进 command 或 phase。
 
 ## 6. Runtime 组合
 
@@ -420,7 +420,7 @@ motrix_env_core <- motrix_envs
 
 - range、hard-case curriculum、standing 与逐 env 采样遵循训练配置；
 - partial reset 只重置选中行，不回退全局控制时钟；
-- 初始化、正常 observe 与 final observation 不推进 command/phase，真实控制步只推进一次；
+- 初始化和观测发布不推进 command/phase，真实控制步只推进一次；
 - `motrix_env_core.input` 的测试不依赖训练采样，相关测试留在四足训练 task package。
 
 ### 9.4 Command batch contract

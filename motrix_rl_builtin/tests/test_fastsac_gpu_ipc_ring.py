@@ -18,8 +18,6 @@ from types import SimpleNamespace
 import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl.transport import (
-    FinalObsPayload,
-    FinalObsStorage,
     GpuIpcTransitionRing,
     HostTransitionRing,
     RingCursors,
@@ -102,22 +100,16 @@ def test_ipc_ring_roundtrip_matches_pushed_data():
 
 
 @cuda_only
-def test_ipc_ring_publishes_device_batch_and_final_observations_together():
+def test_ipc_ring_publishes_device_batch_on_current_stream():
     target = torch.device("cuda:0")
     target_stream = torch.cuda.Stream(device=target)
     slots = torch.zeros(CAPACITY, N_ENV, FEAT, device=target)
-    storage = FinalObsStorage(CAPACITY, N_ENV, OBS, CRI, device=target)
-    ring = GpuIpcTransitionRing(RingCursors(), slots, SCHEMA, CAPACITY, N_ENV, payload_store=storage)
+    ring = GpuIpcTransitionRing(RingCursors(), slots, SCHEMA, CAPACITY, N_ENV)
     expected = _batch(0)
     target_stream.wait_stream(torch.cuda.current_stream(target))
     with torch.cuda.stream(target_stream):
         fields = {name: value.to(target).add_(1) for name, value in expected.items()}
-        payload = FinalObsPayload(
-            torch.tensor([1], device=target),
-            fields["obs"][1:2] + 100.0,
-            fields["critic_obs"][1:2] + 200.0,
-        )
-        assert ring.push(fields, payload)
+        assert ring.push(fields)
     target_stream.synchronize()
 
     assert ring.size() == 1
@@ -125,11 +117,6 @@ def test_ipc_ring_publishes_device_batch_and_final_observations_together():
     assert count == 1
     for name, rows in views.items():
         torch.testing.assert_close(rows[0].cpu(), (expected[name] + 1).to(rows.dtype))
-    (final,) = storage.read(0, count)
-    assert final is not None
-    assert final.env_ids.tolist() == [1]
-    torch.testing.assert_close(final.obs.cpu(), expected["obs"][1:2] + 101.0)
-    torch.testing.assert_close(final.critic_obs.cpu(), expected["critic_obs"][1:2] + 201.0)
 
 
 @cuda_only
@@ -224,64 +211,6 @@ def test_ipc_ring_backpressure_bounds_in_flight():
     receiver.has_next()
     assert not owner.is_full()
     assert owner.push(_batch(CAPACITY, seed=3))
-
-
-@cuda_only
-def test_ipc_sparse_pre_step_gate_waits_for_completed_read_acknowledgement(monkeypatch):
-    event_type = torch.cuda.Event
-    events = []
-
-    class ControlledEvent:
-        def __init__(self):
-            self.event = event_type()
-            self.released = False
-            events.append(self)
-
-        def record(self, stream):
-            self.released = False
-            self.event.record(stream)
-
-        def query(self):
-            return self.released and self.event.query()
-
-        def synchronize(self):
-            self.event.synchronize()
-            self.released = True
-
-    monkeypatch.setattr(torch.cuda, "Event", ControlledEvent)
-    capacity = 16
-    cursors = RingCursors()
-    slots = torch.zeros(capacity, N_ENV, FEAT, device="cuda")
-    store = FinalObsStorage(capacity, N_ENV, OBS, CRI)
-    owner = GpuIpcTransitionRing(cursors, slots, SCHEMA, capacity, N_ENV, payload_store=store)
-    receiver = GpuIpcTransitionRing(cursors, slots, SCHEMA, capacity, N_ENV, payload_store=store)
-    # Leave some sparse room, but not enough for a worst-case full-env payload.
-    published = store.capacity - N_ENV + 1
-    for tag in range(published):
-        assert not owner.is_full()
-        payload = FinalObsPayload(torch.tensor([0]), torch.full((1, OBS), float(tag)), torch.zeros(1, CRI))
-        assert owner.push(_batch(tag), payload)
-    assert owner.size() < capacity
-    assert owner.is_full()
-    for event in events:
-        event.synchronize()
-    assert owner.write_completed_count == published
-    count, _ = receiver.read_span()
-    assert count == published
-    snapshots = receiver.read_payload_span(count)
-    receiver.commit_reads(1)
-    assert receiver.read_issued_count == 1
-    assert receiver.read_completed_count == 0
-    assert owner.is_full()  # issued GPU ingestion is not a row-release proof
-    for event in events:
-        event.synchronize()
-    assert receiver.read_completed_count == 1
-    assert not owner.is_full()
-    payload = FinalObsPayload(torch.arange(N_ENV), torch.full((N_ENV, OBS), 99.0), torch.zeros(N_ENV, CRI))
-    assert owner.push(_batch(published), payload)
-    torch.testing.assert_close(snapshots[0].obs, torch.zeros(1, OBS))
-    # Do not release CUDA storage with the last H2D event still in flight.
-    torch.cuda.synchronize()
 
 
 @cuda_only

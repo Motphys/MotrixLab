@@ -14,7 +14,7 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core.array.env import EnvObs, FinalObs
+from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
@@ -437,22 +437,3 @@ class ObservationManager:
     def commit(self) -> None:
         """Publish exactly one control-step endpoint, repeat-filling new episodes."""
         self._publish_kernel(self.observation, self._history_reset)
-
-    def preview(self, env_ids: torch.Tensor) -> FinalObs:
-        """Append the current endpoint to owned windows without committing history."""
-        self._observe_kernel(self._scratch)
-        stacked = {}
-        for name, group in self.groups.items():
-            parts = []
-            offset = 0
-            for term in group.terms:
-                values = self._scratch[name][env_ids, offset : offset + term.size]
-                offset += term.size
-                window = (
-                    append_observation(self._history[name, term.name][env_ids], values)
-                    if term.history_length > 1
-                    else values.unsqueeze(1)
-                )
-                parts.append(self._term_output(term, window))
-            stacked[name] = torch.cat(parts, dim=-1)
-        return FinalObs(env_ids.clone(), EnvObs(stacked))

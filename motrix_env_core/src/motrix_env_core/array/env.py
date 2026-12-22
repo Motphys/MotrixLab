@@ -47,18 +47,6 @@ class EnvObs:
         return self.policy if self.value is None else self.value
 
 
-@dataclass
-class FinalObs:
-    """Owned pre-reset observations of the current transition's truncated rows.
-
-    Rows in ``obs`` align with ``env_ids``. Tensors remain valid across steps;
-    consumers must treat them as read-only. ``obs.value`` stays optional.
-    """
-
-    env_ids: torch.Tensor
-    obs: EnvObs
-
-
 @dataclass(frozen=True)
 class ArrayEnvState:
     """Public transition state; all lifecycle values are torch tensors.
@@ -87,8 +75,6 @@ class ArrayEnvState:
     # ``(num_envs,)`` tensors; batch-level gauges are scalars. Values reflect
     # the latest step and are reduced by :meth:`process_metrics`.
     metrics: dict[str, float | torch.Tensor] = dataclasses.field(default_factory=dict)
-    # None when no row truncated or the implementation does not capture finals.
-    final_obs: FinalObs | None = None
     # Raw completed-episode statistics for this boundary, keyed by configured
     # metric name. Borrowed until the next step/reset; consumers own
     # copying and accumulation across steps, independently of logging cadence.
@@ -177,7 +163,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._episode_steps = torch.zeros(num_envs, dtype=torch.long)
         self._common_steps = self._episode_steps.new_zeros(())
         self._initialized = False
-        self._final_obs: FinalObs | None = None
         self._metrics: dict[str, float | torch.Tensor] = {}
         if cfg.scene is None:
             raise ValueError("EnvCfg.scene must be configured")
@@ -232,7 +217,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         starts a new metrics boundary and reports any nonempty prior episodes.
         After initialization, passing a 1-D integer tensor of row IDs restarts just those episodes,
         publishing their first observations without advancing other rows.
-        Selected resets clear final_obs, retain reward and done flags, and accumulate
+        Selected resets retain reward and done flags, and accumulate
         episode metrics at the current boundary. Neither form advances time.
         """
         if env_ids is not None:
@@ -243,7 +228,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._begin_step_metrics()
         self.engine_error_codes.zero_()
         self.engine_error_mask.zero_()
-        self._final_obs = None
         self._truncated.zero_()
         self._init_owned_state()
         self._execute_reset(torch.arange(self._num_envs, device=self.device))
@@ -282,7 +266,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         for name, destination in dst.groups.items():
             destination[mask] = src[name]
 
-    def _reset_done_envs(self, *, capture_final_obs: bool = False) -> None:
+    def _reset_done_envs(self) -> None:
         """Reset all environment rows marked terminated or truncated."""
         with self.perf.scope("done_mask"):
             done = self.state.terminated | self._truncated
@@ -290,17 +274,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         if not env_ids.numel():
             return
 
-        self._prepare_episode_reset(env_ids, capture_final_obs)
+        self._clear_engine_error_rewards()
         with self.perf.scope("reset_envs"):
             self._execute_reset(env_ids)
 
-    def _prepare_episode_reset(self, env_ids: torch.Tensor, capture_final_obs: bool) -> None:
-        """Snapshot truncated rows before resetting any episode state."""
-        if capture_final_obs and type(self)._capture_final_obs is not ArrayEnv._capture_final_obs:
-            trunc_ids = torch.nonzero(self._truncated, as_tuple=False).flatten()
-            if trunc_ids.numel():
-                with self.perf.scope("final_obs"):
-                    self._final_obs = self._capture_final_obs(trunc_ids)
+    def _clear_engine_error_rewards(self) -> None:
         # A CPU check avoids touching all reward columns on ordinary resets.
         # On GPU, apply the mask directly rather than synchronizing with the host.
         if not self.engine_error_mask.is_cpu or self.engine_error_mask.any():
@@ -325,7 +303,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return env_ids.to(device=self.device, dtype=torch.long)
 
     def _finish_selected_reset(self, env_ids: torch.Tensor) -> ArrayEnvState:
-        self._final_obs = None
         if env_ids.numel():
             with self.perf.scope("observation"):
                 self._publish_reset_observation(env_ids)
@@ -339,15 +316,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         for name, output in state.obs.groups.items():
             output[env_ids] = scratch[name][env_ids]
 
-    def _capture_final_obs(self, env_ids: torch.Tensor) -> FinalObs | None:
-        """Capture truncated rows before reset; default implementation is unsupported.
-
-        Called after transition and truncation updates, before any reset write.
-        Implementations must leave normal observations and task state unchanged
-        and return owned row tensors, without advancing observation history.
-        """
-        return None
-
     def _begin_step_metrics(self) -> None:
         """Clear previous boundary's episode outputs before step/full reset.
 
@@ -359,7 +327,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
 
     @property
     def has_truncation(self) -> bool:
-        """Override if the frontend can truncate, so collectors can reserve final observation storage."""
+        """Whether the frontend can truncate an episode independently of termination."""
         return False
 
     def _update_truncate(self) -> None:
@@ -402,7 +370,6 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
 
     def _prev_physics_step(self) -> None:
         """Clear per-step transition outputs before advancing physics."""
-        self._final_obs = None
         state = self.state
         state.reward[:] = 0.0
         state.terminated[:] = False
@@ -427,12 +394,11 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return None
 
     @perf_root("step")
-    def step(self, actions: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+    def step(self, actions: torch.Tensor) -> ArrayEnvState:
         """Advance one control step.
 
         Timing: ``apply_action`` -> ``physics_step`` -> ``compute_transition``
         (the only full simulator-data refresh) -> episode bookkeeping ->
-        optional pre-reset ``final_obs`` capture for truncated rows ->
         ``_execute_reset(env_ids)`` for done rows (may refresh selected rows) ->
         ``_pre_compute_observation`` (select endpoint buffers) ->
         ``compute_observation`` (whole-batch endpoint publication).
@@ -456,18 +422,9 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
             mutating environment call; retaining the state object does not
             retain their values. Same-device ``Tensor.to()`` need not copy.
 
-            Callers that do not consume timeout bootstrap observations may pass
-            ``capture_final_obs=False``. For this call, ``final_obs`` is None
-            even on truncation and the capture hook is not called. This skips
-            preview RNG draws; identical seeds and capture-request sequences are
-            reproducible, not necessarily different request sequences.
-            Truncation flags, auto-reset and normal observation publication
-            (including shapes and history) retain their usual semantics.
-
-            ``final_obs``, when present, is an owned pre-reset snapshot and
-            remains valid across later steps even though the environment's
-            current ``final_obs`` is replaced or cleared. Clone any other
-            tensors (and copy dictionary contents) that must outlive the
+            Done rows publish the new episode’s first observation, not the old
+            endpoint. Preserve pre-action inputs for timeout approximations.
+            Clone tensors (and copy dictionary contents) that must outlive the
             borrowed-buffer lifetime; finish asynchronous copies before reuse.
         """
         if not self.is_initialized:
@@ -493,7 +450,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         self._common_steps.add_(1)
         self._update_truncate()
         with self.perf.scope("reset"):
-            self._reset_done_envs(capture_final_obs=capture_final_obs)
+            self._reset_done_envs()
         with self.perf.scope("observation"):
             self._pre_compute_observation()
             # The hook may have selected another observation buffer; do not
@@ -505,4 +462,4 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self.state
 
 
-__all__ = ["ArrayEnv", "ArrayEnvState", "EnvCfgType", "EnvObs", "FinalObs"]
+__all__ = ["ArrayEnv", "ArrayEnvState", "EnvCfgType", "EnvObs"]

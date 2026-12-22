@@ -8,7 +8,7 @@
 - Learner 同步消除、编译和 CUDA Graph 将独立 update 从约67ms降至34ms；不能将其近2倍吞吐直接等同于整训练提速。
 - IPC 能降低接收/发布局部开销，GPU常驻 chunk 没有显示稳定端到端收益；外部负载和CPU collector仍影响整体耗时。
 
-算法、buffer所有权与当前执行契约见 [APPO设计](../design/appo.md)，随机流和timeout capture约束见[随机性设计](../design/randomness-and-seeding.md)与[终态观测契约](../design/array-env-final-observation.md)。以下是实验结果，不是跨训练seed的统计显著性证明。
+算法、buffer所有权与当前执行契约见 [APPO设计](../design/appo.md)，随机流和截断补值见[随机性设计](../design/randomness-and-seeding.md)与[回合边界契约](../design/array-env-episode-boundaries.md)。以下是实验结果，不是跨训练seed的统计显著性证明。
 
 ## 1. 当前接口与证据范围
 
@@ -66,7 +66,7 @@ mxlab train task=go2-walk-flat/motrix.appo algo.transition_transport=host algo.w
 
 [原始两算法训练曲线](./assets/appo-go2-training.png)保留作基础实验参考，主图包含第三列优化模型。
 
-基准均使用相同pre-reset final-observation实现。没有capture的早期RSLRL run约439s、评估105.5681，仅作诊断；capture消费共享噪声流，因此不能拿旧run与新APPO混比。
+本节基准均在重置前额外求值观测，会消耗共享噪声流。没有这次求值的早期 RSLRL run 约 439s、评估 105.5681，仅作诊断，不能与表中 APPO 混比。这些实验未评估动作前价值近似。
 
 ### 3.2 ANYmal-C与Go2 rough
 

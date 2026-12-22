@@ -56,6 +56,35 @@ class PPO(BasePPO):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._diagnostics = SkrlDiagnostics()
+        self._bootstrap_timeouts = self.cfg.time_limit_bootstrap
+        if self._bootstrap_timeouts:
+            # SKRL otherwise evaluates the auto-reset state. Its reward hook runs
+            # after raw reward logging and before writing the training transition.
+            self.cfg.time_limit_bootstrap = False
+            self._reward_shaper = self.cfg.rewards_shaper
+            self.cfg.rewards_shaper = self._bootstrap_rewards
+
+    def act(
+        self, observations: torch.Tensor, states: torch.Tensor | None, *, timestep: int, timesteps: int
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        if self._bootstrap_timeouts and self.training and timestep < self.cfg.random_timesteps:
+            # SKRL's random-action branch returns before caching a critic value.
+            inputs = {
+                "observations": self._observation_preprocessor(observations),
+                "states": self._state_preprocessor(states),
+            }
+            result = self.policy.random_act(inputs, role="policy")
+            with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
+                values, _ = self.value.act(inputs, role="value")
+                self._current_values = self._value_preprocessor(values, inverse=True)
+            return result
+        return super().act(observations, states, timestep=timestep, timesteps=timesteps)
+
+    def _bootstrap_rewards(self, rewards: torch.Tensor, timestep: int, timesteps: int) -> torch.Tensor:
+        if self._reward_shaper is not None:
+            rewards = self._reward_shaper(rewards, timestep, timesteps)
+        # PPO.act cached the unnormalized V(s_t) before stepping the environment.
+        return rewards + self.cfg.discount_factor * torch.where(self._timeout, self._current_values.detach(), 0.0)
 
     def write_tracking_data(self, *, timestep: int, timesteps: int) -> None:
         for key, value in self._diagnostics.collect_episodes().items():
@@ -79,13 +108,10 @@ class PPO(BasePPO):
         # The env owns these tensors and reuses them on the next step.
         if "episode_metrics" in infos:
             self._diagnostics.record_episodes(infos["episode_metrics"])
-        if self.training and self.cfg.time_limit_bootstrap and "final_obs" in infos and truncated.any():
-            env_ids, final_obs, final_states = infos["final_obs"]
-            next_observations = next_observations.clone()
-            next_observations[env_ids] = final_obs
-            if next_states is not None:
-                next_states = next_states.clone()
-                next_states[env_ids] = final_states
+        self._timeout = truncated & ~terminated
+        # With native bootstrapping off, SKRL 2.1 GAE stops only on terminated.
+        # Mark all episode boundaries so reset values cannot enter the old trace.
+        done = terminated | truncated
         super().record_transition(
             observations=observations,
             states=states,
@@ -93,8 +119,8 @@ class PPO(BasePPO):
             rewards=rewards,
             next_observations=next_observations,
             next_states=next_states,
-            terminated=terminated,
-            truncated=truncated & ~terminated,
+            terminated=done,
+            truncated=self._timeout,
             infos=infos,
             timestep=timestep,
             timesteps=timesteps,
@@ -102,7 +128,7 @@ class PPO(BasePPO):
         values = self._diagnostics.record_step(
             reward_terms=infos.get("Reward", {}),
             gauges=infos.get("metrics", {}),
-            done=(terminated | truncated).detach(),
+            done=done.detach(),
         )
         for key, value in values.items():
             self.track_data(key, value)

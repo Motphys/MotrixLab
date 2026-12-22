@@ -238,12 +238,11 @@ def test_policy_bundle_and_transition_snapshots(
 
     monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _: None))
 
-    def step(action: torch.Tensor, *, capture_final_obs: bool = True) -> ArrayEnvState:
+    def step(action: torch.Tensor) -> ArrayEnvState:
         nonlocal clock
-        assert capture_final_obs is False
         assert sampling_active == (bool(actions) and not stop.is_set())
         actions.append(action.clone())
-        result = original_step(action, capture_final_obs=capture_final_obs)
+        result = original_step(action)
         result.metrics.update(manager._metrics_manager.metrics)
         result = result.replace(
             episode_metrics={
@@ -383,7 +382,7 @@ def test_policy_bundle_and_transition_snapshots(
     torch.testing.assert_close(transported[0]["s"], expected_states[0])
     torch.testing.assert_close(transported[0]["a"], actions[0])
     snapshot = transported[0]["s1"].clone()
-    env.step(torch.zeros(2, action_dim), capture_final_obs=False)
+    env.step(torch.zeros(2, action_dim))
     torch.testing.assert_close(transported[0]["s1"], snapshot)
     policy = loaded[-1]["policy"]
     expected = live

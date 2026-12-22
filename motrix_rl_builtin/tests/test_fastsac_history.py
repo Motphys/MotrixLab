@@ -9,15 +9,15 @@ import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl.transport import HostTransitionRing, fastsac_transition_schema
 from motrix_rl_builtin.fastsac.buffer import SimpleReplayBuffer
-from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap, FastSacStepResult
+from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs, FinalObs
+from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 
 
 @pytest.mark.parametrize("n_steps", [1, 3])
-@pytest.mark.parametrize("bootstrap", [False, True])
-def test_history_replay_wrap_repeat_fill_and_final_endpoint(n_steps, bootstrap):
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "async"])
+def test_history_replay_wrap_repeat_fill_and_timeout(n_steps: int, batched: bool) -> None:
     rb = SimpleReplayBuffer(
         2,
         8,
@@ -29,41 +29,53 @@ def test_history_replay_wrap_repeat_fill_and_final_endpoint(n_steps, bootstrap):
         device="cpu",
         policy_history=4,
         value_history=2,
-        final_obs_bootstrap=bootstrap,
     )
     starts = [0, 0]
     windows = {}
+    transitions = []
     for t in range(23):
         frame = torch.tensor([[float(t)], [float(100 + t)]])
         trunc = torch.tensor([int(t % 5 == 3), int(t % 7 == 4)])
         for lane in range(2):
             windows[lane, t] = (
                 [float(lane * 100 + max(starts[lane], k)) for k in range(t - 3, t + 1)],
-                [float(lane * 100 + max(starts[lane], k)) for k in range(t - 1, t + 1)],
+                [float(1000 + lane * 100 + max(starts[lane], k)) for k in range(t - 1, t + 1)],
             )
-        rb.extend(frame, frame, torch.full((2, 1), float(t)), torch.ones(2), torch.zeros(2, dtype=torch.long), trunc)
-        if bootstrap and trunc.any():
-            ids = trunc.nonzero().flatten()
-            rb.write_final(ids, t, frame[ids] + 0.5, frame[ids] + 0.5)
+        fields = (
+            frame,
+            frame + 1000,
+            torch.full((2, 1), float(t)),
+            torch.ones(2),
+            torch.zeros(2, dtype=torch.long),
+            trunc,
+        )
+        if batched:
+            transitions.append(fields)
+        else:
+            rb.extend(*fields)
         for lane in range(2):
             if trunc[lane]:
                 starts[lane] = t + 1
+    if batched:
+        rb.extend_batch(*(torch.stack(column) for column in zip(*transitions)))
     assert rb.observations.shape == (2, 9, 1)
-    assert rb._final_obs_table is None or rb._final_obs_table.shape[1] == 1
+    torch.manual_seed(7)
     batch = rb.sample(256)
     for row in range(512):
         lane = row // 256
         t = int(batch["actions"][row, 0])
         torch.testing.assert_close(batch["obs"][row], torch.tensor(windows[lane, t][0]))
         torch.testing.assert_close(batch["critic_obs"][row], torch.tensor(windows[lane, t][1]))
-        effective = int(batch["effective_n_steps"][row])
-        endpoint = t + effective - 1
+        # Both lanes time out at t=18 in the retained range; t=22 is incomplete.
+        endpoint = min(t + n_steps - 1, 18 if t <= 18 else 21)
+        effective = endpoint - t + 1
+        assert batch["effective_n_steps"][row] == effective
+        assert batch["truncations"][row] == (endpoint == 18)
         assert batch["rewards"][row] == pytest.approx(sum(0.5**k for k in range(effective)))
-        if bootstrap and batch["truncations"][row]:
-            expected = windows[lane, endpoint][0][1:] + [lane * 100 + endpoint + 0.5]
-        else:
-            expected = windows[lane, endpoint + 1][0]
-        torch.testing.assert_close(batch["next_obs"][row], torch.tensor(expected))
+        expected_time = endpoint if endpoint == 18 else endpoint + 1
+        policy, critic = windows[lane, expected_time]
+        torch.testing.assert_close(batch["next_obs"][row], torch.tensor(policy))
+        torch.testing.assert_close(batch["next_critic_obs"][row], torch.tensor(critic))
 
 
 @pytest.mark.parametrize("with_value", [False, True])
@@ -111,7 +123,7 @@ def test_frame_views_are_copied_before_environment_buffer_reuse(with_value: bool
     )
     value_dim = 2 if with_value else 1
     if destination == "replay":
-        storage = SimpleReplayBuffer(1, 4, 1, 1, value_dim, device="cpu", final_obs_bootstrap=True)
+        storage = SimpleReplayBuffer(1, 4, 1, 1, value_dim, device="cpu")
         storage.extend(*fields.values())
         stored_policy = storage.observations[:, 0]
         stored_value = storage.critic_observations[:, 0]
@@ -128,27 +140,6 @@ def test_frame_views_are_copied_before_environment_buffer_reuse(with_value: bool
     assert saved.policy.item() == 9
     assert stored_policy.item() == 7
     torch.testing.assert_close(stored_value, torch.tensor([[3.0, 4.0]]) if with_value else torch.tensor([[7.0]]))
-    final_groups = {"policy": torch.tensor([[5.0, 7.0, 8.0]])}
-    if with_value:
-        final_groups["value"] = torch.tensor([[3.0, 4.0, 5.0, 6.0]])
-    final = FinalObs(torch.tensor([0]), EnvObs(final_groups))
-    result = FastSacStepResult(
-        env.stack,
-        env.stack,
-        torch.zeros(1),
-        torch.zeros(1, dtype=torch.bool),
-        torch.ones(1, dtype=torch.bool),
-        final,
-        {},
-    )
-    staged_final = adapter.final_frames(result)
-    assert staged_final.obs.policy.item() == 8
-    assert staged_final.obs.policy.untyped_storage().data_ptr() == final.obs.policy.untyped_storage().data_ptr()
-    if destination == "replay":
-        storage.write_final(torch.tensor([0]), 0, staged_final.obs.policy, staged_final.obs.value_or_policy)
-        final.obs.policy.fill_(99)
-        row = storage._final_slot[0, 0].long()
-        assert storage._final_obs_table[row].item() == 8
 
 
 def test_shared_value_history_does_not_duplicate_replay_storage():

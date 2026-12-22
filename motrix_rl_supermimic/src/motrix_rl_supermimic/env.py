@@ -86,8 +86,7 @@ class SuperMimicEnvCfg(ManagerBasedEnvCfg):
 
         The environment publishes policy frames and goals; the collector owns
         online policy history. Value observations belong to the learner's full
-        imagined task. Reset and final observations use this same projection;
-        callers independently choose whether to request final observations.
+        imagined task.
         The build spec subsequently copies this config before runtime assembly.
         """
         cfg = copy(self)
@@ -286,23 +285,16 @@ class SuperMimicEnv(ManagerEnv):
             self._reset_frames = []
 
     def _reset_sim_rows(self, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
-        if self._reset_frames is not None:
-            rows = env_ids
-            if self._final_obs is not None:
-                final = self._final_obs
-                frames = sensor_frames(final.obs.groups, self._sensor_fields)
-                self._reset_frames.append((final.env_ids, frames))
-                rows = env_ids[~self._truncated[env_ids]]
-            if rows.numel():
-                captured = self.cfg.perception.capture_rows(self._sensor_views, rows)
-                # A task may return borrowed views. The simulator mutates them during reset.
-                owned = {}
-                for f in self._sensor_fields:
-                    x = captured[f.name]
-                    if x.shape != (len(rows), *f.per_env_shape):
-                        raise ValueError(f"Capture of {f.name!r} requires compact rows of shape {f.per_env_shape}")
-                    owned[f.name] = x.to(dtype=f.dtype, copy=True)
-                self._reset_frames.append((rows, owned))
+        if self._reset_frames is not None and env_ids.numel():
+            captured = self.cfg.perception.capture_rows(self._sensor_views, env_ids)
+            # A task may return borrowed views. The simulator mutates them during reset.
+            owned = {}
+            for f in self._sensor_fields:
+                x = captured[f.name]
+                if x.shape != (len(env_ids), *f.per_env_shape):
+                    raise ValueError(f"Capture of {f.name!r} requires compact rows of shape {f.per_env_shape}")
+                owned[f.name] = x.to(dtype=f.dtype, copy=True)
+            self._reset_frames.append((env_ids, owned))
         super()._reset_sim_rows(env_ids, episode_reset)
 
     def compute_observation(self, state: ArrayEnvState) -> None:

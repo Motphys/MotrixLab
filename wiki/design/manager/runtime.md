@@ -135,8 +135,8 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 4. read program 刷新 simulator snapshot；
 5. Torch 执行器按 `post_physics 事件 → command.update → termination → 所有 RewardRuntime.update → reward 求值 → metrics.compute → command.advance` 调度；
    reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
-6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，按需捕获 final observation，再处理 done/sim-only reset；
-7. 选择终点观测 buffer 并发布整批观测。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
+6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，再处理 done/sim-only reset；
+7. 切换观测 buffer，求值并发布一次整批观测；结束行发布新回合首帧。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
 
 ### Independent metrics
 
@@ -346,7 +346,7 @@ reset 只处理指定的原始 `env_ids`：
 - backend reset program 只写目标 rows；
 - read program 只刷新目标 rows；
 - reset 路径按原始 environment id gather lane 状态，不把 reset batch row 当作环境 id；
-- `ArrayEnv` 负责 episode steps、截断行的 final observation 和 auto-reset。
+- `ArrayEnv` 负责 episode steps 和 auto-reset。
 
 ### 终止与截断
 
@@ -360,10 +360,10 @@ Manager 任务需要步数上限时，从 `motrix_env_core.manager.terminations`
 求值时 `ctx.episode_steps` 是本次转移前已完成的步数，因此达到上限的当步就会截断。
 参考轨迹结束等条件可另设 `time_out=True` 的独立项。`ArrayEnv` 只负责回合计数和重置，不强制步数上限。
 
-`ArrayEnv.has_truncation` 仅供采集器在构建时规划截断观测的存储和传输。基类默认返回 `False`，
+`ArrayEnv.has_truncation` 只查询环境是否可能产生截断，不参与存储或传输规划。基类默认返回 `False`，
 `DirectEnv` 检查步数上限，
 `ManagerEnv` 检查已构建的 term 是否包含 `time_out=True`；自定义截断来源的环境应同步覆写该属性。
-实际转移是否需要截断补值由 `state.truncated & ~state.terminated` 判断。
+仅 `state.truncated & ~state.terminated` 的行允许截断补值，见 [ArrayEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。
 
 ### Command reset（单一 `reset` kernel hook）
 
@@ -575,7 +575,7 @@ Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` for
 - 首次调用（惰性 specialization）、warm-up 和稳态 step latency 分开统计；绝对性能门槛属于 benchmark，不属于环境行为测试；
 - CI 验证数值行为、reset/step 生命周期和 buffer identity。
 
-观测 raw term、后处理与历史发布属于同一数值执行边界；current-only 输出直接发布已有 frame，不二次拼接复制。带 history 的正常 step 发布与观测计算共同编译；preview/显式 reset 保留独立快照与部分行语义，不推进普通 history。reset term 的 compact 输出写入独立持久 scratch，按原始行号 scatter 到 native 输出缓冲；数值生成与 scatter 纳入同一 reset 内核，避免动态 compact view 与 native arena 别名进入 AOT。native reset/write/FK 在图外执行。
+观测 raw term、后处理与历史发布属于同一数值执行边界；current-only 输出直接发布已有 frame，不二次拼接复制。带 history 的正常 step 发布与观测计算共同编译；显式回合 reset 仅初始化选中行，不推进其余行的 history。reset term 的 compact 输出写入独立持久 scratch，按原始行号 scatter 到 native 输出缓冲；数值生成与 scatter 纳入同一 reset 内核，避免动态 compact view 与 native arena 别名进入 AOT。native reset/write/FK 在图外执行。
 
 执行器目标延迟由 Manager 控制时钟拥有；纯 Tensor 的请求路由、history 推进与输出准备采用局部编译边界，原生提交仍在图外。cursor 使用稳定 Tensor 状态，避免按 Python 环形位置反复 specialization。动态行选择、host 分支与 native simulator I/O 不强行纳入整步图。覆盖率以实际 fullgraph/graph-break/recompile 验证为证据，不以配置 compile=True 代替。
 

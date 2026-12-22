@@ -125,7 +125,7 @@ def test_sync_reward_terms_follow_observation_windows_including_final_step(monke
         global_step=0,
         set_train_mode=Mock(),
         actor=SimpleNamespace(action_scale=torch.ones(1), action_bias=torch.zeros(1)),
-        rb=SimpleNamespace(extend=Mock(), _final_slot=None, num_stored=0, buffer_size=100),
+        rb=SimpleNamespace(extend=Mock(), num_stored=0, buffer_size=100),
     )
     context = SimpleNamespace(
         env_name="test",
