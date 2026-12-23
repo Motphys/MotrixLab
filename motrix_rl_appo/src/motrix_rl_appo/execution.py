@@ -97,8 +97,7 @@ class MinibatchExecution:
         old_std: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         cfg = self.cfg
-        mean = self.actor.mean(obs)
-        std = self.actor.log_std.clamp(-20, 2).exp()
+        mean, std = self.actor.distribution_params(obs)
         # Match torch.distributions.Normal, without distribution validation's
         # data-dependent Python branches (and consequent CUDA synchronization).
         logp = (-((actions - mean).square()) / (2 * std.square()) - std.log() - math.log(math.sqrt(2 * math.pi))).sum(
@@ -114,7 +113,7 @@ class MinibatchExecution:
             clipped = old_values + (values - old_values).clamp(-cfg.clip_param, cfg.clip_param)
             value_error = torch.maximum(value_error, (clipped - returns).square())
         value_loss = value_error.mean()
-        entropy = (std.log() + 0.5 + 0.5 * math.log(2 * math.pi)).sum()
+        entropy = (std.log() + 0.5 + 0.5 * math.log(2 * math.pi)).sum(-1).mean()
         with torch.no_grad():
             var_ratio = (old_std / std).square()
             mean_term = ((old_mean - mean) / std).square()
@@ -150,6 +149,7 @@ class MinibatchExecution:
         loss.backward()
         grad_norm = nn.utils.clip_grad_norm_(self.parameters, self.cfg.max_grad_norm)
         self.optimizer.step()
+        self.actor.project_std()
         return torch.cat((metrics, grad_norm.detach().reshape(1)))
 
     def __call__(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:

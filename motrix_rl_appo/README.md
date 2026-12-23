@@ -17,6 +17,14 @@ mxlab train task=cartpole/motrix.appo
 mxlab train task=go2-walk-flat/motrix.appo
 ```
 
+By default the actor learns one log standard deviation per action. Set
+`algo.actor.std_type=scalar` to learn standard deviations directly and
+`algo.actor.state_dependent_std=true` to predict them from observations.
+`algo.actor.init_noise_std` and optional `algo.actor.std_range=[0.2,50.0]`
+use standard deviation units for both parameterizations. The initial value must
+lie within the configured bounds. Restore checkpoints with their original actor
+configuration; playback and ONNX export still return only the mean.
+
 Transition transport defaults to `algo.transition_transport=auto`: collector inference and
 learner on the same CUDA device use a CUDA-IPC ring; other combinations use host
 shared memory. Set `algo.transition_transport=host` or `cuda_ipc` for explicit comparisons.

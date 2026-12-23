@@ -13,14 +13,25 @@ class NetworkCfg:
     activation: str = "elu"
     normalize_observations: bool = True
     init_noise_std: float = 0.5
+    std_type: str = "log"
+    std_range: tuple[float, float] | None = None
+    state_dependent_std: bool = False
 
     def __post_init__(self) -> None:
         if any(width <= 0 for width in self.hidden_dims):
             raise ValueError("hidden_dims must contain positive widths")
         if self.activation not in ("elu", "relu", "tanh"):
             raise ValueError("activation must be elu, relu or tanh")
+        if self.std_type not in ("log", "scalar"):
+            raise ValueError("std_type must be log or scalar")
         if not math.isfinite(self.init_noise_std) or self.init_noise_std <= 0:
             raise ValueError("init_noise_std must be finite and positive")
+        if self.std_range is not None:
+            if len(self.std_range) != 2:
+                raise ValueError("std_range must contain two bounds")
+            low, high = self.std_range
+            if not 0 < low <= self.init_noise_std <= high or not math.isfinite(high):
+                raise ValueError("std_range must be finite, positive, ordered and contain init_noise_std")
 
 
 @dataclass

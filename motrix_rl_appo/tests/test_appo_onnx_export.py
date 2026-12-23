@@ -86,8 +86,14 @@ def test_appo_provider_discovers_policy_exporter() -> None:
     ("hidden_dims", "activation", "normalize_observations"),
     [([6, 4], "elu", True), ([4], "relu", False), ([7, 6, 4], "tanh", True), ([], "elu", False)],
 )
+@pytest.mark.parametrize("std_type, dependent", [("log", False), ("scalar", False), ("scalar", True)])
 def test_export_matches_checkpoint_actor_mean_for_dynamic_batches(
-    tmp_path: Path, hidden_dims: list[int], activation: str, normalize_observations: bool
+    tmp_path: Path,
+    hidden_dims: list[int],
+    activation: str,
+    normalize_observations: bool,
+    std_type: str,
+    dependent: bool,
 ) -> None:
     import onnx
     import onnxruntime as ort
@@ -98,6 +104,8 @@ def test_export_matches_checkpoint_actor_mean_for_dynamic_batches(
             activation=activation,
             normalize_observations=normalize_observations,
             init_noise_std=2.5,
+            std_type=std_type,
+            state_dependent_std=dependent,
         ),
         # Critic architecture and observation size must not affect actor export.
         critic=NetworkCfg(hidden_dims=[9], activation="relu", normalize_observations=False),
@@ -137,7 +145,7 @@ def test_export_matches_checkpoint_actor_mean_for_dynamic_batches(
         np.testing.assert_array_equal(actual, session.run(["actions"], {"obs": observations})[0])
     if normalize_observations:
         with torch.inference_mode():
-            unnormalized = actor.mlp(torch.from_numpy(observations)).numpy()
+            unnormalized = actor.mlp(torch.from_numpy(observations))[:, :3].numpy()
         assert not np.allclose(expected, unnormalized, atol=1e-3, rtol=1e-3)
 
 
