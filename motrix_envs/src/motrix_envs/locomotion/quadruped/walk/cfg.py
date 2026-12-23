@@ -63,26 +63,26 @@ def fallen(ctx: ManagerContext, upvector: torch.Tensor, minimum: float) -> torch
 @configclass
 class QuadrupedTaskSensorsCfg(SceneSensorsCfg):
     front_left_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="FL_foot",
+        name1="floor",
+        name2="FL_foot",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     front_right_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="FR_foot",
+        name1="floor",
+        name2="FR_foot",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     rear_left_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="RL_foot",
+        name1="floor",
+        name2="RL_foot",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     rear_right_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="RR_foot",
+        name1="floor",
+        name2="RR_foot",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )

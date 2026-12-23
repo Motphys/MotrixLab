@@ -179,7 +179,7 @@ def test_warp_rejects_unsupported_contact_and_sensor_reads(tmp_path):
 
     @configclass
     class Sensors(SceneSensorsCfg):
-        found: ContactSensorCfg = ContactSensorCfg(geom1="floor", geom2="box")
+        found: ContactSensorCfg = ContactSensorCfg(name1="floor", name2="box")
         force: ActuatorForceSensorCfg = ActuatorForceSensorCfg(actuator="motor")
         camera: RaycastCameraSensorCfg = RaycastCameraSensorCfg(
             site="tip", width=4, height=3, far=10, projection=PinholeCameraCfg(fx=4, fy=4, cx=2, cy=1.5)

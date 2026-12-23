@@ -27,6 +27,7 @@ from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
     ActuatorForceSensorCfg,
+    ContactMatchKind,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -51,6 +52,12 @@ _CONTACT_REDUCE = {
     ContactSensorReduce.mindist: mtx.msd.ContactSensorReduce.MinDist,
     ContactSensorReduce.maxforce: mtx.msd.ContactSensorReduce.MaxForce,
     ContactSensorReduce.netforce: mtx.msd.ContactSensorReduce.NetForce,
+}
+
+_CONTACT_MATCH = {
+    ContactMatchKind.geom: mtx.msd.ContactMatch.geom_pair,
+    ContactMatchKind.link: mtx.msd.ContactMatch.link_pair,
+    ContactMatchKind.subtree: mtx.msd.ContactMatch.subtree_pair,
 }
 
 _OBJECT_TYPE_FACTORY = {
@@ -316,6 +323,21 @@ class MotrixSimSceneCompiler(SceneCompiler[mtx.SceneModel]):
         assert cfg.ref_object_type is not None and cfg.ref_object_name is not None
         return mtx.msd.FrameSensorRef.object(self._object_type(cfg.ref_object_type, cfg.ref_object_name))
 
+    def _contact_match(self, world: mtx.msd.World, name: str, cfg: ContactSensorCfg) -> mtx.msd.ContactMatch:
+        links = [link for body in world.hierarchy.bodies for link in _iter_links(body.link)]
+        if cfg.kind is ContactMatchKind.geom:
+            known = {geom.name for geom in world.hierarchy.geoms}
+            known.update(geom.name for link in links for geom in link.geoms)
+        else:
+            known = {link.name for link in links}
+        known.discard(None)
+        # Native building panics on an unknown name; reject at the scene boundary
+        # with an ordinary configuration error naming the sensor instead.
+        for target in (cfg.name1, cfg.name2):
+            if target not in known:
+                raise ValueError(f"Contact sensor {name!r} references unknown {cfg.kind.value} {target!r}")
+        return _CONTACT_MATCH[cfg.kind](cfg.name1, cfg.name2)
+
     def _append_sensor(self, world: mtx.msd.World, name: str, cfg: SceneSensorCfg) -> None:
         if isinstance(cfg, ActuatorForceSensorCfg):
             # Native building panics on an unknown actuator; reject at the
@@ -330,7 +352,7 @@ class MotrixSimSceneCompiler(SceneCompiler[mtx.SceneModel]):
         if isinstance(cfg, ContactSensorCfg):
             sensor = mtx.msd.ContactSensor()
             sensor.name = name
-            sensor.match_ = mtx.msd.ContactMatch.geom_pair(cfg.geom1, cfg.geom2)
+            sensor.match_ = self._contact_match(world, name, cfg)
             sensor.max_num = cfg.num
             sensor.reduce = _CONTACT_REDUCE[cfg.reduce]
 
