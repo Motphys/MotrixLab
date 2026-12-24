@@ -133,7 +133,7 @@ class LinkSelector(LinkSelectorBase):
 
     @property
     def write(self) -> LinkWriteAccessor:
-        """Create parameter write declarations for this selection."""
+        """Create write declarations for this selection."""
         return LinkWriteAccessor(self)
 
     @property
@@ -170,6 +170,20 @@ class LinkSelector(LinkSelectorBase):
         from motrix_env_core.sim import read
 
         return read.LinkCenterOfMassQuery(selection=self)
+
+    @property
+    def principal_moments(self) -> read.LinkPrincipalMomentsQuery:
+        """Read principal moments in stored order about the effective COM."""
+        from motrix_env_core.sim import read
+
+        return read.LinkPrincipalMomentsQuery(selection=self)
+
+    @property
+    def principal_axes(self) -> read.LinkPrincipalAxesQuery:
+        """Read principal-to-link xyzw quaternions in stored sign."""
+        from motrix_env_core.sim import read
+
+        return read.LinkPrincipalAxesQuery(selection=self)
 
     @property
     def inertia(self) -> read.LinkInertiaQuery:

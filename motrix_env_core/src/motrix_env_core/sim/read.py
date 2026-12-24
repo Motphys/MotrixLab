@@ -347,6 +347,14 @@ class OverrideParameterQuery(SimDataQuery):
 
 
 @dataclass(frozen=True, kw_only=True)
+class GravityQuery(OverrideParameterQuery):
+    """Effective world gravity in m/s², shape (N, 3)."""
+
+    def compile_with(self, compiler: SimDataQueryCompiler) -> ReadRef:
+        return compiler.compile_gravity()
+
+
+@dataclass(frozen=True, kw_only=True)
 class ActuatorKpQuery(ActuatorQuery, OverrideParameterQuery):
     """Effective per-world actuator proportional gains, shape ``(N, A)``.
 
@@ -461,6 +469,22 @@ class LinkInertiaQuery(LinkQuery, OverrideParameterQuery):
 
     def compile_targets(self, compiler: SimDataQueryCompiler, targets: str | tuple[str, ...]) -> ReadRef:
         return compiler.compile_link_inertia(targets)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LinkPrincipalMomentsQuery(LinkQuery, OverrideParameterQuery):
+    """Effective principal moments in stored order about the effective COM, shape (N, 3) or (N, L, 3)."""
+
+    def compile_targets(self, compiler: SimDataQueryCompiler, targets: str | tuple[str, ...]) -> ReadRef:
+        return compiler.compile_link_principal_moments(targets)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LinkPrincipalAxesQuery(LinkQuery, OverrideParameterQuery):
+    """Effective principal-to-link xyzw quaternions in stored sign, shape (N, 4) or (N, L, 4)."""
+
+    def compile_targets(self, compiler: SimDataQueryCompiler, targets: str | tuple[str, ...]) -> ReadRef:
+        return compiler.compile_link_principal_axes(targets)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -610,6 +634,9 @@ class SimDataQueryCompiler(abc.ABC):
         """Compile effective physical parameters in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support ActuatorDampingQuery")
 
+    def compile_gravity(self) -> ReadRef:
+        raise NotImplementedError(f"{type(self).__name__} does not support GravityQuery")
+
     def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
         """Compile effective primitive dimensions in declared target order."""
         raise NotImplementedError(f"{type(self).__name__} does not support GeomSizeQuery")
@@ -713,6 +740,12 @@ class SimDataQueryCompiler(abc.ABC):
     def compile_link_inertia(self, links: str | tuple[str, ...]) -> ReadRef:
         """Compile link_inertia values in declared order."""
         raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaQuery")
+
+    def compile_link_principal_moments(self, links: str | tuple[str, ...]) -> ReadRef:
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkPrincipalMomentsQuery")
+
+    def compile_link_principal_axes(self, links: str | tuple[str, ...]) -> ReadRef:
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkPrincipalAxesQuery")
 
     def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> ReadRef:
         """Compile geom_contact_response values in declared order."""

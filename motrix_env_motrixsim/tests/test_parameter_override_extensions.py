@@ -149,6 +149,9 @@ def test_principal_writes_preserve_other_field_mass_and_current_com(backend: Mot
         {
             "mass": read.LinkMassQuery(selection=selection),
             "com": read.LinkCenterOfMassQuery(selection=selection),
+            "moments": selection.principal_moments,
+            "axes": selection.principal_axes,
+            "second": LinkSelector(entity=None, names="second").principal_axes,
             "inertia": read.LinkInertiaQuery(selection=selection),
         }
     )
@@ -179,6 +182,9 @@ def test_principal_writes_preserve_other_field_mass_and_current_com(backend: Mot
     moments.buffer("moments")[2, 0] *= 2
     moments.execute(torch.tensor([2]))
     reads.execute()
+    torch.testing.assert_close(reads["moments"], moments.buffer("moments"))
+    torch.testing.assert_close(reads["axes"], axes.buffer("axes"))
+    torch.testing.assert_close(reads["second"], reads["axes"][:, 0])
     expected[2, 0] *= 2
     torch.testing.assert_close(reads["inertia"], expected)
     torch.testing.assert_close(reads["mass"], mass)

@@ -46,6 +46,7 @@ class WarpReadCompiler(SimDataQueryCompiler):
     def _begin_compile(self) -> None:
         self.body_shapes: dict[ReadRef, tuple[int, int]] = {}
         self.fields: dict[ReadRef, tuple[_ReadSource, ...]] = {}
+        self.geom_snapshots: dict[tuple[str, str], tuple[Callable[[gpu.SceneData], wp.array], torch.Tensor]] = {}
         self.sensors: dict[str, torch.Tensor] = {}
         self.poses: dict[tuple[str, str], torch.Tensor] = {}
         self.link_poses = None
@@ -188,6 +189,34 @@ class WarpReadCompiler(SimDataQueryCompiler):
     def compile_site_quaternion(self, sites: tuple[str, ...]) -> ReadRef:
         return self._object_read(sites, lambda name: self._pose("site", name)[:, 3:7])
 
+    def _geom_snapshot(self, kind: Literal["friction", "response"], name: str) -> torch.Tensor:
+        key = (kind, name)
+        if key not in self.geom_snapshots:
+            if kind == "friction":
+                named_geom(self._model, name)
+                getter = self.backend.model.get_geom(name).get_friction_override
+            else:
+                # Raw solref holds the input, not the response derived from the float32 spring.
+                getter = self.backend.contact_geom(name).get_contact_response_override
+            self.geom_snapshots[key] = getter, wp.to_torch(getter(self.backend.data))
+        return self.geom_snapshots[key][1]
+
+    def compile_gravity(self) -> ReadRef:
+        return self._view_field(self.backend.gravity)
+
+    def compile_geom_friction(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        return self._object_read(geoms, lambda name: self._geom_snapshot("friction", name))
+
+    def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        return self._object_read(geoms, lambda name: self._geom_snapshot("response", name))
+
+    def compile_geom_contact_impedance(self, geoms: str | tuple[str, ...]) -> ReadRef:
+        target = self.backend.contact_impedance
+        if isinstance(geoms, str):
+            (column,) = self.backend.contact_columns((geoms,))
+            return self._view_field(target[:, column])
+        return self._columns(self.backend.contact_columns(geoms), target)
+
     def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
         names = (geoms,) if isinstance(geoms, str) else geoms
         columns = []
@@ -295,6 +324,7 @@ class _WarpReadProgram(ReadProgram):
     ) -> None:
         backend = compiler.backend
         self._backend = backend
+        self._geom_snapshots = tuple(compiler.geom_snapshots.values())
         self._queries = dict(queries)
         outputs: dict[ReadRef, torch.Tensor] = {}
         bindings: list[_ReadBinding] = []
@@ -388,6 +418,11 @@ class _WarpReadProgram(ReadProgram):
         if ids is not None and not ids.numel():
             return
         with self._backend.physics_stream():
+            # Keep the source addresses stable for both captured and selected reads.
+            if self._geom_snapshots:
+                with self._backend.geom_snapshot_io():
+                    for getter, source in self._geom_snapshots:
+                        source.copy_(wp.to_torch(getter(self._backend.data)))
             if ids is not None:
                 count = ids.numel()
                 if count != self._read_count:

@@ -19,6 +19,8 @@ from motrix_env_core.sim.write import SimWriteCompiler, WriteProgram
 from motrix_env_motrixsim_common.model import geom_size_dimensions, named_body, named_geom, named_joint
 
 if TYPE_CHECKING:
+    from motrixsim import gpu
+
     from motrix_env_motrixsim_warp.runtime import MotrixSimWarpBackend
 
 
@@ -38,6 +40,7 @@ class WarpWriteCompiler(SimWriteCompiler):
         self._refresh_kinematics = False
         self._buffers: dict[str, torch.Tensor] = {}
         self._channels: list[_Channel] = []
+        self._friction: list[tuple[gpu.Geom, torch.Tensor]] = []
         self._mocap_fields: dict[str, list[_MocapField]] = {}
         self._empty_columns = wp.empty(0, dtype=wp.int32)
 
@@ -46,6 +49,7 @@ class WarpWriteCompiler(SimWriteCompiler):
             self._backend,
             self._buffers,
             self._channels,
+            self._friction,
             self._mocap_fields,
             reset=reset,
             reset_overrides=reset_overrides,
@@ -220,14 +224,61 @@ class WarpWriteCompiler(SimWriteCompiler):
             _Channel(target.flatten(1), values, self._indices(columns), _write_scalars, len(columns), extra)
         )
 
+    def compile_link_external_wrench(self, name: str, links: str | tuple[str, ...]) -> None:
+        targets = (links,) if isinstance(links, str) else links
+        self._claim(name, "external_wrench", targets)
+        # Validate dynamic links with the same model-bound rules as the CPU backend.
+        self._model.compile_write({name: mtx.write.LinkExternalWrench(list(targets))})
+        columns = [self._backend.model.get_link_index(link) for link in targets]
+        if self._backend.link_wrenches is None:
+            self._backend.link_wrenches = wp.to_torch(self._backend.data.link_wrenches)
+        values = self._buffer(name, (len(targets), 6), scalar=isinstance(links, str))
+        self._channels.append(
+            _Channel(
+                self._backend.link_wrenches.flatten(1),
+                values.flatten(1),
+                self._indices(columns),
+                _write_vectors,
+                len(columns),
+                (),
+            )
+        )
+
     def compile_link_mass(self, name: str, links: str | tuple[str, ...]) -> None:
         raise NotImplementedError(f"MotrixSim Warp backend write {name!r} does not support LinkMassWrite.")
 
     def compile_link_com(self, name: str, links: str | tuple[str, ...]) -> None:
         raise NotImplementedError(f"MotrixSim Warp backend write {name!r} does not support LinkComWrite.")
 
+    def compile_gravity(self, name: str) -> None:
+        self._claim(name, "gravity", (0,))
+        self._channels.append(
+            _Channel(self._backend.gravity, self._buffer(name, (3,)), self._empty_columns, _write_vectors, 1, ())
+        )
+
     def compile_geom_friction(self, name: str, geoms: str | tuple[str, ...]) -> None:
-        raise NotImplementedError(f"MotrixSim Warp backend write {name!r} does not support GeomFrictionWrite.")
+        targets = (geoms,) if isinstance(geoms, str) else geoms
+        self._claim(name, "geom_friction", targets)
+        values = self._buffer(name, (len(targets), 3), scalar=isinstance(geoms, str))
+        for column, target in enumerate(targets):
+            self._friction.append((self._backend.bind_friction_write(target), values[:, column]))
+
+    def compile_geom_contact_response(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._bind_contact(name, geoms, "contact_response", self._backend.contact_response, _write_response)
+
+    def compile_geom_contact_impedance(self, name: str, geoms: str | tuple[str, ...]) -> None:
+        self._bind_contact(name, geoms, "contact_impedance", self._backend.contact_impedance, _write_impedance)
+
+    def _bind_contact(
+        self, name: str, geoms: str | tuple[str, ...], channel: str, target: torch.Tensor, kernel: wp.Kernel
+    ) -> None:
+        targets = (geoms,) if isinstance(geoms, str) else geoms
+        self._claim(name, channel, targets)
+        columns = self._backend.contact_columns(targets)
+        values = self._buffer(name, (len(targets), target.size(2)), scalar=isinstance(geoms, str))
+        self._channels.append(
+            _Channel(target.flatten(1), values.flatten(1), self._indices(columns), kernel, len(columns), ())
+        )
 
     def compile_geom_size(self, name: str, geoms: str | tuple[str, ...]) -> None:
         targets = (geoms,) if isinstance(geoms, str) else geoms
@@ -383,6 +434,78 @@ def _write_angular_velocity(
 
 
 @wp.kernel
+def _write_vectors(
+    target: wp.array2d(dtype=wp.float32),
+    values: wp.array2d(dtype=wp.float32),
+    rows: wp.array(dtype=wp.int64),
+    columns: wp.array(dtype=wp.int32),
+):
+    index, vector = wp.tid()
+    row = _world(rows, index)
+    width = values.shape[1] // wp.max(columns.shape[0], 1)
+    for i in range(width):
+        if not wp.isfinite(values[row, vector * width + i]):
+            return
+    destination = _column(columns, vector) * width
+    for i in range(width):
+        target[row, destination + i] = values[row, vector * width + i]
+
+
+@wp.func
+def _positive_finite(value: float) -> bool:
+    return wp.isfinite(value) and value > 0.0
+
+
+@wp.kernel
+def _write_response(
+    target: wp.array2d(dtype=wp.float32),
+    values: wp.array2d(dtype=wp.float32),
+    rows: wp.array(dtype=wp.int64),
+    columns: wp.array(dtype=wp.int32),
+):
+    index, geom = wp.tid()
+    row = _world(rows, index)
+    time = values[row, geom * 2]
+    ratio = values[row, geom * 2 + 1]
+    if not _positive_finite(time) or not _positive_finite(ratio):
+        return
+    # Match the native setter: a rejected spring conversion must preserve the previous response.
+    frequency = 1.0 / (time * ratio)
+    stiffness = frequency * frequency
+    damping = 2.0 * frequency * ratio
+    if not _positive_finite(frequency) or not _positive_finite(stiffness) or not _positive_finite(damping):
+        return
+    target[row, columns[geom] * 2] = time
+    target[row, columns[geom] * 2 + 1] = ratio
+
+
+@wp.kernel
+def _write_impedance(
+    target: wp.array2d(dtype=wp.float32),
+    values: wp.array2d(dtype=wp.float32),
+    rows: wp.array(dtype=wp.int64),
+    columns: wp.array(dtype=wp.int32),
+):
+    index, geom = wp.tid()
+    row = _world(rows, index)
+    start = geom * 5
+    for i in range(5):
+        if not wp.isfinite(values[row, start + i]):
+            return
+    d0 = values[row, start]
+    dmax = values[row, start + 1]
+    width = values[row, start + 2]
+    middle = values[row, start + 3]
+    power = values[row, start + 4]
+    if d0 < 0.0 or d0 > 1.0 or dmax <= 0.0 or dmax > 1.0 or width <= 0.0:
+        return
+    if middle <= 0.0 or middle >= 1.0 or power < 1.0:
+        return
+    for i in range(5):
+        target[row, columns[geom] * 5 + i] = values[row, start + i]
+
+
+@wp.kernel
 def _write_geom_sizes(
     target: wp.array2d(dtype=wp.float32),
     values: wp.array2d(dtype=wp.float32),
@@ -430,6 +553,7 @@ class _WarpWriteProgram(WriteProgram):
         backend: MotrixSimWarpBackend,
         buffers: dict[str, torch.Tensor],
         channels: list[_Channel],
+        friction: list[tuple[gpu.Geom, torch.Tensor]],
         mocap_fields: dict[str, list[_MocapField]],
         *,
         reset: bool,
@@ -441,6 +565,7 @@ class _WarpWriteProgram(WriteProgram):
         self._reset_overrides = reset_overrides
         self._refresh = refresh
         self._buffers = buffers
+        self._friction = friction
         self._channels = channels
         self._empty_rows = wp.empty(0, dtype=wp.int64)
         self._mocaps = tuple((backend.model.get_body(body).mocap, fields) for body, fields in mocap_fields.items())
@@ -458,11 +583,16 @@ class _WarpWriteProgram(WriteProgram):
         backend = self._backend
         ids = None if env_ids is None else backend.selected_world_ids(env_ids)
         count = backend.data.num_worlds if ids is None else ids.numel()
-        if not count or not (self._reset or self._refresh or self._channels or self._mocaps):
+        if not count or not (self._reset or self._refresh or self._channels or self._friction or self._mocaps):
             return
 
         with backend.physics_stream():
             if self._reset:
+                if backend.link_wrenches is not None:
+                    if ids is None:
+                        backend.link_wrenches.zero_()
+                    else:
+                        backend.link_wrenches.index_fill_(0, ids, 0.0)
                 if self._reset_overrides:
                     backend.reset_parameters(ids)
                 if ids is None:
@@ -484,6 +614,9 @@ class _WarpWriteProgram(WriteProgram):
                         (count, channel.width),
                         inputs=[channel.target_view, channel.values_view, rows, channel.columns, *channel.extra],
                     )
+
+            for geom, values in self._friction:
+                backend.write_friction(geom, values, ids)
 
             warp_mask = None
             if self._mocaps and ids is not None:
