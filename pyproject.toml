@@ -87,10 +87,6 @@ members = [
 environments = ["sys_platform == 'darwin'", "sys_platform != 'darwin'"]
 package = false
 prerelease = "if-necessary-or-explicit"
-constraint-dependencies = [
-    "motrixsim-core===1.0.1.dev143439+nightly",
-    "motrixsim-gpu===1.0.1.dev143439+nightly",
-]
 # The forwarding extras are mutually exclusive. uv also collects motrix-rl's
 # member-local conflicts when resolving this workspace.
 conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
@@ -99,15 +95,7 @@ conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
 name = "pypi"
 url = "https://pypi.org/simple"
 
-[[tool.uv.index]]
-name = "motphys"
-url = "https://pypi.motphys.com/simple"
-explicit = true
-
 [tool.uv.sources]
-motrixsim = { index = "motphys" }
-motrixsim-core = { index = "motphys" }
-motrixsim-gpu = { index = "motphys" }
 motrixlab = { workspace = true }
 motrix-robots = { workspace = true }
 motrix-env-core = { workspace = true }

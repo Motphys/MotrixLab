@@ -326,13 +326,25 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
         self._targets(name, actuators, "actuator", _named_actuator)
         self._pending.append((name, _CompiledWrite(native=mtx_write.ActuatorForceRangeOverride(list(actuators)))))
 
-    def compile_link_inertia(self, name: str, links: str | tuple[str, ...]) -> None:
+    def compile_link_principal_moments(self, name: str, links: str | tuple[str, ...]) -> None:
         self._targets(name, links, "link", _named_link)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
-                    native=mtx_write.LinkInertiaOverride([links] if isinstance(links, str) else list(links)),
+                    native=mtx_write.LinkPrincipalMomentsOverride([links] if isinstance(links, str) else list(links)),
+                    scalar_target=isinstance(links, str),
+                ),
+            )
+        )
+
+    def compile_link_principal_axes(self, name: str, links: str | tuple[str, ...]) -> None:
+        self._targets(name, links, "link", _named_link)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.LinkPrincipalAxesOverride([links] if isinstance(links, str) else list(links)),
                     scalar_target=isinstance(links, str),
                 ),
             )
@@ -456,14 +468,15 @@ class _MotrixSimWriteProgram(WriteProgram):
                 raise TypeError("Simulator write env_ids must be one-dimensional.")
             if np.any(ids < 0) or np.any(ids >= self._data.shape[0]):
                 raise IndexError("Simulator write env_ids are out of range.")
-            if np.unique(ids).size != ids.size:
+            unique_ids = np.unique(ids)
+            if unique_ids.size != ids.size:
                 raise ValueError("Simulator write env_ids must not contain duplicates.")
             if ids.size == 0:
                 return
         else:
-            ids = None
+            unique_ids = None
         if self._native_program is not None:
-            self._native_program.execute(self._data, env_ids=None if ids is None else np.sort(ids))
+            self._native_program.execute(self._data, env_ids=unique_ids)
 
 
 def _named_joint(model: mtx.SceneModel, joint_name: str) -> mtx.Joint:

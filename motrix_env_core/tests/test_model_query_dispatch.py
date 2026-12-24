@@ -283,7 +283,6 @@ def test_parameter_selectors_compile_local_names_and_retain_original_query(
     selectors = {"joint": JointSelector, "actuator": ActuatorSelector, "link": LinkSelector, "geom": GeomSelector}
     selector = selectors[kind]("robot", names=local_names)
     query = getattr(selector, f"default_{property_name}")
-    declaration = getattr(selector.write, property_name)
     names = EntityNames(**{field: {"a": "prefix_a_suffix", "b": "prefix_b_suffix"}})
     expected = ("prefix_b_suffix", "prefix_a_suffix")
 
@@ -307,9 +306,12 @@ def test_parameter_selectors_compile_local_names_and_retain_original_query(
     assert query.selection is selector
     write_compiler = Mock(spec=SimWriteCompiler)
     write_compiler.entity_map = compiled.entity_map
-    declaration.compile_with(write_compiler, "parameter")
-    getattr(write_compiler, f"compile_{kind}_{property_name}").assert_called_once_with("parameter", expected)
-    assert declaration.selection is selector
+    fields = ("principal_moments", "principal_axes") if property_name == "inertia" else (property_name,)
+    for field_name in fields:
+        declaration = getattr(selector.write, field_name)
+        declaration.compile_with(write_compiler, "parameter")
+        getattr(write_compiler, f"compile_{kind}_{field_name}").assert_called_once_with("parameter", expected)
+        assert declaration.selection is selector
     if kind in {"joint", "geom"}:
         exact = selectors[kind](entity=None, names=expected)
         assert type(query)(selection=exact).compile_with(ParameterCompiler()) == expected

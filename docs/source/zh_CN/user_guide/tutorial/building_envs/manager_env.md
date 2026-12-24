@@ -566,9 +566,14 @@ class EventsCfg(ManagerEventsCfg):
 关节 scale、执行器力范围和 contact response 随机化直接绑定对应 `ModelQuery`（继承
 `SimModelDeclaration`），使用模型编译时取得的名义值，而非实时 effective 参数读回。
 `SimModelDeclaration` 只读模型事实，不修改模型或名义 Tensor；随机化专用的派生数据由组件自己持有。
-重置时随机化惯量使用 `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`，在 `params` 中绑定
-`nominal=links.default_inertia`、`output=links.write.inertia` 以及 `log_range` / `shear_range`。
-每次事件触发时，函数从只读名义惯量转换 second moment、校验物理有效性和采样范围，再采样并填充 Write；不缓存派生值，也不使用初始化钩子。
+
+要在重置时随机化惯量，使用 `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`。
+在 `params` 中绑定 `nominal=links.default_inertia`、`moments=links.write.principal_moments` 和
+`axes=links.write.principal_axes`，并设置 `log_range` 和 `shear_range`。
+即使只选一个 link，也要用元组保留目标轴，例如 `LinkSelector(names=("pelvis",))`。
+每次事件触发时，函数将只读名义惯量转换为二阶矩，校验物理有效性和采样范围，再为本次重置的 `K` 个环境和选中的 `T` 个 link 采样。
+`moments` 写入主惯量，形状为 `(K, T, 3)`；`axes` 写入主轴方向四元数，形状为 `(K, T, 4)`，分量顺序为 `xyzw`。
+
 其他随机化的采样范围与 contact impedance 跨分量物理约束仍在工厂中校验。
 关节 armature、damping 和 friction-loss 随机化的 `operation="scale"` 用 `ranges` 采样倍率，
 `operation="abs"` 直接采样绝对值；惯量则使用专用 `log_range` / `shear_range`。
@@ -749,7 +754,8 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
 | `GeomSelector` | `.default_contact_response` | `.contact_response` |
 | `GeomSelector` | `.default_contact_impedance` | `.contact_impedance` |
 
-用 `.write` 加有效值的字段名声明写入，例如 `links.write.mass`。访问属性只会创建声明；
+通过 `.write` 声明写入，例如 `links.write.mass`。惯量用 `links.inertia` 读取，写入时则分别使用
+`links.write.principal_moments` 和 `links.write.principal_axes`。访问属性只会创建声明；
 在 `FuncEventCfg` 的 `params` 中绑定后，由数值回调原地填写输出张量。写入不会修改模型名义值。
 
 几何体的 `geoms.default_size` 和 `geoms.default_local_pose` 分别提供可调整尺寸的基本几何体的名义尺寸

@@ -124,10 +124,6 @@ members = [
     "motrix-unitree-native",
     "motrixlab",
 ]
-constraints = [
-    { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
-    { name = "motrixsim-gpu", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
-]
 
 [[package]]
 name = "absl-py"
@@ -1485,7 +1481,7 @@ source = { editable = "motrix_env_motrixsim" }
 dependencies = [
     { name = "motrix-env-core" },
     { name = "motrix-env-motrixsim-common" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
 ]
 
@@ -1493,7 +1489,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-env-motrixsim-common", editable = "motrix_env_motrixsim_common" },
-    { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
 ]
 
@@ -1503,7 +1499,7 @@ version = "0.5.0"
 source = { editable = "motrix_env_motrixsim_common" }
 dependencies = [
     { name = "motrix-env-core" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
     { name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (extra != 'extra-9-motrix-rl-cuda' and extra != 'extra-9-motrix-rl-rocm')" },
     { name = "torch", version = "2.12.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda') or (sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda') or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
@@ -1513,7 +1509,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
-    { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "torch", specifier = ">=2.12,<3" },
 ]
@@ -1534,7 +1530,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-env-motrixsim-common", editable = "motrix_env_motrixsim_common" },
-    { name = "motrixsim", extras = ["gpu"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "motrixsim", extras = ["gpu"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "warp-lang", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "===1.17.0" },
 ]
@@ -1907,7 +1903,7 @@ dependencies = [
     { name = "motrix-env-motrixsim" },
     { name = "motrix-rl" },
     { name = "motrix-rl-builtin" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
     { name = "omegaconf" },
 ]
@@ -1922,20 +1918,20 @@ requires-dist = [
     { name = "motrix-env-motrixsim", editable = "motrix_env_motrixsim" },
     { name = "motrix-rl", editable = "motrix_rl" },
     { name = "motrix-rl-builtin", editable = "motrix_rl_builtin" },
-    { name = "motrixsim-core", specifier = "===1.0.1.dev143439+nightly", index = "https://pypi.motphys.com/simple" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", specifier = ">=2.3,<2.4" },
 ]
 
 [[package]]
 name = "motrixsim"
-version = "1.0.1.dev143439+nightly"
-source = { registry = "https://pypi.motphys.com/simple" }
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "motrixsim-core", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "motrixsim-core" },
 ]
 wheels = [
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim-1.0.1.dev143439+nightly-py3-none-any.whl", hash = "sha256:b1cc595043d81838db41e390c9e2fe20bb73027898378ce243b1db6840635c57", size = 2203, upload-time = "2026-12-07T13:33:03.479Z" },
+    { url = "https://files.pythonhosted.org/packages/37/14/d8eef7540e4c186259985c5862a29ae5e642dc12dccd38f338e38011cb4e/motrixsim-1.1.0-py3-none-any.whl", hash = "sha256:197c1f1b8a56e21e5532c943097ff693534a66b5b4c92d00bb6fff08bfae6498", size = 2026, upload-time = "2026-12-24T02:45:08.978Z" },
 ]
 
 [package.optional-dependencies]
@@ -1945,52 +1941,52 @@ gpu = [
 
 [[package]]
 name = "motrixsim-core"
-version = "1.0.1.dev143439+nightly"
-source = { registry = "https://pypi.motphys.com/simple" }
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
     { name = "numpy" },
 ]
 wheels = [
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:ba69f44175625abb37c98b4ae9ce0132e0ae83537b69b806bbca70d023b04d24", size = 74643600, upload-time = "2026-12-07T10:33:56.837Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a73070355e4baffd03759b9d76c48d6f52430d2c0bc0a1b1ee176b8aa5c95980", size = 96273545, upload-time = "2026-12-07T10:29:25.599Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b3226a5bbc3b41a12f191822d133bc9ec8737b25bd93709c94ddcc771eb19192", size = 84582470, upload-time = "2026-12-07T10:22:50.635Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp310-cp310-win_amd64.whl", hash = "sha256:222c55aac647cbffc90ec792d6fafa767d8dca2f7f4c0d25275d0497471e0450", size = 66756960, upload-time = "2026-12-07T10:14:25.042Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:b20a1c6ff9987c3fba2ba4c73d7d2be5f3945d4877539836c5b5310e2fd1667c", size = 74642596, upload-time = "2026-12-07T10:16:21.968Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:1bcd45e5f43f043f5e8e400ce0d21dcf8fad01e5d888f6d8377d89bda0f4beac", size = 96270772, upload-time = "2026-12-07T10:39:10.913Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2ce95107a29924421c3763530d0cbce9c7943d9ee411471bb4f7cc7e7e0968ee", size = 84586309, upload-time = "2026-12-07T10:36:11.881Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp311-cp311-win_amd64.whl", hash = "sha256:36d00919c229471addf81649a4548b3bfdb7edbb2115e57a95fb3a765217e96f", size = 66753488, upload-time = "2026-12-07T10:40:41.508Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:059bbc2b996a9ec99edbdfbbc3c0ed2863e32f0b12b1e382c67cd1e50f5a733c", size = 74611043, upload-time = "2026-12-07T10:18:18.814Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:8c5e6a45bbd0df386551a982dcb1a79d2096f746ab7030e64dfab6af6cd3fb34", size = 96306784, upload-time = "2026-12-07T10:12:37.975Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e544fe03d391af725cc6565ac9feeef36f853f24e9eef84a835e0f47855af42a", size = 84607349, upload-time = "2026-12-07T10:20:35.229Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp312-cp312-win_amd64.whl", hash = "sha256:6cb684749240f5c1f3b412cb5fc91f981f686328221d8180cee05275bf5964be", size = 66770757, upload-time = "2026-12-07T10:26:53.614Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:9ea7217066619e91d210d4f2391a51a917157fd08057403c3f74a69bc9591fc5", size = 74611115, upload-time = "2026-12-07T10:07:40.268Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c2c6bcc77a3a3679db64e20c30391c640508e4cb9540df5708fe9442df33f656", size = 96306109, upload-time = "2026-12-07T10:31:59.943Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:3f7b4ce92b025f18878f40c87211aa4b3b6a16c18b8c81dc34401ec1c7b33cb4", size = 84606732, upload-time = "2026-12-07T10:10:01.723Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_core-1.0.1.dev143439+nightly-cp313-cp313-win_amd64.whl", hash = "sha256:ba5ef089645a521b3cd6680d4557b72bcbfd756419cd636810b04da7ed56208e", size = 66770968, upload-time = "2026-12-07T10:25:22.104Z" },
+    { url = "https://files.pythonhosted.org/packages/64/12/99ff28d804e0e7c30a625dfc5f50508a42be0a9b573eb05a51542c10a1aa/motrixsim_core-1.1.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:e0099e8168717c7b45f3f09947429b89753197d9820d477912fb192315f093b6", size = 85836287, upload-time = "2026-12-23T15:28:12.112Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/ef/90b64f45b7001d2612e923c2a226903e2a3e2e95766d107b2dcd00953a4c/motrixsim_core-1.1.0-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:3b8c01b4399a4bcf5186df7539258ae495d53ee5061d77b0ad22a14cf6689ef1", size = 109582012, upload-time = "2026-12-23T15:22:58.976Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/99/98050edb92d9d0f20e53294dd08df5aa6c91a367fd4d59237e4d38c7519e/motrixsim_core-1.1.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:94969094bf01a0c6fcbc4d599f425f1d36a2eb7c6e1af381b577aca6782d798d", size = 97097377, upload-time = "2026-12-23T15:27:32.704Z" },
+    { url = "https://files.pythonhosted.org/packages/86/8a/d8533a806624c420d951e885c2c8f66836ad345e23558e689b1eede65793/motrixsim_core-1.1.0-cp310-cp310-win_amd64.whl", hash = "sha256:019993edc2babe58d184251a7d2ae863ee4ef4b848e46d837b3f254841e600a3", size = 77617923, upload-time = "2026-12-23T15:02:47.184Z" },
+    { url = "https://files.pythonhosted.org/packages/98/e6/e184fd2b4e2200c1e0f5fe1b6094d6b9a27adec92543b20bea24bfb02725/motrixsim_core-1.1.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:a50df97056b6b2afebc3e869db5f752038f8c874e5b388ce120429503ceae5d9", size = 85834028, upload-time = "2026-12-23T15:28:59.001Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/4e/4f2069b2f929c4e6a7585d554eb615bef1d96e2ff33b954bec251436022c/motrixsim_core-1.1.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:631275ec1351ff31be5fb91f66e95fd4d0a33e79dff3bddeb2640d0bde0da721", size = 109584014, upload-time = "2026-12-23T15:26:48.938Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/15/703ddb5a15e440d1ff20a26373ff5ceabd7601c22c4fe3e70246ad12494c/motrixsim_core-1.1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:39540b9f819cd94ff3928ffc5044f93743627374227c06f9df4749a5d38abb4d", size = 97085651, upload-time = "2026-12-23T15:21:03.612Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/24/010ded7f31e8d235bb54784102dc3bde8e4c0bb0d04fc11a36d76dcd48c4/motrixsim_core-1.1.0-cp311-cp311-win_amd64.whl", hash = "sha256:7713772cb9749eaed88ff677ba5fc97a8a65dc30c7ef01c949377073ee3e49e3", size = 77620861, upload-time = "2026-12-23T15:21:36.003Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/b5/16f9f136300985685fc10518dfb11af7fdbece0f08110ee606f277696ecf/motrixsim_core-1.1.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:3dfa0785f29a3cf6d3f201dbb7d6e5a665282a089301bc7a0137aac6a9369152", size = 85804578, upload-time = "2026-12-23T15:29:36.849Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/f6/dee9361586cef94fe408ec96675d24e35613f0fd7e6975fff892758901d9/motrixsim_core-1.1.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:86702b21cc8a5f4bc05b15e7e7e08e6f5b133ed8648a73cfe1c471ae817b42ac", size = 109577422, upload-time = "2026-12-23T15:20:28.401Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/3d/430b72dec5d9df79442f65a2e8f8dd69495f4535fdabd4e717d65a16d37f/motrixsim_core-1.1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e5b500a53d4c2573bf2bc4bd751e8aaf7361f28f252e7a2df892c0e9e53b4ee3", size = 97127932, upload-time = "2026-12-23T15:24:20.388Z" },
+    { url = "https://files.pythonhosted.org/packages/78/4d/29ae85746edcbd4f7f9120c92f1d6d03fe3d063d2efc1e598b5d2dec1029/motrixsim_core-1.1.0-cp312-cp312-win_amd64.whl", hash = "sha256:f86d813ead220cc2523dfd67a602bc4f71c07cccfd0194cde0842edab37214dd", size = 77633723, upload-time = "2026-12-23T15:25:03.742Z" },
+    { url = "https://files.pythonhosted.org/packages/57/d2/8457b8d4eaf2a5b879dc90f686c2a715caf50edabbbbcd2b0f3e8a1a85bb/motrixsim_core-1.1.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d2672bcf0a0d54ec672221eedb3527d8914b7196af62008a954a114e77da8c31", size = 85801262, upload-time = "2026-12-23T15:22:22.749Z" },
+    { url = "https://files.pythonhosted.org/packages/85/19/e4f90b33c06d8b208b9cd04acf0fa55d1b00a88193c4238218f02badaab9/motrixsim_core-1.1.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:46b0ee8908c7913b9836f96e99bd375cea696b8246f298834749b8d534db0f4c", size = 109570911, upload-time = "2026-12-23T15:25:59.59Z" },
+    { url = "https://files.pythonhosted.org/packages/91/ab/56b2611a014d397ddedfaf1c7288861fa8ba47af4e1d42a80173426b00fd/motrixsim_core-1.1.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2bb7dad3e050b0360c095892e4f090e68b4f455b60261f408c0db02f7e1c3083", size = 97130775, upload-time = "2026-12-23T15:23:37.845Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/60/f3c07677957898019fbddd6165f85a0719734cb0a9c29b33481c528960e5/motrixsim_core-1.1.0-cp313-cp313-win_amd64.whl", hash = "sha256:9c2b7956c89444b163e3dc83393f212d02e095c8ab99500e7af70a0621563a95", size = 77628770, upload-time = "2026-12-23T15:30:24.968Z" },
 ]
 
 [[package]]
 name = "motrixsim-gpu"
-version = "1.0.1.dev143439+nightly"
-source = { registry = "https://pypi.motphys.com/simple" }
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "motrixsim-core", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
     { name = "warp-lang", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
 ]
 wheels = [
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:62ed9e78ae13fa8cb702ebaac0e44f9459b7e9d535f2b20e0e8402212b508ee7", size = 140227000, upload-time = "2026-12-07T13:09:57.214Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:545bb269a6a00b6107986c58b4dd029d100dba1cfd8ba0c9f57a574ed94be4cc", size = 141270220, upload-time = "2026-12-07T13:21:16.658Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp310-cp310-win_amd64.whl", hash = "sha256:27c1df04c899868eb2ac889f6f3382bdcfe775483e2808ec251fd24db7eafaaf", size = 137301459, upload-time = "2026-12-07T12:50:56.658Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b4372dd4a234ef655356d91508b4be3bf69af54a34076f870f70d4f328a89276", size = 140018676, upload-time = "2026-12-07T13:06:14.126Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4d963426da19c961f4f6e16f8e41c96aae2971638e64b823fb36d16050c9f35b", size = 139591368, upload-time = "2026-12-07T12:58:35.759Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp311-cp311-win_amd64.whl", hash = "sha256:f27e2015403ed5161aca4dd947dedfdae87a05ab771bcd2172868e845d137bc6", size = 137179792, upload-time = "2026-12-07T13:02:26.969Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:777135656444a0c20adb624bd671b597756469fdcb2a4c1e6fb454b971a0d307", size = 139376878, upload-time = "2026-12-07T13:17:17.2Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9926d072656b1d4d85f38d8ad72a7bbe9a3814690e1692f3a6ab8f587343fb4d", size = 140678230, upload-time = "2026-12-07T12:47:09.401Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp312-cp312-win_amd64.whl", hash = "sha256:ce6aa5d20a78d4963e1f2f978e197df335d892178c258eba979ee66f122e9ca7", size = 136687479, upload-time = "2026-12-07T13:13:32.562Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:60549007a11d3477ad7d8a534e440e331ce8f93086f5ed4aac20846e5ce26e30", size = 138989455, upload-time = "2026-12-07T12:44:37.282Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f69c9e15a1da3f3c63fae754931697cab27ce8d012189c66d1577184641f3f10", size = 140256689, upload-time = "2026-12-07T12:54:49.816Z" },
-    { url = "https://pypi.motphys.com/pulp/content/public/motrixsim_gpu-1.0.1.dev143439+nightly-cp313-cp313-win_amd64.whl", hash = "sha256:12a3d4033a547efeb8ab2074b05deb50376f848e937bb74cca8937cbeef357ea", size = 136401092, upload-time = "2026-12-07T12:39:24.784Z" },
+    { url = "https://files.pythonhosted.org/packages/04/18/dca69985f5df136dd8c074d7c2138c3e4fb4638d5d419379b2619c094d4e/motrixsim_gpu-1.1.0-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:302070fab90507ce3b9f1ac89425920e234813234e53194404a14733b1f266a2", size = 159990180, upload-time = "2026-12-24T02:17:48.391Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/a7/af584a4a1662892c370e94dd56cc3034717830b88090a9d7b90aac9508e3/motrixsim_gpu-1.1.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7a5a22d8c9e85f3afe3db84fe41ab7ca5b84b07e8f0d0edac75ccf88fd16354d", size = 161325646, upload-time = "2026-12-24T02:30:05.074Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/81/d84bcf586565cc3472974f804958c3d3d880cbb242cc71c6c7a67ba36092/motrixsim_gpu-1.1.0-cp310-cp310-win_amd64.whl", hash = "sha256:06d927143ff536663483fc09b35c0af017975e4d4796bc602cada0fb9acc7894", size = 156342011, upload-time = "2026-12-24T02:21:00.632Z" },
+    { url = "https://files.pythonhosted.org/packages/34/b1/ada11681c8796a334fc18bd63178fcc0c6effd0b0d4cb9618bd2ddfea2fd/motrixsim_gpu-1.1.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a55a3f86a561835c9c69f5ff35875d1099bc83334b7796cde7626c9a4a93358f", size = 159751552, upload-time = "2026-12-24T02:26:28.408Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/73/2d7b740acd6db04d8739a5cfef3b8d1fb727b58ad6a935ad97c87fb39f35/motrixsim_gpu-1.1.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:21c27fdfa22e39a59cd7e7bea499a79ecfcac14b094cc59fe354c06119a81d1e", size = 161094644, upload-time = "2026-12-24T02:22:36.496Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/d3/9d75fcaf88db0c90982c01ec1f6f15868a71a5f2a62fa8f33844b93aec43/motrixsim_gpu-1.1.0-cp311-cp311-win_amd64.whl", hash = "sha256:424b2e73217265e03a66aa948dbb4c1cf828ac6d76b90bb9e2084782bbbab588", size = 156201625, upload-time = "2026-12-24T02:31:36.155Z" },
+    { url = "https://files.pythonhosted.org/packages/be/6d/018567a2144b7cbedba50dc43d63d66bd34ea507c5f6a84bcc49c58e8ce2/motrixsim_gpu-1.1.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ff2b83cce11284e74e72fb4ad0f6f897573d64abc6a5afd84a0a29e88dcd8e4a", size = 158890762, upload-time = "2026-12-24T02:14:14.508Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/14/e2d1d9280ee11970c055cae68d5dd15a4e911b94000c1092a6614260bfd2/motrixsim_gpu-1.1.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0165389883aaaf805c2a685b641fac6f01d39a5811059ad1993327b8347e2ef9", size = 160489286, upload-time = "2026-12-24T02:15:59.796Z" },
+    { url = "https://files.pythonhosted.org/packages/47/6d/769ed2bcdf734caeb464757b8de9007d8c53bfa38199c86595dd3da80f96/motrixsim_gpu-1.1.0-cp312-cp312-win_amd64.whl", hash = "sha256:5affac921064f584b5f0005e9039bd17299a1b82c6922651aaff2f19e398edcf", size = 155600108, upload-time = "2026-12-24T02:24:18.351Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/c9/1b15a29cb91c20fe31cf366427adfe0dfa279933884817f2a0fa477acaa9/motrixsim_gpu-1.1.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:605b34f0edffbb25b09bac4fb132c7d0aeef876306f6e2eb7fd1c3fcf5428c16", size = 158476337, upload-time = "2026-12-24T02:28:28.706Z" },
+    { url = "https://files.pythonhosted.org/packages/57/ac/df615176ee92334ce77ef44eedcef8cbe8bb4037f65aa7fecc2dbc7232cd/motrixsim_gpu-1.1.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b61533ce34c9f543de193df27d2cb1357023071bd85b79746538c90e5f18b81f", size = 160044602, upload-time = "2026-12-24T02:12:13.651Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/df/45fe3bce709a0e35affca5625c1f48a22a8767eabb9d3793c5d23f2b6a95/motrixsim_gpu-1.1.0-cp313-cp313-win_amd64.whl", hash = "sha256:6977b15fdaf22c00febde6569f6aa6b78e77c444ef9a149dcda726ed03f71ecf", size = 155289217, upload-time = "2026-12-24T02:19:00.562Z" },
 ]
 
 [[package]]

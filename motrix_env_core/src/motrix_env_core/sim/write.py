@@ -373,15 +373,21 @@ class ActuatorForceRangeWrite(ParameterOverrideWrite):
 
 
 @dataclass(frozen=True)
-class LinkInertiaWrite(LinkParameterWrite):
-    """LinkInertia overrides in declared order: ``(N, 6)`` (str) or ``(N, L, 6)`` (tuple).
-
-    Absolute ``[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]`` in the link-local frame
-    about the current COM; mass and COM are unchanged.
-    """
+class LinkPrincipalMomentsWrite(LinkParameterWrite):
+    """Absolute principal moments about the COM: ``(N, 3)`` or ``(N, L, 3)``."""
 
     def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
-        compiler.compile_link_inertia(
+        compiler.compile_link_principal_moments(
+            name, self.selection.resolve(compiler.entity_map, context=f"simulator write {name!r}")
+        )
+
+
+@dataclass(frozen=True)
+class LinkPrincipalAxesWrite(LinkParameterWrite):
+    """Principal-to-link xyzw quaternions: ``(N, 4)`` or ``(N, L, 4)``."""
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_link_principal_axes(
             name, self.selection.resolve(compiler.entity_map, context=f"simulator write {name!r}")
         )
 
@@ -564,9 +570,13 @@ class SimWriteCompiler(abc.ABC):
         """Record actuator_force_range overrides, or reject unsupported backends."""
         raise NotImplementedError(f"{type(self).__name__} does not support ActuatorForceRangeWrite")
 
-    def compile_link_inertia(self, name: str, links: str | tuple[str, ...]) -> None:
-        """Record link_inertia overrides, or reject unsupported backends."""
-        raise NotImplementedError(f"{type(self).__name__} does not support LinkInertiaWrite")
+    def compile_link_principal_moments(self, name: str, links: str | tuple[str, ...]) -> None:
+        """Record link_principal_moments overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkPrincipalMomentsWrite")
+
+    def compile_link_principal_axes(self, name: str, links: str | tuple[str, ...]) -> None:
+        """Record link_principal_axes overrides, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkPrincipalAxesWrite")
 
     def compile_geom_contact_response(self, name: str, geoms: str | tuple[str, ...]) -> None:
         """Record geom_contact_response overrides, or reject unsupported backends."""

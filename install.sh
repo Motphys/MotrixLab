@@ -253,7 +253,7 @@ elif [ -n "$ALL" ]; then
     if [ "$GPU" = rocm ]; then
         set -x
         uv sync "$@" --all-packages --all-groups --extra rocm --extra rslrl --extra unitree --extra docs \
-            --no-install-package motrix-env-motrixsim-warp --no-install-package motrixsim --no-install-package motrixsim-gpu --no-install-package warp-lang
+            --no-install-package motrix-env-motrixsim-warp --no-install-package motrixsim-gpu --no-install-package warp-lang
     else
         set -x
         uv sync "$@" --all-packages --all-groups --all-extras --no-extra rocm

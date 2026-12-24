@@ -5,7 +5,6 @@
 
 from pathlib import Path
 
-import motrixsim as mtx
 import pytest
 import torch
 
@@ -115,11 +114,11 @@ def test_effective_reads_order_overrides_aliases_and_partial_isolation(backend: 
     backend.invalidate_effective_parameters()
     reads.execute(torch.tensor([1]))
     torch.testing.assert_close(reads["kp"][:, 0], torch.tensor([0.1, 32.0, 0.14]))
-    host_only = backend.compile_reads(declared)
-    host_only.execute()
+    parameters = backend.compile_reads(declared)
+    parameters.execute()
     reads.execute()
-    torch.testing.assert_close(host_only["kp"], reads["kp"])
-    assert host_only.arena_bytes == sum(value.numel() * value.element_size() for value in views.values())
+    torch.testing.assert_close(parameters["kp"], reads["kp"])
+    assert parameters.arena_bytes == sum(value.numel() * value.element_size() for value in views.values())
     assert reads.keys == (*declared, "alias", "q")
     for key, query in declared.items():
         assert reads.query(key) == query
@@ -150,26 +149,20 @@ def test_effective_queries_reject_invalid_targets(backend, kind, field, targets)
         backend.compile_reads({"parameter": kind(selection=selection)})
 
 
-def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkeypatch) -> None:
-    # Getter calls are the costly native boundary this cache promises to skip.
-    original = mtx.PositionActuator.get_kp_override
-    batches = []
-
-    def counted(actuator, data):
-        batches.append(data.shape[0])
-        return original(actuator, data)
-
-    monkeypatch.setattr(mtx.PositionActuator, "get_kp_override", counted)
-    first = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
-    second = backend.compile_reads({"kp": ActuatorKpQuery(selection=ActuatorSelector(entity=None, names=("a1",)))})
+def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend: MotrixSimBackend) -> None:
+    selection = ActuatorSelector(entity=None, names=("a1",))
+    declared = {"kp": ActuatorKpQuery(selection=selection)}
+    first = backend.compile_reads(declared)
+    second = backend.compile_reads(declared)
     first.execute(torch.tensor([2, 0]))
-    assert batches == [2]
+    # A direct mutation bypasses invalidation: clean rows must keep their snapshots.
+    actuator = backend._model.get_actuator("a1")
+    actuator.set_kp_override(backend._data, [21.0, 22.0, 23.0])
     first.execute(torch.tensor([0, 2]))
-    assert batches == [2]
     first.execute()
-    assert batches == [2, 1]
     second.execute()
-    assert batches == [2, 1, 3]
+    torch.testing.assert_close(first["kp"].flatten(), torch.tensor([10.0, 22.0, 10.0]))
+    torch.testing.assert_close(second["kp"].flatten(), torch.tensor([21.0, 22.0, 23.0]))
     second_before = second["kp"].clone()
 
     actions = backend.compile_writes({"ctrl": CtrlTargetsWrite(selection=ActuatorSelector(entity=None))})
@@ -178,23 +171,19 @@ def test_cache_refreshes_only_dirty_selected_worlds_and_programs(backend, monkey
     poses.execute()
     backend.step(1)
     first.execute()
-    second.execute()
-    assert batches == [2, 1, 3]
+    torch.testing.assert_close(first["kp"].flatten(), torch.tensor([10.0, 22.0, 10.0]))
 
-    writes = backend.compile_writes({"kp": ActuatorKpWrite(selection=ActuatorSelector(entity=None, names=("a1",)))})
+    writes = backend.compile_writes({"kp": ActuatorKpWrite(selection=selection)})
     writes.buffer("kp").fill_(37)
     writes.execute(torch.tensor([2, 0]))
     first.execute(torch.tensor([2]))
-    assert batches == [2, 1, 3, 1]
-    torch.testing.assert_close(first["kp"].flatten(), torch.tensor([10.0, 10.0, 37.0]))
+    torch.testing.assert_close(first["kp"].flatten(), torch.tensor([10.0, 22.0, 37.0]))
+    second.execute(torch.empty(0, dtype=torch.int64))
     torch.testing.assert_close(second["kp"], second_before)
     first.execute()
-    assert batches == [2, 1, 3, 1, 1]
     second.execute()
-    assert batches == [2, 1, 3, 1, 1, 2]
+    torch.testing.assert_close(first["kp"].flatten(), torch.tensor([37.0, 22.0, 37.0]))
     torch.testing.assert_close(first["kp"], second["kp"])
-    second.execute(torch.empty(0, dtype=torch.int64))
-    assert batches == [2, 1, 3, 1, 1, 2]
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queri
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.resolver import ManagerTermResolver, TermCall
+from motrix_env_core.math.rotation import quat_to_mat
 from motrix_env_core.mdp.randomization import (
     randomize_contact_impedance,
     randomize_link_inertia,
@@ -56,7 +57,8 @@ def _inertia_config(name: str) -> FuncEventCfg:
         mode="sim_reset",
         func=randomize_link_inertia,
         params={
-            "output": links.write.inertia,
+            "moments": links.write.principal_moments,
+            "axes": links.write.principal_axes,
             "nominal": links.default_inertia,
             "log_range": (0.0, 0.0),
             "shear_range": (0.0, 0.0),
@@ -219,13 +221,24 @@ def test_impedance_sampling_preserves_all_component_constraints() -> None:
     assert torch.all(out[..., 4] >= 1)
 
 
+def _inertia_outputs() -> dict[str, torch.Tensor]:
+    return {"params['moments']": torch.empty(2, 1, 3), "params['axes']": torch.empty(2, 1, 4)}
+
+
+def _assert_inertia(outputs: dict[str, torch.Tensor], nominal: torch.Tensor) -> None:
+    rotation = quat_to_mat(outputs["params['axes']"])
+    matrix = rotation @ torch.diag_embed(outputs["params['moments']"]) @ rotation.mT
+    packed = matrix[..., [0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]]
+    torch.testing.assert_close(packed, nominal.expand_as(packed))
+
+
 def test_inertia_term_zero_perturbation_preserves_nominal() -> None:
     nominal = torch.tensor([[0.02, 0.025, 0.03, 0.001, -0.002, 0.003]])
     config = _inertia_config("torso")
     term = _prepare(config, nominal)
-    out = torch.empty(2, 1, 6)
-    term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": out})
-    torch.testing.assert_close(out, nominal.expand_as(out))
+    outputs = _inertia_outputs()
+    term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes=outputs)
+    _assert_inertia(outputs, nominal)
 
 
 @pytest.mark.parametrize(
@@ -253,18 +266,18 @@ def test_absolute_joint_range_can_randomize_zero_nominal(parameter: str) -> None
 def test_invalid_physical_inertia_is_rejected_by_dispatch() -> None:
     term = _prepare(_inertia_config("a"), torch.tensor([[1.0, 1.0, 3.0, 0.0, 0.0, 0.0]]))
     with pytest.raises(RuntimeError):
-        term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": torch.empty(2, 1, 6)})
+        term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes=_inertia_outputs())
 
 
 def test_inertia_dispatch_uses_current_readonly_nominal() -> None:
     nominal = torch.tensor([[5.0, 4.0, 3.0, 0.0, 0.0, 0.0]])
     term = _prepare(_inertia_config("a"), nominal)
-    output = torch.empty(2, 1, 6)
+    outputs = _inertia_outputs()
     for scale in (1.0, 2.0, 3.0):
         nominal.copy_(torch.tensor([[5.0, 4.0, 3.0, 0.0, 0.0, 0.0]]) * scale)
         before = nominal.clone()
-        term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": output})
-        torch.testing.assert_close(output, before.expand_as(output))
+        term.invoke(_runtime(), torch.tensor([4, 1]), sim_writes=outputs)
+        _assert_inertia(outputs, before)
         torch.testing.assert_close(nominal, before)
 
 
@@ -295,13 +308,15 @@ def test_inertia_event_compiles_fullgraph_and_rejects_invalid_values(backend: st
     original = nominal.clone()
     term = _prepare(_inertia_config("a"), nominal)
     compiled = torch.compile(term.invoke, backend=backend, fullgraph=True)
-    output = torch.empty(2, 1, 6)
+    outputs = _inertia_outputs()
     for _ in range(2):
-        compiled(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": output})
-        torch.testing.assert_close(output, original.expand_as(output))
+        compiled(_runtime(), torch.tensor([4, 1]), sim_writes=outputs)
+        _assert_inertia(outputs, original)
         torch.testing.assert_close(nominal, original)
     nominal.copy_(torch.tensor([[1.0, 1.0, 3.0, 0.0, 0.0, 0.0]]))
-    output.fill_(-123.0)
+    for output in outputs.values():
+        output.fill_(-123.0)
     with pytest.raises(RuntimeError, match="positive-definite"):
-        compiled(_runtime(), torch.tensor([4, 1]), sim_writes={"params['output']": output})
-    torch.testing.assert_close(output, torch.full_like(output, -123.0))
+        compiled(_runtime(), torch.tensor([4, 1]), sim_writes=outputs)
+    for output in outputs.values():
+        torch.testing.assert_close(output, torch.full_like(output, -123.0))
