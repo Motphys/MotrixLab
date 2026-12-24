@@ -319,7 +319,7 @@ Command 配置直接根据已声明的 scene robot 配置构造 term；Event 在
 随机化直接绑定相应 Query。JointArmatureQuery、JointDampingQuery、JointFrictionLossQuery
 只接受 JointSelector；LinkInertiaQuery 只接受 LinkSelector；GeomContactResponseQuery 与
 GeomContactImpedanceQuery 只接受 GeomSelector，均通过 `selection` 声明，不接受原始目标 tuple。惯量直接使用普通 `FuncEventCfg(func=randomize_link_inertia, params=...)`，
-在 `params` 中唯一声明 `nominal: links.default_inertia`、`output: links.write.inertia`、`log_range` 与 `shear_range`。
+在 `params` 中唯一声明 `nominal: links.default_inertia`、`moments: links.write.principal_moments`、`axes: links.write.principal_axes`、`log_range` 与 `shear_range`。
 `randomize_link_inertia` 每次触发时从只读名义惯量转换 second moment、校验物理有效性与采样数值边界，
 再采样与写入。派生数据只属于本次调用，不缓存或使用初始化钩子，不修改借用的名义 Tensor，
 不手工解析 Input，也不为 `EventCfg` 增设 `model_queries()`。模型 Query 直接放在消费者的参数树中，

@@ -87,10 +87,6 @@ members = [
 environments = ["sys_platform == 'darwin'", "sys_platform != 'darwin'"]
 package = false
 prerelease = "if-necessary-or-explicit"
-constraint-dependencies = [
-    "motrixsim-core===1.1.0",
-    "motrixsim-gpu===1.1.0",
-]
 # The forwarding extras are mutually exclusive. uv also collects motrix-rl's
 # member-local conflicts when resolving this workspace.
 conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
         LinkPositionQuery,
         LinkQuaternionQuery,
     )
-    from motrix_env_core.sim.write import LinkComWrite, LinkInertiaWrite, LinkMassWrite
+    from motrix_env_core.sim.write import LinkComWrite, LinkMassWrite, LinkPrincipalAxesWrite, LinkPrincipalMomentsWrite
 
 _EXCLUDE_REGEX_META = set(r".*+?[]{}()\|^$")
 
@@ -205,7 +205,13 @@ class LinkWriteAccessor:
         return LinkComWrite(selection=self.selection)
 
     @property
-    def inertia(self) -> LinkInertiaWrite:
-        from motrix_env_core.sim.write import LinkInertiaWrite
+    def principal_moments(self) -> LinkPrincipalMomentsWrite:
+        from motrix_env_core.sim.write import LinkPrincipalMomentsWrite
 
-        return LinkInertiaWrite(selection=self.selection)
+        return LinkPrincipalMomentsWrite(selection=self.selection)
+
+    @property
+    def principal_axes(self) -> LinkPrincipalAxesWrite:
+        from motrix_env_core.sim.write import LinkPrincipalAxesWrite
+
+        return LinkPrincipalAxesWrite(selection=self.selection)

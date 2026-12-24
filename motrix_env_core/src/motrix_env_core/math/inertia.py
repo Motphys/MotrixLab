@@ -9,6 +9,8 @@ import math
 
 import torch
 
+from motrix_env_core.math.rotation import mat_to_quat
+
 
 def prepare_inertia_randomization(inertia: torch.Tensor) -> torch.Tensor:
     """Validate nominal ``(..., 6)`` inertia and return its central second moment.
@@ -105,8 +107,8 @@ def randomize_inertia(
     second_moment: torch.Tensor,
     log_scale: torch.Tensor,
     shear: torch.Tensor,
-) -> torch.Tensor:
-    """Return absolute COM inertia ``(..., 6)`` from a congruence perturbation.
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return principal moments ``(..., 3)`` and principal-to-link xyzw axes ``(..., 4)``.
 
     ``second_moment`` is the prepared nominal ``(..., 3, 3)`` tensor.
     ``log_scale`` and ``shear`` have shape ``(..., 3)`` with broadcastable batch
@@ -118,7 +120,7 @@ def randomize_inertia(
     [0, 0, exp(d2)]]``, compute ``C' = A C A.T`` and ``I' = tr(C') eye - C'``.
     In exact arithmetic this preserves strict physical realizability. Callers
     must bound parameters to avoid floating-point overflow/underflow and severe
-    ill-conditioning. No eigendecomposition or host validation occurs here.
+    ill-conditioning.
     Mass and COM are independent; no parallel-axis shift is applied.
     """
     d0, d1, d2 = log_scale.exp().unbind(-1)
@@ -127,8 +129,14 @@ def randomize_inertia(
     zero = torch.zeros_like(d0)
     transform = torch.stack((d0, s0, s1, zero, d1, s2, zero, zero, d2), dim=-1).reshape(d0.shape + (3, 3))
     moment = transform @ second_moment @ transform.mT
-    xx, yy, zz = moment.diagonal(dim1=-2, dim2=-1).unbind(-1)
-    return torch.stack(
-        (yy + zz, xx + zz, xx + yy, -moment[..., 0, 1], -moment[..., 0, 2], -moment[..., 1, 2]),
-        dim=-1,
-    )
+    # C' and I' share eigenvectors. Pairwise sums avoid subtracting nearly equal values.
+    # eigh needs at least float32; keep the principal frame at that precision too.
+    if moment.dtype in (torch.float16, torch.bfloat16):
+        moment = moment.float()
+    eigenvalues, axes = torch.linalg.eigh(moment)
+    x, y, z = eigenvalues.unbind(-1)
+    moments = torch.stack((y + z, x + z, x + y), dim=-1)
+    # Eigenvector signs are arbitrary; form a right-handed principal frame.
+    first, second, _ = axes.unbind(-1)
+    rotation = torch.stack((first, second, torch.linalg.cross(first, second)), dim=-1)
+    return moments.to(second_moment.dtype), mat_to_quat(rotation).to(second_moment.dtype)

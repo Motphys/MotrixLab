@@ -32,8 +32,8 @@ own licenses: MotrixSim, MuJoCo, Gymnasium, NumPy, nvidia-ml-py (NVML
 bindings used for training-panel GPU metrics), Hydra/OmegaConf,
 SKRL, RSL-RL, PyTorch/JAX, ONNX Runtime, TensorBoard, and the Unitree SDK2
 Python package. Their licenses are not replaced by the MotrixLab license.
-MotrixSim is provided by `motrixsim-core`, pinned to
-`1.1.0` in the workspace dependency lock.
+The workspace pins `motrixsim` to `1.1.0`. It installs `motrixsim-core` by default
+and adds `motrixsim-gpu` through `motrixsim[gpu]` on supported platforms.
 The release process should generate a dependency license report from the final
 lock file (for example with `pip-licenses`) and attach it to each release.
 

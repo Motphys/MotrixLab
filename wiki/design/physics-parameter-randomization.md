@@ -40,7 +40,7 @@ and range constraints, including cross-component contact impedance constraints.
 The ordinary `randomize_link_inertia` event function binds a nominal
 `LinkInertiaQuery` as `nominal`. Each dispatch converts that read-only tensor to
 central second moments, validates physical realizability and sampling bounds,
-then samples and fills the declared Write buffer. It retains no preparation cache
+then samples and fills both principal-moment and principal-axis Write buffers. It retains no preparation cache
 and introduces no event initialization hook or derived model Input. Tensor-valued
 physical checks use graph-compatible assertions, preserving fullgraph execution
 without bypassing invalid-input rejection. Static shape, dtype and range errors
@@ -71,7 +71,8 @@ terms["inertia"] = FuncEventCfg(
     mode="sim_reset",
     func=randomize_link_inertia,
     params={
-        "output": links.write.inertia,
+        "moments": links.write.principal_moments,
+        "axes": links.write.principal_axes,
         "nominal": links.default_inertia,
         "log_range": (-0.1, 0.1),
         "shear_range": (-0.05, 0.05),
@@ -101,8 +102,8 @@ query and Write with the same collection selector; for one link use
 sampling, including parameters whose nominal value is zero. This mode samples
 each output component independently and does not read `nominal` (an empty tensor
 may be supplied), but its output must still retain the target axis.
-`randomize_link_inertia` likewise requires nominal `(T, 6)` and compact output
-`(K, T, 6)`, including a single-link tuple; scalar nominal `(6,)` is unsupported.
+`randomize_link_inertia` likewise requires nominal `(T, 6)` and compact outputs
+`moments` `(K, T, 3)` and `axes` `(K, T, 4)`, including a single-link tuple; scalar nominal `(6,)` is unsupported.
 Both functions borrow inputs read-only and fill already compact output rows
 without indexing them again by `env_ids`.
 Actuator force range sampling uses one positive scale for both bounds of each
@@ -146,9 +147,10 @@ projection or clipping that silently changes the distribution.
 Runtime operations are batched Torch and compile-friendly, with no per-environment
 Python loop. Each inertia dispatch performs conversion, eigendecomposition and
 graph-compatible physical checks before sampling; other terms only sample. Zero
-perturbation reproduces nominal inertia. The resulting six entries are
-`[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` in link-local axes about the current COM, not a
-principal-axis diagonal or mass-normalized tensor. Mass and COM overrides remain
+perturbation reproduces nominal inertia. The sampler diagonalizes `C'` and sums each pair of eigenvalues to obtain
+principal moments about the current COM. Its right-handed eigenbasis gives the
+principal-to-link `xyzw` quaternion. The two writes are independent. Nominal and
+effective reads use `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]` in link-local axes. Mass and COM overrides remain
 independent and no parallel-axis translation is performed.
 
 ## Readback and validation

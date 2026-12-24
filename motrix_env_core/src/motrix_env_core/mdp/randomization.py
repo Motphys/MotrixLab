@@ -96,23 +96,26 @@ def randomize_link_inertia(
     ctx: ManagerContext,
     env_ids: torch.Tensor,
     *,
-    output: torch.Tensor,
+    moments: torch.Tensor,
+    axes: torch.Tensor,
     nominal: torch.Tensor,
     log_range: tuple[float, float],
     shear_range: tuple[float, float],
 ) -> None:
-    """Sample inertias with nominal ``(T, 6)`` and compact output ``(K, T, 6)``.
+    """Sample moments ``(K, T, 3)`` and xyzw axes ``(K, T, 4)`` from nominal ``(T, 6)``.
 
     T is always a retained link axis, including single-link collections:
-    use ``LinkSelector(names=("pelvis",))`` for both nominal and output.
+    use ``LinkSelector(names=("pelvis",))`` for the nominal and both outputs.
     Scalar link selections with nominal shape ``(6,)`` are not supported.
     Preparation and physical validation never mutate the borrowed nominal.
     """
     second_moment = prepare_inertia_randomization(_inertia_nominal(nominal))
     validate_inertia_randomization_ranges(second_moment, log_range, shear_range)
     shape = (env_ids.numel(), second_moment.shape[0], 3)
-    log_scale = ctx.rand.uniform(shape, dtype=output.dtype)
-    shear = ctx.rand.uniform(shape, dtype=output.dtype)
+    log_scale = ctx.rand.uniform(shape, dtype=moments.dtype)
+    shear = ctx.rand.uniform(shape, dtype=moments.dtype)
     log_scale = log_range[0] + (log_range[1] - log_range[0]) * log_scale
     shear = shear_range[0] + (shear_range[1] - shear_range[0]) * shear
-    output.copy_(randomize_inertia(second_moment, log_scale, shear))
+    sampled_moments, sampled_axes = randomize_inertia(second_moment, log_scale, shear)
+    moments.copy_(sampled_moments)
+    axes.copy_(sampled_axes)

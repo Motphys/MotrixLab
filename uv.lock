@@ -124,10 +124,6 @@ members = [
     "motrix-unitree-native",
     "motrixlab",
 ]
-constraints = [
-    { name = "motrixsim-core", specifier = "===1.1.0" },
-    { name = "motrixsim-gpu", specifier = "===1.1.0" },
-]
 
 [[package]]
 name = "absl-py"
@@ -1485,7 +1481,7 @@ source = { editable = "motrix_env_motrixsim" }
 dependencies = [
     { name = "motrix-env-core" },
     { name = "motrix-env-motrixsim-common" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
 ]
 
@@ -1493,7 +1489,7 @@ dependencies = [
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
     { name = "motrix-env-motrixsim-common", editable = "motrix_env_motrixsim_common" },
-    { name = "motrixsim-core", specifier = "===1.1.0" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
 ]
 
@@ -1503,7 +1499,7 @@ version = "0.5.0"
 source = { editable = "motrix_env_motrixsim_common" }
 dependencies = [
     { name = "motrix-env-core" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
     { name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm') or (extra != 'extra-9-motrix-rl-cuda' and extra != 'extra-9-motrix-rl-rocm')" },
     { name = "torch", version = "2.12.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-rocm' and extra == 'extra-9-motrix-rl-cuda') or (sys_platform != 'darwin' and extra != 'extra-10-motrix-lab-cuda' and extra == 'extra-9-motrix-rl-cuda') or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
@@ -1513,7 +1509,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "motrix-env-core", editable = "motrix_env_core" },
-    { name = "motrixsim-core", specifier = "===1.1.0" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "torch", specifier = ">=2.12,<3" },
 ]
@@ -1907,7 +1903,7 @@ dependencies = [
     { name = "motrix-env-motrixsim" },
     { name = "motrix-rl" },
     { name = "motrix-rl-builtin" },
-    { name = "motrixsim-core" },
+    { name = "motrixsim" },
     { name = "numpy" },
     { name = "omegaconf" },
 ]
@@ -1922,7 +1918,7 @@ requires-dist = [
     { name = "motrix-env-motrixsim", editable = "motrix_env_motrixsim" },
     { name = "motrix-rl", editable = "motrix_rl" },
     { name = "motrix-rl-builtin", editable = "motrix_rl_builtin" },
-    { name = "motrixsim-core", specifier = "===1.1.0" },
+    { name = "motrixsim", specifier = "===1.1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", specifier = ">=2.3,<2.4" },
 ]
@@ -1932,7 +1928,7 @@ name = "motrixsim"
 version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "motrixsim-core", marker = "sys_platform != 'darwin' or (extra == 'extra-10-motrix-lab-cuda' and extra == 'extra-10-motrix-lab-rocm') or (extra == 'extra-9-motrix-rl-cuda' and extra == 'extra-9-motrix-rl-rocm')" },
+    { name = "motrixsim-core" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/37/14/d8eef7540e4c186259985c5862a29ae5e642dc12dccd38f338e38011cb4e/motrixsim-1.1.0-py3-none-any.whl", hash = "sha256:197c1f1b8a56e21e5532c943097ff693534a66b5b4c92d00bb6fff08bfae6498", size = 2026, upload-time = "2026-12-24T02:45:08.978Z" },

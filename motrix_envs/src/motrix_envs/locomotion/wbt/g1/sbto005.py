@@ -193,7 +193,8 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
         func=randomize_link_inertia,
         mode="sim_reset",
         params={
-            "output": carry_links.write.inertia,
+            "moments": carry_links.write.principal_moments,
+            "axes": carry_links.write.principal_axes,
             "nominal": carry_links.default_inertia,
             "log_range": (-0.1, 0.1),
             "shear_range": (-0.05, 0.05),

@@ -4,6 +4,7 @@
 
 """Public parameter contracts on real native writes, getters and cache invalidation."""
 
+import math
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,6 @@ CASES = [
     ("JointDamping", "joints", ("ball", "hinge"), [0.9, 0.8]),
     ("JointFrictionLoss", "joints", ("ball", "hinge"), [0.7, 0.6]),
     ("ActuatorForceRange", "actuators", ("unbounded", "bounded"), [[-3, 5], [-4, 6]]),
-    ("LinkInertia", "links", ("second", "first"), [[0.3, 0.4, 0.5, 0.01, 0.02, 0.03], [0.2, 0.25, 0.3, 0, 0.01, 0]]),
     ("GeomContactResponse", "geoms", ("g2", "g1"), [[0.05, 0.7], [0.04, 0.9]]),
     ("GeomContactImpedance", "geoms", ("g2", "g1"), [[0.7, 0.9, 0.01, 0.4, 3], [0.6, 0.8, 0.02, 0.5, 2]]),
 ]
@@ -69,18 +69,10 @@ CASES = [
 
 @pytest.mark.parametrize("name,field,targets,value", CASES)
 def test_nominal_effective_write_order_and_partial_cache(backend, name, field, targets, value) -> None:
-    nominal_query = (
-        model.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=targets))
-        if name == "ActuatorForceRange"
-        else getattr(model, name + "Query")(
-            selection={"joints": JointSelector, "links": LinkSelector, "geoms": GeomSelector}[field](
-                entity=None, names=targets
-            )
-        )
+    selection = {"joints": JointSelector, "actuators": ActuatorSelector, "geoms": GeomSelector}[field](
+        entity=None, names=targets
     )
-    selection = {"joints": JointSelector, "actuators": ActuatorSelector, "links": LinkSelector, "geoms": GeomSelector}[
-        field
-    ](entity=None, names=targets)
+    nominal_query = getattr(model, name + "Query")(selection=selection)
     effective_query = getattr(read, name + "Query")(selection=selection)
     declaration = getattr(write, name + "Write")(selection=selection)
     assert isinstance(declaration, write.ParameterOverrideWrite)
@@ -126,54 +118,72 @@ def test_nominal_effective_write_order_and_partial_cache(backend, name, field, t
 @pytest.mark.parametrize("name,field,targets,value", CASES)
 @pytest.mark.parametrize("selection", [(), ("missing",), ("missing", "missing")])
 def test_parameter_target_validation(backend, name, field, targets, value, selection) -> None:
-    selector = {"joints": JointSelector, "actuators": ActuatorSelector, "links": LinkSelector, "geoms": GeomSelector}[
-        field
-    ](entity=None, names=selection)
+    selector = {"joints": JointSelector, "actuators": ActuatorSelector, "geoms": GeomSelector}[field](
+        entity=None, names=selection
+    )
     with pytest.raises((ValueError, KeyError)):
         backend.compile_writes({"p": getattr(write, name + "Write")(selection=selector)})
     with pytest.raises((ValueError, KeyError)):
         backend.compile_reads({"p": getattr(read, name + "Query")(selection=selector)})
     with pytest.raises((ValueError, KeyError)):
-        query = (
-            model.ActuatorForceRangeQuery(selection=ActuatorSelector(entity=None, names=selection))
-            if name == "ActuatorForceRange"
-            else getattr(model, name + "Query")(
-                selection={"joints": JointSelector, "links": LinkSelector, "geoms": GeomSelector}[field](
-                    entity=None, names=selection
-                )
-            )
-        )
-        backend.compile_model([query])
+        backend.compile_model([getattr(model, name + "Query")(selection=selector)])
 
 
-def test_inertia_write_preserves_mass_and_current_com(backend) -> None:
+@pytest.mark.parametrize("names", [(), ("missing",), ("missing", "missing")])
+def test_inertia_target_validation(backend: MotrixSimBackend, names: tuple[str, ...]) -> None:
+    selection = LinkSelector(entity=None, names=names)
+    for field in (write.LinkPrincipalMomentsWrite, write.LinkPrincipalAxesWrite):
+        with pytest.raises((ValueError, KeyError)):
+            backend.compile_writes({"p": field(selection=selection)})
+    with pytest.raises((ValueError, KeyError)):
+        backend.compile_reads({"p": read.LinkInertiaQuery(selection=selection)})
+    with pytest.raises((ValueError, KeyError)):
+        backend.compile_model([model.LinkInertiaQuery(selection=selection)])
+
+
+def test_principal_writes_preserve_other_field_mass_and_current_com(backend: MotrixSimBackend) -> None:
+    selection = LinkSelector(entity=None, names=("second", "first"))
+    query = model.LinkInertiaQuery(selection=selection)
+    nominal = query.resolve(backend.compile_model([query]), context="nominal inertia").clone()
     reads = backend.compile_reads(
         {
-            "mass": read.LinkMassQuery(selection=LinkSelector(entity=None, names=("first",))),
-            "com": read.LinkCenterOfMassQuery(selection=LinkSelector(entity=None, names=("first",))),
-            "inertia": read.LinkInertiaQuery(selection=LinkSelector(entity=None, names=("first",))),
+            "mass": read.LinkMassQuery(selection=selection),
+            "com": read.LinkCenterOfMassQuery(selection=selection),
+            "inertia": read.LinkInertiaQuery(selection=selection),
         }
     )
-    com = backend.compile_writes({"com": write.LinkComWrite(selection=LinkSelector(entity=None, names=("first",)))})
+    com = backend.compile_writes({"com": write.LinkComWrite(selection=selection)})
     com.buffer("com").copy_(torch.tensor([0.1, 0.2, 0.3]))
     com.execute()
     reads.execute()
     mass, center = reads["mass"].clone(), reads["com"].clone()
-    inertia = backend.compile_writes(
-        {"inertia": write.LinkInertiaWrite(selection=LinkSelector(entity=None, names=("first",)))}
-    )
-    tensor = torch.tensor([0.3, 0.4, 0.5, 0.01, 0.02, 0.03])
-    inertia.buffer("inertia").copy_(tensor)
-    inertia.execute()
+    torch.testing.assert_close(reads["inertia"], nominal.expand(3, 2, 6))
+
+    moments = backend.compile_writes({"moments": write.LinkPrincipalMomentsWrite(selection=selection)})
+    axes = backend.compile_writes({"axes": write.LinkPrincipalAxesWrite(selection=selection)})
+    axes.buffer("axes").copy_(torch.tensor([0.0, 0.0, 0.0, 1.0]))
+    axes.execute()
+    moments.buffer("moments").copy_(torch.tensor([[0.3, 0.4, 0.5], [0.2, 0.25, 0.3]]))
+    moments.execute()
     reads.execute()
-    torch.testing.assert_close(reads["inertia"], tensor.expand(3, 1, 6))
-    # Invalid principal moments must not independently replace the current axes.
-    inertia.buffer("inertia")[1, 0] = torch.tensor([0.1, 0.2, 0.5, 0.0, 0.0, 0.0])
-    inertia.execute(torch.tensor([1]))
+    expected = torch.tensor([[0.3, 0.4, 0.5, 0, 0, 0], [0.2, 0.25, 0.3, 0, 0, 0]]).repeat(3, 1, 1)
+    torch.testing.assert_close(reads["inertia"], expected)
+
+    # Rotate the first selected link's principal frame by 45 degrees about Z.
+    axes.buffer("axes")[2, 0] = torch.tensor([0, 0, math.sin(math.pi / 8), math.cos(math.pi / 8)])
+    axes.execute(torch.tensor([2]))
     reads.execute()
-    torch.testing.assert_close(reads["inertia"], tensor.expand(3, 1, 6))
+    expected[2, 0] = torch.tensor([0.35, 0.35, 0.5, -0.05, 0, 0])
+    torch.testing.assert_close(reads["inertia"], expected)
+
+    moments.buffer("moments")[2, 0] *= 2
+    moments.execute(torch.tensor([2]))
+    reads.execute()
+    expected[2, 0] *= 2
+    torch.testing.assert_close(reads["inertia"], expected)
     torch.testing.assert_close(reads["mass"], mass)
     torch.testing.assert_close(reads["com"], center)
+    torch.testing.assert_close(query.resolve(backend.compile_model([query]), context="nominal inertia"), nominal)
 
 
 def test_randomization_terms_execute_through_selected_reset_manager(backend: MotrixSimBackend) -> None:
@@ -220,6 +230,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
 
     def reset_manager(scale: float) -> ResetManager:
         impedance = nominal["impedance"][0]
+        log_scale = math.log(scale) / 2  # Uniform length scaling squares into inertia.
         configs = {
             "armature": FuncEventCfg(
                 mode="sim_reset",
@@ -263,9 +274,10 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
                 mode="sim_reset",
                 func=randomize_link_inertia,
                 params={
-                    "output": write.LinkInertiaWrite(selection=LinkSelector(entity=None, names=links)),
+                    "moments": write.LinkPrincipalMomentsWrite(selection=LinkSelector(entity=None, names=links)),
+                    "axes": write.LinkPrincipalAxesWrite(selection=LinkSelector(entity=None, names=links)),
                     "nominal": nominal_queries["inertia"],
-                    "log_range": (0.0, 0.0),
+                    "log_range": (log_scale, log_scale),
                     "shear_range": (0.0, 0.0),
                 },
             ),
@@ -338,9 +350,8 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
     initial.reset_sim(torch.arange(3), torch.ones(3, dtype=torch.bool))
     reads.execute()
     before = {key: reads[key].clone() for key in reads.keys}
-    for key in ("armature", "damping", "friction", "force", "response"):
+    for key in ("armature", "damping", "friction", "force", "inertia", "response"):
         torch.testing.assert_close(before[key], (nominal[key] * 1.5).unsqueeze(0).expand_as(before[key]))
-    torch.testing.assert_close(before["inertia"], nominal["inertia"].unsqueeze(0).expand_as(before["inertia"]))
 
     selected = reset_manager(0.75)
     ids = torch.tensor([2, 0])
@@ -351,8 +362,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
         reads.execute()
         for key in reads.keys:
             torch.testing.assert_close(reads[key][1], before[key][1])
-        for key in ("armature", "damping", "friction", "force", "response"):
+        for key in ("armature", "damping", "friction", "force", "inertia", "response"):
             expected = (nominal[key] * 0.75).unsqueeze(0).expand_as(reads[key][ids])
             torch.testing.assert_close(reads[key][ids], expected)
-        for key in ("inertia", "impedance"):
-            torch.testing.assert_close(reads[key][ids], nominal[key].unsqueeze(0).expand_as(reads[key][ids]))
+        torch.testing.assert_close(reads["impedance"][ids], nominal["impedance"].expand_as(reads["impedance"][ids]))

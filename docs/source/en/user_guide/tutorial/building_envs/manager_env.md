@@ -640,11 +640,16 @@ corresponding `ModelQuery` (also a `SimModelDeclaration`), using nominal values 
 compilation rather than live effective-parameter readback.
 `SimModelDeclaration` only reads model facts; it does not modify the model or nominal Tensors.
 Each component owns its randomization-specific derived data.
-To randomize inertia at reset, use `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`, binding
-`nominal=links.default_inertia`, `output=links.write.inertia`, and `log_range` / `shear_range` in `params`.
-On every event trigger, the function converts read-only nominal inertia to second moments,
-validates physical consistency and sampling ranges, then samples and fills Writes.
-It does not cache derived values or use an initialization hook.
+
+To randomize inertia at reset, use `FuncEventCfg(func=randomize_link_inertia, mode="sim_reset", params=...)`.
+In `params`, bind `nominal=links.default_inertia`, `moments=links.write.principal_moments`, and
+`axes=links.write.principal_axes`, and set `log_range` and `shear_range`.
+Use a tuple to retain the target axis even for one link, for example `LinkSelector(names=("pelvis",))`.
+On each trigger, the function converts read-only nominal inertia to second moments, validates physical consistency
+and sampling ranges, then samples for the `K` environments being reset and the `T` selected links.
+It writes principal moments to `moments` with shape `(K, T, 3)` and principal-axis orientations to `axes`
+as `xyzw` quaternions with shape `(K, T, 4)`.
+
 Factories still validate other randomization ranges and cross-component contact impedance constraints.
 For joint armature, damping, and friction-loss randomization, `operation="scale"` samples a
 multiplier from `ranges`, while `operation="abs"` samples absolute values directly.
@@ -855,7 +860,8 @@ overrides. For example, joint damping has shape `(J,)` for the nominal value and
 | `GeomSelector` | `.default_contact_response` | `.contact_response` |
 | `GeomSelector` | `.default_contact_impedance` | `.contact_impedance` |
 
-Use `.write` followed by the effective field name to declare a write, for example `links.write.mass`.
+Declare writes through `.write`, for example `links.write.mass`. Read inertia with `links.inertia`,
+but write its two components separately with `links.write.principal_moments` and `links.write.principal_axes`.
 Accessing the property only creates a declaration. Bind it in `FuncEventCfg`'s `params` and fill the output
 Tensor in place in the numerical callback. Writes leave nominal model values unchanged.
 

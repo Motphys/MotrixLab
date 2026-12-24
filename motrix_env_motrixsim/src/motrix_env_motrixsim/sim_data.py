@@ -171,27 +171,15 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         targets = self._actuators(actuators)
         if any(not isinstance(target, mtx.PositionActuator) for target in targets):
             raise ValueError("Simulator query requires position actuators for kp.")
-        return self._record_getter(
-            "actuator_kp",
-            actuators,
-            _GetterRead(tuple(target.get_kp_override for target in targets), (len(targets),)),
-        )
+        indices = tuple(target.index for target in targets)
+        return self._record_native(mtx.query.ActuatorKpOverride(indices), indices)
 
     def compile_actuator_damping(self, actuators: tuple[str, ...]) -> ReadRef:
         targets = self._actuators(actuators)
         if any(not isinstance(target, (mtx.PositionActuator, mtx.GeneralActuator)) for target in targets):
             raise ValueError("Simulator query requires position or general actuators for damping.")
-        return self._record_getter(
-            "actuator_damping",
-            actuators,
-            _GetterRead(
-                tuple(
-                    target.get_kd_override if isinstance(target, mtx.PositionActuator) else target.get_damping_override
-                    for target in targets
-                ),
-                (len(targets),),
-            ),
-        )
+        indices = tuple(target.index for target in targets)
+        return self._record_native(mtx.query.ActuatorDampingOverride(indices), indices)
 
     def compile_geom_size(self, geoms: str | tuple[str, ...]) -> ReadRef:
         names = self._validate_names((geoms,) if isinstance(geoms, str) else geoms, "geoms")
@@ -216,25 +204,13 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
 
     def compile_link_mass(self, links: str | tuple[str, ...]) -> ReadRef:
         indices = self._link_indices((links,) if isinstance(links, str) else links)
-        return self._record_getter(
-            "link_mass",
-            links,
-            _GetterRead(
-                tuple(self._model.links[index].get_mass_override for index in indices),
-                (() if isinstance(links, str) else (len(indices),)),
-            ),
-        )
+        shape = () if isinstance(links, str) else (len(indices),)
+        return self._record_native(mtx.query.LinkMassOverride(indices), indices, shape)
 
     def compile_link_center_of_mass(self, links: str | tuple[str, ...]) -> ReadRef:
-        indices = self._link_indices((links,) if isinstance(links, str) else links)
-        return self._record_getter(
-            "link_center_of_mass",
-            links,
-            _GetterRead(
-                tuple(self._model.links[index].get_center_of_mass_override for index in indices),
-                ((3,) if isinstance(links, str) else (len(indices), 3)),
-            ),
-        )
+        if isinstance(links, str):
+            return self._atomic_link(links, 3, mtx.query.LinkCenterOfMassOverride)
+        return self._batch_links(links, 3, mtx.query.LinkCenterOfMassOverride)
 
     def compile_joint_armature(self, joints: tuple[str, ...]) -> ReadRef:
         names = self._validate_names(joints, "joints")
@@ -265,23 +241,13 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
 
     def compile_actuator_force_range(self, actuators: tuple[str, ...]) -> ReadRef:
         targets = self._actuators(actuators)
-        return self._record_getter(
-            "actuator_force_range",
-            actuators,
-            _GetterRead(tuple(target.get_force_range_override for target in targets), (len(targets), 2)),
-        )
+        indices = tuple(target.index for target in targets)
+        return self._record_native(mtx.query.ActuatorForceRangeOverride(indices), indices)
 
     def compile_link_inertia(self, links: str | tuple[str, ...]) -> ReadRef:
-        names = self._validate_names((links,) if isinstance(links, str) else links, "links")
-        targets = tuple(self._get_link(name) for name in names)
-        return self._record_getter(
-            "link_inertia",
-            links,
-            _GetterRead(
-                tuple(target.get_inertia_override for target in targets),
-                ((6,) if isinstance(links, str) else (len(targets), 6)),
-            ),
-        )
+        if isinstance(links, str):
+            return self._atomic_link(links, 6, mtx.query.LinkInertiaOverride)
+        return self._batch_links(links, 6, mtx.query.LinkInertiaOverride)
 
     def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> ReadRef:
         names = self._validate_names((geoms,) if isinstance(geoms, str) else geoms, "geoms")
@@ -557,9 +523,6 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         if joint is None:
             raise KeyError(f"Simulator query references unknown joint {name!r}.")
         return joint
-
-    def _get_link(self, name: str) -> mtx.Link:
-        return self._model.links[self._get_link_index(name)]
 
     def _get_body(self, name: str) -> mtx.Body:
         body = self._model.get_body(name)

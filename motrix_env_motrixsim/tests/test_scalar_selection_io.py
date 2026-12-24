@@ -67,7 +67,6 @@ def test_live_scalar_and_singleton_ranks(backend, query_type, selector, target, 
     [
         (read.LinkMassQuery, write.LinkMassWrite, LinkSelector, "first", 4.0),
         (read.LinkCenterOfMassQuery, write.LinkComWrite, LinkSelector, "first", [0.01, 0.02, 0.03]),
-        (read.LinkInertiaQuery, write.LinkInertiaWrite, LinkSelector, "first", [0.2, 0.3, 0.4, 0, 0, 0]),
         (read.GeomFrictionQuery, write.GeomFrictionWrite, GeomSelector, "g1", [0.4, 0.02, 0.003]),
         (read.GeomContactResponseQuery, write.GeomContactResponseWrite, GeomSelector, "g1", [0.04, 0.8]),
         (read.GeomContactImpedanceQuery, write.GeomContactImpedanceWrite, GeomSelector, "g1", [0.7, 0.9, 0.01, 0.4, 3]),
@@ -94,6 +93,41 @@ def test_parameter_write_readback_and_partial_rows(
     scalar_values = reads["value"] if scalar else reads["other"]
     tuple_values = reads["other"] if scalar else reads["value"]
     torch.testing.assert_close(scalar_values, tuple_values[:, 0])
+
+
+@pytest.mark.parametrize("scalar", [True, False])
+def test_principal_buffers_and_partial_inertia_readback(backend: MotrixSimBackend, scalar: bool) -> None:
+    selection = LinkSelector(entity=None, names="first" if scalar else ("first",))
+    reads = backend.compile_reads({"inertia": read.LinkInertiaQuery(selection=selection)})
+    reads.execute()
+    expected = reads["inertia"].clone()
+    program = backend.compile_writes(
+        {
+            "moments": write.LinkPrincipalMomentsWrite(selection=selection),
+            "axes": write.LinkPrincipalAxesWrite(selection=selection),
+        }
+    )
+    shape = (3,) if scalar else (3, 1)
+    assert program.buffer("moments").shape == (*shape, 3)
+    assert program.buffer("axes").shape == (*shape, 4)
+    assert expected.shape == (*shape, 6)
+    program.buffer("moments").copy_(torch.tensor([0.2, 0.3, 0.4]))
+    program.buffer("axes").copy_(torch.tensor([0.0, 0.0, 1.0, 1.0]))
+    program.execute(torch.tensor([2, 0]))
+    expected[[2, 0]] = torch.tensor([0.3, 0.2, 0.4, 0, 0, 0])
+    reads.execute()
+    torch.testing.assert_close(reads["inertia"], expected)
+
+    # Each valid field still takes effect when the other field is rejected.
+    program.buffer("moments")[0] = torch.tensor([0.1, 0.2, 0.5])
+    program.buffer("axes")[0] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+    program.buffer("moments")[2] *= 2
+    program.buffer("axes")[2].zero_()
+    program.execute(torch.tensor([2, 0]))
+    expected[0] = torch.tensor([0.2, 0.3, 0.4, 0, 0, 0])
+    expected[2] *= 2
+    reads.execute()
+    torch.testing.assert_close(reads["inertia"], expected)
 
 
 @pytest.mark.parametrize("scalar", [True, False])
