@@ -12,6 +12,7 @@ import torch
 from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.write import AddBodyLinearVelocityWrite, BodyLinearVelocityWrite
 from motrix_env_motrixsim.runtime import MotrixSimBackend
 from motrix_env_motrixsim.write_compiler import _MotrixSimWriteProgram
@@ -204,3 +205,49 @@ def test_add_body_linear_velocity_rejects_invalid_targets(
         floating_backend.compile_writes(
             {"kick": AddBodyLinearVelocityWrite(selection=BodySelector(entity=None, names=bodies))}
         )
+
+
+@pytest.mark.integration
+def test_link_wrench_persists_until_zero_or_partial_reset(floating_backend: MotrixSimBackend) -> None:
+    backend = floating_backend
+    links = LinkSelector(entity=None, names=("second", "arm"))
+    obj = LinkSelector(entity=None, names="second")
+    arm = LinkSelector(entity=None, names="arm")
+    reads = backend.compile_reads({"v": obj.linear_velocity, "spin": arm.angular_velocity})
+    program = backend.compile_writes({"load": links.write.external_wrench})
+    load = program.buffer("load")
+    assert load.shape == (4, 2, 6)
+    load.zero_()
+    load[:, 0, 0] = torch.arange(1, 5)
+    load[:, 1, 5] = 0.01
+    program.execute(torch.tensor([3, 1]))
+    backend.step(1)
+    reads.execute()
+    initial = reads["v"].clone()
+    assert initial[1, 0] > 0
+    torch.testing.assert_close(initial[3], 2 * initial[1])
+    torch.testing.assert_close(initial[[0, 2]], torch.zeros(2, 3))
+    assert (reads["spin"][[1, 3], 2] > 0).all()
+    backend.step(3)
+    reads.execute()
+    torch.testing.assert_close(reads["v"], 4 * initial)
+
+    backend.compile_writes({}, reset=True, reset_overrides=False).execute(torch.tensor([1]))
+    backend.step(1)
+    reads.execute()
+    torch.testing.assert_close(reads["v"][1], torch.zeros(3))
+    torch.testing.assert_close(reads["v"][3], 5 * initial[3])
+    clear = backend.compile_writes({"load": obj.write.external_wrench})
+    assert clear.buffer("load").shape == (4, 6)
+    clear.buffer("load").zero_()
+    clear.execute()
+    backend.step(2)
+    reads.execute()
+    torch.testing.assert_close(reads["v"][3], 5 * initial[3])
+
+
+@pytest.mark.integration
+def test_link_wrench_rejects_world_fixed_target(floating_backend: MotrixSimBackend) -> None:
+    fixed = LinkSelector(entity=None, names="fixed")
+    with pytest.raises(ValueError):
+        floating_backend.compile_writes({"load": fixed.write.external_wrench})

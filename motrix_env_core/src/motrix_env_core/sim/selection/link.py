@@ -23,7 +23,13 @@ if TYPE_CHECKING:
         LinkPositionQuery,
         LinkQuaternionQuery,
     )
-    from motrix_env_core.sim.write import LinkComWrite, LinkMassWrite, LinkPrincipalAxesWrite, LinkPrincipalMomentsWrite
+    from motrix_env_core.sim.write import (
+        LinkComWrite,
+        LinkExternalWrenchWrite,
+        LinkMassWrite,
+        LinkPrincipalAxesWrite,
+        LinkPrincipalMomentsWrite,
+    )
 
 _EXCLUDE_REGEX_META = set(r".*+?[]{}()\|^$")
 
@@ -188,9 +194,16 @@ class RootLinkSelector(LinkSelectorBase):
 
 @dataclass(frozen=True)
 class LinkWriteAccessor:
-    """Declaration-only parameter writes for selected links."""
+    """Declaration-only writes for selected links."""
 
     selection: LinkSelector
+
+    @property
+    def external_wrench(self) -> LinkExternalWrenchWrite:
+        """World force and torque about the effective COM, held until replaced or reset."""
+        from motrix_env_core.sim.write import LinkExternalWrenchWrite
+
+        return LinkExternalWrenchWrite(selection=self.selection)
 
     @property
     def mass(self) -> LinkMassWrite:

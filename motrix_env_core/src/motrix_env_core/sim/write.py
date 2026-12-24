@@ -195,6 +195,24 @@ class KinematicBodyRotationWrite(BodyWrite):
         )
 
 
+@dataclass(frozen=True)
+class LinkExternalWrenchWrite(SimWrite):
+    """Overwrite persistent world-frame [Fx, Fy, Fz, Tx, Ty, Tz] about each dynamic link's effective COM.
+
+    Values in N and N·m have shape ``(N, 6)`` (str) or ``(N, L, 6)`` (tuple).
+    They apply every physics substep until overwritten, zeroed or reset.
+    Reset clears them even when preserving parameter overrides. For a force at
+    a point, include ``(point - COM) × force`` in the world-frame torque.
+    """
+
+    selection: LinkSelector
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_link_external_wrench(
+            name, self.selection.resolve(compiler.entity_map, context=f"simulator write {name!r}")
+        )
+
+
 class ParameterOverrideWrite(SimWrite):
     """Mutate physical parameters, invalidating effective readbacks.
 
@@ -533,6 +551,10 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_actuator_damping(self, name: str, actuators: tuple[str, ...]) -> None:
         """Record actuator damping overrides."""
+
+    def compile_link_external_wrench(self, name: str, links: str | tuple[str, ...]) -> None:
+        """Record persistent external wrenches, or reject unsupported backends."""
+        raise NotImplementedError(f"{type(self).__name__} does not support LinkExternalWrenchWrite")
 
     @abc.abstractmethod
     def compile_link_mass(self, name: str, links: str | tuple[str, ...]) -> None:

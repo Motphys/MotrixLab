@@ -247,6 +247,18 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             )
         )
 
+    def compile_link_external_wrench(self, name: str, links: str | tuple[str, ...]) -> None:
+        self._targets(name, links, "link", _named_link)
+        self._pending.append(
+            (
+                name,
+                _CompiledWrite(
+                    native=mtx_write.LinkExternalWrench([links] if isinstance(links, str) else list(links)),
+                    scalar_target=isinstance(links, str),
+                ),
+            )
+        )
+
     def compile_link_mass(self, name: str, links: str | tuple[str, ...]) -> None:
         self._targets(name, links, "link", _named_link)
         self._pending.append(
