@@ -98,7 +98,7 @@ MotrixSim GPU 1.0.0 的纯物理探针在 1,024 个世界中对 `k1-walk-flat` �
 
 这些探针只覆盖场景的物理步进。`k1-walk-flat` 的终止条件依赖当前位姿碰撞查询，Warp 后端在编译期拒绝该查询。将来支持该任务时，须用目标 SDK 和完整任务配置重新标定容量。
 
-`motrixsim-gpu` 1.0.0 的 wheel 是严格 AOT 发行，`_aot/release_provenance.json` 的 `arch_list` 只有 80、86、89、120，即只带 `sm_80`、`sm_86`、`sm_89`、`sm_120` 的内核。当前锁定的 nightly wheel 包含 `sm_70`、`sm_75`、`sm_80`、`sm_86`、`sm_87`、`sm_89`、`sm_90`、`sm_100` 和 `sm_120` 产物。Lab 不另做架构校验。
+`motrixsim-gpu` 1.0.0 的 wheel 是严格 AOT 发行，`_aot/release_provenance.json` 的 `arch_list` 只有 80、86、89、120，即只带 `sm_80`、`sm_86`、`sm_89`、`sm_120` 的内核。此前测试的 `1.0.1.dev143439+nightly` wheel 包含 `sm_70`、`sm_75`、`sm_80`、`sm_86`、`sm_87`、`sm_89`、`sm_90`、`sm_100` 和 `sm_120` 产物。Lab 不另做架构校验。
 
 ### 2.4 与官方文档和 1.0.0 wheel 的历史接口核对
 
@@ -114,7 +114,7 @@ MotrixSim GPU 1.0.0 的纯物理探针在 1,024 个世界中对 `k1-walk-flat` �
 | `SceneData.reset(model)`、`apply_keyframe`、`keyframes` | 整批主机上传（3 次 memset、6 次 H2D），`reset` 额外恢复质量、质心、摩擦覆盖并保留 kp/kd；`apply_keyframe` 在关键帧没有 `qvel` 时不清速度。Lab 的 9 个场景都没有关键帧 | 不适用于按行 reset，未接 |
 | 随机化 setter | 传设备数组仍走主机：质量、质心每次 1.8–1.9 ms，7 次拷贝、2 次整卡同步；kp、阻尼 0.17 ms；摩擦 0.10–0.13 ms。只接受 `(N,)`（质心 `(N, 3)`、摩擦标量或 `(N,)`），拒绝 Torch 张量 | kp、阻尼写设备数组；质量、质心、摩擦写入继续拒绝 |
 | `get_sensor_values` | 每次调用新分配并逐传感器各启动一个内核，6 个传感器 155 µs；Lab 的持久视图加图内 `cat` 为 5 µs，数值逐位相同 | 不接，现有做法更快 |
-| 逐世界状态 | 公开接口没有；内部 `contact_count` / `overflow` / `solver_iter_count` 读一次 6.5–14 µs 并同步 | 1.0.0 路径历史上填零。当前 nightly 从 `SceneData.step_result` 复制逐世界状态。 |
+| 逐世界状态 | 公开接口没有；内部 `contact_count` / `overflow` / `solver_iter_count` 读一次 6.5–14 µs 并同步 | 1.0.0 路径历史上填零。Lab 从 `SceneData.step_result` 复制逐世界状态。 |
 | 求解器选项 | 默认 `auto` + `LEGACY` 已是最快：`dense` 慢 8–48%，大容量下要 70 GB 无法分配；`ISLAND` 流水线四足慢 1.6–1.75 倍，`k1-walk-flat` 与 `g1-walk-rough` 初始化失败。`set_solver_type` 的 `PGS` 与 `Jacobian` 耗时和数值都在运行间起伏之内 | 保持默认，只报告 |
 | `gpu.ik` | `DlsSolver.solve` 在 franka 场景上报形状错误 `(4,9)` 对 `(4,16)`；文档标为 GPU 不支持 | 未用 |
 

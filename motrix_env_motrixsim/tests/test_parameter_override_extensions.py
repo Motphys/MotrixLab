@@ -167,6 +167,11 @@ def test_inertia_write_preserves_mass_and_current_com(backend) -> None:
     inertia.execute()
     reads.execute()
     torch.testing.assert_close(reads["inertia"], tensor.expand(3, 1, 6))
+    # Invalid principal moments must not independently replace the current axes.
+    inertia.buffer("inertia")[1, 0] = torch.tensor([0.1, 0.2, 0.5, 0.0, 0.0, 0.0])
+    inertia.execute(torch.tensor([1]))
+    reads.execute()
+    torch.testing.assert_close(reads["inertia"], tensor.expand(3, 1, 6))
     torch.testing.assert_close(reads["mass"], mass)
     torch.testing.assert_close(reads["com"], center)
 

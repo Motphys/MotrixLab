@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from motrixsim import write as mtx_write
 
+from motrix_env_core.math.rotation import mat_to_quat
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.write import SimWriteCompiler, WriteProgram
 from motrix_env_motrixsim_common.model import geom_size_dimensions
@@ -23,6 +24,30 @@ class _CompiledWrite:
     native: mtx_write.WriteSource | None = None
     ctrl_indices: np.ndarray | None = None
     scalar_target: bool = False
+    inertia_axes: mtx_write.LinkPrincipalAxesOverride | None = None
+
+
+@dataclass(frozen=True)
+class _InertiaBuffers:
+    tensor: torch.Tensor
+    moments: torch.Tensor
+    axes: torch.Tensor
+
+    def stage(self, rows: slice | np.ndarray) -> None:
+        # The SDK validates each field independently. Reject both together so
+        # an invalid tensor cannot rotate the previously accepted moments.
+        values = self.tensor[rows].double()
+        finite = torch.isfinite(values).all(dim=-1)
+        xx, yy, zz, xy, xz, yz = torch.where(finite[..., None], values, 0.0).unbind(-1)
+        matrix = torch.stack((xx, xy, xz, xy, yy, yz, xz, yz, zz), dim=-1).unflatten(-1, (3, 3))
+        moments, axes = torch.linalg.eigh(matrix)
+        # Eigenvectors may form a reflection; choose a right-handed basis.
+        axes[..., 2] = torch.linalg.cross(axes[..., 0], axes[..., 1])
+        moments = moments.to(self.moments.dtype)
+        valid = finite & (moments[..., 0] > 0) & (moments[..., 0] + moments[..., 1] >= moments[..., 2])
+        valid &= torch.isfinite(moments).all(dim=-1)
+        self.moments[rows] = moments.masked_fill(~valid[..., None], torch.nan)
+        self.axes[rows] = mat_to_quat(axes).to(self.axes.dtype).masked_fill(~valid[..., None], torch.nan)
 
 
 class MotrixSimWriteCompiler(SimWriteCompiler):
@@ -64,6 +89,15 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 self._claim(name, compiled.vel_indices, claimed_vel, "velocity")
             native_fields[name] = compiled.native
             refresh_kinematics |= compiled.refresh_kinematics
+        axes_fields: dict[str, str] = {}
+        for name, compiled in self._pending:
+            if compiled.inertia_axes is not None:
+                key = f"{name}.principal_axes"
+                while key in native_fields:
+                    key += "_"
+                native_fields[key] = compiled.inertia_axes
+                axes_fields[name] = key
+        inertia_buffers = []
         scalar_targets = {name for name, compiled in self._pending if compiled.scalar_target}
         buffers: dict[str, torch.Tensor] = {}
         native_program = None
@@ -74,12 +108,17 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             native_program = self._model.compile_write(
                 native_fields, reset=reset, reset_overrides=reset_overrides, forward_kinematic=refresh
             ).allocate(self._data)
-            for name in native_fields:
+            for name, _ in self._pending:
                 values = torch.from_numpy(native_program[name])
+                if name in axes_fields:
+                    axes = torch.from_numpy(native_program[axes_fields[name]])
+                    tensor = values.new_zeros((*values.shape[:-1], 6))
+                    inertia_buffers.append(_InertiaBuffers(tensor, values, axes))
+                    values = tensor
                 # Native setters still address a singleton target list. Expose
                 # its zero-copy scalar view without changing the native layout.
                 buffers[name] = values[:, 0] if name in scalar_targets else values
-        return _MotrixSimWriteProgram(self._data, buffers, native_program)
+        return _MotrixSimWriteProgram(self._data, buffers, native_program, tuple(inertia_buffers))
 
     def compile_joint_position(self, name: str, joints: tuple[str, ...]) -> None:
         selected_joints = self._joints(name, joints)
@@ -328,11 +367,13 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
 
     def compile_link_inertia(self, name: str, links: str | tuple[str, ...]) -> None:
         self._targets(name, links, "link", _named_link)
+        selection = [links] if isinstance(links, str) else list(links)
         self._pending.append(
             (
                 name,
                 _CompiledWrite(
-                    native=mtx_write.LinkInertiaOverride([links] if isinstance(links, str) else list(links)),
+                    native=mtx_write.LinkPrincipalMomentsOverride(selection),
+                    inertia_axes=mtx_write.LinkPrincipalAxesOverride(selection),
                     scalar_target=isinstance(links, str),
                 ),
             )
@@ -438,9 +479,10 @@ class _MotrixSimWriteProgram(WriteProgram):
         data: mtx.SceneData,
         buffers: dict[str, torch.Tensor],
         native_program: mtx_write.WriteProgram | None = None,
+        inertia_buffers: tuple[_InertiaBuffers, ...] = (),
     ) -> None:
         self._data = data
-        # Tensors alias the native program-owned value buffers.
+        self._inertia_buffers = inertia_buffers
         self._tensors = dict(buffers)
         self._native_program = native_program
 
@@ -463,6 +505,8 @@ class _MotrixSimWriteProgram(WriteProgram):
         else:
             ids = None
         if self._native_program is not None:
+            for inertia in self._inertia_buffers:
+                inertia.stage(slice(None) if ids is None else ids)
             self._native_program.execute(self._data, env_ids=None if ids is None else np.sort(ids))
 
 

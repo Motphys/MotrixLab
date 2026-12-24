@@ -10,7 +10,7 @@ The backend-neutral declarations in `motrix_env_core.sim.write` support joint
 armature, passive damping and friction loss, actuator force bounds, link inertia,
 and geom contact response/impedance. Matching queries in `sim.model` return
 nominal model parameters; queries in `sim.read` return per-instance effective
-values. The MotrixSim implementation requires the pinned nightly runtime.
+values. The MotrixSim implementation uses the pinned MotrixSim 1.1.0 runtime.
 
 ## Manager reset terms
 
