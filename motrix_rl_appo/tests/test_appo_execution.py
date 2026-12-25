@@ -13,10 +13,17 @@ from motrix_rl_appo.learner import APPOLearner
 from torch.distributions import Normal, kl_divergence
 
 
-def learner(mode: str = "eager", fused: bool = False, device: str = "cpu") -> APPOLearner:
+def learner(
+    mode: str = "eager", fused: bool = False, device: str = "cpu", std_type: str = "log", dependent: bool = False
+) -> APPOLearner:
     return APPOLearner(
         AppoCfg(
-            actor=NetworkCfg(hidden_dims=[8]),
+            actor=NetworkCfg(
+                hidden_dims=[8],
+                std_type=std_type,
+                state_dependent_std=dependent,
+                std_range=(0.2, 50.0) if dependent else None,
+            ),
             critic=NetworkCfg(hidden_dims=[8]),
             algorithm=AlgorithmCfg(
                 execution=mode,
@@ -50,9 +57,15 @@ def batch(model: APPOLearner) -> dict[str, torch.Tensor]:
     }
 
 
-def test_tensor_objective_matches_distribution_values_and_gradients() -> None:
+@pytest.mark.parametrize("std_type", ["log", "scalar"])
+@pytest.mark.parametrize("dependent", [False, True])
+def test_tensor_objective_matches_distribution_values_and_gradients(std_type: str, dependent: bool) -> None:
     torch.manual_seed(6)
-    model = learner()
+    model = learner(std_type=std_type, dependent=dependent)
+    if dependent:
+        with torch.no_grad():
+            model.actor.mlp[-1].weight[2:].uniform_(-0.02, 0.02)
+            model.target_actor.load_state_dict(model.actor.state_dict())
     prepared = model.process(batch(model))
     args = (
         prepared.obs,
@@ -67,7 +80,15 @@ def test_tensor_objective_matches_distribution_values_and_gradients() -> None:
         prepared.old_std * 1.2,
     )
     loss, metrics = model.execution.objective(*args)
-    dist = Normal(model.actor.mean(prepared.obs), model.actor.log_std.clamp(-20, 2).exp())
+    if dependent:
+        output = model.actor.mlp(model.actor.obs_normalizer(prepared.obs))
+        scale = output[:, 2:] if std_type == "scalar" else output[:, 2:].exp()
+    else:
+        scale = model.actor.std if std_type == "scalar" else model.actor.log_std.exp()
+    dist = Normal(model.actor.mean(prepared.obs), scale)
+    torch.testing.assert_close(prepared.old_std, scale.expand_as(prepared.old_mean))
+    torch.testing.assert_close(prepared.target_logp, dist.log_prob(prepared.actions).sum(-1))
+    torch.testing.assert_close(prepared.behaviour_logp, prepared.target_logp)
     ratio = (dist.log_prob(prepared.actions).sum(-1) - prepared.behaviour_logp).exp()
     cfg = model.cfg.algorithm
     policy = -torch.minimum(ratio * prepared.advantages, ratio.clamp(0.8, 1.2) * prepared.advantages).mean()
@@ -135,8 +156,9 @@ def test_adaptive_learning_rate_stays_on_device(kl: float, factor: float) -> Non
 
 @pytest.mark.integration
 @pytest.mark.skipif(os.environ.get("APPO_TEST_COMPILE") != "1", reason="opt-in compiler runtime")
-def test_compile_fullgraph_cpu_parity() -> None:
-    _parity("compile", "cpu")
+@pytest.mark.parametrize("std_type, dependent", [("log", False), ("scalar", True)])
+def test_compile_fullgraph_cpu_parity(std_type: str, dependent: bool) -> None:
+    _parity("compile", "cpu", std_type, dependent)
 
 
 @pytest.mark.integration
@@ -144,8 +166,9 @@ def test_compile_fullgraph_cpu_parity() -> None:
     os.environ.get("APPO_TEST_CUDA") != "1" or not torch.cuda.is_available(), reason="opt-in CUDA runtime"
 )
 @pytest.mark.parametrize("mode", ["compile", "cuda_graph"])
-def test_cuda_execution_parity_and_checkpoint(mode: str) -> None:
-    _parity(mode, "cuda")
+@pytest.mark.parametrize("std_type, dependent", [("log", False), ("scalar", False), ("scalar", True), ("log", True)])
+def test_cuda_execution_parity_and_checkpoint(mode: str, std_type: str, dependent: bool) -> None:
+    _parity(mode, "cuda", std_type, dependent)
 
 
 @pytest.mark.integration
@@ -155,10 +178,10 @@ def test_mps_execution_parity_and_checkpoint(mode: str) -> None:
     _parity(mode, "mps")
 
 
-def _parity(mode: str, device: str) -> None:
+def _parity(mode: str, device: str, std_type: str = "log", dependent: bool = False) -> None:
     torch.manual_seed(8)
-    eager = learner(fused=True, device=device)
-    accelerated = learner(mode, True, device)
+    eager = learner(fused=True, device=device, std_type=std_type, dependent=dependent)
+    accelerated = learner(mode, True, device, std_type, dependent)
     if mode == "compile":
         # A strict KL > 0 adaptive branch is discontinuous at the initial
         # identical-policy snapshot. Fused compiler arithmetic can make its
@@ -187,7 +210,7 @@ def _parity(mode: str, device: str) -> None:
         # Loading an already-captured learner must invalidate old optimizer pointers.
         if index == 1:
             accelerated.load_state_dict(deepcopy(eager.state_dict()))
-    restored = learner(device=device)
+    restored = learner(device=device, std_type=std_type, dependent=dependent)
     restored.cfg.algorithm.schedule = eager.cfg.algorithm.schedule
     restored.load_state_dict(deepcopy(accelerated.state_dict()))
     torch.manual_seed(40)

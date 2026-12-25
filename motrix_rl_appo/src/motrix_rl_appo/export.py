@@ -39,17 +39,19 @@ class AppoOnnxExporter(OnnxPolicyExporter):
         if not isinstance(actor_state, Mapping):
             raise ValueError(f"APPO checkpoint has no learner actor state_dict: {request.checkpoint}")
         first_weight = actor_state.get("mlp.0.weight")
-        log_std = actor_state.get("log_std")
+        output_weight = actor_state.get(f"mlp.{2 * len(cfg.actor.hidden_dims)}.weight")
+        heads = 2 if cfg.actor.state_dependent_std else 1
         if (
             not isinstance(first_weight, torch.Tensor)
             or first_weight.ndim != 2
-            or not isinstance(log_std, torch.Tensor)
-            or log_std.ndim != 1
             or first_weight.shape[1] == 0
-            or log_std.shape[0] == 0
+            or not isinstance(output_weight, torch.Tensor)
+            or output_weight.ndim != 2
+            or output_weight.shape[0] == 0
+            or output_weight.shape[0] % heads
         ):
-            raise ValueError("APPO actor state_dict has invalid input layer weights or log_std")
-        observation_size, action_size = int(first_weight.shape[1]), int(log_std.shape[0])
+            raise ValueError("APPO actor state_dict has invalid input or output layer weights for this configuration")
+        observation_size, action_size = int(first_weight.shape[1]), int(output_weight.shape[0]) // heads
         actor = build_actor(cfg.actor, observation_size, action_size)
         try:
             actor.load_state_dict(actor_state, strict=True)

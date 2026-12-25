@@ -72,8 +72,7 @@ class APPOLearner:
         obs, critic_obs = data["obs"], data["critic_obs"]
         values = self.critic(critic_obs)
         bootstrap = self.critic(data["last_critic_obs"])
-        target_mean = self.target_actor.mean(obs)
-        target_std = self.target_actor.log_std.clamp(-20, 2).exp()
+        target_mean, target_std = self.target_actor.distribution_params(obs)
         target_logp = (
             -(data["actions"] - target_mean).square() / (2 * target_std.square())
             - target_std.log()
@@ -94,8 +93,8 @@ class APPOLearner:
         advantages = trace.advantages.flatten()
         if algorithm.normalize_advantage:
             advantages = (advantages - advantages.mean()) / (advantages.std(correction=0) + 1e-8)
-        old_mean = self.actor.mean(obs)
-        old_std = self.actor.log_std.clamp(-20, 2).exp().expand_as(old_mean)
+        old_mean, old_std = self.actor.distribution_params(obs)
+        old_std = old_std.expand_as(old_mean)
         return PreparedBatch(
             obs=obs.flatten(0, 1),
             critic_obs=critic_obs.flatten(0, 1),

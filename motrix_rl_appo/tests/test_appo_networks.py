@@ -109,6 +109,58 @@ def test_captured_sample_advances_rng_and_reads_updated_snapshot() -> None:
         assert not torch.equal(updated, actions)
 
 
+def test_scalar_std_is_direct_and_stays_positive_after_projection() -> None:
+    actor = build_actor(NetworkCfg(hidden_dims=[8], std_type="scalar", init_noise_std=0.4), 3, 2)
+    torch.testing.assert_close(actor.std, torch.full((2,), 0.4))
+    with torch.no_grad():
+        actor.std.copy_(torch.tensor([-0.1, 0.7]))
+    actor.project_std()
+    assert actor.std[0] > 0
+    assert actor.std[1].item() == pytest.approx(0.7)
+    actor.distribution_params(torch.zeros(1, 3))[1].sum().backward()
+    torch.testing.assert_close(actor.std.grad, torch.ones(2))
+
+
+@pytest.mark.parametrize("std_type", ["scalar", "log"])
+def test_global_std_can_recover_from_both_configured_bounds(std_type: str) -> None:
+    cfg = NetworkCfg(hidden_dims=[], std_type=std_type, std_range=(0.25, 1.25))
+    actor = build_actor(cfg, 1, 2)
+    obs = torch.zeros(1, 1)
+    optimizer = torch.optim.SGD(actor.parameters(), lr=1.0)
+    _, std = actor.distribution_params(obs)
+    (10 * (std[0] - std[1])).backward()
+    optimizer.step()
+    actor.project_std()
+    _, bounded = actor.distribution_params(obs)
+    torch.testing.assert_close(bounded, torch.tensor([0.25, 1.25]))
+
+    # A forward-only clamp would leave the parameters stuck outside gradient support.
+    optimizer.zero_grad()
+    (0.1 * (bounded[1] - bounded[0])).backward()
+    optimizer.step()
+    actor.project_std()
+    _, recovered = actor.distribution_params(obs)
+    assert ((recovered > 0.25) & (recovered < 1.25)).all()
+
+
+@pytest.mark.parametrize("std_type", ["scalar", "log"])
+def test_observation_dependent_std_is_initialized_and_bounded(std_type: str) -> None:
+    cfg = NetworkCfg(
+        hidden_dims=[], normalize_observations=False, std_type=std_type, state_dependent_std=True, std_range=(0.2, 1.5)
+    )
+    actor = build_actor(cfg, 1, 2)
+    obs = torch.tensor([[[-10.0], [0.0], [10.0]]])
+    mean, std = actor.distribution_params(obs)
+    torch.testing.assert_close(std, torch.full_like(mean, 0.5))
+    with torch.no_grad():
+        actor.mlp[-1].weight[2:, 0].fill_(1.0)
+    actions, logp = actor.sample(obs)
+    expected = torch.tensor([0.2, 0.5, 1.5]).view(1, 3, 1).expand_as(mean)
+    torch.testing.assert_close(actor.distribution_params(obs)[1], expected)
+    torch.testing.assert_close(actor(obs), mean)
+    torch.testing.assert_close(logp, Normal(mean, expected).log_prob(actions).sum(-1))
+
+
 def test_policy_logp_and_time_major_shapes() -> None:
     cfg = NetworkCfg(hidden_dims=[8])
     actor = build_actor(cfg, 3, 2)
@@ -129,6 +181,10 @@ def test_policy_logp_and_time_major_shapes() -> None:
     "factory",
     [
         lambda: NetworkCfg(init_noise_std=0),
+        lambda: NetworkCfg(std_type="invalid"),
+        lambda: NetworkCfg(std_range=(0.0, 1.0)),
+        lambda: NetworkCfg(std_range=(0.6, 1.0)),
+        lambda: NetworkCfg(std_range=(0.1, float("inf"))),
         lambda: NetworkCfg(hidden_dims=[0]),
         lambda: NetworkCfg(activation="invalid"),
         lambda: AlgorithmCfg(gamma=1.1),
