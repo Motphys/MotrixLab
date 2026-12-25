@@ -178,8 +178,7 @@ from hydra.plugins.search_path_plugin import SearchPathPlugin
 class MyProjectSearchPathPlugin(SearchPathPlugin):
     def manipulate_search_path(self, search_path: ConfigSearchPath) -> None:
         if not any(
-            item.provider == "main" and item.path == "pkg://motrix_rl.configs"
-            for item in search_path.get_path()
+            item.provider == "main" and item.path == "pkg://motrix_rl.configs" for item in search_path.get_path()
         ):
             return
         search_path.append(provider="my_project", path="pkg://my_project.configs")

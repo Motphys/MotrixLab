@@ -66,6 +66,7 @@ def chunk_schema(
     *,
     critic_history: int = 1,
     critic_uses_policy: bool = False,
+    memory_size: int = 0,
 ) -> TransitionSchema:
     """Build transport fields from single-frame dimensions, not network input widths.
 
@@ -83,6 +84,8 @@ def chunk_schema(
             TransitionField("last_critic_obs", (critic_frame_dim * critic_history,), torch.float32),
         )
     )
+    if memory_size > 0:
+        fields.append(TransitionField("initial_hidden", (memory_size,), torch.float32))
     return TransitionSchema(tuple(fields))
 
 
@@ -126,7 +129,10 @@ def take_chunk(
         # copy=True also prevents aliasing when consuming a host ring on CPU.
         value = views[field.name][0].to(device=device, dtype=field.dtype, copy=True)
         value = value.reshape(ring.schema.slot_shape(field, ring.num_envs))
-        batch[field.name] = value if field.name == "last_critic_obs" else value.transpose(0, 1).contiguous()
+        # Chunk boundary states have an environment axis but no time axis.
+        if field.name not in ("last_critic_obs", "initial_hidden"):
+            value = value.transpose(0, 1).contiguous()
+        batch[field.name] = value
     history.reconstruct(batch)
     # All reads and reconstruction precede the IPC commit event on this stream.
     ring.commit_reads(1)

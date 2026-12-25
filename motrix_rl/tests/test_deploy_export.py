@@ -145,3 +145,45 @@ def test_deployment_export_injects_profile_builder_selected_by_run_metadata(
     assert result.artifact.policy_path.read_bytes() == model.model_bytes
     assert result.validation_samples == 8
     assert not checkpoint.with_name("policy.onnx").exists()
+
+
+def test_deploy_export_rejects_policy_with_extra_step_inputs(monkeypatch, tmp_path) -> None:
+    run = runs.create_run_context(
+        env_name="deploy-export-test",
+        rllib="motrix",
+        train_backend="torch",
+        algo="synthetic",
+        seed=3,
+        checkpoint_format="pt",
+        runs_root=tmp_path,
+    )
+    checkpoint = run.checkpoint_dir / "best.pt"
+    checkpoint.write_bytes(b"synthetic checkpoint")
+    checkpoints.record_checkpoint_artifact(
+        run.run_dir,
+        checkpoints.BEST_POLICY,
+        checkpoint,
+        checkpoints.POLICY,
+        checkpoint_format="pt",
+    )
+    hidden = PolicyTensorSpec(name="hidden", shape=(None, 4), dtype="float32")
+    next_hidden = PolicyTensorSpec(name="next_hidden", shape=(None, 4), dtype="float32")
+    parity = OnnxParityMetrics(samples=8, max_abs_error=1e-6, max_rel_error=2e-6)
+    model = OnnxModelArtifact(
+        model_bytes=b"validated ONNX payload",
+        report=OnnxExportReport(
+            input_spec=PolicyTensorSpec(name="obs", shape=(None, 3), dtype="float32"),
+            output_spec=PolicyTensorSpec(name="actions", shape=(None, 2), dtype="float32"),
+            parity=parity,
+            extra_inputs=(hidden,),
+            extra_outputs=(next_hidden,),
+            extra_parity=(parity,),
+        ),
+    )
+    monkeypatch.setattr("motrix_rl.deploy.service.export_onnx_model", lambda *args, **kwargs: model)
+    output = tmp_path / "test.deploy"
+
+    with pytest.raises(ValueError, match="stateless and cannot wrap a policy with further step tensors"):
+        export_deploy_run(run.run_dir, output, profile_builder=lambda env_name: _profile())
+
+    assert not output.exists()

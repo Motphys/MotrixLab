@@ -15,7 +15,7 @@ from hydra.core.global_hydra import GlobalHydra
 from motrix_rl import checkpoints, runs
 from motrix_rl.cli import to_typed_config
 from motrix_rl.config import TrainConfig
-from motrix_rl.deploy import OnnxParityConfig, export_onnx
+from motrix_rl.deploy import OnnxParityConfig, PolicyTensorSpec, export_onnx
 from motrix_rl.deploy.onnx_validation import validate_onnx_policy
 
 CONFIG_DIR = str(Path(__file__).resolve().parents[2] / "configs")
@@ -120,8 +120,8 @@ def test_skrl_torch_export_bakes_observation_preprocessor(tmp_path: Path, statis
         validate_onnx_policy(
             result.path.read_bytes(),
             lambda observations: np.full((observations.shape[0], 2), 100.0, dtype=np.float32),
-            observation_size=3,
-            action_size=2,
+            inputs=(PolicyTensorSpec(name="obs", shape=(None, 3), dtype="float32"),),
+            outputs=(PolicyTensorSpec(name="actions", shape=(None, 2), dtype="float32"),),
             config=OnnxParityConfig(seed=1, samples=4, atol=0.0, rtol=0.0),
             source="test",
         )

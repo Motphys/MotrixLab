@@ -7,11 +7,14 @@ import math
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from motrix_deploy.artifact import Artifact
 from motrix_rl.config import OnnxParityConfig, TaskConfig
 from motrix_rl.runs import RunContext
+
+if TYPE_CHECKING:
+    import torch
 
 
 @dataclass(frozen=True)
@@ -71,13 +74,45 @@ class OnnxExportRequest:
             raise ValueError(f"ONNX opset must be at least 11, got {self.opset}")
 
 
+class OnnxStepPolicy(Protocol):
+    """A deterministic one-step policy that the shared ONNX pipeline can export.
+
+    Implementations are ``torch.nn.Module`` objects. ``export_inputs`` and
+    ``export_outputs`` name every tensor of one step in argument order; the
+    leading dimension of each spec is the dynamic batch. The first input is the
+    observation and the first output is the action. ``export_forward`` is the
+    deterministic computation the exported graph must reproduce, returning one
+    tensor per declared output.
+    """
+
+    def export_inputs(self) -> tuple[PolicyTensorSpec, ...]: ...
+
+    def export_outputs(self) -> tuple[PolicyTensorSpec, ...]: ...
+
+    def export_forward(self, *inputs: "torch.Tensor") -> tuple["torch.Tensor", ...]: ...
+
+
 @dataclass(frozen=True)
 class OnnxExportReport:
-    """Tensor contract and numerical parity report shared across export stages."""
+    """Tensor contract and numerical parity report shared across export stages.
+
+    ``input_spec``/``output_spec``/``parity`` cover the observation-to-action
+    path. Any further tensors of a step, such as recurrent memory, are reported
+    in ``extra_inputs`` and, with one parity entry each, in ``extra_outputs``.
+    """
 
     input_spec: PolicyTensorSpec
     output_spec: PolicyTensorSpec
     parity: OnnxParityMetrics
+    extra_inputs: tuple[PolicyTensorSpec, ...] = ()
+    extra_outputs: tuple[PolicyTensorSpec, ...] = ()
+    extra_parity: tuple[OnnxParityMetrics, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.extra_parity) != len(self.extra_outputs):
+            raise ValueError(
+                f"every extra output needs one parity entry, got {len(self.extra_outputs)} and {len(self.extra_parity)}"
+            )
 
 
 @dataclass(frozen=True)

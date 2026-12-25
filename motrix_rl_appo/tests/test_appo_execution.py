@@ -10,6 +10,7 @@ import pytest
 import torch
 from motrix_rl_appo.config import AlgorithmCfg, AppoCfg, NetworkCfg
 from motrix_rl_appo.learner import APPOLearner
+from torch import nn
 from torch.distributions import Normal, kl_divergence
 
 
@@ -219,3 +220,53 @@ def _parity(mode: str, device: str, std_type: str = "log", dependent: bool = Fal
     actual = restored.update(data)
     assert actual == pytest.approx(expected, abs=3e-5, rel=3e-4)
     random.set_rng_state(rng)
+
+
+def test_separate_grad_clip_keeps_actor_step_independent_of_critic_error(monkeypatch) -> None:
+    def actor_gradient_norm(separate: bool, reward: float) -> float:
+        torch.manual_seed(11)
+        model = APPOLearner(
+            AppoCfg(
+                actor=NetworkCfg(hidden_dims=[8]),
+                critic=NetworkCfg(hidden_dims=[8]),
+                algorithm=AlgorithmCfg(
+                    num_learning_epochs=1, num_mini_batches=1, schedule="fixed", separate_grad_clip=separate
+                ),
+            ),
+            3,
+            4,
+            2,
+            "cpu",
+        )
+        obs = torch.randn(2, 3, 3)
+        with torch.no_grad():
+            actions, logp = model.actor.sample(obs)
+        actor_parameters = list(model.actor.parameters())
+        clip = nn.utils.clip_grad_norm_
+        norms = []
+
+        def recording_clip(parameters, max_norm, *args, **kwargs):
+            result = clip(parameters, max_norm, *args, **kwargs)
+            norms.append(float(clip(actor_parameters, float("inf"))))
+            return result
+
+        monkeypatch.setattr(nn.utils, "clip_grad_norm_", recording_clip)
+        model.update(
+            {
+                "obs": obs,
+                "critic_obs": torch.randn(2, 3, 4),
+                "actions": actions,
+                "behaviour_logp": logp,
+                # Identical rewards cancel in advantage normalization but set the value scale.
+                "rewards": torch.full((2, 3), reward),
+                "dones": torch.zeros(2, 3, dtype=torch.bool),
+                "last_critic_obs": torch.randn(3, 4),
+            }
+        )
+        return norms[-1]
+
+    reference = actor_gradient_norm(True, 0.0)
+    # Independent caps: the actor step is identical whatever the critic must fit.
+    torch.testing.assert_close(actor_gradient_norm(True, 1e6), reference, rtol=1e-4, atol=0)
+    # One shared cap: a huge value error starves the actor of its gradient budget.
+    assert actor_gradient_norm(False, 1e6) < 0.1 * reference

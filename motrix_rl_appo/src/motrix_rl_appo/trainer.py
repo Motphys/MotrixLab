@@ -271,6 +271,12 @@ class AppoTrainer(TrainerBase):
                     )
                     sender.publish(modules, norms)
                     boot.mark_ready("learner")
+                    # Fail before a collector is started, not on the first learner update.
+                    if learner.actor.is_recurrent and cfg.algorithm.num_mini_batches > context.num_envs:
+                        raise ValueError(
+                            f"APPO GRU requires num_mini_batches <= num_envs, "
+                            f"got {cfg.algorithm.num_mini_batches} and {context.num_envs}"
+                        )
                     schema = chunk_schema(
                         cfg.rollout_steps,
                         dims.obs_dim // dims.obs_history,
@@ -278,6 +284,7 @@ class AppoTrainer(TrainerBase):
                         dims.action_dim,
                         critic_history=dims.critic_history,
                         critic_uses_policy=dims.critic_uses_policy,
+                        memory_size=learner.actor.memory_size,
                     )
                     if transport == "cuda_ipc":
                         # Parent owns the allocation until the collector has stopped.
@@ -401,12 +408,26 @@ class AppoTrainer(TrainerBase):
                 checkpoint = torch.load(policy, map_location=device, weights_only=False)
                 actor.load_state_dict(checkpoint["learner"]["actor"])
                 actor.eval()
+                hidden = None
+                if actor.is_recurrent:
+                    hidden = torch.zeros(env.num_envs, actor.memory_size, dtype=torch.float32, device=device)
             renderer = create_renderer(env, context.render)
             try:
                 with torch.no_grad():
                     while renderer is None or not renderer.is_closed:
+                        if hidden is not None:
+                            # ``episode_steps`` counts the steps of the current episode and
+                            # returns to 0 on every reset. An explicit reset publishes a new
+                            # observation without setting ``done``, so this covers it too.
+                            state = env.state
+                            reset = state.done | (state.episode_steps == 0)
+                            hidden.masked_fill_(reset.to(device)[:, None], 0.0)
                         with execution_device_context(device):
-                            actions = actor.mean(state.obs.policy.to(device))
+                            obs = state.obs.policy.to(device)
+                            if hidden is None:
+                                actions = actor.mean(obs)
+                            else:
+                                actions, hidden = actor.mean_step(obs, hidden)
                         state = env.step(actions.to(env.device))
                         if renderer is not None:
                             renderer.render()

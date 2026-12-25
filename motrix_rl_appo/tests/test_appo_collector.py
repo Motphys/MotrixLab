@@ -1,7 +1,9 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 import threading
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 
@@ -10,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 from motrix_rl_appo.collector import ChunkCollector, CollectorWorker, env_perf_timings, publish_chunk
-from motrix_rl_appo.config import AppoCfg
+from motrix_rl_appo.config import AppoCfg, NetworkCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import CollectorConnection, chunk_schema, take_chunk
 
@@ -23,6 +25,9 @@ from motrix_rl.transport.ring import HostTransitionRing
 
 
 class FakeActor:
+    is_recurrent = False
+    memory_size = 0
+
     def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         return obs * 10, obs[:, 0] * -2
 
@@ -83,8 +88,6 @@ class FakeEnv:
 
 @pytest.mark.parametrize("ending", ["stop", "publish_stop", "collect_error", "publish_error", "first_error"])
 def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monkeypatch, ending: str) -> None:
-    from motrix_rl_appo.config import NetworkCfg
-
     from motrix_rl_appo import collector as collector_module
 
     stop = threading.Event()
@@ -276,6 +279,50 @@ def test_chunk_alignment_timeout_and_endpoint(device: str, execution: str) -> No
     assert chunk["last_critic_obs"][0, 0] == 13
 
 
+@pytest.mark.parametrize(
+    ("device", "storage"),
+    [
+        ("cpu", "cpu"),
+        pytest.param("cuda:0", "cpu", marks=pytest.mark.integration),
+        pytest.param("cuda:0", "cuda:0", marks=pytest.mark.integration),
+    ],
+)
+def test_gru_chunk_boundary_and_per_lane_reset(device: str, storage: str) -> None:
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class RecurrentActor:
+        is_recurrent = True
+        memory_size = 2
+
+        def sample_step(
+            self, obs: torch.Tensor, hidden: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            assert obs.device == hidden.device and hidden.dtype == torch.float32
+            return hidden[:, :1], -hidden[:, 1], hidden + obs
+
+    class StaggeredEnv(FakeEnv):
+        def step(self, actions: torch.Tensor) -> ArrayEnvState:
+            state = super().step(actions)
+            state.terminated[:] = torch.tensor([False, len(self.actions) == 1, False])
+            state.truncated[:] = torch.tensor([False, False, len(self.actions) == 2])
+            return state
+
+    env = StaggeredEnv()
+    env.reset()
+    cfg = AppoCfg(actor=NetworkCfg(gru_hidden_dim=2), rollout_steps=2)
+    collector = ChunkCollector(env, RecurrentActor(), FakeCritic(), cfg, torch.device(device), torch.device(storage))
+    first, *_ = collector.collect()
+    assert first["initial_hidden"].device == torch.device(storage)
+    torch.testing.assert_close(first["initial_hidden"].cpu(), torch.zeros(3, 2))
+    torch.testing.assert_close(first["actions"][:, :, 0].cpu(), torch.tensor([[0.0, 1.0], [0.0, 0.0], [0.0, 3.0]]))
+    second, *_ = collector.collect()
+    torch.testing.assert_close(second["initial_hidden"].cpu(), torch.tensor([[3.0, 3.0], [3.0, 3.0], [0.0, 0.0]]))
+    expected = torch.tensor([[3.0, 6.0], [3.0, 7.0], [0.0, 5.0]])
+    torch.testing.assert_close(second["actions"][:, :, 0].cpu(), expected)
+    torch.testing.assert_close(second["behaviour_logp"].cpu(), -expected)
+
+
 def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks() -> None:
     class DelayedEnv(FakeEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
@@ -342,3 +389,140 @@ def test_reward_terms_are_chunk_means_and_do_not_leak_between_chunks() -> None:
     _, _, _, _, next_terms = collector.collect()
     assert next_terms == {"alive": 3.5}
     assert terms == {"alive": 1.5}  # prior report owns the scalar snapshot
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("APPO_TEST_CUDA") != "1", reason="set APPO_TEST_CUDA=1 for real CUDA")
+def test_worker_refreshes_a_recurrent_actor_through_its_staged_snapshot(monkeypatch) -> None:
+    """cuDNN owns the GRU weight layout, so a recurrent actor is refreshed by copy, not by rebinding."""
+    from motrix_rl_appo import collector as collector_module
+
+    stop = threading.Event()
+    env = FakeEnv()
+    env.perf = Perf()
+    cfg = AppoCfg(
+        actor=NetworkCfg(hidden_dims=[4], gru_hidden_dim=4), critic=NetworkCfg(hidden_dims=[4]), rollout_steps=1
+    )
+    connection = CollectorConnection(
+        HostTransitionRing(chunk_schema(1, 1, 1, 1, memory_size=4), 2, env.num_envs), None, []
+    )
+    seen: dict[str, object] = {"collects": 0}
+
+    class EnvSpec:
+        def make(self, *, num_envs: int, seed: int) -> FakeEnv:
+            return env
+
+    class RuntimeContext:
+        @contextmanager
+        def cpu_affinity(self) -> Iterator[None]:
+            yield
+
+    class Startup:
+        def send(self, dims) -> None:
+            pass
+
+        def poll(self, timeout: float) -> bool:
+            return True
+
+        def recv(self) -> CollectorConnection:
+            return connection
+
+        def close(self) -> None:
+            pass
+
+    class Metrics:
+        def put(self, report) -> None:
+            if seen["collects"] == 2:
+                stop.set()
+
+        def cancel_join_thread(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class Receiver:
+        loaded_version = 1
+        version = 2
+
+        def maybe_load(self, modules, norms, flat) -> None:
+            seen["actor"] = modules["actor"]
+            if self.loaded_version == 1:
+                # A newly published learner version lands in the staged snapshots.
+                flat["actor"].fill_(0.05)
+                flat["critic"].fill_(0.02)
+                self.loaded_version = 2
+
+    collect = ChunkCollector.collect
+
+    def tracked_collect(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            chunk = collect(self)
+        assert not [str(w.message) for w in caught if "contiguous chunk" in str(w.message)]
+        assert all(torch.all(parameter == 0.05) for parameter in seen["actor"].parameters())
+        assert all(torch.all(parameter == 0.02) for parameter in self.critic.parameters())
+        seen["collects"] += 1
+        return chunk
+
+    monkeypatch.setattr(collector_module, "ArrayEnv", FakeEnv)
+    monkeypatch.setattr(collector_module, "weight_receiver_for", lambda *args: Receiver())
+    monkeypatch.setattr(ChunkCollector, "collect", tracked_collect)
+    worker = CollectorWorker(EnvSpec(), env.num_envs, 1, cfg, "cuda:0", stop, Startup(), Metrics())
+
+    worker.run(RuntimeContext())
+
+    assert seen["collects"] == 2
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("APPO_TEST_CUDA") != "1", reason="set APPO_TEST_CUDA=1 for real CUDA")
+def test_cuda_recurrent_chunks_replay_from_their_boundary_memory() -> None:
+    """What the collector records on CUDA is what the learner replays, chunk after chunk."""
+    from motrix_rl_appo.config import AlgorithmCfg
+    from motrix_rl_appo.learner import APPOLearner
+    from motrix_rl_appo.networks import build_actor, build_critic
+
+    device = torch.device("cuda:0")
+    cfg = AppoCfg(
+        actor=NetworkCfg(hidden_dims=[8], gru_hidden_dim=4),
+        critic=NetworkCfg(hidden_dims=[8]),
+        algorithm=AlgorithmCfg(num_learning_epochs=2, num_mini_batches=1),
+        rollout_steps=3,
+    )
+    actor = build_actor(cfg.actor, 1, 1).to(device).eval()
+    critic = build_critic(cfg.critic, 1).to(device).eval()
+    env = FakeEnv()
+    env.reset()
+    collector = ChunkCollector(env, actor, critic, cfg, device, torch.device("cpu"))
+    ring = HostTransitionRing(chunk_schema(3, 1, 1, 1, memory_size=4), 2, env.num_envs)
+    learner = APPOLearner(cfg, 1, 1, 1, device)
+    for module, source in ((learner.actor, actor), (learner.critic, critic), (learner.target_actor, actor)):
+        module.load_state_dict(source.state_dict())
+
+    for _ in range(2):
+        chunk, *_ = collector.collect()
+        live_hidden = collector._hidden.clone()
+        # Compare at zero lag: both learner snapshots are the policy that sampled the chunk.
+        for module in (learner.actor, learner.target_actor):
+            module.load_state_dict(actor.state_dict())
+        assert publish_chunk(ring, chunk, threading.Event(), 5.0)
+        batch = take_chunk(ring, device, ChunkHistory())
+        assert batch["initial_hidden"].shape == (env.num_envs, 4)
+        assert batch["dones"].shape == (3, env.num_envs)
+        with torch.no_grad():
+            # Replaying from the shipped boundary memory reproduces the collector's live memory.
+            hidden = batch["initial_hidden"].clone()
+            for step in range(3):
+                if step:
+                    hidden[batch["dones"][step - 1]] = 0.0
+                _, hidden = actor.mean_step(batch["obs"][step], hidden)
+            # The collector also clears lanes whose episode ends on the last recorded step.
+            hidden[batch["dones"][-1]] = 0.0
+            torch.testing.assert_close(hidden, live_hidden, atol=0, rtol=0)
+        prepared = learner.process(batch)
+        # cuDNN may run single-step sampling and padded sequence replay through
+        # different kernels; with TF32 the resulting log-probabilities can differ by ~1e-3.
+        torch.testing.assert_close(prepared.target_logp, batch["behaviour_logp"], atol=2e-3, rtol=0)
+        assert all(torch.isfinite(torch.tensor(value)) for value in learner.update(batch).values())
+    assert all(action.shape == (env.num_envs, 1) for action in env.actions)

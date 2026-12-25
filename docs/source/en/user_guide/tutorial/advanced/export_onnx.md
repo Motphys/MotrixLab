@@ -4,6 +4,8 @@ MotrixLab can export the best policy from a training run as a standalone ONNX mo
 
 The exported model has one input tensor named `obs` and one output tensor named `actions`. Both tensors use `float32` elements and have shapes `[batch_size, observation_dim]` and `[batch_size, action_dim]`, respectively, where `batch_size` is dynamic. Observation normalization used during training is included in the model; do not normalize observations again during deployment.
 
+A policy with recurrent memory, such as an APPO actor configured with `algo.actor.gru_hidden_dim` greater than zero, exports one step with two further `float32` tensors of shape `[batch_size, gru_hidden_dim]`: an input `hidden` holding the memory before the observation and an output `next_hidden` holding the memory after it. Feed `next_hidden` back on the next step and zero it at episode boundaries. `mxlab export-deploy` cannot package such a model, because its deployment policy takes one observation and returns one action per step.
+
 ## Supported Configurations
 
 The following training configurations are currently supported:
@@ -13,7 +15,7 @@ The following training configurations are currently supported:
 | SKRL         | Torch            | PPO       | The policy must have at least one hidden layer and an observation preprocessor                                                 |
 | RSL-RL       | Torch            | PPO       | Supports an `MLPModel` actor with a single `policy` observation group; state-dependent standard deviation is not supported yet |
 | Motrix       | Torch            | FastSAC   | Exports the actor's deterministic inference path                                                                               |
-| Motrix       | Torch            | APPO      | Exports the actor mean with trained observation normalization, or identity preprocessing when disabled |
+| Motrix       | Torch            | APPO      | Exports the actor mean with trained observation normalization, or identity preprocessing when disabled; a GRU actor adds a `hidden` input and a `next_hidden` output |
 
 SKRL/JAX checkpoints cannot be exported yet. The command accepts a complete run directory, not a checkpoint file detached from its `metadata.json` and `checkpoints/manifest.json`. See [Training Artifacts: runs Directories and Checkpoints](../training/runs_and_checkpoints.md) for details about run directories and best-policy selection.
 
@@ -83,7 +85,7 @@ The exact feature dimensions and error values depend on the task and exported mo
 
 ## Load the Model with ONNX Runtime
 
-This minimal example reads the tensor names from the model and runs one batch of observations:
+This minimal example reads the tensor names from the model and runs one batch of observations. It applies to feed-forward policies; a policy with recurrent memory also needs its `hidden` input and returns `next_hidden` alongside the actions:
 
 ```python
 import numpy as np

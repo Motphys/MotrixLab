@@ -18,7 +18,8 @@ from motrix_rl_appo.transport import (
 )
 
 from motrix_rl.transport.common import bind_flat_params
-from motrix_rl.transport.ring import HostTransitionRing
+from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
+from motrix_rl.transport.ring import HostTransitionRing, RingCursors
 from motrix_rl.transport.weight_channel import HostWeightSender, WeightChannelShared, weight_receiver_for
 
 
@@ -28,6 +29,34 @@ def test_chunk_schema_uses_frame_dimensions_and_full_critic_endpoint() -> None:
     assert shapes["obs"] == (5, 2)
     assert shapes["critic_obs"] == (5, 3)
     assert shapes["last_critic_obs"] == (6,)
+
+
+@pytest.mark.parametrize("transport", ["host", pytest.param("cuda_ipc", marks=pytest.mark.integration)])
+def test_recurrent_boundary_preserves_env_order_after_ring_reuse(transport: str) -> None:
+    schema = chunk_schema(3, 1, 1, 1, critic_uses_policy=True, memory_size=5)
+    if transport == "cuda_ipc":
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA unavailable")
+        slots = torch.empty((1, 2, schema.feature_width), device="cuda:0")
+        ring = GpuIpcTransitionRing(RingCursors(), slots, schema, 1, 2)
+        device = slots.device
+    else:
+        ring = HostTransitionRing(schema, 1, 2)
+        device = torch.device("cpu")
+    payload = {f.name: torch.zeros(schema.slot_shape(f, 2), dtype=f.dtype, device=device) for f in schema.fields}
+    expected = torch.arange(10, dtype=torch.float32, device=device).reshape(2, 5)
+    payload["initial_hidden"].copy_(expected)
+    payload["dones"][1, 0] = True
+    assert publish_chunk(ring, payload, threading.Event(), 5)
+    batch = take_chunk(ring, device, ChunkHistory(critic_uses_policy=True))
+    if transport == "cuda_ipc":
+        torch.cuda.synchronize(device)
+        assert ring.size() == 0
+    payload["initial_hidden"].zero_()
+    assert publish_chunk(ring, payload, threading.Event(), 5)
+    torch.testing.assert_close(batch["initial_hidden"], expected)
+    assert batch["initial_hidden"].is_contiguous()
+    torch.testing.assert_close(batch["dones"], payload["dones"].T)
 
 
 def test_owned_chunk_survives_ring_wrap_and_consumes_one() -> None:

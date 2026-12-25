@@ -33,6 +33,9 @@ def _history_group(name: str, size: int, history: int) -> ObservationGroupEntry:
 
 
 class RecordingActor:
+    is_recurrent = False
+    memory_size = 0
+
     def __init__(self) -> None:
         self.inputs: list[torch.Tensor] = []
 
