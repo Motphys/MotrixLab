@@ -6,6 +6,7 @@ from . import (
     franka_lift_cube,
     franka_open_cabinet,
     panda_blind_insert,
+    piper_reach,
     rm65_insert_peg,
     rm65_open_cabinet,
     shadow_hand,

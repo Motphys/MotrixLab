@@ -131,6 +131,7 @@ class RobotState:
     base_linear_acceleration: FloatArray
     # Optional world-frame sensor/estimator output; unavailable backends leave it unset.
     base_linear_velocity: FloatArray | None = None
+    tool_position: FloatArray | None = None
 
     def __post_init__(self) -> None:
         if self.sample_time_ns < 0:
@@ -170,6 +171,8 @@ class RobotState:
                 path="state.base_linear_velocity",
                 shape=(3,),
             )
+        if self.tool_position is not None:
+            _validate_float32_array(self.tool_position, path="state.tool_position", shape=(3,))
         norm = np.linalg.norm(self.base_orientation_xyzw)
         if not np.isclose(norm, 1.0, atol=1e-4):
             raise ValidationError("state.base_orientation_xyzw", "unit quaternion", norm)

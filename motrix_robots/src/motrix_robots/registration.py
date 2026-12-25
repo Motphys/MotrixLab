@@ -12,6 +12,7 @@ from motrix_robots.anymal import AnymalC
 from motrix_robots.booster import BoosterK1
 from motrix_robots.dex_evt import DexEvt
 from motrix_robots.microduck import Microduck
+from motrix_robots.piper import PiperArm
 from motrix_robots.unitree import (
     UnitreeG129Dof,
     UnitreeGo1Robot,
@@ -20,7 +21,7 @@ from motrix_robots.unitree import (
 
 
 def register() -> None:
-    """Register the seven established builtin simulation robot IDs."""
+    """Register the builtin simulation robot IDs."""
     registry.register_robot_config("anymal_c", AnymalC)
     registry.register_robot_config("dex-evt", DexEvt)
     registry.register_robot_config("g1-29dof", UnitreeG129Dof)
@@ -28,3 +29,4 @@ def register() -> None:
     registry.register_robot_config("go2", UnitreeGo2Robot)
     registry.register_robot_config("k1", BoosterK1)
     registry.register_robot_config("microduck", Microduck)
+    registry.register_robot_config("piper", PiperArm)

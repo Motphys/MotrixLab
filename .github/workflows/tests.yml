@@ -61,7 +61,7 @@ jobs:
             sh install.sh --all --python 3.10
           else
             # Unitree/DDS runtime support remains limited to Python 3.10.
-            uv sync --frozen --python '${{ matrix.python }}' --extra cuda --extra rslrl --extra skrl-jax --group test
+            uv sync --frozen --python '${{ matrix.python }}' --extra cuda --extra piper --extra rslrl --extra skrl-jax --group test
           fi
           .venv/bin/python -c 'import sys; assert ".".join(map(str, sys.version_info[:2])) == "${{ matrix.python }}"'
 

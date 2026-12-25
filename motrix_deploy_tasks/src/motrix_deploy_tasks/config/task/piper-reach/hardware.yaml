@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - /runtime@runtime: _piper_schema
+  - _self_
+
+artifact: artifacts/piper-reach.deploy
+
+runtime:
+  backend: piper_can
+  speed_percent: 5
+  transport:
+    can_name: can0
+
+task_settings:
+  target: [0.35, 0.0, 0.50]
+duration_s: 8.0

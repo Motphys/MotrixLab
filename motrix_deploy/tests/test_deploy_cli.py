@@ -9,11 +9,25 @@ from unittest.mock import Mock
 
 import pytest
 from fake_robot import FakeRobotInterface
+from omegaconf import OmegaConf
 from task_specs import TestDeployTask as FixtureDeployTask
 
 from motrix_deploy import cli
 from motrix_deploy.config import DeployRunConfig, HardwareRuntimeCfg, SimRuntimeCfg
 from motrix_deploy.runtime.hardware import HardwareRuntime
+
+
+def test_cli_dispatches_artifact_command_from_task_config(monkeypatch):
+    run_command = Mock(return_value=7)
+    provider = SimpleNamespace(name="remote-policy", load=lambda: run_command)
+    monkeypatch.setattr(cli.metadata, "entry_points", lambda *, group: [provider])
+    config = OmegaConf.create({"artifact": "policy", "artifact_command": "remote-policy"})
+
+    with pytest.raises(SystemExit) as error:
+        cli._run_config(config)
+
+    assert error.value.code == 7
+    run_command.assert_called_once_with(config)
 
 
 @pytest.fixture

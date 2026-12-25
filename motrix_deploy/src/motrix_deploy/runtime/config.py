@@ -23,12 +23,14 @@ class SensorBindings:
     base_angular_velocity: str | None = None
     base_linear_acceleration: str | None = None
     base_linear_velocity: str | None = None
+    tool_position_site: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
             "base_angular_velocity",
             "base_linear_acceleration",
             "base_linear_velocity",
+            "tool_position_site",
         ):
             name = getattr(self, field_name)
             if name is None:
@@ -57,6 +59,8 @@ class SimulationRuntimeConfig:
     realtime: bool | None = None
     # Deployment recipe: semantic RobotState fields mapped to model-local sensor names.
     sensor_bindings: SensorBindings = field(default_factory=SensorBindings)
+    native_position_control: bool = False
+    auxiliary_position_targets: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.physics.validate()
@@ -69,7 +73,9 @@ class SimulationRuntimeConfig:
         values = dict(value)
         values.pop("name", None)
         values.setdefault("sensor_bindings", {})
-        expected = {"scene", "physics", "sensor_bindings"}
+        values.setdefault("native_position_control", False)
+        values.setdefault("auxiliary_position_targets", {})
+        expected = {"scene", "physics", "sensor_bindings", "native_position_control", "auxiliary_position_targets"}
         if set(values) != expected:
             raise ValidationError(
                 "runtime",
@@ -85,6 +91,8 @@ class SimulationRuntimeConfig:
             scene=values["scene"],
             physics=SimCfg(**values["physics"]),
             sensor_bindings=SensorBindings(**values["sensor_bindings"]),
+            native_position_control=values["native_position_control"],
+            auxiliary_position_targets=dict(values["auxiliary_position_targets"]),
             render=render,
             realtime=realtime,
         )
