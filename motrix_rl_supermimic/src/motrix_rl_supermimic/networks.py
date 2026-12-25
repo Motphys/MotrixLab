@@ -207,6 +207,8 @@ class WorldModel(nn.Module):
         output_norm = []
         for name, term in world_state.terms.items():
             rep = term.representation
+            if rep.prediction_dim == 0:
+                continue
             nn.init.constant_(self.net[-1].bias[world_state.prediction_slices[name]], rep.initial_bias)
             output_norm.extend([rep.needs_output_norm] * rep.prediction_dim)
         self.register_buffer(
@@ -300,7 +302,9 @@ class WorldModel(nn.Module):
         """Advance all state terms and the optional code, retaining predictor outputs for supervision."""
         inputs = self._inputs(state, self.world_state.features(state), action, context)
         prediction, latent, raw = self._predict(inputs, latent)
-        state = self.world_state.integrate(state, prediction, structured=self.structured, dt=self.dt)
+        state = self.world_state.integrate(
+            state, prediction, action=action, context=context, structured=self.structured, dt=self.dt
+        )
         return state, latent, raw
 
     def step(self, state: torch.Tensor, action: torch.Tensor, context: torch.Tensor) -> torch.Tensor:

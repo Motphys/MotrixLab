@@ -12,6 +12,7 @@ import torch
 from motrix_rl_supermimic.networks import WorldModel, run_mlp
 from motrix_rl_supermimic.wm_graph import FlattenFullLoss
 from motrix_rl_supermimic.world_state import (
+    DeterministicState,
     EuclideanState,
     StateRepresentation,
     StateStatistics,
@@ -324,3 +325,84 @@ def test_mixed_recurrence_masks_lanes_and_preserves_time_major_gradients() -> No
     dx, dv = torch.autograd.grad(flat["particle"].position.sum() + flat["bias"].sum(), (x, v))
     torch.testing.assert_close(dv, torch.tensor([4.0, 2.0]))
     torch.testing.assert_close(dx, dv[:, None, None].expand_as(x))
+
+
+@dataclass(frozen=True)
+class HeldTargetCodec(DeterministicState):
+    """Deterministic action-driven state term updated from (action, context)."""
+
+    def advance(
+        self,
+        state: torch.Tensor,
+        prediction: torch.Tensor,
+        action: torch.Tensor,
+        context: torch.Tensor,
+        *,
+        structured: bool = False,
+        dt: float = 0.02,
+    ) -> torch.Tensor:
+        del state, prediction, structured, dt
+        return action.clamp(-1.0, 1.0) - context[..., : self.size]
+
+
+def test_deterministic_state_term_updates_from_action_and_context_without_prediction_loss() -> None:
+    with pytest.raises(ValueError, match="at least one predicted term"):
+        WorldStateManager({"held": StateTerm(capture_state, STATE_QUERY, representation=HeldTargetCodec(size=2))})
+
+    world = WorldStateManager(
+        {
+            "body": StateTerm(capture_state, STATE_QUERY, representation=EuclideanState(3, error_scale=0.1)),
+            "held": StateTerm(capture_state, STATE_QUERY, representation=HeldTargetCodec(size=2)),
+        }
+    )
+    assert world.size == 5
+    assert world.feature_dim == 5
+    assert world.prediction_dim == 3
+    assert world.regression_width == 3
+    assert world.prediction_slices == {"body": slice(0, 3), "held": slice(3, 3)}
+    torch.testing.assert_close(world.error_floor("cpu"), torch.full((3,), 0.1))
+
+    model = WorldModel(world, context_dim=2, hidden=(8,), action_dim=2)
+    assert model.in_dim == 5 + 2 + 2
+    assert model.out_dim == 3
+
+    state = torch.randn(4, 5)
+    next_state = torch.randn(4, 5)
+    action = torch.randn(4, 2)
+    context = torch.randn(4, 2)
+
+    # Normalizer updates consume all features (5) but only predicted targets/deltas (3).
+    model.update_norms(state, next_state, action, context)
+    assert model.in_norm.mean.shape == (9,)
+    assert model.out_norm.mean.shape == (3,)
+    assert model.inc_norm.mean.shape == (3,)
+
+    # Two-step rollout: different first action produces different second-step WorldModel.inputs().
+    a0_left = torch.tensor([[0.8, -0.4]])
+    a0_right = torch.tensor([[-0.6, 0.9]])
+    a1 = torch.tensor([[0.2, 0.2]])
+    s0 = torch.zeros(1, 5)
+    ctx = torch.tensor([[0.1, -0.2]])
+
+    s1_left = model.step(s0, a0_left, ctx)
+    s1_right = model.step(s0, a0_right, ctx)
+    torch.testing.assert_close(s1_left[:, 3:], a0_left.clamp(-1.0, 1.0) - ctx)
+    torch.testing.assert_close(s1_right[:, 3:], a0_right.clamp(-1.0, 1.0) - ctx)
+    assert not torch.allclose(model.inputs(s1_left, a1, ctx), model.inputs(s1_right, a1, ctx))
+
+    # Multi-step FlattenFullLoss advances deterministic state and excludes it from loss.
+    loss_fn = FlattenFullLoss(model, world.error_floor("cpu"), window=3, batch=4, normalize_context=lambda x: x)
+    actions = torch.randn(4, 3, 2, requires_grad=True)
+    xis = torch.randn(4, 3, 2)
+    targets = torch.randn(4, 3, 5)
+    mask = torch.ones(4, 3)
+
+    loss_base = loss_fn(state, actions, xis, targets, mask)
+    # Perturbing the deterministic slice in targets must not affect the dynamics loss.
+    targets_perturbed = targets.clone()
+    targets_perturbed[..., 3:] += 100.0
+    loss_perturbed = loss_fn(state, actions, xis, targets_perturbed, mask)
+    torch.testing.assert_close(loss_base, loss_perturbed)
+
+    grads = torch.autograd.grad(loss_base, (actions, *model.parameters()))
+    assert all(torch.isfinite(g).all() for g in grads)
