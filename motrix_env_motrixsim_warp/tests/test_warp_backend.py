@@ -596,7 +596,7 @@ def test_warp_write_selection_preserves_unselected_state():
 
 @requires_warp
 def test_warp_rejects_parameter_writes_at_compilation():
-    from motrix_env_core.sim.write import GeomFrictionWrite, LinkComWrite, LinkMassWrite
+    from motrix_env_core.sim.write import LinkComWrite, LinkMassWrite
 
     cfg = registry.make_env_config("cartpole")
     with torch.device("cuda:0"):
@@ -604,7 +604,6 @@ def test_warp_rejects_parameter_writes_at_compilation():
     for write in (
         LinkMassWrite(LinkSelector(entity=None, names=("cart",))),
         LinkComWrite(LinkSelector(entity=None, names=("cart",))),
-        GeomFrictionWrite(GeomSelector(entity=None, names=("cpole",))),
     ):
         with pytest.raises(NotImplementedError, match=type(write).__name__):
             backend.compile_writes({"override": write}, reset=True)

@@ -167,6 +167,9 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
             self._getter_reads[ref] = read
         return ref
 
+    def compile_gravity(self) -> ReadRef:
+        return self._record_getter("gravity", (), _GetterRead((self._model.get_gravity_override,), (3,)))
+
     def compile_actuator_kp(self, actuators: tuple[str, ...]) -> ReadRef:
         targets = self._actuators(actuators)
         if any(not isinstance(target, mtx.PositionActuator) for target in targets):
@@ -248,6 +251,16 @@ class _MotrixSimDataQueryCompiler(SimDataQueryCompiler):
         if isinstance(links, str):
             return self._atomic_link(links, 6, mtx.query.LinkInertiaOverride)
         return self._batch_links(links, 6, mtx.query.LinkInertiaOverride)
+
+    def compile_link_principal_moments(self, links: str | tuple[str, ...]) -> ReadRef:
+        if isinstance(links, str):
+            return self._atomic_link(links, 3, mtx.query.LinkPrincipalMomentsOverride)
+        return self._batch_links(links, 3, mtx.query.LinkPrincipalMomentsOverride)
+
+    def compile_link_principal_axes(self, links: str | tuple[str, ...]) -> ReadRef:
+        if isinstance(links, str):
+            return self._atomic_link(links, 4, mtx.query.LinkPrincipalAxesOverride)
+        return self._batch_links(links, 4, mtx.query.LinkPrincipalAxesOverride)
 
     def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> ReadRef:
         names = self._validate_names((geoms,) if isinstance(geoms, str) else geoms, "geoms")

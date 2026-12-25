@@ -158,3 +158,116 @@ def test_warp_geom_size_distinguishes_invalid_geometry_from_backend_limit(tmp_pa
         backend.compile_reads({"size": GeomSelector(entity=None, names="floor").size})
     with pytest.raises(NotImplementedError, match="ellipsoid"):
         backend.compile_reads({"size": GeomSelector(entity=None, names="ellipsoid").size})
+
+
+def test_contact_response_reads_effective_spring_like_cpu(tmp_path) -> None:
+    pytest.importorskip("motrix_env_motrixsim.register")
+    pytest.importorskip("motrix_env_motrixsim_warp.register")
+    path = tmp_path / "spring.xml"
+    path.write_text("""<mujoco><worldbody><body><freejoint/>
+        <geom name="ball" type="sphere" size=".1"/></body></worldbody></mujoco>""")
+    ball = GeomSelector(entity=None, names="ball")
+    # A subnormal float32 stiffness makes the effective damping ratio differ from the input.
+    requested = torch.tensor([[1e22, 2.0], [0.03, 0.7]])
+    results = []
+    for name, device in (("motrixsim", "cpu"), ("motrixsim-warp", "cuda:0")):
+        with torch.device(device):
+            backend = get_sim_backend_type(name)(SceneCfg(file=path), SimCfg(), 2)
+        writes = backend.compile_writes({"response": ball.write.contact_response})
+        reads = backend.compile_reads({"response": ball.contact_response})
+        writes.buffer("response").copy_(requested)
+        writes.execute()
+        reads.execute()
+        results.append(reads["response"].cpu().clone())
+    cpu, warp = results
+    assert not torch.isclose(cpu[0, 1], requested[0, 1])
+    torch.testing.assert_close(warp, cpu)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("capture_api", ["torch", "warp"])
+def test_contact_parameters_replay_and_reset_selected_worlds(tmp_path, partial: bool, capture_api: str) -> None:
+    pytest.importorskip("motrix_env_motrixsim_warp.register")
+    path = tmp_path / "contacts.xml"
+    path.write_text("""<mujoco><worldbody><body name="load"><freejoint/>
+        <geom name="a" type="sphere" size=".1"/>
+        <geom name="b" type="box" size=".1 .1 .1" pos="0 0 1"/>
+        </body></worldbody></mujoco>""")
+    with torch.device("cuda:0"):
+        backend = get_sim_backend_type("motrixsim-warp")(SceneCfg(file=path), SimCfg(), 3)
+    pair = GeomSelector(entity=None, names=("b", "a"))
+    single = GeomSelector(entity=None, names="a")
+    writes = backend.compile_writes(
+        {
+            "friction": pair.write.friction,
+            "response": pair.write.contact_response,
+            "impedance": single.write.contact_impedance,
+        }
+    )
+    reads = backend.compile_reads(
+        {
+            "friction": pair.friction,
+            "response": pair.contact_response,
+            "impedance": single.contact_impedance,
+            "a": single.friction,
+        }
+    )
+    reads.execute()
+    defaults = {k: reads[k].clone() for k in reads.keys}
+    device = backend.device
+    ids = torch.tensor([2, 0], device=device)
+    rows = ids if partial else slice(None)
+    writes.buffer("friction").copy_(torch.tensor([[0.7, 0.03, 0.005], [0.8, 0.05, 0.006]], device=device))
+    writes.buffer("response").copy_(torch.tensor([[0.04, 1.2], [0.03, 0.8]], device=device))
+    writes.buffer("impedance").copy_(torch.tensor([0.8, 0.9, 0.02, 0.4, 3], device=device))
+
+    def update() -> None:
+        writes.execute(ids if partial else None)
+        reads.execute(ids if partial else None)
+
+    if capture_api == "warp":
+        import warp as wp
+
+        with backend.physics_stream(), wp.ScopedCapture() as capture:
+            update()
+
+        def replay() -> None:
+            with backend.physics_stream():
+                wp.capture_launch(capture.graph)
+
+    else:
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            update()
+        replay = graph.replay
+
+    for _ in range(2):
+        writes.buffer("friction")[2, 1, 0].add_(0.1)
+        writes.buffer("response")[2, 1, 1].add_(0.1)
+        replay()
+        for key in ("friction", "response", "impedance"):
+            expected = defaults[key].clone()
+            expected[rows] = writes.buffer(key)[rows]
+            torch.testing.assert_close(reads[key], expected)
+        torch.testing.assert_close(reads["a"], reads["friction"][:, 1])
+
+    # Invalid vectors must leave the previously applied values intact.
+    applied = {k: reads[k].clone() for k in reads.keys}
+    writes.buffer("friction")[:, :, 1] = -1
+    writes.buffer("response")[:, :, 0] = float("nan")
+    # Finite positive inputs can still overflow or underflow the float32 spring coefficients.
+    writes.buffer("response")[0, 0, 0] = 1e-22
+    writes.buffer("response")[2, 1, 0] = 1e25
+    writes.buffer("response")[2, 0] = torch.tensor([1e-39, 1e30], device=device)
+    writes.buffer("impedance")[:, 3] = 1
+    writes.execute()
+    backend.compile_writes({}, reset=True, reset_overrides=False).execute(ids)
+    reads.execute()
+    for key in reads.keys:
+        torch.testing.assert_close(reads[key], applied[key])
+
+    backend.compile_writes({}, reset=True).execute(ids[:1])
+    reads.execute()
+    for key in reads.keys:
+        torch.testing.assert_close(reads[key][2], defaults[key][2])
+        torch.testing.assert_close(reads[key][:2], applied[key][:2])

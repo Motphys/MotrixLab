@@ -2,15 +2,37 @@
 
 ## Summary
 
-This design defines opt-in Manager reset randomization for seven physical
+This design defines opt-in Manager reset randomization for physical
 parameters, including a numerically bounded, physically realizable inertia
 sampler. It covers nominal/effective reads, write ownership and reset semantics.
 
 The backend-neutral declarations in `motrix_env_core.sim.write` support joint
 armature, passive damping and friction loss, actuator force bounds, link inertia,
-and geom contact response/impedance. Matching queries in `sim.model` return
+world gravity, geom friction and contact response/impedance. Matching queries in `sim.model` return
 nominal model parameters; queries in `sim.read` return per-instance effective
 values. The MotrixSim implementation uses the pinned MotrixSim 1.1.0 runtime.
+
+## MotrixSim 1.1 parameter bindings
+
+Both CPU and Warp support per-world gravity. Bind `model.GravityQuery()` as
+the nominal vector `(3,)`, `write.GravityWrite()` as the output and a three-axis
+amplitude to `randomize_parameter_offset`. Manager events fill compact `(K, 3)`
+rows in m/s². Use `read.GravityQuery()` for the effective `(N, 3)` snapshot.
+Nonfinite vectors leave the current value unchanged.
+
+For persistent loads use `links.write.external_wrench` on either backend.
+The last finite vector per dynamic link applies on each substep. Its first three
+components are world force in N and the last three are world torque in N·m
+about the effective COM. A single link takes `(N, 6)` and a tuple takes
+`(N, L, 6)`. A zero vector removes the load. Both reset modes clear selected
+loads before applying new writes, independently of parameter preservation.
+
+On CPU, `links.principal_moments` and `links.principal_axes` use native
+`read.LinkPrincipalMomentsQuery` and `read.LinkPrincipalAxesQuery` bindings.
+They preserve the stored order and the sign of the principal-to-link xyzw
+quaternion. The nominal inertia and contact parameters come directly from
+the compiled model. Warp supports geom friction, response and impedance
+overrides and lacks effective link inertia access.
 
 ## Manager reset terms
 
@@ -18,8 +40,8 @@ values. The MotrixSim implementation uses the pinned MotrixSim 1.1.0 runtime.
 explicit `FuncEventCfg(func=..., params=..., mode="sim_reset")` declarations. Add them
 to `cfg.events`; no built-in task enables them by default. The existing reset program resets selected simulator rows and
 then applies the sampled values. Terms sample on initialization, episode reset
-and sim-only reset alike. Values persist between simulator resets, not across
-them. Sampling uses the Manager's shared Torch random source.
+and sim-only reset alike. A reset with `reset_overrides=True` restores defaults before applying writes.
+With `reset_overrides=False`, unmodified overrides persist across the reset. Sampling uses the Manager's shared Torch random source.
 
 Configurations declare explicit selector Writes and typed `SimModelDeclaration` leaves in functional
 `params`. Before model compilation, the framework recursively collects only directly declared
