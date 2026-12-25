@@ -144,9 +144,10 @@ class APPOLearner:
             raise ValueError("num_mini_batches cannot exceed the number of rollout transitions")
         if self.actor.is_recurrent and algorithm.num_mini_batches > batch["rewards"].shape[1]:
             raise ValueError("GRU num_mini_batches cannot exceed the number of environments")
-        prepared = self.process(batch)
-        if algorithm.execution == "cuda_graph" and sample_count % algorithm.num_mini_batches:
+        groups = batch["rewards"].shape[1] if self.actor.is_recurrent else sample_count
+        if algorithm.execution == "cuda_graph" and groups % algorithm.num_mini_batches:
             raise ValueError("cuda_graph requires equally sized minibatches")
+        prepared = self.process(batch)
         totals, updates = self._optimize(prepared)
         # Keep policy coordinates fixed throughout optimization. New sample
         # moments become part of the next published actor/critic snapshot.
@@ -193,16 +194,26 @@ class APPOLearner:
         )
         sequences = isinstance(prepared, PreparedSequenceBatch)
         groups = prepared.dones.shape[1] if sequences else prepared.obs.shape[0]
+        graph_sequences = sequences and algorithm.execution == "cuda_graph"
+        if graph_sequences:
+            counts = prepared.dones[:-1].sum(dim=0)
         for _ in range(algorithm.num_learning_epochs):
             indices = torch.randperm(groups, device=self.device)
-            for ids in indices.tensor_split(algorithm.num_mini_batches):
+            if graph_sequences:
+                # Check capacity once per epoch, not once per minibatch.
+                batches = indices.view(algorithm.num_mini_batches, -1)
+                overflow = (counts[batches].sum(1) > batches.shape[1]).tolist()
+            for index, ids in enumerate(indices.tensor_split(algorithm.num_mini_batches)):
                 if sequences:
                     # Shuffle lanes, never timesteps: one truncated BPTT window per lane.
                     inputs = tuple(tensor[:, ids] for tensor in tensors) + (
                         prepared.initial_hidden[ids],
                         prepared.dones[:, ids],
                     )
-                    totals.add_(self.execution.step_sequence(inputs))
+                    if graph_sequences and overflow[index]:
+                        totals.add_(self.execution.dense_step(inputs))
+                    else:
+                        totals.add_(self.execution(inputs))
                 else:
                     totals.add_(self.execution(tuple(tensor[ids] for tensor in tensors)))
                 updates += 1

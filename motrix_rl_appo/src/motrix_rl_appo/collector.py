@@ -170,7 +170,9 @@ class ChunkCollector:
             # Snapshot borrowed observations directly into rollout storage.
             # Host transport must not upload to the learner device only to
             # immediately download the same observations back to CPU storage.
-            obs = self.state.obs.policy.to(self.device)
+            # The action transfer back to the CPU completes this stream before
+            # env.step can reuse the borrowed observation. Avoid an earlier host wait.
+            obs = self.state.obs.policy.to(self.device, non_blocking=self.device.type == "cuda")
             stored_obs = self.state.obs.policy if chunk["obs"].device == self.env_device else obs
             self._copy_observation("obs", stored_obs, self.dims.obs_history, step)
             if not self.dims.critic_uses_policy:
@@ -215,7 +217,12 @@ class ChunkCollector:
             chunk["rewards"][:, step].copy_(reward)
             chunk["dones"][:, step].copy_(done)
             if hidden is not None:
-                mask = chunk["dones"][:, step] if chunk["dones"].device == hidden.device else done.to(hidden.device)
+                # Use the owned snapshot for asynchronous H2D, not the environment's reusable done buffer.
+                mask = (
+                    done
+                    if done.device == hidden.device
+                    else chunk["dones"][:, step].to(hidden.device, non_blocking=hidden.is_cuda)
+                )
                 hidden.masked_fill_(mask[:, None], 0.0)
             self.state = state
         self._hidden = hidden
