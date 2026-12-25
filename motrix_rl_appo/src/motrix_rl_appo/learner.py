@@ -13,12 +13,14 @@ import torch
 
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.execution import METRIC_NAMES, MinibatchExecution
-from motrix_rl_appo.networks import EmpiricalNormalization, build_actor, build_critic
+from motrix_rl_appo.networks import EmpiricalNormalization, RecurrentActor, build_actor, build_critic
 from motrix_rl_appo.vtrace import compute_vtrace_targets
 
 
 @dataclass
 class PreparedBatch:
+    """Detached targets of a feed-forward actor: one flattened row per transition."""
+
     obs: torch.Tensor
     critic_obs: torch.Tensor
     actions: torch.Tensor
@@ -29,6 +31,14 @@ class PreparedBatch:
     advantages: torch.Tensor
     old_mean: torch.Tensor
     old_std: torch.Tensor
+
+
+@dataclass
+class PreparedSequenceBatch(PreparedBatch):
+    """Targets of a recurrent actor: ``[time, lanes]`` sequences plus the chunk-start memory."""
+
+    initial_hidden: torch.Tensor
+    dones: torch.Tensor
 
 
 class LearnerState(TypedDict):
@@ -49,6 +59,8 @@ class APPOLearner:
         self.actor = build_actor(cfg.actor, obs_dim, action_dim).to(self.device)
         self.critic = build_critic(cfg.critic, critic_dim).to(self.device)
         self.target_actor = deepcopy(self.actor).requires_grad_(False).eval()
+        if isinstance(self.target_actor, RecurrentActor):
+            self.target_actor.gru.flatten_parameters()
         parameters = list(self.actor.parameters()) + list(self.critic.parameters())
         algorithm = cfg.algorithm
         if algorithm.execution == "cuda_graph" and self.device.type != "cuda":
@@ -72,7 +84,17 @@ class APPOLearner:
         obs, critic_obs = data["obs"], data["critic_obs"]
         values = self.critic(critic_obs)
         bootstrap = self.critic(data["last_critic_obs"])
-        target_mean, target_std = self.target_actor.distribution_params(obs)
+        dones = data["dones"].bool()
+        recurrent = self.actor.is_recurrent
+        if recurrent:
+            # Replay the same chunk-start behaviour memory for both snapshots.
+            # No gradients or hidden state cross the transport boundary.
+            hidden = data["initial_hidden"].detach()
+            target_mean, target_std = self.target_actor.sequence_params(obs, hidden, dones)
+            old_mean, old_std = self.actor.sequence_params(obs, hidden, dones)
+        else:
+            target_mean, target_std = self.target_actor.distribution_params(obs)
+            old_mean, old_std = self.actor.distribution_params(obs)
         target_logp = (
             -(data["actions"] - target_mean).square() / (2 * target_std.square())
             - target_std.log()
@@ -81,7 +103,7 @@ class APPOLearner:
         algorithm = self.cfg.algorithm
         trace = compute_vtrace_targets(
             data["rewards"],
-            algorithm.gamma * (~data["dones"].bool()).float(),
+            algorithm.gamma * (~dones).float(),
             values,
             bootstrap,
             target_logp,
@@ -90,51 +112,42 @@ class APPOLearner:
             algorithm.c_clip,
             algorithm.pg_rho_clip,
         )
-        advantages = trace.advantages.flatten()
+        advantages = trace.advantages.flatten() if not recurrent else trace.advantages
         if algorithm.normalize_advantage:
             advantages = (advantages - advantages.mean()) / (advantages.std(correction=0) + 1e-8)
-        old_mean, old_std = self.actor.distribution_params(obs)
         old_std = old_std.expand_as(old_mean)
-        return PreparedBatch(
-            obs=obs.flatten(0, 1),
-            critic_obs=critic_obs.flatten(0, 1),
-            actions=data["actions"].flatten(0, 1),
-            behaviour_logp=data["behaviour_logp"].flatten(),
-            target_logp=target_logp.flatten(),
-            values=values.flatten(),
-            returns=trace.values.flatten(),
+
+        def layout(tensor: torch.Tensor) -> torch.Tensor:
+            # Recurrent targets keep their time axis so a minibatch is a whole sequence.
+            return tensor if recurrent else tensor.flatten(0, 1)
+
+        fields = dict(
+            obs=layout(obs),
+            critic_obs=layout(critic_obs),
+            actions=layout(data["actions"]),
+            behaviour_logp=layout(data["behaviour_logp"]),
+            target_logp=layout(target_logp),
+            values=layout(values),
+            returns=layout(trace.values),
             advantages=advantages,
-            old_mean=old_mean.flatten(0, 1),
-            old_std=old_std.flatten(0, 1),
+            old_mean=layout(old_mean),
+            old_std=layout(old_std),
         )
+        if recurrent:
+            return PreparedSequenceBatch(**fields, initial_hidden=hidden, dones=dones)
+        return PreparedBatch(**fields)
 
     def update(self, batch: Mapping[str, torch.Tensor]) -> dict[str, float]:
         sample_count = batch["rewards"].numel()
         algorithm = self.cfg.algorithm
         if algorithm.num_mini_batches > sample_count:
             raise ValueError("num_mini_batches cannot exceed the number of rollout transitions")
+        if self.actor.is_recurrent and algorithm.num_mini_batches > batch["rewards"].shape[1]:
+            raise ValueError("GRU num_mini_batches cannot exceed the number of environments")
         prepared = self.process(batch)
         if algorithm.execution == "cuda_graph" and sample_count % algorithm.num_mini_batches:
             raise ValueError("cuda_graph requires equally sized minibatches")
-        totals = torch.zeros(len(METRIC_NAMES), device=self.device)
-        updates = 0
-        tensors = (
-            prepared.obs,
-            prepared.critic_obs,
-            prepared.actions,
-            prepared.behaviour_logp,
-            prepared.target_logp,
-            prepared.values,
-            prepared.returns,
-            prepared.advantages,
-            prepared.old_mean,
-            prepared.old_std,
-        )
-        for _ in range(algorithm.num_learning_epochs):
-            indices = torch.randperm(sample_count, device=self.device)
-            for ids in indices.tensor_split(algorithm.num_mini_batches):
-                totals.add_(self.execution(tuple(tensor[ids] for tensor in tensors)))
-                updates += 1
+        totals, updates = self._optimize(prepared)
         # Keep policy coordinates fixed throughout optimization. New sample
         # moments become part of the next published actor/critic snapshot.
         if isinstance(self.actor.obs_normalizer, EmpiricalNormalization):
@@ -161,6 +174,39 @@ class APPOLearner:
         # One host transfer per update, never one synchronization per minibatch.
         values = torch.cat((totals / updates, diagnostics)).detach().cpu().tolist()
         return dict(zip((*METRIC_NAMES, "learning_rate", "pg_rho", "worker_cap_fraction"), values, strict=True))
+
+    def _optimize(self, prepared: PreparedBatch) -> tuple[torch.Tensor, int]:
+        algorithm = self.cfg.algorithm
+        totals = torch.zeros(len(METRIC_NAMES), device=self.device)
+        updates = 0
+        tensors = (
+            prepared.obs,
+            prepared.critic_obs,
+            prepared.actions,
+            prepared.behaviour_logp,
+            prepared.target_logp,
+            prepared.values,
+            prepared.returns,
+            prepared.advantages,
+            prepared.old_mean,
+            prepared.old_std,
+        )
+        sequences = isinstance(prepared, PreparedSequenceBatch)
+        groups = prepared.dones.shape[1] if sequences else prepared.obs.shape[0]
+        for _ in range(algorithm.num_learning_epochs):
+            indices = torch.randperm(groups, device=self.device)
+            for ids in indices.tensor_split(algorithm.num_mini_batches):
+                if sequences:
+                    # Shuffle lanes, never timesteps: one truncated BPTT window per lane.
+                    inputs = tuple(tensor[:, ids] for tensor in tensors) + (
+                        prepared.initial_hidden[ids],
+                        prepared.dones[:, ids],
+                    )
+                    totals.add_(self.execution.step_sequence(inputs))
+                else:
+                    totals.add_(self.execution(tuple(tensor[ids] for tensor in tensors)))
+                updates += 1
+        return totals, updates
 
     def state_dict(self) -> LearnerState:
         return LearnerState(

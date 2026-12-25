@@ -42,9 +42,22 @@ checkpoint 周期保存与最终保存均登记 manifest。保存 actor/critic/t
 
 ## ONNX policy 导出
 
-`AppoProvider.create_policy_exporter()` 提供 APPO adapter，复用[统一 ONNX 导出契约](./onnx-export.md)与 run/checkpoint 选择流程。导出从保存的 `AppoCfg.actor` 构造网络，严格加载 `checkpoint["learner"]["actor"]`；输入维度来自首层权重，动作维度来自 `log_std`。缺失参数、normalizer 或配置与权重不匹配均在 artifact 边界报错。完整训练 checkpoint 包含 Python/NumPy RNG pickle，因此只接受可信训练产物，使用与 playback 相同的加载方式并固定 `map_location="cpu"`，不依赖原训练设备。
+`AppoProvider.create_policy_exporter()` 提供 APPO adapter，复用[统一 ONNX 导出契约](./onnx-export.md)与 run/checkpoint 选择流程。导出从保存的 `AppoCfg.actor` 构造网络，严格加载 `checkpoint["learner"]["actor"]`；观测与动作宽度由所选 actor 类的 `sizes_from_state` 从权重读取：前馈 `Actor` 的观测宽度来自 MLP 首层，`RecurrentActor` 的观测宽度来自 GRU 输入权重，动作宽度都来自 MLP 输出层。缺失参数、normalizer 或配置与权重不匹配均在 artifact 边界报错。完整训练 checkpoint 包含 Python/NumPy RNG pickle，因此只接受可信训练产物，使用与 playback 相同的加载方式并固定 `map_location="cpu"`，不依赖原训练设备。
 
-导出只执行 `Actor.mean`：包含训练得到的 observation mean/std 与 epsilon，禁用归一化时为 identity；不包含随机采样、critic、target、optimizer 或训练计数。输入 `obs` 与输出 `actions` 均为 float32，batch 轴动态，特征维度固定。调用方按环境声明的完整 policy observation/history 顺序提供输入，exporter 不重排、不维护 history，也不添加任务动作缩放或裁剪。metadata 和 ONNX Runtime parity validation 复用框架机制；完整 deploy artifact/task 接入不属于 policy 导出的能力声明。
+`Actor` 与 `RecurrentActor` 都实现 `OnnxStepPolicy`，导出器只做恢复并交给共享 pipeline。前馈 actor 声明 `obs -> actions`，导出 `Actor.mean`：包含训练得到的 observation mean/std 与 epsilon，禁用归一化时为 identity；不包含随机采样、critic、target、optimizer 或训练计数。GRU actor 声明 `(obs, hidden) -> (actions, next_hidden)`，导出 `RecurrentActor.mean_step`，并在 metadata 中记录 `hidden_dim`；调用方把 `next_hidden` 送入下一步并在回合结束时清零。所有张量均为 float32，batch 轴动态，特征维度固定。调用方按环境声明的完整 policy observation/history 顺序提供输入，exporter 不重排、不维护 history，也不添加任务动作缩放或裁剪。完整 deploy artifact/task 接入不属于 policy 导出的能力声明。
+
+## Actor 网络构型
+
+Actor 的构型由 `NetworkCfg` 描述，`build_actor` 是唯一把配置映射到类的位置：`gru_hidden_dim=0` 构造前馈 `Actor`，大于 0 构造 `RecurrentActor`。两者共享归一化、输出头和动作标准差的实现与 checkpoint 键名；`RecurrentActor` 只在前端加入单层 GRU，并提供带显式记忆的三种入口：采集用 `sample_step`，回放用 `mean_step`，学习用 `sequence_params`。前馈的无记忆入口在 `RecurrentActor` 上报错。
+
+训练通路不读取构型字段，只询问 actor：`is_recurrent` 决定是否维护记忆，`memory_size` 给出记忆宽度。循环 actor 的契约如下。
+
+- Collector 在策略设备上为每个环境保留一份记忆，跨 rollout chunk 延续，回合结束后对应行清零；每个 chunk 通过既有的 transition ring 携带 chunk 起点的记忆，host 与 CUDA-IPC 传输相同。
+- Learner 从 chunk 起点的记忆出发重放整段序列，按截断 BPTT 计算梯度；回合边界切断记忆和梯度。稀疏重置把序列重新打包成一批，密集重置沿时间切分，避免填充随 rollout 长度平方增长。
+- 一个 minibatch 是若干环境的完整序列，因此 `num_mini_batches` 不能超过 `num_envs`。
+- 循环 actor 只支持 `eager` 执行；Critic 不支持循环结构，配置阶段报错。
+
+新增构型时实现一个新的 `Actor` 子类并在 `build_actor` 中选择，不在类内部按开关分支，也不修改 collector、learner 与传输。
 
 ## Learner 与 collector 执行优化
 

@@ -96,8 +96,68 @@ class MinibatchExecution:
         old_mean: torch.Tensor,
         old_std: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        cfg = self.cfg
+        """Feed-forward objective over flattened transitions."""
         mean, std = self.actor.distribution_params(obs)
+        return self._surrogate(
+            mean,
+            std,
+            critic_obs,
+            actions,
+            behaviour_logp,
+            target_logp,
+            old_values,
+            returns,
+            advantages,
+            old_mean,
+            old_std,
+        )
+
+    def objective_sequence(
+        self,
+        obs: torch.Tensor,
+        critic_obs: torch.Tensor,
+        actions: torch.Tensor,
+        behaviour_logp: torch.Tensor,
+        target_logp: torch.Tensor,
+        old_values: torch.Tensor,
+        returns: torch.Tensor,
+        advantages: torch.Tensor,
+        old_mean: torch.Tensor,
+        old_std: torch.Tensor,
+        initial_hidden: torch.Tensor,
+        dones: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Recurrent objective over ``[time, lanes]`` sequences that start from ``initial_hidden``."""
+        mean, std = self.actor.sequence_params(obs, initial_hidden, dones)
+        return self._surrogate(
+            mean,
+            std,
+            critic_obs,
+            actions,
+            behaviour_logp,
+            target_logp,
+            old_values,
+            returns,
+            advantages,
+            old_mean,
+            old_std,
+        )
+
+    def _surrogate(
+        self,
+        mean: torch.Tensor,
+        std: torch.Tensor,
+        critic_obs: torch.Tensor,
+        actions: torch.Tensor,
+        behaviour_logp: torch.Tensor,
+        target_logp: torch.Tensor,
+        old_values: torch.Tensor,
+        returns: torch.Tensor,
+        advantages: torch.Tensor,
+        old_mean: torch.Tensor,
+        old_std: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cfg = self.cfg
         # Match torch.distributions.Normal, without distribution validation's
         # data-dependent Python branches (and consequent CUDA synchronization).
         logp = (-((actions - mean).square()) / (2 * std.square()) - std.log() - math.log(math.sqrt(2 * math.pi))).sum(
@@ -133,8 +193,15 @@ class MinibatchExecution:
         return loss, metrics
 
     def step(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        return self._step(self.loss, inputs)
+
+    def step_sequence(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        """Recurrent actors are eager-only, so sequences never go through compiled or captured execution."""
+        return self._step(self.objective_sequence, inputs)
+
+    def _step(self, loss: Callable[..., tuple[torch.Tensor, torch.Tensor]], inputs: tuple[torch.Tensor, ...]):
         self.optimizer.zero_grad(set_to_none=True)
-        loss, metrics = self.loss(*inputs)
+        loss_value, metrics = loss(*inputs)
         with torch.no_grad():
             if self.cfg.schedule == "adaptive":
                 rate = self.optimizer.param_groups[0]["lr"]
@@ -146,8 +213,14 @@ class MinibatchExecution:
                         torch.where((kl > 0) & (kl < self.cfg.desired_kl / 2), (rate * 1.5).clamp(max=1e-2), rate),
                     )
                 )
-        loss.backward()
-        grad_norm = nn.utils.clip_grad_norm_(self.parameters, self.cfg.max_grad_norm)
+        loss_value.backward()
+        if self.cfg.separate_grad_clip:
+            # A large critic gradient must not shrink the actor's update under one shared cap.
+            actor_norm = nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.max_grad_norm)
+            critic_norm = nn.utils.clip_grad_norm_(self.critic.parameters(), self.cfg.max_grad_norm)
+            grad_norm = torch.stack((actor_norm, critic_norm)).norm()
+        else:
+            grad_norm = nn.utils.clip_grad_norm_(self.parameters, self.cfg.max_grad_norm)
         self.optimizer.step()
         self.actor.project_std()
         return torch.cat((metrics, grad_norm.detach().reshape(1)))

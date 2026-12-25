@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from motrix_rl.deploy.api import OnnxExportRequest, OnnxModelArtifact, OnnxPolicyExporter
+from motrix_rl.deploy.api import OnnxExportRequest, OnnxModelArtifact, OnnxPolicyExporter, PolicyTensorSpec
 from motrix_rl.deploy.onnx_validation import validate_onnx_policy
+from motrix_rl.deploy.torch_onnx import policy_metadata
 from motrix_rl_skrl.config import SkrlCfg
 
 
@@ -56,13 +57,14 @@ class SkrlPpoTorchOnnxExporter(OnnxPolicyExporter):
         else:
             normalizer_state = _module_state(checkpoint, "observation_preprocessor", request.checkpoint)
         weights = _extract_weights(algo_cfg, policy_state, normalizer_state)
-        model = _build_onnx(weights, request)
-        reference = _build_reference(weights)
+        inputs = (PolicyTensorSpec(name="obs", shape=(None, weights.observation_size), dtype="float32"),)
+        outputs = (PolicyTensorSpec(name="actions", shape=(None, weights.action_size), dtype="float32"),)
+        model = _build_onnx(weights, request, inputs, outputs)
         report = validate_onnx_policy(
             model,
-            reference,
-            observation_size=weights.observation_size,
-            action_size=weights.action_size,
+            _build_reference(weights),
+            inputs=inputs,
+            outputs=outputs,
             config=request.parity,
             source="skrl/torch/ppo",
         )
@@ -205,7 +207,12 @@ def _build_reference(weights: _PolicyWeights):
     return reference
 
 
-def _build_onnx(weights: _PolicyWeights, request: OnnxExportRequest) -> bytes:
+def _build_onnx(
+    weights: _PolicyWeights,
+    request: OnnxExportRequest,
+    inputs: tuple[PolicyTensorSpec, ...],
+    outputs: tuple[PolicyTensorSpec, ...],
+) -> bytes:
     try:
         import onnx
         from onnx import TensorProto, helper, numpy_helper
@@ -278,18 +285,6 @@ def _build_onnx(weights: _PolicyWeights, request: OnnxExportRequest) -> bytes:
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", request.opset)])
     model.ir_version = 10
-    metadata = request.run.metadata
-    helper.set_model_props(
-        model,
-        {
-            "env_name": metadata.env_name,
-            "rllib": metadata.rllib,
-            "train_backend": metadata.train_backend,
-            "algo": metadata.algo,
-            "obs_dim": str(weights.observation_size),
-            "action_dim": str(weights.action_size),
-            "source_checkpoint": str(request.checkpoint),
-        },
-    )
+    helper.set_model_props(model, policy_metadata(request, inputs, outputs))
     onnx.checker.check_model(model)
     return model.SerializeToString()

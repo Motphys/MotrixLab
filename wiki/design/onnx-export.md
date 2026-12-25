@@ -7,8 +7,8 @@ MotrixLab 通过统一入口将 metadata-backed training run 的最佳策略导�
 - 输入为未归一化的原始 actor observation；
 - observation normalizer 烘焙在 ONNX 内；
 - 输出为 deterministic policy action，不包含探索噪声、critic 或 optimizer；
-- ONNX 接口统一为动态 batch 的 `obs -> actions`；
-- 导出后必须执行训练框架 reference 与 ONNX Runtime 的数值一致性验证；
+- ONNX 接口是一步确定性问题：第一个输入为动态 batch 的 `obs`，第一个输出为 `actions`；带循环记忆等附加状态的策略可以声明更多输入和输出；
+- 导出后必须执行训练框架 reference 与 ONNX Runtime 的数值一致性验证，覆盖每一个输出；
 - 框架发现复用 `RlFramework`，不维护独立 exporter registry。
 
 当前首版支持：
@@ -19,7 +19,7 @@ MotrixLab 通过统一入口将 metadata-backed training run 的最佳策略导�
 | SKRL | Torch | PPO | `.pt` | 支持 |
 | SKRL | JAX | PPO | `.pickle` | 后续 adapter |
 | Motrix | Torch | FastSAC | `.pt` | 支持 |
-| Motrix | Torch | APPO | `.pt` | 支持；[actor/checkpoint 契约](./appo.md#onnx-policy-导出) |
+| Motrix | Torch | APPO | `.pt` | 支持，含 GRU actor；[actor/checkpoint 契约](./appo.md#onnx-policy-导出) |
 
 FastSAC 的规范身份是 `(motrix, torch, fastsac)`。同步/异步是 algorithm config，不构成新的 exporter key。
 
@@ -43,7 +43,11 @@ metadata.json + task_config.yaml + checkpoints/manifest.json
                             |
                             v
               provider OnnxPolicyExporter
-                 restore / export / parity
+                 restore -> OnnxStepPolicy
+                            |
+                            v
+             export_step_policy (shared Torch pipeline)
+                 torch.onnx.export / metadata / parity
                             |
                             v
                        policy.onnx
@@ -57,12 +61,17 @@ metadata.json + task_config.yaml + checkpoints/manifest.json
 ```text
 motrix_rl/deploy/api.py             policy/deployment protocol and data
 motrix_rl/deploy/onnx.py            metadata/checkpoint-driven ONNX entry point
+motrix_rl/deploy/torch_onnx.py      shared Torch-to-ONNX step export
 motrix_rl/deploy/onnx_validation.py shared ONNX Runtime parity validation
-motrix_rl/rslrl/export.py           RSL-RL policy restoration and export
-motrix_rl/skrl/torch/export.py      SKRL/Torch policy restoration and export
+motrix_rl_appo/export.py            APPO policy restoration
+motrix_rl_builtin/.../fastsac/export.py   FastSAC policy restoration
+motrix_rl_rslrl/export.py           RSL-RL policy restoration
+motrix_rl_skrl/torch/export.py      SKRL/Torch NumPy graph construction
 ```
 
 具体 exporter 不放在公共 `motrix_rl.deploy` package 中，新增 rllib/backend 时由其自己的模块维护实现。
+Exporter 只负责从配置和 checkpoint 严格恢复策略，并把它交给共享 pipeline；Torch 图导出、元数据、
+checker 和 parity 的编排只有一份实现。
 
 ```python
 class AgentProvider:
@@ -96,6 +105,9 @@ class OnnxExportReport:
     input_spec: PolicyTensorSpec
     output_spec: PolicyTensorSpec
     parity: OnnxParityMetrics
+    extra_inputs: tuple[PolicyTensorSpec, ...]
+    extra_outputs: tuple[PolicyTensorSpec, ...]
+    extra_parity: tuple[OnnxParityMetrics, ...]
 
 
 @dataclass(frozen=True)
@@ -122,14 +134,37 @@ Framework exporter 返回已验证的内存 artifact；公共 service 原子落�
 
 Exporter 不搜索文件名，也不创建训练环境。
 
+### 一步策略接口
+
+共享 pipeline 不认识任何网络结构。可导出的策略是实现了 `OnnxStepPolicy` 的 `torch.nn.Module`：
+
+```python
+class OnnxStepPolicy(Protocol):
+    def export_inputs(self) -> tuple[PolicyTensorSpec, ...]: ...
+    def export_outputs(self) -> tuple[PolicyTensorSpec, ...]: ...
+    def export_forward(self, *inputs: Tensor) -> tuple[Tensor, ...]: ...
+```
+
+- `export_inputs` / `export_outputs` 按参数顺序命名一步的全部张量。每个 spec 的第 0 维是动态 batch，其余维度固定，类型均为 `float32`。第一个输入是观测，第一个输出是动作。
+- `export_forward` 是导出图必须复现的确定性计算，每个声明的输出返回一个张量。
+
+`export_step_policy(policy, request, source=..., metadata=...)` 据此完成整条链路：
+
+1. 按 spec 生成示例输入，调用 `torch.onnx.export`，所有张量的 batch 轴动态，权重保持为 initializer；
+2. 写入公共 metadata，合并算法特定的附加项，运行 `onnx.checker`；
+3. 以 `export_forward` 为 reference，对每一个输出做 ONNX Runtime parity 验证。
+
+新增网络形态时只在该网络自己的类里实现这三个方法；导出器只负责从配置和 checkpoint 恢复策略。不经过 `torch.onnx.export` 的实现（例如手工构图）可以单独复用 `policy_metadata` 和 `validate_onnx_policy`，两者都只依赖张量 spec。
+
 ## 4. ONNX 契约
 
 | | 名称 | 形状 | 类型 |
 |---|---|---|---|
-| 输入 | `obs` | `(batch_size, obs_dim)` | `float32` |
-| 输出 | `actions` | `(batch_size, action_dim)` | `float32` |
+| 第一个输入 | `obs` | `(batch_size, obs_dim)` | `float32` |
+| 第一个输出 | `actions` | `(batch_size, action_dim)` | `float32` |
+| 附加输入/输出 | 由策略声明 | `(batch_size, ...)` | `float32` |
 
-其中 `batch_size` 是动态维度。ONNX metadata properties 记录：
+其中 `batch_size` 是动态维度。附加张量由策略定义，例如 GRU actor 的 `hidden` 输入和 `next_hidden` 输出；调用方负责在相邻两步之间传递它们，并在回合结束时清零记忆。无状态的 `onnx/v1` 部署策略组件每步只接收一个观测、返回一个动作，带附加输入或附加输出的策略由 `export-deploy` 明确拒绝。模型内的 initializer 名带 `policy.` 前缀，不属于契约；消费者按输入输出名绑定。ONNX metadata properties 记录：
 
 - `env_name`；
 - `rllib`；
@@ -137,9 +172,10 @@ Exporter 不搜索文件名，也不创建训练环境。
 - `algo`；
 - `obs_dim`；
 - `action_dim`；
-- `source_checkpoint`。
+- `source_checkpoint`；
+- 算法特定的附加项，例如 APPO GRU actor 的 `hidden_dim`。
 
-公共 validator 从 ONNX Runtime session 读取实际 input/output 名称、dtype 和 shape，不能仅信任 exporter 声明。
+公共 validator 从 ONNX Runtime session 读取实际 input/output 的数量、顺序、名称、dtype 和 shape，逐项与声明比对，不能仅信任 exporter 声明。
 
 ## 5. RSL-RL / Torch / PPO
 
@@ -154,8 +190,8 @@ Runner 入口要求先构造完整 runner 和环境。MotrixLab exporter 已经�
 1. 从 `actor_state_dict` 的 MLP 权重得到 observation/action dimension；
 2. 使用 `RslrlCfg.actor` 和 `obs_groups` 重建 `MLPModel`；
 3. strict load `actor_state_dict`；
-4. 调用 `actor.as_onnx()`；
-5. 使用动态 batch axes 导出。
+4. 调用 `actor.as_onnx()`，并用随机样本核对该导出拷贝与训练出的 actor 一致；
+5. 把拷贝包装为 `OnnxStepPolicy`，交给共享 pipeline 导出。
 
 RSL-RL 的 `_OnnxMLPModel` 会复制 actor 的 `EmpiricalNormalization` 和 MLP。Actor 默认 forward 返回
 deterministic mean，因此无需导出 stochastic sampling path。
@@ -232,7 +268,7 @@ obs
  -> actions
 ```
 
-同步和异步 trainer 产生相同 checkpoint contract，因此共享 `(motrix, torch, fastsac)` exporter。
+同步和异步 trainer 产生相同 checkpoint contract，因此共享 `(motrix, torch, fastsac)` exporter。actor 与 normalizer 组成的确定性模块实现 `OnnxStepPolicy`，经共享 pipeline 导出。
 
 ## 8. Parity validation
 
@@ -243,13 +279,13 @@ obs
 - `atol`，默认 `1e-4`；
 - `rtol`，默认 `1e-5`。
 
-样本包含一条全零 observation 和固定 seed 的标准正态随机输入。公共 validator 检查：
+每个输入的样本包含一条全零向量和固定 seed 的标准正态随机输入。公共 validator 检查：
 
-1. ONNX 恰好有一个输入和一个输出；
-2. 名称、dynamic batch、feature dimension 和 `float32` dtype；
-3. framework reference 与 ONNX 输出 shape；
-4. 两侧输出全部 finite；
-5. `numpy.allclose` 及最大绝对/相对误差。
+1. ONNX 的输入、输出数量与顺序和策略声明一致；
+2. 每个张量的名称、dynamic batch、feature dimension 和 `float32` dtype；
+3. framework reference 与 ONNX 的每个输出 shape；
+4. 两侧每个输出全部 finite；
+5. 对每个输出做 `numpy.allclose` 并记录最大绝对/相对误差。
 
 验证失败时不会写入或覆盖目标 ONNX 文件。
 
@@ -299,9 +335,10 @@ print(result.path, result.report.parity.max_abs_error)
 
 1. 实现 `OnnxPolicyExporter`；
 2. 在对应 `AgentProvider.create_policy_exporter()` 中延迟构造；
-3. 从 typed task config 和 manifest checkpoint 严格恢复 deterministic policy；
-4. 把 observation normalization 烘焙进 ONNX；
-5. 使用真实 framework reference 通过公共 parity validator；
-6. 增加小型 synthetic checkpoint 测试，不提交真实训练 checkpoint。
+3. 从 typed task config 和 manifest checkpoint 严格恢复 deterministic policy，把 observation normalization 烘焙进策略模块；
+4. 让策略模块实现 `OnnxStepPolicy`，调用 `export_step_policy`；不经过 Torch 导出的实现复用 `policy_metadata` 与 `validate_onnx_policy`；
+5. 增加小型 synthetic checkpoint 测试，不提交真实训练 checkpoint。
+
+新增网络形态不改编排代码：在该网络自己的类里声明导出契约即可。
 
 SKRL/JAX 可以复用 SKRL/Torch 的 NumPy weights 到 ONNX graph 路径，只需增加 Flax checkpoint extractor。

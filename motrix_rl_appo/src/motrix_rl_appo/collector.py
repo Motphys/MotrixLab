@@ -22,7 +22,7 @@ from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.perf_timing import timing_scope_from_perf
 from motrix_rl.log.timing import TimingReport, TimingScope
-from motrix_rl.transport.common import bind_flat_params
+from motrix_rl.transport.common import bind_flat_params, flatten_params, load_flat_params
 from motrix_rl.transport.gpu_ipc_ring import GpuIpcTransitionRing
 from motrix_rl.transport.ring import HostTransitionRing
 from motrix_rl.transport.weight_channel import weight_receiver_for
@@ -113,7 +113,12 @@ class ChunkCollector:
         storage_device: torch.device | None = None,
     ) -> None:
         self.env = env
-        self._sample = SamplingExecution(actor, cfg.algorithm.execution, device)
+        self._actor = actor
+        self._hidden: torch.Tensor | None = None
+        if actor.is_recurrent:
+            self._hidden = torch.zeros((env.num_envs, actor.memory_size), dtype=torch.float32, device=device)
+        else:
+            self._sample = SamplingExecution(actor, cfg.algorithm.execution, device)
         self.critic = critic
         self.cfg = cfg
         self.device = device
@@ -130,6 +135,7 @@ class ChunkCollector:
             self.dims.action_dim,
             critic_history=self.dims.critic_history,
             critic_uses_policy=self.dims.critic_uses_policy,
+            memory_size=actor.memory_size,
         )
         self._storage = {
             field.name: torch.empty(schema.slot_shape(field, env.num_envs), dtype=field.dtype, device=storage_device)
@@ -156,6 +162,10 @@ class ChunkCollector:
         before collecting again and overwriting this carrier.
         """
         chunk = self._storage
+        hidden = self._hidden
+        if hidden is not None:
+            # The rollout owns the boundary snapshot; live state survives weight refreshes.
+            chunk["initial_hidden"].copy_(hidden)
         for step in range(self.cfg.rollout_steps):
             # Snapshot borrowed observations directly into rollout storage.
             # Host transport must not upload to the learner device only to
@@ -168,7 +178,10 @@ class ChunkCollector:
             if self._pre_action_critic is not None:
                 self._pre_action_critic.copy_(self.state.obs.value_or_policy)
             with execution_device_context(self.device):
-                actions, logp = self._sample(obs)
+                if hidden is None:
+                    actions, logp = self._sample(obs)
+                else:
+                    actions, logp, hidden = self._actor.sample_step(obs, hidden)
             env_actions = actions.to(self.env_device)
             stored_actions = env_actions if chunk["actions"].device == self.env_device else actions
             chunk["actions"][:, step].copy_(stored_actions)
@@ -201,7 +214,11 @@ class ChunkCollector:
             done = state.done
             chunk["rewards"][:, step].copy_(reward)
             chunk["dones"][:, step].copy_(done)
+            if hidden is not None:
+                mask = chunk["dones"][:, step] if chunk["dones"].device == hidden.device else done.to(hidden.device)
+                hidden.masked_fill_(mask[:, None], 0.0)
             self.state = state
+        self._hidden = hidden
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
         env_metrics = self._metrics.collect_env(self.state.process_metrics())
         episodes = self._metrics.take_episodes()
@@ -245,8 +262,17 @@ class CollectorWorker(Worker):
                 critic = build_critic(self.cfg.critic, dims.critic_dim).to(device).eval()
             modules = {"actor": actor, "critic": critic}
             norms = {"actor_norm": actor.obs_normalizer, "critic_norm": critic.obs_normalizer}
+            # cuDNN owns the GRU weight layout, so a recurrent actor cannot have its
+            # parameters rebound. Its new version lands in one flat snapshot that is
+            # copied into the module once per published version.
+            staged_actor = flatten_params(actor) if device.type == "cuda" and actor.is_recurrent else None
             flat = (
-                {name: bind_flat_params(module) for name, module in modules.items()} if device.type == "cuda" else None
+                None
+                if device.type != "cuda"
+                else {
+                    "actor": bind_flat_params(actor) if staged_actor is None else staged_actor,
+                    "critic": bind_flat_params(critic),
+                }
             )
             receiver = weight_receiver_for(connection.weights, connection.weight_params)
             collector = ChunkCollector(env, actor, critic, self.cfg, device, torch.device(connection.chunk_device))
@@ -255,7 +281,10 @@ class CollectorWorker(Worker):
                 while not self.stop.is_set():
                     cycle_started = time.monotonic()
                     with execution_device_context(device):
+                        previous = receiver.loaded_version
                         receiver.maybe_load(modules, norms, flat)
+                        if staged_actor is not None and receiver.loaded_version != previous:
+                            load_flat_params(actor, staged_actor)
                     weight_load_s = time.monotonic() - cycle_started
                     perf = env.perf
                     perf_owns_enable = not perf.enabled

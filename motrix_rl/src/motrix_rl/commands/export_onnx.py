@@ -10,7 +10,8 @@ from omegaconf import DictConfig
 
 from motrix_rl.cli import run_cli, to_typed_config
 from motrix_rl.config import OnnxExportConfig
-from motrix_rl.deploy import export_onnx
+from motrix_rl.deploy import OnnxExportResult, export_onnx
+from motrix_rl.deploy.api import PolicyTensorSpec
 
 
 def run(cfg: OnnxExportConfig) -> None:
@@ -24,28 +25,30 @@ def run(cfg: OnnxExportConfig) -> None:
         atol=cfg.parity.atol,
         rtol=cfg.parity.rtol,
     )
-    print(
-        json.dumps(
-            {
-                "output": str(result.path),
-                "input": {
-                    "name": result.report.input_spec.name,
-                    "shape": result.report.input_spec.shape,
-                    "dtype": result.report.input_spec.dtype,
-                },
-                "output_tensor": {
-                    "name": result.report.output_spec.name,
-                    "shape": result.report.output_spec.shape,
-                    "dtype": result.report.output_spec.dtype,
-                },
-                "validation_samples": result.report.parity.samples,
-                "max_abs_error": result.report.parity.max_abs_error,
-                "max_rel_error": result.report.parity.max_rel_error,
-            },
-            indent=2,
-            sort_keys=True,
-        )
-    )
+    print(json.dumps(_summary(result), indent=2, sort_keys=True))
+
+
+def _summary(result: OnnxExportResult) -> dict[str, object]:
+    report = result.report
+    summary: dict[str, object] = {
+        "output": str(result.path),
+        "input": _tensor(report.input_spec),
+        "output_tensor": _tensor(report.output_spec),
+        "validation_samples": report.parity.samples,
+        "max_abs_error": report.parity.max_abs_error,
+        "max_rel_error": report.parity.max_rel_error,
+    }
+    if report.extra_outputs:
+        summary["extra_inputs"] = [_tensor(spec) for spec in report.extra_inputs]
+        summary["extra_outputs"] = [
+            {**_tensor(spec), "max_abs_error": parity.max_abs_error, "max_rel_error": parity.max_rel_error}
+            for spec, parity in zip(report.extra_outputs, report.extra_parity, strict=True)
+        ]
+    return summary
+
+
+def _tensor(spec: PolicyTensorSpec) -> dict[str, object]:
+    return {"name": spec.name, "shape": spec.shape, "dtype": spec.dtype}
 
 
 @hydra.main(version_base=None, config_path="pkg://motrix_rl.configs", config_name="export_onnx")

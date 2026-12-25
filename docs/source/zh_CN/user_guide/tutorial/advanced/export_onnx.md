@@ -4,6 +4,8 @@ MotrixLab 可以把一次训练的最佳策略导出为独立的 ONNX 模型。�
 
 导出的模型包含一个名为 `obs` 的输入张量和一个名为 `actions` 的输出张量。两个张量的元素类型都是 `float32`，形状分别为 `[batch_size, observation_dim]` 和 `[batch_size, action_dim]`，其中 `batch_size` 是动态维度。训练时使用的 observation normalization 已包含在模型中，部署时不要再次归一化 observation。
 
+带循环记忆的策略（例如 `algo.actor.gru_hidden_dim` 大于零的 APPO actor）导出的是单步模型，除上述两个张量外还有两个 `float32` 张量，形状均为 `[batch_size, gru_hidden_dim]`：输入 `hidden` 保存处理该观测之前的记忆，输出 `next_hidden` 保存处理之后的记忆。下一步把 `next_hidden` 作为 `hidden` 传入，并在回合结束时把它清零。`mxlab export-deploy` 的部署策略每步只接收一个观测、返回一个动作，不能封装这类模型。
+
 ## 支持范围
 
 当前支持以下训练组合：
@@ -13,7 +15,7 @@ MotrixLab 可以把一次训练的最佳策略导出为独立的 ONNX 模型。�
 | SKRL    | Torch    | PPO     | 策略必须包含至少一个隐藏层和 observation preprocessor                                              |
 | RSL-RL  | Torch    | PPO     | 支持单 `policy` observation group 的 `MLPModel` actor；暂不支持 state-dependent standard deviation |
 | Motrix  | Torch    | FastSAC | 导出 actor 的确定性推理路径                                                                        |
-| Motrix  | Torch    | APPO    | 导出 actor mean，包含训练观测归一化；禁用归一化时使用 identity preprocessing |
+| Motrix  | Torch    | APPO    | 导出 actor mean，包含训练观测归一化；禁用归一化时使用 identity preprocessing；GRU actor 额外带 `hidden` 输入和 `next_hidden` 输出 |
 
 SKRL/JAX checkpoint 暂不支持导出。导出命令接收完整的 run 目录，不接收脱离 `metadata.json` 和 `checkpoints/manifest.json` 的单个 checkpoint 文件。有关 run 目录和最佳策略的说明，参见[训练产物：runs 目录与 checkpoint 结构](../training/runs_and_checkpoints.md)。
 
@@ -81,7 +83,7 @@ mxlab export-onnx \
 
 ## 在 ONNX Runtime 中加载
 
-下面的最小示例从模型规格读取输入输出名称，并执行一批 observation：
+下面的最小示例从模型规格读取输入输出名称，并执行一批 observation，适用于前馈策略；带循环记忆的策略还需要传入 `hidden` 输入，并会在动作之外返回 `next_hidden`：
 
 ```python
 import numpy as np

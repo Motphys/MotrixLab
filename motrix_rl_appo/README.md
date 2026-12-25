@@ -25,6 +25,22 @@ use standard deviation units for both parameterizations. The initial value must
 lie within the configured bounds. Restore checkpoints with their original actor
 configuration; playback and ONNX export still return only the mean.
 
+Set `algo.actor.gru_hidden_dim=256` for a recurrent actor (default `0` keeps the
+feed-forward actor and its checkpoint layout). `build_actor` is the only place
+that maps this field to a class: `Actor` is the feed-forward policy and
+`RecurrentActor` subclasses it with the GRU in front of the shared head. The
+training path asks the actor through `is_recurrent` and `memory_size` instead of
+reading the configuration, so another network shape is a new `Actor` subclass plus
+one branch in `build_actor`. A GRU consumes the configured policy
+input, so select single-frame observations in the environment when history stacking
+is not wanted. The critic stays feed-forward. Each minibatch holds complete rollout
+sequences, so `algo.algorithm.num_mini_batches` must not exceed `num_envs`. Memory
+persists across chunks and resets on episode boundaries; playback maintains it.
+GRU actors require `eager` execution.
+
+`algo.algorithm.separate_grad_clip=true` clips actor and critic gradients to
+`max_grad_norm` independently instead of under one shared cap.
+
 Transition transport defaults to `algo.transition_transport=auto`: collector inference and
 learner on the same CUDA device use a CUDA-IPC ring; other combinations use host
 shared memory. Set `algo.transition_transport=host` or `cuda_ipc` for explicit comparisons.
@@ -64,11 +80,21 @@ The exporter restores the actor from the saved task configuration and selected
 APPO checkpoint, including trained observation normalization (or identity when
 disabled). Load only trusted checkpoints: training artifacts include pickled RNG
 state. Export runs on CPU without the training device; missing actor/normalizer
-state or incompatible architecture settings produce errors. The float32 policy
+state or incompatible architecture settings produce errors. The actor declares
+its step contract and the shared pipeline in `motrix_rl.deploy.torch_onnx` exports
+it; the exporter only restores the actor from the checkpoint. The float32 policy
 accepts dynamic batches in the declared observation/history order and returns raw
-deterministic actor means without task-specific action transforms. The existing
-ONNX Runtime validator checks numerical parity. Full deployment artifact/task
-integration is separate from policy ONNX export.
+deterministic actor means without task-specific action transforms.
+
+A feed-forward actor is `obs -> actions`. A GRU actor is one recurrent step with
+two inputs, `obs` and `hidden`, and two outputs, `actions` and `next_hidden`; the
+caller feeds the returned memory into the next step and zeroes it at episode
+boundaries. Its report lists `hidden`/`next_hidden` under `extra_inputs` and
+`extra_outputs` with one parity entry each, the export summary reports them, and
+the model metadata carries `hidden_dim`. The ONNX Runtime validator checks every
+output. Full deployment artifact/task integration is separate from policy ONNX
+export, and the stateless `onnx/v1` deployment policy component does not wrap
+policies with further step inputs.
 
 The Go2 flat/rough and ANYmal-C flat task recipes default to CUDA Graph with
 fused Adam, matching their validated training configuration:

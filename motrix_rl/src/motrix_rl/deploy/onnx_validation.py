@@ -1,9 +1,9 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared ONNX Runtime parity validation."""
+"""Shared ONNX Runtime parity validation for a declared tensor contract."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
@@ -13,52 +13,84 @@ from motrix_rl.deploy.api import OnnxExportReport, OnnxParityMetrics, PolicyTens
 
 def validate_onnx_policy(
     model: bytes,
-    reference: Callable[[np.ndarray], np.ndarray],
+    reference: Callable[..., np.ndarray | Sequence[np.ndarray]],
     *,
-    observation_size: int,
-    action_size: int,
+    inputs: Sequence[PolicyTensorSpec],
+    outputs: Sequence[PolicyTensorSpec],
     config: OnnxParityConfig,
     source: str,
 ) -> OnnxExportReport:
-    """Validate one single-input policy against its framework reference."""
+    """Check one model against ``reference(*inputs)`` tensor by tensor.
+
+    The model must expose exactly ``inputs`` then ``outputs``, by name, in order
+    and all ``float32``. Every sample of every input is drawn from the standard normal
+    distribution, except that the first sample is all zero so the origin is
+    covered too. The first output is the action and fills the primary report;
+    the remaining outputs are reported as extra outputs.
+    """
     try:
         import onnxruntime as ort
     except ImportError as error:
         raise RuntimeError("ONNX validation requires the 'motrix-rl[onnx]' extra") from error
 
+    if not inputs or not outputs:
+        raise ValueError(f"{source} export declares no input or output tensors")
     session = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
-    inputs = session.get_inputs()
-    outputs = session.get_outputs()
-    if len(inputs) != 1 or len(outputs) != 1:
-        raise ValueError(f"{source} exporter requires one ONNX input and output, got {len(inputs)} and {len(outputs)}")
-
-    input_spec = _tensor_spec(inputs[0], kind="input")
-    output_spec = _tensor_spec(outputs[0], kind="output")
-    expected_input_shape = (None, observation_size)
-    expected_output_shape = (None, action_size)
-    if input_spec.shape != expected_input_shape:
-        raise ValueError(f"{source} ONNX input shape must be {expected_input_shape}, got {input_spec.shape}")
-    if output_spec.shape != expected_output_shape:
-        raise ValueError(f"{source} ONNX output shape must be {expected_output_shape}, got {output_spec.shape}")
-    if input_spec.dtype != "float32" or output_spec.dtype != "float32":
+    actual_inputs, actual_outputs = session.get_inputs(), session.get_outputs()
+    if len(actual_inputs) != len(inputs) or len(actual_outputs) != len(outputs):
         raise ValueError(
-            f"{source} ONNX tensors must be float32, got input={input_spec.dtype}, output={output_spec.dtype}"
+            f"{source} exporter requires {len(inputs)} ONNX input(s) and {len(outputs)} output(s), "
+            f"got {len(actual_inputs)} and {len(actual_outputs)}"
         )
+    specs = [*inputs, *outputs]
+    for declared, value in zip(specs, [*actual_inputs, *actual_outputs], strict=True):
+        actual = _tensor_spec(value)
+        if actual.name != declared.name:
+            raise ValueError(f"{source} ONNX tensor must be named {declared.name!r}, got {actual.name!r}")
+        if actual.shape != declared.shape or actual.dtype != declared.dtype:
+            raise ValueError(
+                f"{source} ONNX tensor {declared.name!r} must be {declared.dtype} {declared.shape}, "
+                f"got {actual.dtype} {actual.shape}"
+            )
 
     generator = np.random.default_rng(config.seed)
-    observations = generator.standard_normal((config.samples, observation_size), dtype=np.float32)
-    observations[0].fill(0.0)
-    expected = np.asarray(reference(observations), dtype=np.float32)
-    actual = np.asarray(session.run([output_spec.name], {input_spec.name: observations})[0], dtype=np.float32)
-    expected_shape = (config.samples, action_size)
-    if expected.shape != expected_shape:
-        raise ValueError(f"{source} reference output shape must be {expected_shape}, got {expected.shape}")
-    if actual.shape != expected_shape:
-        raise ValueError(f"{source} ONNX output shape must be {expected_shape}, got {actual.shape}")
+    feeds = {}
+    for spec in inputs:
+        values = generator.standard_normal((config.samples, *spec.shape[1:]), dtype=np.float32)
+        values[0].fill(0.0)
+        feeds[spec.name] = values
+    expected = reference(*(feeds[spec.name] for spec in inputs))
+    if isinstance(expected, np.ndarray):
+        expected = (expected,)
+    if len(expected) != len(outputs):
+        raise ValueError(f"{source} reference returned {len(expected)} output(s) for {len(outputs)} declared output(s)")
+    actual_values = session.run([spec.name for spec in outputs], feeds)
+
+    parities = tuple(
+        _parity(source, spec.name, np.asarray(actual), np.asarray(wanted), (config.samples, *spec.shape[1:]), config)
+        for spec, wanted, actual in zip(outputs, expected, actual_values, strict=True)
+    )
+    return OnnxExportReport(
+        input_spec=inputs[0],
+        output_spec=outputs[0],
+        parity=parities[0],
+        extra_inputs=tuple(inputs[1:]),
+        extra_outputs=tuple(outputs[1:]),
+        extra_parity=parities[1:],
+    )
+
+
+def _parity(
+    source: str, name: str, actual: np.ndarray, expected: np.ndarray, shape: tuple[int, ...], config: OnnxParityConfig
+) -> OnnxParityMetrics:
+    if expected.shape != shape:
+        raise ValueError(f"{source} reference output {name!r} shape must be {shape}, got {expected.shape}")
+    if actual.shape != shape:
+        raise ValueError(f"{source} ONNX output {name!r} shape must be {shape}, got {actual.shape}")
     if not np.all(np.isfinite(expected)):
-        raise ValueError(f"{source} reference output contains NaN or Inf")
+        raise ValueError(f"{source} reference output {name!r} contains NaN or Inf")
     if not np.all(np.isfinite(actual)):
-        raise ValueError(f"{source} ONNX output contains NaN or Inf")
+        raise ValueError(f"{source} ONNX output {name!r} contains NaN or Inf")
 
     difference = np.abs(actual - expected)
     max_abs_error = float(difference.max(initial=0.0))
@@ -66,23 +98,15 @@ def validate_onnx_policy(
     max_rel_error = float(relative.max(initial=0.0))
     if not np.allclose(actual, expected, atol=config.atol, rtol=config.rtol):
         raise ValueError(
-            f"{source}/ONNX parity failed: max_abs_error={max_abs_error:.8g}, "
+            f"{source}/ONNX parity failed for {name!r}: max_abs_error={max_abs_error:.8g}, "
             f"max_rel_error={max_rel_error:.8g}, atol={config.atol}, rtol={config.rtol}"
         )
-    return OnnxExportReport(
-        input_spec=input_spec,
-        output_spec=output_spec,
-        parity=OnnxParityMetrics(
-            samples=config.samples,
-            max_abs_error=max_abs_error,
-            max_rel_error=max_rel_error,
-        ),
-    )
+    return OnnxParityMetrics(samples=config.samples, max_abs_error=max_abs_error, max_rel_error=max_rel_error)
 
 
-def _tensor_spec(value, *, kind: str) -> PolicyTensorSpec:
+def _tensor_spec(value) -> PolicyTensorSpec:
     shape = tuple(dimension if isinstance(dimension, int) else None for dimension in value.shape)
     dtype = {"tensor(float)": "float32"}.get(value.type, value.type)
     if not value.name:
-        raise ValueError(f"ONNX {kind} name must be non-empty")
+        raise ValueError("ONNX tensor names must be non-empty")
     return PolicyTensorSpec(name=value.name, shape=shape, dtype=dtype)

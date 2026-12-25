@@ -16,12 +16,15 @@ class NetworkCfg:
     std_type: str = "log"
     std_range: tuple[float, float] | None = None
     state_dependent_std: bool = False
+    gru_hidden_dim: int = 0
 
     def __post_init__(self) -> None:
         if any(width <= 0 for width in self.hidden_dims):
             raise ValueError("hidden_dims must contain positive widths")
         if self.activation not in ("elu", "relu", "tanh"):
             raise ValueError("activation must be elu, relu or tanh")
+        if self.gru_hidden_dim < 0:
+            raise ValueError("gru_hidden_dim must be nonnegative")
         if self.std_type not in ("log", "scalar"):
             raise ValueError("std_type must be log or scalar")
         if not math.isfinite(self.init_noise_std) or self.init_noise_std <= 0:
@@ -51,6 +54,7 @@ class AlgorithmCfg:
     pg_rho_clip: float = 1.0
     worker_target_clip: float = 2.0
     target_update_interval: int = 1
+    separate_grad_clip: bool = False
     schedule: str = "adaptive"
     desired_kl: float = 0.01
     execution: str = "eager"
@@ -97,6 +101,10 @@ class AppoCfg:
     worker_timeout: float = 120.0
 
     def __post_init__(self) -> None:
+        if self.critic.gru_hidden_dim:
+            raise ValueError("APPO supports a GRU only on the actor")
+        if self.actor.gru_hidden_dim and self.algorithm.execution != "eager":
+            raise ValueError("APPO GRU requires eager execution")
         if self.transition_transport not in ("auto", "host", "cuda_ipc"):
             raise ValueError("transition_transport must be auto, host or cuda_ipc")
         if self.weight_transport not in ("auto", "host", "cuda_ipc"):
