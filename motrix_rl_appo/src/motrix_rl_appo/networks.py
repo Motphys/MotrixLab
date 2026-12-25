@@ -204,8 +204,23 @@ class RecurrentActor(Actor):
         The standard deviation expands to the mean shape so sequence and
         feed-forward objectives share one layout.
         """
-        inputs = self.obs_normalizer(obs)
         steps, lanes = dones.shape
+        if obs.is_cuda and not torch.is_grad_enabled() and lanes > 512:
+            # Bound snapshot workspace without changing the temporal extent of
+            # cuDNN calls. Single-step calls can use different TF32 kernels.
+            masks = dones.split(512, dim=1)
+            counts = torch.stack([mask[:-1].sum() for mask in masks]).tolist()
+            means, stds = [], []
+            for x, h, mask, count in zip(obs.split(512, dim=1), hidden.split(512), masks, counts, strict=True):
+                # Reuse fixed-capacity packing to avoid a new allocation size per
+                # reset count. Overflow uses the regular dense-reset path below.
+                replay = self.graph_sequence_params if count <= h.shape[0] else self.sequence_params
+                mean, std = replay(x, h, mask)
+                means.append(mean)
+                stds.append(std)
+            return torch.cat(means, dim=1), torch.cat(stds, dim=1)
+
+        inputs = self.obs_normalizer(obs)
         # Each boundary creates a new sequence, starting immediately after the terminal action.
         times, envs = dones[:-1].nonzero(as_tuple=True)
         if not times.numel():
