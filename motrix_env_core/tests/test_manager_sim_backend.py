@@ -1937,3 +1937,101 @@ def test_manager_frontend_does_not_import_motrixsim() -> None:
     code = "import sys\nimport motrix_env_core.manager.env\nsys.exit(0 if 'motrixsim' not in sys.modules else 1)\n"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_manager_env_restores_common_steps_in_place_before_first_reset() -> None:
+    @configclass
+    class _ScalarSharedCfg(SharedDataCfg):
+        def __call__(self, ctx: BuildContext) -> torch.Tensor:
+            return torch.full((ctx.num_envs,), -1.0)
+
+    def record_startup(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["startup"][env_ids] = ctx.common_steps.float()
+
+    def record_episode_reset(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["episode_reset"][env_ids] = ctx.common_steps.float()
+
+    def record_sim_reset(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        ctx.shared["sim_reset"][env_ids] = ctx.common_steps.float()
+
+    @dataclass(frozen=True)
+    class _ProgressCommand(CommandTerm):
+        seen_on_reset: torch.Tensor
+
+        def update(self, ctx: ManagerContext) -> None:
+            pass
+
+        def advance(self, ctx: ManagerContext) -> None:
+            self.command[:, 0] = ctx.common_steps.float()
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+            self.seen_on_reset[env_ids, 0] = ctx.common_steps.float()
+            self.command[env_ids, 0] = ctx.common_steps.float()
+
+    @configclass
+    class _ProgressCommandCfg(CommandCfg):
+        def __call__(self, ctx: BuildContext) -> CommandTerm:
+            return _ProgressCommand(
+                command=torch.zeros((ctx.num_envs, 1), dtype=torch.float32),
+                seen_on_reset=torch.full((ctx.num_envs, 1), -1.0, dtype=torch.float32),
+            )
+
+    def common_steps_obs(ctx: ManagerContext) -> torch.Tensor:
+        return ctx.common_steps.float().expand(ctx.env_id.shape[0], 1)
+
+    cfg = _FakeManagerCfg(
+        commands={"progress": _ProgressCommandCfg()},
+        shared={name: _ScalarSharedCfg() for name in ("startup", "episode_reset", "sim_reset")},
+        events={
+            "startup_progress": FuncEventCfg(mode="startup", func=record_startup),
+            "episode_progress": FuncEventCfg(mode="episode_reset", func=record_episode_reset),
+            "sim_progress": FuncEventCfg(mode="sim_reset", func=record_sim_reset),
+        },
+        observations={
+            "policy": ManagerObservationGroupCfg(
+                terms={"progress": FuncObservationCfg(func=common_steps_obs)},
+            )
+        },
+    )
+
+    env = ManagerEnv(cfg, num_envs=4, backend="fake-manager")
+    clock = env.common_steps
+    assert env._manager_context.common_steps is clock
+
+    env.set_common_steps(100_000)
+    assert env.common_steps is clock
+    assert env._manager_context.common_steps is clock
+    assert env._manager_context.common_steps.item() == 100_000
+
+    initial = env.reset()
+    shared = env._manager_context.shared
+    cmd = env.command_terms["progress"]
+    assert isinstance(cmd, _ProgressCommand)
+    assert shared["startup"].tolist() == [100_000.0] * 4
+    assert shared["episode_reset"].tolist() == [100_000.0] * 4
+    assert shared["sim_reset"].tolist() == [100_000.0] * 4
+    assert cmd.seen_on_reset[:, 0].tolist() == [100_000.0] * 4
+    assert initial.obs.policy[:, 0].tolist() == [100_000.0] * 4
+    assert initial.episode_steps.tolist() == [0, 0, 0, 0]
+
+    stepped = env.step(torch.zeros(4, 1))
+    assert clock.item() == 100_001
+    assert stepped.episode_steps.tolist() == [1, 1, 1, 1]
+    assert stepped.obs.policy[:, 0].tolist() == [100_001.0] * 4
+
+    # Partial episode reset preserves common_steps and restarts only selected episode counters.
+    partial = env.reset(torch.tensor([1]))
+    assert clock.item() == 100_001
+    assert partial.episode_steps.tolist() == [1, 0, 1, 1]
+    assert partial.obs.policy[:, 0].tolist() == [100_001.0] * 4
+
+    # Simulator-only reset preserves both common_steps and episode_steps.
+    sim_only = env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=torch.tensor([2]))
+    assert clock.item() == 100_001
+    assert sim_only.episode_steps.tolist() == [1, 0, 1, 1]
+
+    # Full reset preserves common_steps and restarts all episode counters.
+    restarted = env.reset()
+    assert clock.item() == 100_001
+    assert restarted.episode_steps.tolist() == [0, 0, 0, 0]
+    assert restarted.obs.policy[:, 0].tolist() == [100_001.0] * 4

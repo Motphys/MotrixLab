@@ -488,3 +488,35 @@ def test_direct_env_uses_configured_backend_with_explicit_override() -> None:
     assert isinstance(_FakeDirectEnv(_FakeDirectCfg(backend="fake-direct"), 2).sim, _FakeBackend)
     cfg = _FakeDirectCfg(backend="not-registered")
     assert isinstance(_FakeDirectEnv(cfg, 2, backend="fake-direct").sim, _FakeBackend)
+
+
+def test_direct_env_restores_common_steps_before_first_reset() -> None:
+    reset_seen: list[int] = []
+
+    class ProgressDirectEnv(_FakeDirectEnv):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
+            reset_seen.append(int(self.common_steps.item()))
+            super()._reset_idx(env_ids)
+
+        def compute_observation(self, state: ArrayEnvState) -> None:
+            super().compute_observation(state)
+            state.obs.policy[:, 0] = self.common_steps.float()
+
+    env = ProgressDirectEnv(_FakeDirectCfg(), 3, backend="fake-direct")
+    clock = env.common_steps
+    env.set_common_steps(100_000)
+    assert env.common_steps is clock
+
+    initial = env.reset()
+    assert reset_seen == [100_000]
+    assert initial.episode_steps.tolist() == [0, 0, 0]
+    assert initial.obs.policy[:, 0].tolist() == [100_000.0] * 3
+
+    stepped = env.step(torch.zeros(3, 2))
+    assert clock.item() == 100_001
+    assert stepped.episode_steps.tolist() == [1, 1, 1]
+    assert stepped.obs.policy[:, 0].tolist() == [100_001.0] * 3
+
+    env.reset(torch.tensor([1]))
+    assert clock.item() == 100_001
+    assert env.state.episode_steps.tolist() == [1, 0, 1]
