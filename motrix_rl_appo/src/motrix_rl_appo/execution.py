@@ -76,9 +76,18 @@ class MinibatchExecution:
         self.optimizer = optimizer
         self.cfg = cfg
         self.parameters = list(actor.parameters()) + list(critic.parameters())
-        self.loss: Callable[..., tuple[torch.Tensor, torch.Tensor]] = self.objective
+        self.loss: Callable[..., tuple[torch.Tensor, torch.Tensor]] = (
+            self.objective_sequence if actor.is_recurrent else self.objective
+        )
+        if actor.is_recurrent and cfg.execution == "cuda_graph":
+            self.loss = self._graph_objective
         if cfg.execution == "compile":
-            self.loss = torch.compile(self.objective, fullgraph=True)
+            if actor.is_recurrent:
+                # Keep variable-length packing and cuDNN outside Dynamo. The critic
+                # and loss see the original [time, lanes] layout for every reset pattern.
+                self._surrogate = torch.compile(self._surrogate, fullgraph=True, dynamic=False)
+            else:
+                self.loss = torch.compile(self.objective, fullgraph=True)
         self.graph: torch.cuda.CUDAGraph | None = None
         self.inputs: tuple[torch.Tensor, ...] = ()
         self.metrics: torch.Tensor
@@ -143,6 +152,14 @@ class MinibatchExecution:
             old_std,
         )
 
+    def _graph_objective(self, obs: torch.Tensor, *rest: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        mean, std = self.actor.graph_sequence_params(obs, rest[-2], rest[-1])
+        return self._surrogate(mean, std, *rest[:-2])
+
+    def dense_step(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        """Use the regular variable-length unroll when the static packing budget is exceeded."""
+        return self._step(self.objective_sequence, inputs)
+
     def _surrogate(
         self,
         mean: torch.Tensor,
@@ -194,10 +211,6 @@ class MinibatchExecution:
 
     def step(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
         return self._step(self.loss, inputs)
-
-    def step_sequence(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
-        """Recurrent actors are eager-only, so sequences never go through compiled or captured execution."""
-        return self._step(self.objective_sequence, inputs)
 
     def _step(self, loss: Callable[..., tuple[torch.Tensor, torch.Tensor]], inputs: tuple[torch.Tensor, ...]):
         self.optimizer.zero_grad(set_to_none=True)

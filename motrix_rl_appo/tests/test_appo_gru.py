@@ -1,6 +1,9 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+from copy import deepcopy
+
 import pytest
 import torch
 from motrix_rl_appo.config import AlgorithmCfg, AppoCfg, NetworkCfg
@@ -100,8 +103,6 @@ def test_gru_replays_behaviour_across_resets_and_learns_from_whole_lanes(depende
 
 
 def test_invalid_gru_config_rejected() -> None:
-    with pytest.raises(ValueError, match="eager"):
-        AppoCfg(actor=NetworkCfg(gru_hidden_dim=8), algorithm=AlgorithmCfg(execution="compile"))
     with pytest.raises(ValueError, match="actor"):
         AppoCfg(critic=NetworkCfg(gru_hidden_dim=8))
     with pytest.raises(ValueError, match="nonnegative"):
@@ -125,3 +126,84 @@ def test_actor_class_is_selected_by_the_factory_and_memory_free_calls_are_reject
 def test_recurrent_actor_rejects_a_zero_memory_width() -> None:
     with pytest.raises(ValueError, match="positive gru_hidden_dim"):
         RecurrentActor(NetworkCfg(hidden_dims=[8]), 3, 2)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("APPO_TEST_CUDA") != "1" or not torch.cuda.is_available(), reason="opt-in CUDA")
+@pytest.mark.parametrize("dependent_std", [False, True])
+def test_cuda_snapshot_replay_matches_bptt_without_mutating_memory(dependent_std: bool) -> None:
+    torch.manual_seed(43)
+    actor = build_actor(NetworkCfg(hidden_dims=[16], gru_hidden_dim=16, state_dependent_std=dependent_std), 5, 3).cuda()
+    lanes = 1031  # Two full replay tiles and a partial tail.
+    obs = torch.randn(lanes, 8, 5, device="cuda").transpose(0, 1)
+    initial = torch.randn(lanes, 16, device="cuda")
+    saved = initial.clone()
+    dones = torch.zeros(8, lanes, device="cuda", dtype=torch.bool)
+    with torch.backends.cudnn.flags(enabled=True, allow_tf32=False):
+        for count in (0, 3, lanes, 7 * lanes):
+            dones.zero_()
+            dones.view(-1)[torch.randperm(7 * lanes, device="cuda")[:count]] = True
+            dones[-1] = True
+            expected = actor.sequence_params(obs, initial, dones)
+            with torch.no_grad():
+                actual = actor.sequence_params(obs, initial, dones)
+            torch.testing.assert_close(actual, expected, atol=3e-6, rtol=3e-5)
+            torch.testing.assert_close(initial, saved, atol=0, rtol=0)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("APPO_TEST_CUDA") != "1" or not torch.cuda.is_available(), reason="opt-in CUDA")
+@pytest.mark.parametrize("execution", ["compile", "cuda_graph"])
+def test_gru_updates_match_eager_across_boundaries_and_checkpoint(execution: str) -> None:
+    def make(mode: str) -> APPOLearner:
+        cfg = AppoCfg(
+            actor=NetworkCfg(hidden_dims=[16], gru_hidden_dim=16),
+            critic=NetworkCfg(hidden_dims=[16]),
+            algorithm=AlgorithmCfg(
+                execution=mode,
+                fused_optimizer=True,
+                num_mini_batches=2,
+                num_learning_epochs=2,
+                schedule="fixed",
+                separate_grad_clip=True,
+            ),
+        )
+        return APPOLearner(cfg, 5, 7, 3, "cuda")
+
+    torch.manual_seed(5)
+    eager, accelerated = make("eager"), make(execution)
+    accelerated.load_state_dict(eager.state_dict())
+    with torch.backends.cudnn.flags(enabled=True, allow_tf32=False):
+        for index, resets in enumerate(([], [0], list(range(7)), [1, 3], [])):
+            obs = torch.randn(8, 6, 5, device="cuda")
+            hidden = torch.randn(6, 16, device="cuda")
+            dones = torch.zeros(8, 6, dtype=torch.bool, device="cuda")
+            dones[resets, :] = True
+            dones[-1] = True
+            if index == 3:
+                # Loading replaces optimizer storage and invalidates captured pointers.
+                accelerated.load_state_dict(deepcopy(eager.state_dict()))
+                dones[:, 1:] = False
+            with torch.no_grad():
+                mean, std = eager.actor.sequence_params(obs, hidden, dones)
+                distribution = torch.distributions.Normal(mean, std)
+                actions = distribution.sample()
+            data = dict(
+                obs=obs,
+                critic_obs=torch.randn(8, 6, 7, device="cuda"),
+                last_critic_obs=torch.randn(6, 7, device="cuda"),
+                initial_hidden=hidden,
+                dones=dones,
+                actions=actions,
+                behaviour_logp=distribution.log_prob(actions).sum(-1),
+                rewards=torch.randn(8, 6, device="cuda"),
+            )
+            rng = torch.cuda.get_rng_state()
+            expected = eager.update(data)
+            expected_rng = torch.cuda.get_rng_state()
+            torch.cuda.set_rng_state(rng)
+            actual = accelerated.update(data)
+            assert torch.equal(torch.cuda.get_rng_state(), expected_rng)
+            assert actual == pytest.approx(expected, abs=3e-5, rel=3e-4)
+            for key in ("actor", "critic", "target_actor", "optimizer"):
+                torch.testing.assert_close(accelerated.state_dict()[key], eager.state_dict()[key], atol=3e-6, rtol=3e-5)
