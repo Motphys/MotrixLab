@@ -36,7 +36,11 @@ input, so select single-frame observations in the environment when history stack
 is not wanted. The critic stays feed-forward. Each minibatch holds complete rollout
 sequences, so `algo.algorithm.num_mini_batches` must not exceed `num_envs`. Memory
 persists across chunks and resets on episode boundaries; playback maintains it.
-GRU actors require `eager` execution.
+For GRU actors, `compile` compiles the critic and loss together while the actor,
+sequence packing and collector sampling stay eager. `cuda_graph` captures the learner
+minibatch update instead and requires `fused_optimizer=true` and `num_envs` divisible
+by `num_mini_batches`. A minibatch with more internal episode boundaries than lanes
+uses the variable-length eager update. Collector sampling stays eager in both modes.
 
 `algo.algorithm.separate_grad_clip=true` clips actor and critic gradients to
 `max_grad_norm` independently instead of under one shared cap.
@@ -112,7 +116,7 @@ falls back to `compile`, logging the requested mode, resolved mode and device be
 is a device preference, not per-run autotuning; compilation errors still propagate rather than silently falling back.
 The saved task recipe retains the requested mode, while startup logs record the resolved mode.
 
-`execution=compile` compiles both the learner loss and collector sampling on CPU, CUDA and MPS.
+For feed-forward actors, `execution=compile` compiles both the learner loss and collector sampling on CPU, CUDA and MPS.
 `cuda_graph` captures learner minibatch updates and uses compiled collector sampling; it does not capture the
 collector or environment step. `eager` retains eager execution on both sides.
 MPS supports the compiled path with native fused Adam. Tensor sampling preserves the Gaussian policy but may

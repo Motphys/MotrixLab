@@ -55,7 +55,8 @@ Actor 的构型由 `NetworkCfg` 描述，`build_actor` 是唯一把配置映射�
 - Collector 在策略设备上为每个环境保留一份记忆，跨 rollout chunk 延续，回合结束后对应行清零；每个 chunk 通过既有的 transition ring 携带 chunk 起点的记忆，host 与 CUDA-IPC 传输相同。
 - Learner 从 chunk 起点的记忆出发重放整段序列，按截断 BPTT 计算梯度；回合边界切断记忆和梯度。稀疏重置把序列重新打包成一批，密集重置沿时间切分，避免填充随 rollout 长度平方增长。
 - 一个 minibatch 是若干环境的完整序列，因此 `num_mini_batches` 不能超过 `num_envs`。
-- 循环 actor 只支持 `eager` 执行；Critic 不支持循环结构，配置阶段报错。
+- 循环 actor 的采集始终使用 `eager`。Learner 选择 `compile` 时，GRU、序列重排和 actor 输出头保持原生执行，仅将 Critic 与损失函数编译为一张图。重排后的输出恢复为 `[time, lanes, ...]`，重置数量不改变编译输入的形状。Critic 不支持循环结构。
+- `cuda_graph` 要求使用 fused Adam，且环境数能被 minibatch 数整除。Learner 每个 epoch 检查各 minibatch 的内部回合边界数；边界数不超过该批环境数时，以固定容量打包并回放更新图，否则该批使用动态长度的 eager 更新。
 
 新增构型时实现一个新的 `Actor` 子类并在 `build_actor` 中选择，不在类内部按开关分支，也不修改 collector、learner 与传输。
 
@@ -63,7 +64,7 @@ Actor 的构型由 `NetworkCfg` 描述，`build_actor` 是唯一把配置映射�
 
 `algorithm.execution` 选择 `eager`、`compile` 或 `cuda_graph`；通用 provider 与 CartPole 默认 eager/unfused，保持 CPU 可用。Go2 flat、Go2 rough、ANYmal-C flat 三个已完成效果验证的任务配方默认 `cuda_graph` + `fused_optimizer=true`，无需额外CLI覆写即可使用实测配置。启动时保留当前设备支持的 execution；CPU/MPS learner 收到 `cuda_graph` 请求时，统一解析为优选的 `compile`，在创建两侧执行器前输出 warning，并在 learner 持久日志记录 requested/resolved 模式与设备。collector 和 learner 使用同一份解析后配置；任务快照保留原始请求。该策略不是现场性能自动调优，也不承诺每个任务上最快；编译或运行错误继续传播，不捕获任意异常再降级。算法目标、adaptive KL 调整频率、每 epoch 随机 minibatch、梯度裁剪、normalizer/target 发布边界与 checkpoint 不因模式改变。
 
-loss 使用解析 Gaussian log-probability、entropy、KL 的 tensor-only 核心，避免 distribution 分派与 Python 数值分支造成 graph break。`compile` 在 CPU/CUDA/MPS 上编译 fullgraph tensor loss 与 collector 张量采样；`cuda_graph` 捕获 learner minibatch 更新，并在 CUDA collector 上捕获已编译的采样；CPU/MPS collector 仍使用编译采样，不捕获环境步进；`eager` 两侧均使用 eager。采样以 `mean + std * randn_like(mean)` 构造 detached action，再计算同一 action 的可导 Gaussian log-prob；分布与目标公式不变，但随机数消耗可与 distribution-based 采样不同。编译采样读取原位更新的参数及 normalizer，权重仍仅在 rollout 边界加载。CUDA collector 在参数完成 flat storage 绑定后惰性捕获，持有固定地址的自有 observation 输入与 action/log-prob 输出；每步先复制输入再 replay，下一次 replay 前必须完成 action 的环境设备复制与 carrier 保存。warmup/capture 后恢复 RNG，只有实际采样推进随机流；后续同流原位权重与 normalizer 更新直接对已捕获图可见，不按 rollout 重新捕获。
+loss 使用解析 Gaussian log-probability、entropy、KL 的 tensor-only 核心，避免 distribution 分派与 Python 数值分支造成 graph break。对于前馈 actor，`compile` 在 CPU/CUDA/MPS 上编译 fullgraph tensor loss 与 collector 张量采样；`cuda_graph` 捕获 learner minibatch 更新，并在 CUDA collector 上捕获已编译的采样；CPU/MPS collector 仍使用编译采样，不捕获环境步进；`eager` 两侧均使用 eager。采样以 `mean + std * randn_like(mean)` 构造 detached action，再计算同一 action 的可导 Gaussian log-prob；分布与目标公式不变，但随机数消耗可与 distribution-based 采样不同。编译采样读取原位更新的参数及 normalizer，权重仍仅在 rollout 边界加载。CUDA collector 在参数完成 flat storage 绑定后惰性捕获，持有固定地址的自有 observation 输入与 action/log-prob 输出；每步先复制输入再 replay，下一次 replay 前必须完成 action 的环境设备复制与 carrier 保存。warmup/capture 后恢复 RNG，只有实际采样推进随机流；后续同流原位权重与 normalizer 更新直接对已捕获图可见，不按 rollout 重新捕获。
 
 fused Adam 合并 optimizer kernel；MPS 支持 native fused Adam，checkpoint 恢复时 fused optimizer 的 step counter 保留在参数设备。metrics 在 device 累加，完整 update 结束后统一回传；adaptive LR 是 device tensor，通过 torch.where 实现同样逐 minibatch 调度。非 fused optimizer 的后端实现仍可能读取 host 标量，不能仅凭调度公式在 device 上就宣称没有 minibatch 同步。
 

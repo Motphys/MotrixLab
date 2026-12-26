@@ -103,8 +103,6 @@ class AppoCfg:
     def __post_init__(self) -> None:
         if self.critic.gru_hidden_dim:
             raise ValueError("APPO supports a GRU only on the actor")
-        if self.actor.gru_hidden_dim and self.algorithm.execution != "eager":
-            raise ValueError("APPO GRU requires eager execution")
         if self.transition_transport not in ("auto", "host", "cuda_ipc"):
             raise ValueError("transition_transport must be auto, host or cuda_ipc")
         if self.weight_transport not in ("auto", "host", "cuda_ipc"):

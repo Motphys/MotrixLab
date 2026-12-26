@@ -29,8 +29,9 @@ from motrix_rl.worker import WorkerRuntime
 
 
 @pytest.mark.parametrize("device", ["cpu", "mps"])
-def test_unsupported_cuda_graph_resolves_without_mutating_request(device: str, caplog) -> None:
-    cfg = AppoCfg()
+@pytest.mark.parametrize("gru_hidden_dim", [0, 8])
+def test_unsupported_cuda_graph_resolves_without_mutating_request(device: str, gru_hidden_dim: int, caplog) -> None:
+    cfg = AppoCfg(actor=NetworkCfg(gru_hidden_dim=gru_hidden_dim))
     cfg.algorithm = replace(cfg.algorithm, execution="cuda_graph", fused_optimizer=True)
     resolved = resolve_execution_config(cfg, torch.device(device))
     assert resolved.algorithm.execution == "compile"

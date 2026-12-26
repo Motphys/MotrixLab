@@ -204,8 +204,23 @@ class RecurrentActor(Actor):
         The standard deviation expands to the mean shape so sequence and
         feed-forward objectives share one layout.
         """
-        inputs = self.obs_normalizer(obs)
         steps, lanes = dones.shape
+        if obs.is_cuda and not torch.is_grad_enabled() and lanes > 512:
+            # Bound snapshot workspace without changing the temporal extent of
+            # cuDNN calls. Single-step calls can use different TF32 kernels.
+            masks = dones.split(512, dim=1)
+            counts = torch.stack([mask[:-1].sum() for mask in masks]).tolist()
+            means, stds = [], []
+            for x, h, mask, count in zip(obs.split(512, dim=1), hidden.split(512), masks, counts, strict=True):
+                # Reuse fixed-capacity packing to avoid a new allocation size per
+                # reset count. Overflow uses the regular dense-reset path below.
+                replay = self.graph_sequence_params if count <= h.shape[0] else self.sequence_params
+                mean, std = replay(x, h, mask)
+                means.append(mean)
+                stds.append(std)
+            return torch.cat(means, dim=1), torch.cat(stds, dim=1)
+
+        inputs = self.obs_normalizer(obs)
         # Each boundary creates a new sequence, starting immediately after the terminal action.
         times, envs = dones[:-1].nonzero(as_tuple=True)
         if not times.numel():
@@ -222,20 +237,40 @@ class RecurrentActor(Actor):
                 start = end
             states = torch.cat(outputs)
         else:
-            starts = torch.cat((times.new_zeros(lanes), times + 1))
-            columns = torch.cat((torch.arange(lanes, device=obs.device), envs))
-            t = torch.arange(steps, device=obs.device)[:, None]
-            padded = inputs[(starts + t).clamp_max(steps - 1), columns]
-            initial = torch.cat((hidden, hidden.new_zeros(times.numel(), hidden.shape[-1])))
-            packed, _ = self.gru(padded, initial.unsqueeze(0))
-            # Select only valid prefixes. Padding never contributes to outputs or gradients.
-            sequence = dones.new_zeros((steps, lanes), dtype=torch.long)
-            sequence[0] = columns[:lanes]
-            sequence[times + 1, envs] = torch.arange(lanes, len(columns), device=obs.device)
-            sequence = sequence.cummax(0).values
-            states = packed[t - starts[sequence], sequence]
+            states = self._packed_states(inputs, hidden, times, envs)
         mean, std = self._head(states)
         return mean, std.expand_as(mean)
+
+    def graph_sequence_params(
+        self, obs: torch.Tensor, hidden: torch.Tensor, dones: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Replay at most one extra sequence per lane on average (checked before capture/replay)."""
+        lanes = dones.shape[1]
+        resets = torch.nonzero_static(dones[:-1], size=lanes, fill_value=-1)
+        times, envs = resets.unbind(1)
+        states = self._packed_states(self.obs_normalizer(obs), hidden, times, envs)
+        mean, std = self._head(states)
+        return mean, std.expand_as(mean)
+
+    def _packed_states(
+        self, inputs: torch.Tensor, hidden: torch.Tensor, times: torch.Tensor, envs: torch.Tensor
+    ) -> torch.Tensor:
+        steps, lanes = inputs.shape[:2]
+        starts = torch.cat((times.new_zeros(lanes), times + 1))
+        columns = torch.cat((torch.arange(lanes, device=inputs.device), envs))
+        t = torch.arange(steps, device=inputs.device)[:, None]
+        padded = inputs[(starts + t).clamp_max(steps - 1), columns]
+        initial = torch.cat((hidden, hidden.new_zeros(times.numel(), hidden.shape[-1])))
+        packed, _ = self.gru(padded, initial.unsqueeze(0))
+        # Sequence IDs increase in time order. Route unused (-1, -1) entries
+        # to a scratch row after the last step, never to an actual lane.
+        sequence = times.new_zeros((steps + 1, lanes))
+        sequence[0] = columns[:lanes]
+        rows = torch.where(times < 0, steps, times + 1)
+        destinations = torch.where(times < 0, columns[: times.numel()], envs)
+        sequence[rows, destinations] = torch.arange(lanes, len(columns), device=inputs.device)
+        sequence = sequence[:-1].cummax(0).values
+        return packed[t - starts[sequence], sequence]
 
     def export_inputs(self) -> tuple[PolicyTensorSpec, ...]:
         return (
