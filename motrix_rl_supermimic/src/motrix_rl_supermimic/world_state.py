@@ -128,6 +128,24 @@ class StateRepresentation(ABC, Generic[StateT]):
         """Apply predicted delta to one decoded state slice."""
         raise NotImplementedError
 
+    def advance(
+        self,
+        state: StateT,
+        prediction: torch.Tensor,
+        action: torch.Tensor,
+        context: torch.Tensor,
+        *,
+        structured: bool = False,
+        dt: float = 0.02,
+    ) -> StateT:
+        """Advance one decoded state slice with access to the step action and context.
+
+        Learned representations override :meth:`integrate`; deterministic state slices
+        with ``prediction_dim == 0`` override :meth:`advance` directly.
+        """
+        del action, context
+        return self.integrate(state, prediction, structured=structured, dt=dt)
+
     @abstractmethod
     def delta(self, state: StateT, next_state: StateT) -> torch.Tensor:
         """Encode the relative change between decoded state slices."""
@@ -258,6 +276,73 @@ class BernoulliState(EuclideanState):
         return prediction.sigmoid()
 
 
+@dataclass(frozen=True)
+class DeterministicState(StateRepresentation[torch.Tensor], ABC):
+    """State slice fed to the world model and updated analytically from action and context.
+
+    Occupies zero world-model prediction dimensions and contributes no dynamics loss.
+    Subclasses implement :meth:`advance` to compute the next slice deterministically.
+    """
+
+    size: int
+
+    needs_output_norm = False
+    regression_width = 0
+
+    def unpack(self, flat: torch.Tensor) -> torch.Tensor:
+        return flat
+
+    def pack(self, state: torch.Tensor) -> torch.Tensor:
+        return state
+
+    @property
+    def feature_dim(self) -> int:
+        return self.size
+
+    @property
+    def prediction_dim(self) -> int:
+        return 0
+
+    def features(self, state: torch.Tensor) -> torch.Tensor:
+        return state
+
+    def integrate(
+        self, state: torch.Tensor, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+    ) -> torch.Tensor:
+        del prediction, structured, dt
+        raise NotImplementedError("DeterministicState requires advance(state, prediction, action, context)")
+
+    @abstractmethod
+    def advance(
+        self,
+        state: torch.Tensor,
+        prediction: torch.Tensor,
+        action: torch.Tensor,
+        context: torch.Tensor,
+        *,
+        structured: bool = False,
+        dt: float = 0.02,
+    ) -> torch.Tensor:
+        raise NotImplementedError
+
+    def delta(self, state: torch.Tensor, next_state: torch.Tensor) -> torch.Tensor:
+        del next_state
+        return state[..., :0]
+
+    def targets(
+        self, state: torch.Tensor, next_state: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+    ) -> torch.Tensor:
+        del next_state, structured, dt
+        return state[..., :0]
+
+    def error(self, pred: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
+        del truth
+        return pred[..., :0]
+
+    def error_floor(self, device: str | torch.device) -> torch.Tensor:
+        return torch.empty((0,), device=device)
+
+
 class StateTerm(BaseTerm):
     """Pure capture function, explicit input declarations, and a representation.
 
@@ -303,19 +388,24 @@ class WorldStateManager:
         self.prediction_dim = 0
         for name, declaration in self.terms.items():
             term = declaration.representation
-            if min(term.size, term.prediction_dim) <= 0 or term.feature_dim < 0:
-                raise ValueError(f"World state term {name!r} requires positive representation widths")
+            if term.size <= 0 or term.prediction_dim < 0 or term.feature_dim < 0:
+                raise ValueError(f"World state term {name!r} requires valid representation widths")
             self.slices[name] = slice(self.size, self.size + term.size)
             self.prediction_slices[name] = slice(self.prediction_dim, self.prediction_dim + term.prediction_dim)
             self.size += term.size
             self.feature_dim += term.feature_dim
             self.prediction_dim += term.prediction_dim
 
+        if self.prediction_dim <= 0:
+            raise ValueError("World-state manager requires at least one predicted term")
+
         self.regression_width = sum(term.representation.regression_width for term in self.terms.values())
 
     def loss(self, states: WorldState, targets: WorldState, outputs: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
         losses = []
         for name, term in self.terms.items():
+            if term.representation.prediction_dim == 0:
+                continue
             part = self.prediction_slices[name]
             losses.append(
                 term.representation.loss(
@@ -377,8 +467,27 @@ class WorldStateManager:
         return torch.cat([term.representation.features(state[name]) for name, term in self.terms.items()], -1)
 
     def integrate(
-        self, state: WorldState, prediction: torch.Tensor, *, structured: bool = False, dt: float = 0.02
+        self,
+        state: WorldState,
+        prediction: torch.Tensor,
+        *,
+        action: torch.Tensor | None = None,
+        context: torch.Tensor | None = None,
+        structured: bool = False,
+        dt: float = 0.02,
     ) -> WorldState:
+        if action is not None and context is not None:
+            return {
+                name: term.representation.advance(
+                    state[name],
+                    prediction[..., self.prediction_slices[name]],
+                    action,
+                    context,
+                    structured=structured,
+                    dt=dt,
+                )
+                for name, term in self.terms.items()
+            }
         return {
             name: term.representation.integrate(
                 state[name], prediction[..., self.prediction_slices[name]], structured=structured, dt=dt
@@ -389,19 +498,29 @@ class WorldStateManager:
     def statistics(
         self, state: WorldState, next_state: WorldState, *, structured: bool = False, dt: float = 0.02
     ) -> StateStatistics:
-        samples = [
-            term.representation.statistics(state[name], next_state[name], structured=structured, dt=dt)
-            for name, term in self.terms.items()
-        ]
+        features, targets, deltas = [], [], []
+        for name, term in self.terms.items():
+            rep = term.representation
+            if rep.prediction_dim == 0:
+                features.append(rep.features(state[name]))
+            else:
+                sample = rep.statistics(state[name], next_state[name], structured=structured, dt=dt)
+                features.append(sample.features)
+                targets.append(sample.targets)
+                deltas.append(sample.delta)
         return StateStatistics(
-            torch.cat([sample.features for sample in samples], -1),
-            torch.cat([sample.targets for sample in samples], -1),
-            torch.cat([sample.delta for sample in samples], -1),
+            torch.cat(features, -1),
+            torch.cat(targets, -1),
+            torch.cat(deltas, -1),
         )
 
     def delta(self, state: WorldState, next_state: WorldState) -> torch.Tensor:
         return torch.cat(
-            [term.representation.delta(state[name], next_state[name]) for name, term in self.terms.items()],
+            [
+                term.representation.delta(state[name], next_state[name])
+                for name, term in self.terms.items()
+                if term.representation.prediction_dim > 0
+            ],
             -1,
         )
 
@@ -412,15 +531,27 @@ class WorldStateManager:
             [
                 term.representation.targets(state[name], next_state[name], structured=structured, dt=dt)
                 for name, term in self.terms.items()
+                if term.representation.prediction_dim > 0
             ],
             -1,
         )
 
     def error(self, pred: WorldState, truth: WorldState) -> torch.Tensor:
         return torch.cat(
-            [term.representation.error(pred[name], truth[name]) for name, term in self.terms.items()],
+            [
+                term.representation.error(pred[name], truth[name])
+                for name, term in self.terms.items()
+                if term.representation.prediction_dim > 0
+            ],
             -1,
         )
 
     def error_floor(self, device: str | torch.device) -> torch.Tensor:
-        return torch.cat([term.representation.error_floor(device) for term in self.terms.values()], -1)
+        return torch.cat(
+            [
+                term.representation.error_floor(device)
+                for term in self.terms.values()
+                if term.representation.prediction_dim > 0
+            ],
+            -1,
+        )
