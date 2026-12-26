@@ -11,8 +11,11 @@ The SDK wheels support Linux x86-64 and AArch64 and Windows x86-64.
 The backend serves device-resident state and native sensor channels. It supports
 position actuator gains on joints and floating bases, joint parameter overrides,
 and per-world size overrides for spheres, capsules, cylinders and boxes.
+Each world can also override gravity, three-component friction, contact response
+and impedance, and apply persistent forces and torques to dynamic links.
+
 Use the CPU backend for contact, touch and actuator force sensors, current-pose
 collision queries, link contact forces, raycast camera images, or runtime
-overrides of mass, center of mass or geometry friction.
+overrides of mass and center of mass.
 
 See the [GPU backend design notes](../wiki/design/motrixsim-gpu.md) for capability limits.

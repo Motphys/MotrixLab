@@ -69,7 +69,9 @@ class MotrixSimWarpBackend(SimBackend):
             # Record the physics graph now instead of lazily in the first step. MotrixSim GPU bakes
             # the model options into this graph: changing them later needs invalidate_bindings(data).
             self.model.capture_step(self.data, stream=self._stream, post_kinematics=True)
+        self.link_wrenches: torch.Tensor | None = None
         self._parameters: list[tuple[torch.Tensor, torch.Tensor]] = []
+        self._friction_defaults: dict[str, tuple[gpu.Geom, torch.Tensor]] = {}
         self._terrain: dict[str, float | tuple[HeightFieldGrid, torch.Tensor]] = {}
 
     @property
@@ -176,7 +178,63 @@ class MotrixSimWarpBackend(SimBackend):
     def geom_size(self) -> torch.Tensor:
         return self._bind_parameter(self.data.geom_size_overrides)
 
+    @cached_property
+    def gravity(self) -> torch.Tensor:
+        return self._bind_parameter(self.data.gravity_overrides)
+
+    @cached_property
+    def contact_response(self) -> torch.Tensor:
+        return self._bind_parameter(self.data.geom_solref_overrides)
+
+    @cached_property
+    def contact_impedance(self) -> torch.Tensor:
+        return self._bind_parameter(self.data.geom_solimp_overrides)
+
+    def contact_geom(self, name: str) -> gpu.Geom:
+        if named_geom(self.host_model, name).visual_only:
+            raise NotImplementedError(f"Warp contact parameters require a collidable geom, got {name!r}.")
+        return self.model.get_geom(name)
+
+    def contact_columns(self, targets: tuple[str, ...]) -> list[int]:
+        columns = []
+        for name in targets:
+            # The SDK rejects non-impedance contact models at binding time.
+            self.contact_geom(name).get_contact_impedance_override_ref(self.data)
+            columns.append(self.model.get_geom_index(name))
+        return columns
+
+    def bind_friction_write(self, name: str) -> gpu.Geom:
+        if name not in self._friction_defaults:
+            named_geom(self.host_model, name)
+            geom = self.model.get_geom(name)
+            snapshot = wp.to_torch(geom.get_friction_override(self.data))
+            self._friction_defaults[name] = geom, snapshot[0].clone()
+        return self._friction_defaults[name][0]
+
+    @contextmanager
+    def geom_snapshot_io(self) -> Iterator[None]:
+        # Warp must track the SDK's temporary allocations during Torch capture.
+        # Registering a stream twice would replace the graph owned by the outer Warp capture.
+        if self._stream.is_capturing and not any(
+            stream.cuda_stream == self._stream.cuda_stream for stream in self._warp_device.captures
+        ):
+            with wp.ScopedCapture(stream=self._stream, external=True, capture_mode=wp.CaptureMode.GLOBAL):
+                yield
+        else:
+            yield
+
+    def write_friction(self, geom: gpu.Geom, values: torch.Tensor, ids: torch.Tensor | None) -> None:
+        # The public setter addresses all worlds. Merge selected rows on device.
+        with self.geom_snapshot_io():
+            if ids is not None:
+                merged = wp.to_torch(geom.get_friction_override(self.data))
+                merged.index_copy_(0, ids, values.index_select(0, ids))
+                values = merged
+            geom.set_friction_override(self.data, wp.from_torch(values.contiguous()))
+
     def reset_parameters(self, ids: torch.Tensor | None) -> None:
+        for geom, default in self._friction_defaults.values():
+            self.write_friction(geom, default.expand(self.data.num_worlds, -1), ids)
         for target, defaults in self._parameters:
             if ids is None:
                 target.copy_(defaults)

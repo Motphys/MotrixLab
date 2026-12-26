@@ -221,6 +221,14 @@ class ParameterOverrideWrite(SimWrite):
 
 
 @dataclass(frozen=True)
+class GravityWrite(ParameterOverrideWrite):
+    """Absolute gravity in world axes, shape (N, 3) in m/s². Nonfinite rows are ignored."""
+
+    def compile_with(self, compiler: SimWriteCompiler, name: str) -> None:
+        compiler.compile_gravity(name)
+
+
+@dataclass(frozen=True)
 class ActuatorGainWrite(ParameterOverrideWrite):
     """Actuator gains with an explicit target selection."""
 
@@ -543,6 +551,9 @@ class SimWriteCompiler(abc.ABC):
     @abc.abstractmethod
     def compile_kinematic_body_rotation(self, name: str, bodies: str | tuple[str, ...]) -> None:
         """Record kinematic-body world rotation writes."""
+
+    def compile_gravity(self, name: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} does not support GravityWrite")
 
     @abc.abstractmethod
     def compile_actuator_kp(self, name: str, actuators: tuple[str, ...]) -> None:

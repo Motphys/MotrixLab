@@ -37,7 +37,6 @@ class MotrixSimModelCompiler(SimModelCompiler):
         super().__init__()
         self._model = model
         self._entity_map = entity_map
-        self._defaults: mtx.SceneData | None = None
         self._native_dof: FloatArray | None = None
         self._initial_poses: FloatArray | None = None
         self._body_configs: dict[str, tuple[str, BodyCfg]] = {}
@@ -49,7 +48,6 @@ class MotrixSimModelCompiler(SimModelCompiler):
         return self._entity_map
 
     def _begin_compile(self, scene: SceneCfg) -> None:
-        self._defaults = None
         self._native_dof = None
         self._initial_poses = None
         self._key_poses = {}
@@ -241,6 +239,9 @@ class MotrixSimModelCompiler(SimModelCompiler):
     def compile_kinematic_tree(self, body: str) -> KinematicTree:
         return kinematic_tree(self._model, named_body(self._model, body).base_link.name)
 
+    def compile_gravity(self) -> torch.Tensor:
+        return torch.tensor(self._model.options.gravity, dtype=torch.float32)
+
     def compile_dof_position_limits(self) -> torch.Tensor:
         return torch.as_tensor(_dof_position_limits(self._model))
 
@@ -315,46 +316,24 @@ class MotrixSimModelCompiler(SimModelCompiler):
 
     def compile_link_inertia(self, links: str | tuple[str, ...]) -> torch.Tensor:
         names = _parameter_names(links)
-        defaults = self._parameter_defaults()
         values = torch.as_tensor(
-            np.asarray(
-                [named_link(self._model, name).get_inertia_override(defaults)[0] for name in names], dtype=np.float32
-            )
+            np.asarray([named_link(self._model, name).inertia for name in names], dtype=np.float32)
         )
         return values[0] if isinstance(links, str) else values
 
     def compile_geom_contact_response(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
         names = _parameter_names(geoms)
-        defaults = self._parameter_defaults()
         values = torch.as_tensor(
-            np.asarray(
-                [named_geom(self._model, name).get_contact_response_override(defaults)[0] for name in names],
-                dtype=np.float32,
-            )
+            np.asarray([named_geom(self._model, name).contact_response for name in names], dtype=np.float32)
         )
         return values[0] if isinstance(geoms, str) else values
 
     def compile_geom_contact_impedance(self, geoms: str | tuple[str, ...]) -> torch.Tensor:
         names = _parameter_names(geoms)
-        defaults = self._parameter_defaults()
         values = torch.as_tensor(
-            np.asarray(
-                [named_geom(self._model, name).get_contact_impedance_override(defaults)[0] for name in names],
-                dtype=np.float32,
-            )
+            np.asarray([named_geom(self._model, name).contact_impedance for name in names], dtype=np.float32)
         )
         return values[0] if isinstance(geoms, str) else values
-
-    def _parameter_defaults(self) -> mtx.SceneData:
-        """Read nominal tensors through public getters on pristine model data."""
-        # Temporary bridge until MotrixSim exposes high-level model-only getters
-        # for link COM inertia and geom contact response/impedance. A private,
-        # unmodified batch avoids reading randomized runtime overrides; parsing
-        # low-level link/collider storage here would couple us to engine layout.
-        # Replace this allocation with those getters when they become available.
-        if self._defaults is None:
-            self._defaults = mtx.SceneData(self._model, batch=[1])
-        return self._defaults
 
 
 def _stack_body_coordinates(names: tuple[str, ...], values: list[FloatArray], quantity: str) -> FloatArray:

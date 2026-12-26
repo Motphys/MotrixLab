@@ -28,7 +28,7 @@ class _CompiledWrite:
 class MotrixSimWriteCompiler(SimWriteCompiler):
     """Compile neutral write declarations against one MotrixSim model and data batch.
 
-    All writes compile into a native plan with reset and FK behavior baked in.
+    The native plan handles reset and FK. Gravity has only a batched setter.
     """
 
     def __init__(
@@ -47,6 +47,7 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
         return self._entity_map
 
     def _begin_compile(self) -> None:
+        self._gravity_name: str | None = None
         self._pending = []
 
     def _build_program(self, *, reset: bool, reset_overrides: bool, forward_kinematics: bool) -> WriteProgram:
@@ -79,7 +80,17 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
                 # Native setters still address a singleton target list. Expose
                 # its zero-copy scalar view without changing the native layout.
                 buffers[name] = values[:, 0] if name in scalar_targets else values
-        return _MotrixSimWriteProgram(self._data, buffers, native_program)
+        gravity = None
+        if self._gravity_name is not None:
+            values = torch.zeros((self._data.shape[0], 3), dtype=torch.float32, device="cpu")
+            buffers[self._gravity_name] = values
+            gravity = _GravityWrite(self._model, values)
+        return _MotrixSimWriteProgram(self._data, buffers, native_program, gravity)
+
+    def compile_gravity(self, name: str) -> None:
+        if self._gravity_name is not None:
+            raise ValueError(f"Gravity writes {self._gravity_name!r} and {name!r} conflict.")
+        self._gravity_name = name
 
     def compile_joint_position(self, name: str, joints: tuple[str, ...]) -> None:
         selected_joints = self._joints(name, joints)
@@ -454,6 +465,20 @@ class MotrixSimWriteCompiler(SimWriteCompiler):
             owners[int(index)] = name
 
 
+@dataclass(frozen=True)
+class _GravityWrite:
+    model: mtx.SceneModel
+    values: torch.Tensor
+
+    def execute(self, data: mtx.SceneData, ids: np.ndarray | None) -> None:
+        # SceneData.get uses ascending unique rows.
+        values = self.values.numpy()
+        if ids is not None:
+            data = data.get(mtx.DisjointIndices(ids))
+            values = values[ids]
+        self.model.set_gravity_override(data, values)
+
+
 class _MotrixSimWriteProgram(WriteProgram):
     """Compiled MotrixSim writes with program-owned value buffers."""
 
@@ -462,9 +487,10 @@ class _MotrixSimWriteProgram(WriteProgram):
         data: mtx.SceneData,
         buffers: dict[str, torch.Tensor],
         native_program: mtx_write.WriteProgram | None = None,
+        gravity: _GravityWrite | None = None,
     ) -> None:
         self._data = data
-        # Tensors alias the native program-owned value buffers.
+        self._gravity = gravity
         self._tensors = dict(buffers)
         self._native_program = native_program
 
@@ -489,6 +515,8 @@ class _MotrixSimWriteProgram(WriteProgram):
             unique_ids = None
         if self._native_program is not None:
             self._native_program.execute(self._data, env_ids=unique_ids)
+        if self._gravity is not None:
+            self._gravity.execute(self._data, unique_ids)
 
 
 def _named_joint(model: mtx.SceneModel, joint_name: str) -> mtx.Joint:

@@ -1,5 +1,9 @@
 # MotrixSim Warp 后端实施与验收
 
+## 摘要
+
+记录 Warp 后端的实现范围、CPU 对照与真实设备验收。
+
 以 `e98888a5df951fd3c67da6cbcdfb7fc2008801e8` 为实现起点和 CPU 性能对照。设备语义和训练范围见[设计](../design/motrixsim-gpu.md)。
 
 ## 实施顺序
@@ -15,7 +19,7 @@
 | 项目 | 执行与判定 |
 | --- | --- |
 | 安装与设备 | 仅装 CPU 依赖时完成 CPU 矩阵。另在 NVIDIA 主机安装可选依赖并运行真实仿真。分别验证显式请求缺依赖、不可用卡号和缺少场景能力时的诊断。 |
-| 任务与回合 | CPU 验证所有内置任务；Warp 对状态和控制任务验证构造、初始化、step 和局部 reset，对需要接触查询或物理参数覆盖的任务验证编译期拒绝。核对终止、截断及自动 reset 后的新回合首帧，确保截断补值不读取新回合观测。代表性短训按后端支持范围选择任务。 |
+| 任务与回合 | CPU 验证所有内置任务；Warp 对状态和控制任务验证构造、初始化、step 和局部 reset，对缺少设备通道的查询或写入验证编译期拒绝。核对终止、截断及自动 reset 后的新回合首帧，确保截断补值不读取新回合观测。代表性短训按后端支持范围选择任务。 |
 | 局部 reset | 在多行接触场景复位部分行，对照目标行与保留行的物理状态和回合计数。分别检查复位后、下一物理步和下一次传感器采样的可观察结果。 |
 | 训练与回放 | 用原有配方运行 SKRL、RSLRL 和 FastSAC 的适用组合；核对 learner 更新、记录的仿真设备、默认回放和显式 CPU 覆盖。异步 FastSAC 在 CPU 多 NUMA 和 CUDA 多卡上另验分片归属、实际推进与样本摄入。 |
 | CPU 扩展 | 在同一主机用相同任务与配方对照基线和候选提交。分别增加物理核与 NUMA 节点数，比对吞吐、近线性区间及饱和点。 |
@@ -25,6 +29,9 @@
 
 ## TODO
 
+- [x] 验收 1.1.0 三分量摩擦、接触响应与阻抗的设备读写和局部复位。
+- [x] 验收逐世界重力、持续外力与力矩，以及 CPU 主惯量和主轴读回。
+- [x] 复测 1.1.0 任务兼容性和短训吞吐。
 - [x] 记录 CPU 基线与候选的 56 项生命周期检查。
 - [x] 验证单卡 Warp 后端仿真、局部接触复位、三类 Torch provider 短训与回放。
 - [x] 记录逐任务通过和受限项，保留原配方的摩擦与传感器语义。
@@ -35,12 +42,43 @@
 - [ ] 自碰撞人形（`k1-walk-flat`、`k1-walk-rough`、`dex-evt-walk-flat`）在随机动作下第 3–26 步出现非有限状态，CPU 全程有限，依赖上游引擎。根因已定位为 GPU 凸几何窄相接触返回不可能的深度/接触点（K1：腿部圆柱 × 手部凸包；DEX-EVT：凸包 × 凸包），原版 SDK 可复现，对应上游 `Motphys/motrixsim#43`（OPEN）；证据在 `runs/benchmarks/3090-train-ok5zCd/divergence/FINDINGS.md`。
 - [x] 接入执行器 kp/阻尼写入，在编译期拒绝当前姿态碰撞查询和接触传感器读取。
 - [x] 验证浮动基座位置执行器的增益读写与局部重置，按 GPU SDK 提供的设备通道绑定传感器并核对 CPU 读数。
-- [ ] 引擎：reset 位姿的按需碰撞检测、接触点计数、设备端质量和质心读写、三分量摩擦覆盖、TouchSensor、接触法向、净接触力。
+- [ ] 引擎：reset 位姿的按需碰撞检测、接触点计数、设备端质量和质心读写、TouchSensor、接触法向、净接触力。
 - [x] 用 GPU integration 测试覆盖接触查询的能力边界与增益写入。
 - [ ] 完成四卡分片、跨 NUMA、强弱扩展及传输开销验收。
 - [ ] 补齐受限的查询和参数覆盖后重新验证对应任务。
 - [x] 对照官方文档和 1.0.0 wheel 核对 GPU 接口，应用预录物理 Graph 和 reset 路径的同步去除，见下文。
 - [ ] 框架侧（需要另立设计）：核心生命周期与任务代码里剩余的逐步同步和立即模式内核启动。
+
+## MotrixSim 1.1.0 适配验收
+
+任务兼容性检查覆盖 61 个内置环境。短训以 `3cfaa020` 为基线。两侧均使用 MotrixSim 1.1.0、Python 3.10、Torch 2.12.0+cu130 和 Warp 1.17。设备为共享 RTX 5060 Ti，驱动 580.178.04。
+
+- `python -m pytest -q motrix_env_core/tests motrix_env_motrixsim/tests motrix_env_motrixsim_warp/tests -rs` 通过 1,571 项，3 项仅适用于 URDF，跳过。Torch 和 Warp 的 CUDA Graph 均覆盖整批及局部摩擦、接触参数写回与读取。另以 1,684 组接触响应对照 CPU 与 Warp 的有效值，结果在相对误差 1e-5 内一致。
+- 另在两个后端用 Cartpole 场景组合启动重力随机化、复位摩擦随机化和周期外力，验证乱序局部复位及超时自动复位。球面接触场景中，改变几何体响应只改变普通接触的速度，显式接触对保持原响应。
+- 内置环境使用默认训练配置、seed 42、2 个世界，关闭 Torch 编译。整批复位后执行 3 个零动作步，复位第 1 行，再执行 1 步，检查奖励有限且引擎状态正常。CPU 通过 61/61，Warp 通过 24/61。该检查不覆盖长程稳定性。
+
+| Warp 结果或首个阻塞项 | 数量 | 环境 |
+| --- | ---: | --- |
+| 通过 | 24 | `acrobot`、`bounce_ball`、`cartpole`、`dm-cheetah`、`dm-humanoid-run`、`dm-humanoid-stand`、`dm-humanoid-walk`、`dm-lqr-2-1`、`dm-lqr-6-2`、`dm-reacher`、`dm-runner`、`dm-stander`、`dm-walker`、`franka-lift-cube`、`franka-open-cabinet`、`peg-insert`、`pendulum`、`point_mass`、`rm65-open-cabinet`、`rm65_insert_peg`、`shadow-hand-repose`、`stewart`、`stewart-disturb-xy`、`stewart-static` |
+| 当前位姿碰撞 | 16 | `anymalc-navigation-flat`、`dex-evt-walk-flat`、`dex-evt-walk-rough`、`dm-quadruped-escape`、`dm-quadruped-fetch`、`dm-quadruped-run`、`dm-quadruped-walk`、`g1-walk-flat`、`g1-walk-rough`、`go2-navigation-flat`、`k1-walk-flat`、`k1-walk-rough`、`microduck-walk-flat`、`microduck-walk-rough`、`panda-blind-insertion`、`panda-blind-insertion-2mm` |
+| 净接触力 | 7 | `dex-evt-wbt-dance`、`g1-29dof-wbt-largebox`、`g1-29dof-wbt-sbto005`、`g1-wbt-backflip`、`g1-wbt-dance`、`k1-wbt-freekick`、`microduck-ball-balance` |
+| ActuatorSensor | 6 | `anymalc-walk-flat`、`anymalc-walk-rough`、`go1-walk-flat`、`go1-walk-rough`、`go2-walk-flat`、`go2-walk-rough` |
+| TouchSensor | 6 | `dm-finger-spin`、`dm-finger-turn-easy`、`dm-finger-turn-hard`、`dm-hopper-hop`、`dm-hopper-stand`、`dm-manipulator-bring-ball` |
+| ContactSensor | 1 | `go1-stairs-terrain-walk` |
+| 仅支持 CPU | 1 | `cartpole-depth` |
+
+### 设备读写和短训
+
+在一个自由刚体的两个球形几何体上，执行三分量摩擦、接触响应、阻抗、重力的写入与读取，并写持续载荷。局部操作每 16 行选 1 行。预热 10 次，每组 100 次，组前后同步设备，取 7 组单次耗时中位数，单位为微秒。
+
+| 世界数 | 整批 eager | 整批图重放 | 局部 eager | 局部图重放 |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 | 497.02 | 27.99 | 608.86 | 32.68 |
+| 4,096 | 509.31 | 28.78 | 687.02 | 40.46 |
+
+4,096 世界下分别记录 5 次 eager 和 5 次图重放。两种行选择均只观察到设备内拷贝，无 H2D、D2H 或逐步整卡同步。摩擦与接触响应的快照使用临时设备数组，整批和局部窗口分别出现 30 和 40 对异步分配与释放。局部写入需合并整批快照，耗时随目标几何体数变化。
+
+`mxlab train task=cartpole/skrl.ppo sim=motrixsim-warp num_envs=1024 algo.trainer.timesteps=640 logging.interval=64 seed=42` 交替运行两轮。按 TensorBoard 第 128 到 640 步的墙钟时间计算，基线为 49,069、56,215 环境步/秒，适配后为 56,791、58,942 环境步/秒。原任务未启用新增通道，且共享卡负载有波动。这组数据仅用于检查旧路径回归。
 
 ## MotrixSim GPU 1.0.0 接口核对
 

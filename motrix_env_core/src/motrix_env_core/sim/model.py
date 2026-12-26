@@ -406,6 +406,14 @@ class GeomContactImpedanceQuery(ModelQuery[torch.Tensor]):
 
 
 @dataclass(frozen=True)
+class GravityQuery(ModelQuery[torch.Tensor]):
+    """Compiled world gravity in m/s², shape (3,)."""
+
+    def compile_with(self, compiler: SimModelCompiler) -> torch.Tensor:
+        return compiler.compile_gravity()
+
+
+@dataclass(frozen=True)
 class InitialDofPositionQuery(ModelQuery[torch.Tensor]):
     """Initial canonical DOF-position snapshot."""
 
@@ -530,6 +538,9 @@ class SimModelCompiler(abc.ABC):
     def compile_kinematic_tree(self, body: str) -> KinematicTree:
         """Return a CPU kinematic tree; consumers own execution-device placement."""
         raise NotImplementedError(f"{type(self).__name__} does not support compile_kinematic_tree")
+
+    def compile_gravity(self) -> torch.Tensor:
+        raise NotImplementedError(f"{type(self).__name__} does not support nominal gravity")
 
     def compile_dof_position_limits(self) -> torch.Tensor:
         """Return float32 [lower, upper] bounds, shape (D, 2), in global DOF-position order."""
