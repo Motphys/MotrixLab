@@ -221,7 +221,7 @@ def test_walk_presets_declare_contacts_for_their_robot() -> None:
         cfg = registry.make_env_config(name)
         command = cfg.commands["velocity"]
         sensors = cfg.scene.sensors
-        declared_geoms = tuple(sensors[query.selection.names[0]].geom2 for query in command.feet.contacts)
+        declared_geoms = tuple(sensors[query.selection.names[0]].name2 for query in command.feet.contacts)
         assert declared_geoms == cfg.scene.objs.robot.foot_contact_geom_names
 
 
@@ -261,8 +261,8 @@ def test_walk_base_preserves_explicit_scene_and_term_parameters() -> None:
     robot.actuators = {"servos": RefActuatorCfg(delay_min_lag=2, delay_max_lag=4)}
     scene = QuadrupedSceneCfg(objs=StandardSceneObjsCfg(robot=robot))
     scene.sensors.front_left_contact = ContactSensorCfg(
-        geom1="test_ground",
-        geom2="custom_foot",
+        name1="test_ground",
+        name2="custom_foot",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
@@ -297,7 +297,7 @@ def test_walk_validates_explicit_contact_threshold_layout(
     threshold: float, reduce: ContactSensorReduce, data: list[ContactReportField], valid: bool
 ) -> None:
     cfg = registry.make_env_config("go2-walk-rough")
-    declared = ContactSensorCfg(geom1="custom_ground", geom2="custom_foot", reduce=reduce, data=data)
+    declared = ContactSensorCfg(name1="custom_ground", name2="custom_foot", reduce=reduce, data=data)
     cfg.scene.sensors.front_left_contact = declared
     command = cfg.commands["velocity"]
     cfg.commands["velocity"] = replace(command, feet=replace(command.feet, contact_force_threshold=threshold))

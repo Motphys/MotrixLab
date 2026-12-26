@@ -34,6 +34,7 @@ from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
     ActuatorForceSensorCfg,
+    ContactMatchKind,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -65,6 +66,13 @@ _CONTACT_REDUCE = {
     ContactSensorReduce.mindist: 1,
     ContactSensorReduce.maxforce: 2,
     ContactSensorReduce.netforce: 3,
+}
+
+# BODY matches the geoms of the body itself; XBODY matches its whole kinematic subtree.
+_CONTACT_TARGET_TYPE = {
+    ContactMatchKind.geom: mj.mjtObj.mjOBJ_GEOM,
+    ContactMatchKind.link: mj.mjtObj.mjOBJ_BODY,
+    ContactMatchKind.subtree: mj.mjtObj.mjOBJ_XBODY,
 }
 
 _OBJECT_TYPE = {
@@ -328,14 +336,15 @@ class MuJoCoSceneCompiler(SceneCompiler[mj.MjModel]):
             raise NotImplementedError(f"MuJoCo does not support RaycastCameraSensorCfg sensor {name!r}")
         if isinstance(cfg, ContactSensorCfg):
             data_mask = sum(_CONTACT_DATA_BITS[field] for field in cfg.data)
+            target_type = _CONTACT_TARGET_TYPE[cfg.kind]
             spec.add_sensor(
                 name=name,
                 type=mj.mjtSensor.mjSENS_CONTACT,
-                objtype=mj.mjtObj.mjOBJ_GEOM,
-                objname=cfg.geom1,
-                reftype=mj.mjtObj.mjOBJ_GEOM,
-                refname=cfg.geom2,
-                intprm=[data_mask, cfg.num, _CONTACT_REDUCE[cfg.reduce]],
+                objtype=target_type,
+                objname=cfg.name1,
+                reftype=target_type,
+                refname=cfg.name2,
+                intprm=[data_mask, _CONTACT_REDUCE[cfg.reduce], cfg.num],
             )
             return
         if isinstance(cfg, FrameSensorCfg):
