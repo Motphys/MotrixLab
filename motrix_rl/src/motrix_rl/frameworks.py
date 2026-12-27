@@ -148,7 +148,13 @@ def create_trainer(context: TrainerContext[Any]) -> TrainerHandle:
             f"'{metadata.train_backend}', agent '{metadata.algo}'."
         )
     typed_cfg = provider.validate_config(context.rl_cfg)
-    typed_context = replace(context, rl_cfg=typed_cfg)
+    total = provider.total_env_steps(typed_cfg, context.num_envs)
+    budget = context.max_common_steps
+    if total is not None:
+        if context.num_envs <= 0 or type(total) is not int or total <= 0 or total % context.num_envs:
+            raise ValueError("total_env_steps must represent whole control steps across all environments")
+        budget = total // context.num_envs
+    typed_context = replace(context, rl_cfg=typed_cfg, max_common_steps=budget)
     typed_context = _validated_trainer_context(provider, typed_context)
     from motrix_rl.result import TrainResult
 

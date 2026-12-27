@@ -249,6 +249,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
             truncated=self._truncated,
             episode_steps=self._episode_steps,
             common_steps=self.common_steps,
+            max_common_steps=cfg.max_common_steps,
             max_episode_steps=self.cfg.max_episode_steps or 0,
             sim_failed=self.engine_error_mask,
             reward=self._reward_manager.total_reward,

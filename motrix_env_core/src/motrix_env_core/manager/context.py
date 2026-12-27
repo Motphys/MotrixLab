@@ -75,6 +75,8 @@ class ManagerContext:
     # so a hook observes the current step's reward — per-step curriculum
     # accumulators (return-based start sampling) fold it in place.
     reward: torch.Tensor
+    # Planned per-lane control steps for curricula. Zero means no run budget.
+    max_common_steps: int = field(default=0, kw_only=True)
     shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:

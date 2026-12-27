@@ -186,9 +186,10 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
     @configclass
     class RenderEnvCfg(cfg_base):
         scene: SceneCfg = SceneCfg()
+        max_common_steps: int = 120
 
         def for_play(self):
-            return type(self)(max_episode_seconds=5.0)
+            return type(self)(max_episode_seconds=5.0, max_common_steps=self.max_common_steps)
 
     @registry.env(env_name)
     class RenderEnv(env_base):
@@ -219,6 +220,8 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
     assert env.output_at_construction == (headless, record)
     assert env.output_at_construction[1] is record
     assert cfg.max_episode_seconds == (5.0 if mode == "play" else None)
+    assert cfg.max_common_steps == (0 if mode == "play" else 120)
+    assert spec.make().cfg_at_construction.max_common_steps == 120
     # Output requests belong to the rollout, not the reusable spec or task config.
     assert spec.make().output_at_construction == (False, None)
     assert not hasattr(cfg, "headless")
