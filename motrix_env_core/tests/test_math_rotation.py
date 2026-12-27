@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.math.quaternion import from_euler, get_yaw
+from motrix_env_core.math.quaternion import from_angle_axis, from_euler, get_yaw
 from motrix_env_core.math.rotation import (
     mat_to_quat,
     mm3,
@@ -29,6 +29,22 @@ def test_get_yaw_preserves_batched_xyzw_heading(namespace) -> None:
     assert yaw.dtype == euler.dtype
     np.testing.assert_allclose(np.asarray(yaw), np.asarray(euler[..., 2]), atol=1e-12)
     np.testing.assert_allclose(np.asarray(get_yaw(-quaternion)), np.asarray(yaw), atol=1e-12)
+
+
+@pytest.mark.parametrize("namespace", [np, torch], ids=["numpy", "torch"])
+def test_from_angle_axis_broadcasts_over_axes(namespace) -> None:
+    axes = namespace.eye(3, dtype=namespace.float64)
+    quarter_turn = from_angle_axis(np.pi / 2, axes)
+    assert isinstance(quarter_turn, type(axes))
+    assert quarter_turn.shape == (3, 4)
+    expected = np.column_stack((np.eye(3), np.ones(3))) / np.sqrt(2)
+    np.testing.assert_allclose(np.asarray(quarter_turn), expected, atol=1e-7)
+
+    angles = namespace.asarray([[0.0], [np.pi / 2]], dtype=namespace.float64)
+    rotations = from_angle_axis(angles, axes)
+    assert rotations.shape == (2, 3, 4)
+    np.testing.assert_allclose(np.asarray(rotations[0]), np.tile([0, 0, 0, 1], (3, 1)))
+    np.testing.assert_allclose(np.asarray(rotations[1]), expected)
 
 
 def test_wrap_to_pi_boundaries_periodicity_and_batch_shape() -> None:
