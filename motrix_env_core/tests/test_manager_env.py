@@ -287,6 +287,23 @@ class _ManagerEnv(ManagerEnv[EnvCfg]):
         pass
 
 
+def test_common_step_budget_survives_episode_reset_and_does_not_truncate() -> None:
+    from motrix_env_core.manager.rewards import FuncRewardCfg
+
+    def remaining(ctx: ManagerContext) -> torch.Tensor:
+        return (ctx.max_common_steps - ctx.common_steps).float().expand(ctx.env_id.numel())
+
+    cfg = _ManagerEnvCfg(max_common_steps=2, rewards={"remaining": FuncRewardCfg(func=remaining, weight=1.0)})
+    env = ManagerEnv(cfg, num_envs=2)
+    env.reset()
+    for step in range(3):
+        if step == 1:
+            env.reset(torch.tensor([0]))
+        state = env.step(torch.zeros(2, 1))
+        torch.testing.assert_close(state.reward, torch.full((2,), (2 - step) * cfg.ctrl_dt))
+        assert not state.truncated.any()
+
+
 def _counter_command(env: _ManagerEnv) -> _CounterCommand:
     command = env.command_terms["counter"]
     assert isinstance(command, _CounterCommand)

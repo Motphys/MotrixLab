@@ -57,6 +57,7 @@ class EnvBuildSpec:
         """Construct the environment. Use ``env.device_context()`` for initialization and rollout."""
         env_cfg = copy.deepcopy(self.env_cfg)
         if mode == "play":
+            env_cfg.max_common_steps = 0
             env_cfg = env_cfg.for_play()
         env_cfg.validate()
         with execution_device_context(_env_device(env_cfg, self.sim, self.requested_sim_device)):
@@ -370,6 +371,7 @@ def make_env_config(
         )
 
     if mode == "play":
+        env_cfg.max_common_steps = 0
         env_cfg = env_cfg.for_play()
     if env_cfg_override is not None:
         for key, value in env_cfg_override.items():

@@ -24,6 +24,8 @@ class EnvCfg:
     ctrl_dt: float = 0.01
     render_spacing: float = 1.0
     backend: str | None = None
+    max_common_steps: int = 0
+    """Planned control steps per environment, not a termination limit. Zero means unspecified."""
 
     @property
     def max_episode_steps(self) -> int | None:
@@ -46,6 +48,8 @@ class EnvCfg:
         validate the config
         """
         self.sim.validate()
+        if type(self.max_common_steps) is not int or self.max_common_steps < 0:
+            raise ValueError("max_common_steps must be a non-negative integer")
         if self.sim.dt > self.ctrl_dt:
             raise ValueError("sim.dt must be less than or equal to ctrl_dt")
         if self.scene is None:

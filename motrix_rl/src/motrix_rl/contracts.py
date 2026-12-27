@@ -85,12 +85,16 @@ class TrainerContext(Generic[CfgT]):
     metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
     cpu_scheduling: CpuSchedulingCfg = field(default_factory=CpuSchedulingCfg)
     sim_device: str | None = None
+    max_common_steps: int = 0
 
     def resolve_env(self) -> EnvBuildSpec:
         """Resolve a spawn-safe environment spec carrying this run's simulator selection."""
         from motrix_env_core.registry import resolve
 
-        return resolve(self.env_name, sim=self.sim, sim_device=self.sim_device)
+        spec = resolve(self.env_name, sim=self.sim, sim_device=self.sim_device)
+        if self.max_common_steps:
+            spec.env_cfg.max_common_steps = self.max_common_steps
+        return spec
 
 
 @dataclass(frozen=True)
@@ -181,7 +185,7 @@ class AgentProvider(Generic[CfgT], ABC):
         return None
 
     def total_env_steps(self, config: CfgT, num_envs: int) -> int | None:
-        """Environment steps a training run with *config* covers, for progress reporting."""
+        """Planned transitions across all lanes, or None for an unknown budget."""
         return None
 
 
