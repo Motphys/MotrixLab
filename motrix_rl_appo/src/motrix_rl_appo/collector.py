@@ -141,10 +141,15 @@ class ChunkCollector:
             field.name: torch.empty(schema.slot_shape(field, env.num_envs), dtype=field.dtype, device=storage_device)
             for field in schema.fields
         }
-        # Rollout storage keeps only the newest frame. Preserve stacked critic
-        # inputs before step can overwrite the borrowed observation.
+        # Time-major so nonzero() visits rows in the same order as the sparse
+        # history snapshots below. This mask stays local to the collector.
+        self._timeouts = torch.empty((cfg.rollout_steps, env.num_envs), dtype=torch.bool, device=self.env_device)
+        # Only the newest frame is transported. Snapshot stacked inputs on
+        # the environment device before step can overwrite the borrowed view.
         self._pre_action_critic = (
-            torch.empty((env.num_envs, self.dims.critic_dim), device=device) if self.dims.critic_history > 1 else None
+            torch.empty((env.num_envs, self.dims.critic_dim), device=self.env_device)
+            if self.dims.critic_history > 1
+            else None
         )
 
     def _copy_observation(self, name: str, observation: torch.Tensor, history: int, step: int) -> None:
@@ -154,6 +159,26 @@ class ChunkCollector:
             window = observation.reshape(self.env.num_envs, history, -1)
             self._storage[name][:, step].copy_(window[:, -1])
 
+    def _bootstrap_timeouts(self, snapshots: list[torch.Tensor]) -> None:
+        """Apply gamma * V(s_t) before publication, under this chunk's fixed critic snapshot."""
+        steps, lanes = self._timeouts.nonzero(as_tuple=True)
+        if not lanes.numel():
+            return
+        rewards = self._storage["rewards"]
+        steps = steps.to(rewards.device)
+        lanes = lanes.to(rewards.device)
+        frames = self._storage["obs" if self.dims.critic_uses_policy else "critic_obs"]
+        history = torch.cat(snapshots) if snapshots else None
+        # Bound critic activation memory even when all lanes truncate on every step.
+        for start in range(0, lanes.numel(), self.env.num_envs):
+            batch = slice(start, start + self.env.num_envs)
+            indices = (lanes[batch], steps[batch])
+            inputs = history[batch] if history is not None else frames[indices]
+            with execution_device_context(self.device):
+                values = self.critic(inputs.to(self.device))
+            corrected = rewards[indices].to(self.device) + self.cfg.algorithm.gamma * values
+            rewards[indices] = corrected.to(rewards.device)
+
     @torch.no_grad()
     def collect(self) -> tuple[dict[str, torch.Tensor], list[float], list[int], CollectedMetrics, dict[str, float]]:
         """Return borrowed storage, valid until the next collect call.
@@ -162,6 +187,7 @@ class ChunkCollector:
         before collecting again and overwriting this carrier.
         """
         chunk = self._storage
+        snapshots: list[torch.Tensor] = []
         hidden = self._hidden
         if hidden is not None:
             # The rollout owns the boundary snapshot; live state survives weight refreshes.
@@ -195,26 +221,12 @@ class ChunkCollector:
                 reward_terms=state.reward_terms,
                 episode_metrics=state.episode_metrics,
             )
-            # Rewards belong to the rollout carrier; host transport does not
-            # need a round trip through the policy device on ordinary steps.
-            reward = state.reward.to(chunk["rewards"].device, copy=True)
-            timeout = state.truncated & ~state.terminated
-            if timeout.any():
-                # Approximate the timeout value with V(s_t), never the reset state.
-                ids = timeout.nonzero(as_tuple=False).flatten()
-                if self._pre_action_critic is not None:
-                    critic_obs = self._pre_action_critic
-                else:
-                    name = "obs" if self.dims.critic_uses_policy else "critic_obs"
-                    critic_obs = chunk[name][:, step]
-                timeout_obs = critic_obs[ids.to(critic_obs.device)]
-                reward_ids = ids.to(reward.device)
-                with execution_device_context(self.device):
-                    values = self.critic(timeout_obs.to(self.device))
-                corrected = reward[reward_ids].to(self.device) + self.cfg.algorithm.gamma * values
-                reward[reward_ids] = corrected.to(reward.device)
+            timeout = self._timeouts[step]
+            torch.logical_and(state.truncated, ~state.terminated, out=timeout)
+            if self._pre_action_critic is not None:
+                snapshots.append(self._pre_action_critic[timeout])
             done = state.done
-            chunk["rewards"][:, step].copy_(reward)
+            chunk["rewards"][:, step].copy_(state.reward)
             chunk["dones"][:, step].copy_(done)
             if hidden is not None:
                 # Use the owned snapshot for asynchronous H2D, not the environment's reusable done buffer.
@@ -226,6 +238,7 @@ class ChunkCollector:
                 hidden.masked_fill_(mask[:, None], 0.0)
             self.state = state
         self._hidden = hidden
+        self._bootstrap_timeouts(snapshots)
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
         env_metrics = self._metrics.collect_env(self.state.process_metrics())
         episodes = self._metrics.take_episodes()

@@ -323,6 +323,44 @@ def test_gru_chunk_boundary_and_per_lane_reset(device: str, storage: str) -> Non
     torch.testing.assert_close(second["behaviour_logp"].cpu(), -expected)
 
 
+def test_sparse_timeout_batch_preserves_lane_step_pairs_and_raw_rewards() -> None:
+    class SparseEnv(FakeEnv):
+        def step(self, actions: torch.Tensor) -> ArrayEnvState:
+            state = super().step(actions)
+            state.truncated.zero_()
+            if len(self.actions) == 1:
+                state.truncated[2] = True
+            if len(self.actions) == 4:
+                state.truncated[:] = True  # Lane 1 is also terminated: no bootstrap.
+            return state
+
+    class BatchCritic(FakeCritic):
+        def __init__(self) -> None:
+            self.batches: list[int] = []
+
+        def __call__(self, obs: torch.Tensor) -> torch.Tensor:
+            self.batches.append(len(obs))
+            return super().__call__(obs)
+
+    env = SparseEnv()
+    env.reset()
+    critic = BatchCritic()
+    cfg = AppoCfg(rollout_steps=4)
+    cfg.algorithm.gamma = 0.5
+    collector = ChunkCollector(env, FakeActor(), critic, cfg, torch.device("cpu"))
+    chunk, *_ = collector.collect()
+    expected = torch.ones(3, 4)
+    expected[2, 0] += 0.5 * 13
+    expected[0, 3] += 0.5 * 14
+    expected[2, 3] += 0.5 * 16
+    torch.testing.assert_close(chunk["rewards"], expected)
+    torch.testing.assert_close(collector.state.reward, torch.ones(3))
+    assert critic.batches == [3]
+    second, *_ = collector.collect()
+    torch.testing.assert_close(second["rewards"], torch.ones(3, 4))
+    assert critic.batches == [3]
+
+
 def test_chunk_episode_deltas_are_consumed_and_unfinished_returns_cross_chunks() -> None:
     class DelayedEnv(FakeEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:

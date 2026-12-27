@@ -144,7 +144,8 @@ def test_sampled_noisy_windows_survive_chunks_and_lane_resets(
             assert batch["critic_obs"] is batch["obs"]
 
 
-def test_stacked_timeout_uses_full_owned_pre_action_critic() -> None:
+@pytest.mark.parametrize("value_history", [None, 1, 4])
+def test_stacked_timeout_uses_full_owned_pre_action_critic(value_history: int | None) -> None:
     class TimeoutEnv(NoisyHistoryEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
             starting_obs = self.manager.observation
@@ -161,14 +162,16 @@ def test_stacked_timeout_uses_full_owned_pre_action_critic() -> None:
                 state.episode_steps,
             )
 
-    env = TimeoutEnv(5, 4)
+    env = TimeoutEnv(5, value_history)
     env.reset()
-    cfg = AppoCfg(rollout_steps=1)
+    cfg = AppoCfg(rollout_steps=4)
     cfg.algorithm.gamma = 0.5
     collector = ChunkCollector(env, RecordingActor(), RecordingCritic(), cfg, torch.device("cpu"))
-    expected = collector.state.obs.value_or_policy.sum(dim=-1).clone()
-    chunk, *_ = collector.collect()
-    assert torch.equal(chunk["rewards"][:, 0], 1 + 0.5 * expected)
+    for _ in range(2):
+        chunk, returns, *_ = collector.collect()
+        expected = torch.stack(env.critic_inputs[-cfg.rollout_steps :], dim=1).sum(dim=-1)
+        torch.testing.assert_close(chunk["rewards"], 1 + 0.5 * expected)
+        assert returns == [1.0] * (cfg.rollout_steps * env.num_envs)
 
 
 def test_short_chunks_preserve_owned_history_and_boundary_last_done() -> None:
