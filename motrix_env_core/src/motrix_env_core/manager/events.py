@@ -18,6 +18,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves, parameter_path
 from motrix_env_core.manager.reset import SimResetTerm
 from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from motrix_env_core.manager.resolver import TermCall
 
 EventMode = Literal["interval", "step", "post_physics", "episode_reset", "sim_reset", "startup"]
+EventResetMode = Literal["episode_reset", "sim_reset"]
 
 
 def _validate_mode(mode: EventMode) -> None:
@@ -108,6 +110,19 @@ class ManagerEventsCfg:
         return manager_group_to_dict(self, ManagerEventsCfg, EventCfg, label="event")
 
 
+@dataclass(frozen=True)
+class EventRuntime(abc.ABC):
+    """Private step-event kernel data. Allocate tensors in EventCfg and mutate them in place."""
+
+    @abc.abstractmethod
+    def update(self, ctx: ManagerContext, env_ids: torch.Tensor, *args: Any, **kwargs: Any) -> None:
+        """Advance all rows before physics with the event's declared inputs and outputs."""
+
+    @abc.abstractmethod
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        """Reset only the selected original rows, including all rows at initialization."""
+
+
 @dataclass(slots=True, init=False)
 class EventTerm:
     """Event dispatch and explicit simulator dependencies.
@@ -133,25 +148,39 @@ class EventTerm:
     nested mappings of simulator reads, writes, and model inputs.
     """
 
-    dispatch: Callable[..., None]
+    dispatch: Callable[..., None] | EventRuntime
+    reset_mode: EventResetMode | None
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
     mode: EventMode
 
     def __init__(
         self,
-        dispatch: Callable[..., None],
+        dispatch: Callable[..., None] | EventRuntime,
         *args: Any,
         mode: EventMode = "interval",
+        reset_mode: EventResetMode | None = None,
         kwargs: dict[str, Any] | None = None,
     ) -> None:
-        if not inspect.isfunction(dispatch):
-            raise TypeError(f"Event dispatch must be a Python function, got {type(dispatch).__name__}.")
+        if isinstance(dispatch, EventRuntime):
+            if mode != "step":
+                raise ValueError("EventRuntime requires mode='step'.")
+            if reset_mode not in get_args(EventResetMode):
+                raise ValueError("EventRuntime requires reset_mode='episode_reset' or 'sim_reset'.")
+        elif not inspect.isfunction(dispatch):
+            raise TypeError(f"Event dispatch must be a Python function or EventRuntime, got {type(dispatch).__name__}.")
+        elif reset_mode is not None:
+            raise ValueError("Only EventRuntime accepts reset_mode.")
         _validate_mode(mode)
         self.dispatch = dispatch
+        self.reset_mode = reset_mode
         self.args = args
         self.kwargs = {} if kwargs is None else dict(kwargs)
         self.mode = mode
+
+    @property
+    def function(self) -> Callable[..., None]:
+        return self.dispatch.update if isinstance(self.dispatch, EventRuntime) else self.dispatch
 
     def write_declarations(self) -> dict[str, SimWrite]:
         """Collect simulator writes by their paths in the complete parameter tree."""
@@ -164,17 +193,17 @@ class EventTerm:
         }
 
 
-def _validate_dispatch(name: str, term: EventTerm) -> None:
-    parameters = tuple(inspect.signature(term.dispatch).parameters.values())
+def _validate_dispatch(name: str, function: Callable[..., None], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    parameters = tuple(inspect.signature(function).parameters.values())
     runtime_parameters = 2
-    positional_count = runtime_parameters + len(term.args)
+    positional_count = runtime_parameters + len(args)
     if (
-        len(parameters) != positional_count + len(term.kwargs)
+        len(parameters) != positional_count + len(kwargs)
         or any(
             parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
             for parameter in parameters[:positional_count]
         )
-        or set(parameter.name for parameter in parameters[positional_count:]) != term.kwargs.keys()
+        or set(parameter.name for parameter in parameters[positional_count:]) != kwargs.keys()
         or any(
             parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
             for parameter in parameters[positional_count:]
@@ -182,14 +211,18 @@ def _validate_dispatch(name: str, term: EventTerm) -> None:
     ):
         raise TypeError(
             f"Manager event {name!r} dispatch must take {runtime_parameters} runtime parameters "
-            f"and {len(term.args)} static positional arguments plus keyword parameters {tuple(term.kwargs)}."
+            f"and {len(args)} static positional arguments plus keyword parameters {tuple(kwargs)}."
         )
-    annotations = get_type_hints(term.dispatch, include_extras=True)
+    annotations = get_type_hints(function, include_extras=True)
     expected = (ManagerContext, torch.Tensor)
     if any(annotations.get(parameter.name) != annotation for parameter, annotation in zip(parameters, expected)):
         raise TypeError(
             f"Manager event {name!r} dispatch must annotate its first {runtime_parameters} parameters as {expected}."
         )
+
+
+def _reset_event(ctx: ManagerContext, env_ids: torch.Tensor, runtime: EventRuntime) -> None:
+    runtime.reset(ctx, env_ids)
 
 
 @dataclass
@@ -282,11 +315,15 @@ class EventManager:
                 created.dispatch,
                 *args,
                 mode=cfg.mode,
+                reset_mode=created.reset_mode,
                 kwargs=canonicalize_term_kwargs(
                     created.kwargs, context=f"Manager event {name!r}", allow_sim_writes=True
                 ),
             )
-            _validate_dispatch(name, term)
+            _validate_dispatch(name, term.function, term.args, term.kwargs)
+            if isinstance(term.dispatch, EventRuntime):
+                validate_kernel_data(term.dispatch, context=f"Manager event {name!r}")
+                _validate_dispatch(f"{name}.reset", term.dispatch.reset, (), {})
             writes = term.write_declarations()
             if term.mode in ("episode_reset", "post_physics") and writes:
                 raise ValueError(f"Manager event {name!r}: {term.mode} cannot declare simulator writes.")
@@ -309,8 +346,8 @@ class EventManager:
 
         resolver = ManagerTermResolver(query_keys, sim_model_params=sim_model_params)
         for name, term in self.terms.items():
-            parameters = tuple(inspect.signature(term.dispatch).parameters.values())
-            annotations = get_type_hints(term.dispatch, include_extras=True)
+            parameters = tuple(inspect.signature(term.function).parameters.values())
+            annotations = get_type_hints(term.function, include_extras=True)
             runtime_parameters = 2
             arguments = tuple(
                 zip((parameter.name for parameter in parameters[runtime_parameters:]), term.args)
@@ -325,7 +362,7 @@ class EventManager:
                 # The reset program resolver binds simulator reset calls.
                 continue
             call = TermCall(
-                term.dispatch,
+                term.function,
                 tuple(resolver._resolve_term_arg(arg, path=f"args[{index}]") for index, arg in enumerate(term.args)),
                 kwargs={
                     key: resolver._resolve_term_arg(arg, path=parameter_path("params", key))
@@ -334,6 +371,8 @@ class EventManager:
             )
             if term.mode == "step":
                 self._step_calls[name] = call
+                if isinstance(term.dispatch, EventRuntime) and term.reset_mode == "episode_reset":
+                    self.episode_reset_calls.append(TermCall(term.dispatch.reset, ()))
                 continue
             if term.mode == "post_physics":
                 self.post_physics_calls.append(call)
@@ -377,16 +416,15 @@ class EventManager:
 
     def sim_reset_terms(self) -> dict[str, SimResetTerm]:
         """Lower sim_reset events into the shared simulator-reset schedule."""
-        return {
-            name: SimResetTerm(
-                term.dispatch,
-                *term.args,
-                writes=self._write_declarations[name],
-                kwargs=term.kwargs,
-            )
-            for name, term in self.terms.items()
-            if term.mode == "sim_reset"
-        }
+        terms = {}
+        for name, term in self.terms.items():
+            if term.mode == "sim_reset":
+                terms[name] = SimResetTerm(
+                    term.function, *term.args, writes=self._write_declarations[name], kwargs=term.kwargs
+                )
+            elif term.reset_mode == "sim_reset":
+                terms[name] = SimResetTerm(_reset_event, term.dispatch, writes={})
+        return terms
 
     def step_write_declarations(self) -> dict[str, dict[str, SimWrite]]:
         """Return step-event write declarations keyed by event, in declaration order."""
@@ -428,4 +466,13 @@ class EventManager:
             event.apply(ctx, self._elapsed, sim_states)
 
 
-__all__ = ["EventCfg", "EventManager", "EventMode", "EventTerm", "FuncEventCfg", "ManagerEventsCfg"]
+__all__ = [
+    "EventCfg",
+    "EventManager",
+    "EventMode",
+    "EventResetMode",
+    "EventRuntime",
+    "EventTerm",
+    "FuncEventCfg",
+    "ManagerEventsCfg",
+]

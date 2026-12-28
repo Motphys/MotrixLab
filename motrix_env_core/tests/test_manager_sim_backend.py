@@ -25,7 +25,14 @@ from motrix_env_core.manager.actions import (
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
-from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.manager.events import (
+    EventCfg,
+    EventResetMode,
+    EventRuntime,
+    EventTerm,
+    FuncEventCfg,
+    ManagerEventsCfg,
+)
 from motrix_env_core.manager.metrics import FuncMetricCfg, metric
 from motrix_env_core.manager.observations import (
     FuncObservationCfg,
@@ -57,10 +64,12 @@ from motrix_env_core.sim.registry import register_sim_backend
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_env_core.sim.write import (
     CtrlTargetsWrite,
     JointPositionWrite,
     JointVelocityWrite,
+    LinkExternalWrenchWrite,
     SimWrite,
     SimWriteCompiler,
     WriteProgram,
@@ -94,6 +103,7 @@ class _FakeWriteProgram(WriteProgram):
         self._buffers = {}
         self._joint_position_writes = set()
         self._velocity_routes = {}
+        self._wrench_routes = set()
         for name, write in writes.items():
             if isinstance(write, CtrlTargetsWrite):
                 compiler = Mock(spec=SimWriteCompiler)
@@ -115,6 +125,9 @@ class _FakeWriteProgram(WriteProgram):
                 route = tuple(("left", "right").index(target) for target in targets)
                 self._velocity_routes[name] = route
                 self._buffers[name] = torch.zeros((backend.num_envs, len(route)), dtype=torch.float32)
+            elif isinstance(write, LinkExternalWrenchWrite):
+                self._wrench_routes.add(name)
+                self._buffers[name] = torch.zeros_like(backend.wrench)
             elif isinstance(write, JointPositionWrite):
                 self._joint_position_writes.add(name)
                 self._buffers[name] = torch.zeros_like(backend.dof_pos)
@@ -127,6 +140,9 @@ class _FakeWriteProgram(WriteProgram):
         if self._reset:
             self._backend.dof_pos[ids] = torch.tensor([0.5, -0.5], dtype=torch.float32)
             self._backend.dof_vel[ids] = 0.0
+            self._backend.wrench[ids] = 0.0
+        for name in self._wrench_routes:
+            self._backend.wrench[ids] = self.buffer(name)[ids]
         for name, buffer in self._buffers.items():
             if name in self._joint_position_writes or (self._reset and name.endswith("_position")):
                 self._backend.dof_pos[ids] = buffer[ids]
@@ -201,6 +217,7 @@ class _FakeBackend(SimBackend):
         self.num_envs = num_envs
         self.dof_pos = torch.zeros((num_envs, self.num_dof_pos), dtype=torch.float32)
         self.dof_vel = torch.zeros((num_envs, self.num_dof_vel), dtype=torch.float32)
+        self.wrench = torch.zeros(num_envs, 6)
         self.ctrl_targets = torch.zeros((num_envs, self.num_actuators), dtype=torch.float32)
         self.step_calls: list[int] = []
         self.status_codes = torch.zeros(num_envs, dtype=torch.int32)
@@ -1581,6 +1598,75 @@ def test_step_event_shares_one_write_crossing_with_action_ctrl(
     assert backend.write_count == 2
     np.testing.assert_allclose(backend.ctrl_targets[:, 1], 0.0)
     np.testing.assert_allclose(backend.dof_vel[:, 0], 3.0)
+
+
+@dataclass(frozen=True)
+class _Pulse(EventRuntime):
+    timer: torch.Tensor
+    force: torch.Tensor
+    resets: torch.Tensor
+
+    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+        self.timer[env_ids] = env_ids
+        self.force[env_ids] = 0
+        self.resets[env_ids] += 1
+
+    def update(self, ctx: ManagerContext, env_ids: torch.Tensor, position: torch.Tensor, *, out: torch.Tensor) -> None:
+        # Scale each new pulse by the reset count so duplicate resets are observable.
+        amplitude = (position[:, 0] - position[:, 1]) * self.resets * 8
+        self.force.copy_(torch.where(self.timer == 0, amplitude, self.force * 0.5))
+        self.timer.sub_(1)
+        out.zero_()
+        out[:, 0].copy_(self.force)
+
+
+@configclass(kw_only=True)
+class _PulseCfg(EventCfg):
+    reset_mode: EventResetMode
+
+    def __call__(self, ctx: BuildContext) -> EventTerm:
+        return EventTerm(
+            _Pulse(torch.empty(ctx.num_envs, dtype=torch.long), torch.empty(ctx.num_envs), torch.zeros(ctx.num_envs)),
+            BodyJointPositionQuery(selection=BodySelector("robot")),
+            mode=self.mode,
+            reset_mode=self.reset_mode,
+            kwargs={"out": LinkExternalWrenchWrite(selection=LinkSelector(entity=None, names="robot"))},
+        )
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("reset_mode", ["episode_reset", "sim_reset"])
+def test_private_force_pulse_resets_only_selected_rows(
+    reset_mode: EventResetMode, compiled: bool, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    torch._dynamo.reset()
+    request.addfinalizer(torch._dynamo.reset)
+    compile_torch = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: (
+            compile_torch(fn, backend="eager", fullgraph=True, dynamic=kwargs.get("dynamic")) if compiled else fn
+        ),
+    )
+    cfg = _FakeManagerCfg(events={"pulse": _PulseCfg(mode="step", reset_mode=reset_mode)})
+    env = ManagerEnv(cfg, num_envs=3, backend="fake-manager")
+    env.reset()
+
+    def step(expected: list[float]) -> None:
+        writes = env.sim.write_count
+        env.step(torch.zeros(3, 1))
+        assert env.sim.write_count == writes + 1
+        torch.testing.assert_close(env.sim.wrench[:, 0], torch.tensor(expected, dtype=torch.float32))
+
+    step([8, 0, 0])
+    step([4, 8, 0])
+    step([2, 4, 8])
+    env.reset(torch.empty(0, dtype=torch.long), sim_reset_ids=torch.tensor([0]))
+    step([16 if reset_mode == "sim_reset" else 1, 2, 4])
+    env.reset(torch.tensor([1]), sim_reset_ids=torch.tensor([1]))
+    step([8 if reset_mode == "sim_reset" else 0.5, 0, 2])
+    step([4 if reset_mode == "sim_reset" else 0.25, 16, 1])
 
 
 def test_post_physics_events_accumulate_fresh_reads_before_command_update(

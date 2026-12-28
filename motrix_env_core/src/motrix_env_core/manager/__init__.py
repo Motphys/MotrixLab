@@ -12,7 +12,7 @@ from motrix_env_core.manager.actions import (
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
-from motrix_env_core.manager.events import EventCfg, EventTerm, FuncEventCfg, ManagerEventsCfg
+from motrix_env_core.manager.events import EventCfg, EventRuntime, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.metrics import metric
 from motrix_env_core.manager.observations import (
     FuncObservationCfg,
@@ -59,6 +59,7 @@ __all__ = [
     "FuncRewardCfg",
     "FuncTerminationCfg",
     "EventCfg",
+    "EventRuntime",
     "EventTerm",
     "FuncEventCfg",
     "ManagerEventsCfg",
