@@ -298,7 +298,7 @@ class EventManager:
         self.episode_reset_calls: list[TermCall] = []
         self.post_physics_calls: list[TermCall] = []
         self._step_calls: dict[str, TermCall] = {}
-        self._step_buffers: Mapping[str, Mapping[str, torch.Tensor]] = {}
+        self._step_buffers: dict[str, Mapping[str, torch.Tensor]] = {}
         self._interval_ranges: dict[str, tuple[float, float]] = {}
         self._num_envs = build_context.num_envs
         self._elapsed = 0.0
@@ -333,6 +333,8 @@ class EventManager:
             self._write_declarations[name] = writes
             if term.mode == "interval":
                 self._interval_ranges[name] = tuple(cfg.interval_range_s)
+            elif term.mode == "step" and not writes:
+                self._step_buffers[name] = {}
 
     def bind_calls(
         self,
@@ -432,7 +434,7 @@ class EventManager:
 
     def bind_step_buffers(self, buffers: Mapping[str, Mapping[str, torch.Tensor]]) -> None:
         """Borrow the outputs compiled into the environment's merged write program."""
-        self._step_buffers = buffers
+        self._step_buffers.update(buffers)
 
     def apply_step(
         self,

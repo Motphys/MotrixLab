@@ -341,16 +341,14 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
         merged: dict[str, SimWrite] = dict(action_writes)
         event_keys: dict[str, dict[str, str]] = {}
         for event_name, writes in self._event_manager.step_write_declarations().items():
-            event_keys[event_name] = {}
             for key, write in writes.items():
                 compiled_key = f"events[{event_name!r}].{key}"
                 if compiled_key in merged:
                     raise ValueError(f"Duplicate pre-physics write key {key!r} declared by step event {event_name!r}.")
                 merged[compiled_key] = write
-                event_keys[event_name][key] = compiled_key
+                event_keys.setdefault(event_name, {})[key] = compiled_key
         self._prephysics_writes = self._actuator_controls.bind_prephysics_writes(merged) if merged else None
         if self._prephysics_writes is None:
-            self._event_manager.bind_step_buffers({name: {} for name in event_keys})
             return
         self._action_buffers = {name: self._prephysics_writes.buffer(name) for name in action_writes}
         self._event_manager.bind_step_buffers(
