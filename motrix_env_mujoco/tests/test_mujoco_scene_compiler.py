@@ -12,6 +12,7 @@ import pytest
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
+    ContactMatchKind,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -157,9 +158,9 @@ def test_mujoco_compiler_lowers_scene_objects_sensors_and_sim_options(tmp_path):
     @configclass
     class TestSensorsCfg(SceneSensorsCfg):
         contacts: ContactSensorCfg = ContactSensorCfg(
-            geom1="floor",
-            geom2="robot_foot",
-            num=2,
+            name1="floor",
+            name2="robot_foot",
+            num=3,
             data=[ContactReportField.found, ContactReportField.force, ContactReportField.dist],
             reduce=ContactSensorReduce.maxforce,
         )
@@ -184,7 +185,7 @@ def test_mujoco_compiler_lowers_scene_objects_sensors_and_sim_options(tmp_path):
     assert floor_id >= 0
     assert model.geom_pos[floor_id] == pytest.approx([0.0, 0.0, 0.25])
     assert model.sensor_type[contact_sensor_id] == mj.mjtSensor.mjSENS_CONTACT
-    assert model.sensor_intprm[contact_sensor_id].tolist() == [11, 2, 2]
+    assert model.sensor_intprm[contact_sensor_id].tolist() == [11, 2, 3]
     assert model.sensor_type[frame_sensor_id] == mj.mjtSensor.mjSENS_FRAMEPOS
     assert model.opt.timestep == pytest.approx(0.005)
     assert model.opt.iterations == 7
@@ -253,6 +254,56 @@ def test_mujoco_compiler_rejects_unsupported_local_frame_sensor_semantics():
 
     with pytest.raises(ValueError, match="does not support local-frame semantics.*local_position"):
         MuJoCoSceneCompiler().compile(SceneCfg(sensors=LocalFrameSensorsCfg()), SimCfg())
+
+
+def test_mujoco_compiler_maps_contact_kinds_to_geom_body_and_subtree(tmp_path):
+    mj = pytest.importorskip("mujoco")
+    from motrix_env_mujoco.compiler import MuJoCoSceneCompiler
+
+    path = tmp_path / "hand.xml"
+    path.write_text(
+        '<mujoco><option gravity="0 0 -9.81"/><worldbody>'
+        '<body name="ground"><geom name="floor" type="plane" size="2 2 .1"/></body>'
+        '<body name="hand" pos="0 0 0.09"><joint name="slide" type="slide" axis="0 0 1"/>'
+        '<geom name="palm" type="sphere" size=".1"/>'
+        '<body name="thumb" pos="0 .3 0"><geom name="thumb_tip" type="sphere" size=".1"/></body>'
+        "</body></worldbody></mujoco>",
+        encoding="utf-8",
+    )
+    fields = [ContactReportField.found, ContactReportField.dist]
+
+    @configclass
+    class GroupedSensorsCfg(SceneSensorsCfg):
+        geom: ContactSensorCfg = ContactSensorCfg(
+            kind=ContactMatchKind.geom, name1="palm", name2="floor", num=4, data=fields
+        )
+        link: ContactSensorCfg = ContactSensorCfg(
+            kind=ContactMatchKind.link, name1="hand", name2="ground", num=4, data=fields
+        )
+        subtree: ContactSensorCfg = ContactSensorCfg(
+            kind=ContactMatchKind.subtree, name1="hand", name2="ground", num=4, data=fields
+        )
+
+    model = MuJoCoSceneCompiler().compile(SceneCfg(file=path, sensors=GroupedSensorsCfg()), SimCfg())
+    data = mj.MjData(model)
+    for _ in range(3):
+        mj.mj_step(model, data)
+
+    # BODY matches the body's own geoms only; XBODY adds the descendant thumb link.
+    for name, objtype, contacts in (
+        ("geom", mj.mjtObj.mjOBJ_GEOM, 1),
+        ("link", mj.mjtObj.mjOBJ_BODY, 1),
+        ("subtree", mj.mjtObj.mjOBJ_XBODY, 2),
+    ):
+        sensor_id = mj.mj_name2id(model, mj.mjtObj.mjOBJ_SENSOR, name)
+        assert model.sensor_objtype[sensor_id] == objtype
+        assert model.sensor_reftype[sensor_id] == objtype
+        adr, dim = model.sensor_adr[sensor_id], model.sensor_dim[sensor_id]
+        # MuJoCo reports (found, dist) per slot and repeats the total count in every filled slot.
+        assert dim == 2 * 4
+        found = data.sensordata[adr : adr + dim].reshape(4, 2)[:, 0]
+        assert np.count_nonzero(found) == contacts
+        assert found[0] == contacts
 
 
 def test_mujoco_compiler_builds_procedural_hfield():

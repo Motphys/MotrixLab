@@ -33,6 +33,7 @@ from motrix_env_core.config.scene.light import LightCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.sensor import (
     ActuatorForceSensorCfg,
+    ContactMatchKind,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -63,6 +64,7 @@ __all__ = [
     "ActuatorCfg",
     "ActuatorForceSensorCfg",
     "BodyCfg",
+    "ContactMatchKind",
     "ContactReportField",
     "CompositeTerrainGeneratorCfg",
     "ContactSensorCfg",

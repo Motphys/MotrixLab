@@ -161,20 +161,67 @@ class ContactSensorReduce(str, Enum):
     netforce = "netforce"
 
 
+class ContactMatchKind(str, Enum):
+    """Kinds of named targets whose contacts a contact sensor matches."""
+
+    geom = "geom"
+    link = "link"
+    subtree = "subtree"
+
+
 @configclass(kw_only=True)
 class ContactSensorCfg(SceneSensorCfg):
-    """Contact sensor matching a pair of named geometries."""
+    """Contact sensor matching the contacts between two named targets of the same kind.
 
-    geom1: str
-    geom2: str
+    ``kind`` selects what ``name1``/``name2`` refer to; names are final assembled scene
+    names, after body prefix/suffix decoration:
+
+    - ``geom``: two collision geoms.
+    - ``link``: two links; matches the geoms attached to each link itself.
+    - ``subtree``: two links; matches every geom of each link's subtree, root included.
+
+    Both targets share the kind because MotrixSim matches same-kind pairs only. There a
+    world-attached geom such as a plane floor has no link name and must live in a body to be a
+    ``link`` target; MuJoCo accepts the ``world`` body directly.
+
+    Link and subtree kinds let one sensor group a multi-geom object, for example a hand
+    link with many collision geoms against a ``ground`` link, instead of declaring one
+    geom sensor per geom combination. They do not remove the engine's internal
+    candidate-pair enumeration; only the reported set is grouped.
+
+    Read through ``SensorValuesQuery``, each environment yields one flat vector. The layout
+    below is MotrixSim's: when ``found`` is selected it starts with the total number of matched
+    contacts, which is not capped by ``num``; a count above ``num`` therefore marks truncation.
+    It is followed by ``num`` slots that concatenate the selected fields in the fixed order
+    ``force`` (3), ``torque`` (3), ``dist`` (1), ``pos`` (3), ``normal`` (3) and ``tangent`` (3).
+    Empty slots are zero. With ``reduce=none`` slots hold up to ``num`` matched contacts in engine
+    order; ``mindist`` and ``maxforce`` order slots by their key first. Choose ``num`` for the
+    expected contact count, because contacts dropped from the slots cannot be recovered by later
+    filtering. ``netforce`` replaces the slots with a single net force (3) and, when selected,
+    net torque (3). MuJoCo keeps its native per-slot layout instead: every filled slot carries
+    the total count in ``found`` followed by its own payload.
+
+    Conventions: ``normal`` is the world-frame unit vector pointing from the first target
+    toward the second and ``pos`` is the world-frame contact point on the first target's geom.
+    ``force`` is the contact-frame (normal, tangent) force the first target exerts on the
+    second, so the first target feels its negation; ``torque`` is reported in the same frame.
+    Swapping the pair keeps the count but flips ``normal`` and reports ``pos`` on the other side.
+
+    Both compilers map all three kinds (MuJoCo: geom, body and kinematic subtree); the Warp
+    backend rejects every contact sensor read.
+    """
+
+    name1: str
+    name2: str
+    kind: ContactMatchKind = ContactMatchKind.geom
     num: int = 1
     data: list[ContactReportField] = [ContactReportField.found]
     reduce: ContactSensorReduce = ContactSensorReduce.none
 
     def validate(self, name: str) -> None:
         super().validate(name)
-        if not self.geom1 or not self.geom2:
-            raise ValueError("ContactSensorCfg.geom1 and geom2 must not be empty")
+        if not self.name1 or not self.name2:
+            raise ValueError("ContactSensorCfg.name1 and name2 must not be empty")
         if self.num <= 0:
             raise ValueError(f"ContactSensorCfg.num must be positive, got {self.num}")
         if not self.data:

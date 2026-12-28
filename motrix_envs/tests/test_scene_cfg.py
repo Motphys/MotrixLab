@@ -17,6 +17,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
     BodyCfg,
     CompositeTerrainGeneratorCfg,
+    ContactMatchKind,
     ContactReportField,
     ContactSensorCfg,
     ContactSensorReduce,
@@ -260,8 +261,8 @@ def test_scene_cfg_builds_named_contact_sensors_after_objects():
     @configclass
     class ContactSensorsCfg(SceneSensorsCfg):
         cart_floor: ContactSensorCfg = ContactSensorCfg(
-            geom1="floor",
-            geom2="robot_cart",
+            name1="floor",
+            name2="robot_cart",
             num=2,
             data=[ContactReportField.found, ContactReportField.dist],
             reduce=ContactSensorReduce.mindist,
@@ -293,21 +294,84 @@ def test_scene_cfg_builds_named_contact_sensors_after_objects():
     assert build_scene_model(scene).num_sensors > 0
 
 
+def test_scene_cfg_builds_link_and_subtree_contact_sensors(tmp_path):
+    path = tmp_path / "hand.xml"
+    path.write_text(
+        '<mujoco><worldbody><body name="ground"><geom name="floor" type="plane" size="2 2 .1"/></body>'
+        '<body name="hand"><geom name="palm" type="sphere" size=".1"/>'
+        '<body name="thumb"><geom name="thumb_tip" type="sphere" size=".1"/></body></body>'
+        "</worldbody></mujoco>"
+    )
+
+    @configclass
+    class ContactSensorsCfg(SceneSensorsCfg):
+        palm: ContactSensorCfg = ContactSensorCfg(
+            kind=ContactMatchKind.link,
+            name1="hand",
+            name2="ground",
+            data=[ContactReportField.found, ContactReportField.dist],
+        )
+        whole: ContactSensorCfg = ContactSensorCfg(kind=ContactMatchKind.subtree, name1="ground", name2="hand", num=3)
+
+    scene = SceneCfg(file=path, sensors=ContactSensorsCfg())
+
+    world = build_scene_world(scene)
+    palm, whole = world.sensors.contact
+
+    assert palm.match_.variant == "link_pair"
+    assert palm.match_.value == ("hand", "ground")
+    assert palm.report.found is True and palm.report.dist is True
+    assert whole.match_.variant == "subtree_pair"
+    assert whole.match_.value == ("ground", "hand")
+    assert whole.max_num == 3
+    assert build_scene_model(scene).num_sensors == 2
+
+
+def test_contact_sensor_reports_unknown_link_and_subtree_names(tmp_path):
+    path = tmp_path / "hand.xml"
+    path.write_text(
+        '<mujoco><worldbody><body name="ground"><geom name="floor" type="plane" size="2 2 .1"/></body>'
+        '<body name="hand"><geom name="palm" type="sphere" size=".1"/></body></worldbody></mujoco>'
+    )
+
+    @configclass
+    class UnknownSubtreeCfg(SceneSensorsCfg):
+        whole: ContactSensorCfg = ContactSensorCfg(kind=ContactMatchKind.subtree, name1="hand", name2="floor")
+
+    @configclass
+    class UnknownLinkCfg(SceneSensorsCfg):
+        palm: ContactSensorCfg = ContactSensorCfg(kind=ContactMatchKind.link, name1="palm", name2="ground")
+
+    @configclass
+    class UnknownGeomCfg(SceneSensorsCfg):
+        palm: ContactSensorCfg = ContactSensorCfg(name1="palm", name2="missing")
+
+    # The floor is a geom, not a link, and palm is a geom, not a link.
+    with pytest.raises(ValueError, match="Contact sensor 'whole' references unknown subtree 'floor'"):
+        build_scene_world(SceneCfg(file=path, sensors=UnknownSubtreeCfg()))
+    with pytest.raises(ValueError, match="Contact sensor 'palm' references unknown link 'palm'"):
+        build_scene_world(SceneCfg(file=path, sensors=UnknownLinkCfg()))
+    with pytest.raises(ValueError, match="Contact sensor 'palm' references unknown geom 'missing'"):
+        build_scene_world(SceneCfg(file=path, sensors=UnknownGeomCfg()))
+
+
 def test_contact_sensor_reduce_supports_lowercase_omegaconf_values():
     cfg = OmegaConf.structured(
         ContactSensorCfg(
-            geom1="floor",
-            geom2="foot",
+            name1="floor",
+            name2="foot",
             reduce=ContactSensorReduce.mindist,
         )
     )
 
     OmegaConf.update(cfg, "data", ["force", "dist"])
     OmegaConf.update(cfg, "reduce", "maxforce")
+    OmegaConf.update(cfg, "kind", "link")
     typed_cfg = OmegaConf.to_object(cfg)
 
     assert typed_cfg.data == [ContactReportField.force, ContactReportField.dist]
     assert typed_cfg.reduce is ContactSensorReduce.maxforce
+    assert typed_cfg.kind is ContactMatchKind.link
 
 
 def test_scene_cfg_builds_named_frame_sensors_after_objects():
@@ -1077,8 +1141,8 @@ def test_scene_sensors_reject_invalid_fields_and_contact_options():
     @configclass
     class InvalidContactSensorsCfg(SceneSensorsCfg):
         invalid_contact: ContactSensorCfg = ContactSensorCfg(
-            geom1="floor",
-            geom2="foot",
+            name1="floor",
+            name2="foot",
             data=["unknown"],
         )
 

@@ -21,6 +21,14 @@ MotrixSim `0.10.2.dev132022` 在 physics step 的积分前状态采样，`update
 
 当前版本仍不提供 camera ready、帧序号、采样时间、采样位姿，也没有独立的无时间推进 refresh/invalidate API。因而 query 仍是原生缓存读取接口，不能从 `-1` 区分未就绪与全 miss，也不能把当前 site pose 当作缓存图像的采样外参。不通过图像差分或周期推算伪造帧元数据；完整的有效性和采样元数据契约仍需上游接口支持。
 
+## 接触传感器匹配
+
+`ContactSensorCfg` 用 `kind` 与 `name1`/`name2` 选择参与匹配的两类目标，两端的 kind 相同：`geom` 匹配两个 collision geom；`link` 只匹配各自 link 自身挂载的 geom；`subtree` 匹配以命名 link 为根的整棵子树的 geom，根 link 自身包含在内。名称是经过 body prefix/suffix 装饰后的最终场景名。
+
+- `link`/`subtree` 让一个传感器按逻辑对象分组，例如多 collision geom 的手部 link 对 `ground` link，不必为每个 geom 组合声明一个 geom 传感器；它只分组上报集合，不消除引擎内部的候选对枚举。
+- `num`、`data`、`reduce` 对三种 kind 含义一致。输出布局、计数/空槽、截断判定、`normal`/`pos`/`force` 的坐标系与方向约定以 [`ContactSensorCfg` docstring](../../motrix_env_core/src/motrix_env_core/config/scene/sensor.py) 为准：`found` 为未被 `num` 截断的总匹配数，超过 `num` 即表示截断，下游过滤无法找回被丢弃的接触。
+- MotrixSim compiler 将三种 kind 映射到 `ContactMatch.geom_pair`/`link_pair`/`subtree_pair`，并在场景边界校验名称存在，以普通配置错误替代原生 build 的 panic；它只支持同 kind 成对，world 直挂的 geom 没有 link 名，地面需放进 body 才能作为 `link` 目标。MuJoCo compiler 映射到 geom、body（仅自身 geom，等价 `link`）与 xbody（运动学子树，等价 `subtree`），允许直接写 `world`，但保留原生 per-slot 布局（每个已填槽的 `found` 为总匹配数）。Warp 后端在读取阶段拒绝所有接触传感器。
+
 ## 目标
 
 - `SceneCfg` 能完整声明程序化场景所需的 asset 与 object。

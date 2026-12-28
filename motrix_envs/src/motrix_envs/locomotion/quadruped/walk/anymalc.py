@@ -44,26 +44,26 @@ class AnymalCWalkSensorsCfg(QuadrupedTaskSensorsCfg):
     """Quadruped contact sensors plus the ANYmal-C frame sensors its MJCF lacks."""
 
     front_left_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="LF_FOOT",
+        name1="floor",
+        name2="LF_FOOT",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     front_right_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="RF_FOOT",
+        name1="floor",
+        name2="RF_FOOT",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     rear_left_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="LH_FOOT",
+        name1="floor",
+        name2="LH_FOOT",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
     rear_right_contact: ContactSensorCfg = ContactSensorCfg(
-        geom1="floor",
-        geom2="RH_FOOT",
+        name1="floor",
+        name2="RH_FOOT",
         reduce=ContactSensorReduce.netforce,
         data=[ContactReportField.found, ContactReportField.force],
     )
