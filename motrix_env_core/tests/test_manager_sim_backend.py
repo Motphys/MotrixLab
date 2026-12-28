@@ -1669,6 +1669,39 @@ def test_private_force_pulse_resets_only_selected_rows(
     step([4 if reset_mode == "sim_reset" else 0.25, 16, 1])
 
 
+def test_state_only_step_event_without_prephysics_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def process_without_controls(self: _CtrlActionTerm, ctx: ManagerContext, actions: torch.Tensor) -> None:
+        pass
+
+    monkeypatch.setattr(_CtrlActionTerm, "process", process_without_controls)
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+
+    @dataclass(frozen=True)
+    class Timer(EventRuntime):
+        ticks: torch.Tensor
+
+        def reset(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+            self.ticks[env_ids] = 0
+
+        def update(self, ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+            self.ticks.add_(1)
+
+    @configclass(kw_only=True)
+    class TimerCfg(EventCfg):
+        def __call__(self, ctx: BuildContext) -> EventTerm:
+            return EventTerm(Timer(ticks), mode=self.mode, reset_mode="episode_reset")
+
+    ticks = torch.empty(2)
+    cfg = _FakeManagerCfg(actions={"unused": _CtrlActionCfg(actuators=None)}, events={"timer": TimerCfg(mode="step")})
+    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    env.reset()
+    env.step(torch.zeros(2, 1))
+    env.reset(torch.tensor([1]))
+    env.step(torch.zeros(2, 1))
+    torch.testing.assert_close(ticks, torch.tensor([2.0, 1.0]))
+    assert env.sim.write_count == 0
+
+
 def test_post_physics_events_accumulate_fresh_reads_before_command_update(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:

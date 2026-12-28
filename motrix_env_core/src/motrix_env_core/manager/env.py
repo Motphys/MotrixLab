@@ -350,6 +350,7 @@ class ManagerEnv(ArrayEnv[EnvCfgType]):
                 event_keys[event_name][key] = compiled_key
         self._prephysics_writes = self._actuator_controls.bind_prephysics_writes(merged) if merged else None
         if self._prephysics_writes is None:
+            self._event_manager.bind_step_buffers({name: {} for name in event_keys})
             return
         self._action_buffers = {name: self._prephysics_writes.buffer(name) for name in action_writes}
         self._event_manager.bind_step_buffers(
