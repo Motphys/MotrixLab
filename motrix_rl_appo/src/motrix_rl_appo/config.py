@@ -99,6 +99,7 @@ class AppoCfg:
     transition_transport: str = "auto"
     weight_transport: str = "auto"
     worker_timeout: float = 120.0
+    log_mean_action_metrics: bool = False
 
     def __post_init__(self) -> None:
         if self.critic.gru_hidden_dim:

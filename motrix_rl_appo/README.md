@@ -45,6 +45,12 @@ uses the variable-length eager update. Collector sampling stays eager in both mo
 `algo.algorithm.separate_grad_clip=true` clips actor and critic gradients to
 `max_grad_norm` independently instead of under one shared cap.
 
+Set `algo.log_mean_action_metrics=true` to log `env/episode/mean_action_delta_rms`
+and `env/episode/mean_action_jerk_rms` from the same forward pass used for
+sampling. These measure first and second differences of the policy mean, not
+sampled actions or physical joint jerk. Both start with zero history per episode;
+RMS is taken across actions before averaging over steps and completed episodes.
+
 Transition transport defaults to `algo.transition_transport=auto`: collector inference and
 learner on the same CUDA device use a CUDA-IPC ring; other combinations use host
 shared memory. Set `algo.transition_transport=host` or `cuda_ipc` for explicit comparisons.

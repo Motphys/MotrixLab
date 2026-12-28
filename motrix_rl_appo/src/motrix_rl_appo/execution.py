@@ -33,10 +33,10 @@ class SamplingExecution:
         self.capture_cuda = execution == "cuda_graph" and device.type == "cuda"
         self.graph: torch.cuda.CUDAGraph | None = None
         self.obs: torch.Tensor
-        self.outputs: tuple[torch.Tensor, torch.Tensor]
+        self.outputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
     @torch.no_grad()
-    def __call__(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def __call__(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if not self.capture_cuda:
             return self.sample(obs)
         if self.graph is None:

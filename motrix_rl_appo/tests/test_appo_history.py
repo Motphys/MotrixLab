@@ -39,9 +39,9 @@ class RecordingActor:
     def __init__(self) -> None:
         self.inputs: list[torch.Tensor] = []
 
-    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         self.inputs.append(obs.clone())
-        return obs[:, -1:], obs[:, -1]
+        return obs[:, -1:], obs[:, -1], obs[:, -1:]
 
 
 class RecordingCritic:

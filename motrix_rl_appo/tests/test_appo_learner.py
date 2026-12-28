@@ -21,7 +21,7 @@ def make_learner() -> APPOLearner:
 def make_batch(learner: APPOLearner) -> dict[str, torch.Tensor]:
     obs = torch.randn(3, 2, 3) + 2
     with torch.no_grad():
-        actions, logp = learner.actor.sample(obs)
+        actions, logp, _ = learner.actor.sample(obs)
     return {
         "obs": obs,
         "critic_obs": torch.randn(3, 2, 4),

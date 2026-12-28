@@ -112,9 +112,10 @@ class Actor(nn.Module):
         output = self.mlp(self.obs_normalizer(obs))
         return output[..., : self.action_dim] if self.state_dependent_std else output
 
-    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         mean, std = self.distribution_params(obs)
-        return self._sample(mean, std)
+        actions, logp = self._sample(mean, std)
+        return actions, logp, mean
 
     def _sample(self, mean: torch.Tensor, std: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # Explicit tensor sampling can fuse with the policy forward. Like
@@ -175,7 +176,7 @@ class RecurrentActor(Actor):
     def mean(self, obs: torch.Tensor) -> torch.Tensor:
         raise ValueError(_MEMORY_REQUIRED)
 
-    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         raise ValueError(_MEMORY_REQUIRED)
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
@@ -191,10 +192,12 @@ class RecurrentActor(Actor):
         mean, _, next_hidden = self._step(obs, hidden)
         return mean, next_hidden
 
-    def sample_step(self, obs: torch.Tensor, hidden: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def sample_step(
+        self, obs: torch.Tensor, hidden: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         mean, std, next_hidden = self._step(obs, hidden)
         actions, logp = self._sample(mean, std)
-        return actions, logp, next_hidden
+        return actions, logp, next_hidden, mean
 
     def sequence_params(
         self, obs: torch.Tensor, hidden: torch.Tensor, dones: torch.Tensor
