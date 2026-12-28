@@ -78,6 +78,10 @@ class Trainer(TrainerBase):
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
+    @staticmethod
+    def _checkpoint_payload(agent: FastSacAgent, env: FastSacEnvWrap) -> dict:
+        return {**agent.state_dict(), **checkpoints.env_progress_state(env.env)}
+
     # ------------------------------------------------------------------ train
     def train(self) -> None:
         self._set_seed(self._context.seed)
@@ -86,6 +90,10 @@ class Trainer(TrainerBase):
             raise ValueError("FastSAC supports only the 'tensorboard' logging backend.")
 
         device = index_cuda_device(resolve_training_device(torch.device(self._env_spec.sim_device), self._rlcfg.device))
+        resume_ckpt = (
+            torch.load(self._resume_from, map_location=device, weights_only=False) if self._resume_from else None
+        )
+        restored_common_steps: int | None = None
         with ExitStack() as resources:
             raw = self._env_spec.make(
                 num_envs=self._context.num_envs,
@@ -94,18 +102,42 @@ class Trainer(TrainerBase):
                 record=self._render.record if self._render else None,
             )
             with raw.device_context():
+                if resume_ckpt is not None:
+                    restored_common_steps = checkpoints.restore_env_progress(
+                        resume_ckpt,
+                        raw,
+                        source=self._resume_from,
+                    )
                 env = resources.enter_context(closing(FastSacEnvWrap(raw, device, render=self._render)))
                 obs, critic_obs = env.reset()
-            self._train(env, obs, critic_obs)
+            self._train(
+                env,
+                obs,
+                critic_obs,
+                resume_ckpt=resume_ckpt,
+                restored_common_steps=restored_common_steps,
+            )
 
-    def _train(self, env: FastSacEnvWrap, obs: torch.Tensor, critic_obs: torch.Tensor) -> None:
+    def _train(
+        self,
+        env: FastSacEnvWrap,
+        obs: torch.Tensor,
+        critic_obs: torch.Tensor,
+        *,
+        resume_ckpt: dict | None = None,
+        restored_common_steps: int | None = None,
+    ) -> None:
         run_dir = self._context.run_dir
         if self._context.run is not None:
             runs.annotate_run(run_dir, sim_device=str(env.env.device))
         agent = self._make_agent(env)
         num_iterations = self._rlcfg.trainer.num_learning_iterations
         if self._resume_from:
-            ckpt = torch.load(self._resume_from, map_location=agent.device, weights_only=False)
+            ckpt = (
+                resume_ckpt
+                if resume_ckpt is not None
+                else torch.load(self._resume_from, map_location=agent.device, weights_only=False)
+            )
             agent.load_state_dict(ckpt, load_optimizers=True)
         training_log = TrainingLogger(
             run_dir,
@@ -118,7 +150,16 @@ class Trainer(TrainerBase):
 
         try:
             if self._resume_from:
-                print(f"[motrix.fastsac sync] resumed from {self._resume_from} at global_step={agent.global_step}")
+                common_steps_label = restored_common_steps if restored_common_steps is not None else 0
+                print(
+                    f"[motrix.fastsac sync] resumed from {self._resume_from} "
+                    f"at global_step={agent.global_step}, env_common_steps={common_steps_label}"
+                )
+                if restored_common_steps is None:
+                    print(
+                        f"[motrix.fastsac sync] WARNING: checkpoint {self._resume_from} does not record "
+                        f"'{checkpoints.ENV_COMMON_STEPS_KEY}'; environment common_steps starts from 0."
+                    )
                 training_log.event(
                     "resumed",
                     iteration=agent.global_step,
@@ -162,7 +203,7 @@ class Trainer(TrainerBase):
 
             ckpt_path = checkpoints.final_checkpoint_path(self._context.checkpoint_format, run_dir)
             ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(agent.state_dict(), ckpt_path)
+            torch.save(self._checkpoint_payload(agent, env), ckpt_path)
             checkpoints.record_checkpoint_artifact(
                 run_dir,
                 checkpoints.LATEST_TRAINING_STATE,
@@ -330,7 +371,7 @@ class Trainer(TrainerBase):
                 if save_interval > 0 and self._context.checkpoint_dir is not None and agent.global_step > 0:
                     if agent.global_step % save_interval == 0 and not final_step:
                         path = Path(self._context.checkpoint_dir) / f"model_{agent.global_step:07d}.pt"
-                        torch.save(agent.state_dict(), path)
+                        torch.save(self._checkpoint_payload(agent, env), path)
                         record_checkpoint(path)
                         metrics.checkpoint(str(path))
 

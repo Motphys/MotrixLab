@@ -3,10 +3,13 @@
 
 import json
 import logging
+import operator
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from motrix_rl.runs import CHECKPOINTS_DIRNAME, RunMetadata, read_metadata
 
@@ -15,6 +18,8 @@ logger = logging.getLogger(__name__)
 MANIFEST_FILENAME = "manifest.json"
 BEST_POLICY = "best_policy"
 LATEST_TRAINING_STATE = "latest_training_state"
+ENV_COMMON_STEPS_KEY = "env_common_steps"
+_INT64_MAX = (1 << 63) - 1
 
 
 class CheckpointArtifactKind(str, Enum):
@@ -214,6 +219,66 @@ def resolve_resume_checkpoint_path(checkpoint_or_run_dir: Path | str, metadata: 
     if not path.is_dir():
         raise FileNotFoundError(f"Checkpoint path is neither a file nor a run directory: {path}")
     return resume_checkpoint(path, metadata=metadata)
+
+
+def env_progress_state(env: Any) -> dict[str, int]:
+    """Serialize completed environment control steps for training checkpoints.
+
+    Reads ``env.common_steps`` once at a checkpoint boundary and returns a
+    backend-neutral dictionary suitable for merging into a training-state
+    checkpoint.
+    """
+    steps = env.common_steps
+    if hasattr(steps, "item"):
+        steps = steps.item()
+    return {ENV_COMMON_STEPS_KEY: _validate_common_steps(steps)}
+
+
+def read_env_common_steps(checkpoint: Mapping[str, Any]) -> int | None:
+    """Read persisted ``common_steps`` from a checkpoint mapping, or ``None``."""
+    if ENV_COMMON_STEPS_KEY not in checkpoint or checkpoint[ENV_COMMON_STEPS_KEY] is None:
+        return None
+    return _validate_common_steps(checkpoint[ENV_COMMON_STEPS_KEY])
+
+
+def restore_env_progress(
+    checkpoint: Mapping[str, Any],
+    env: Any,
+    *,
+    source: Path | str | None = None,
+) -> int | None:
+    """Restore persisted environment control-step progress before initialization.
+
+    Restores ``env.common_steps`` in place via ``env.set_common_steps(...)``
+    when :data:`ENV_COMMON_STEPS_KEY` is present. Legacy checkpoints without
+    this field still load and emit an explicit warning indicating that
+    environment progress starts from 0.
+    """
+    steps = read_env_common_steps(checkpoint)
+    if steps is None:
+        location = f" ({source})" if source is not None else ""
+        logger.warning(
+            "Checkpoint%s does not record '%s'; environment common_steps starts from 0.",
+            location,
+            ENV_COMMON_STEPS_KEY,
+        )
+        return None
+    env.set_common_steps(steps)
+    return steps
+
+
+def _validate_common_steps(value: Any) -> int:
+    if isinstance(value, bool):
+        raise TypeError(f"{ENV_COMMON_STEPS_KEY} must be an int, got bool.")
+    try:
+        steps = operator.index(value)
+    except TypeError as exc:
+        raise TypeError(f"{ENV_COMMON_STEPS_KEY} must be an int, got {type(value).__name__}.") from exc
+    if steps < 0:
+        raise ValueError(f"{ENV_COMMON_STEPS_KEY} must be non-negative, got {steps}.")
+    if steps > _INT64_MAX:
+        raise ValueError(f"{ENV_COMMON_STEPS_KEY} exceeds int64 range, got {steps}.")
+    return steps
 
 
 def _read_manifest_or_empty(run_dir: Path | str) -> CheckpointManifest:
