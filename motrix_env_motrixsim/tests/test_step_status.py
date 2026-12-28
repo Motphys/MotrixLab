@@ -15,10 +15,13 @@ from motrix_env_motrixsim import runtime
 
 
 class _EngineModel:
+    actuators = ()
+    sensors = SimpleNamespace(names=[])
+
     def __init__(self):
         self.statuses = np.array([0, 1, 2], dtype=np.int32)
 
-    def step_n(self, data, substeps, *, result=None):
+    def step_n(self, data, substeps, *, result=None, post_kinematics=False):
         # Mirror the engine boundary: healthy rows finish all substeps, failed
         # rows may be partially advanced. Every result element is overwritten.
         status = self.statuses if substeps else np.zeros_like(self.statuses)
@@ -36,7 +39,12 @@ class _EngineModel:
 def _backend(monkeypatch):
     model = _EngineModel()
     data = SimpleNamespace(steps=np.zeros(3, dtype=np.int64))
-    monkeypatch.setattr(runtime.MotrixSimSceneCompiler, "compile", lambda self, scene, sim, *, render: model)
+
+    def compile_scene(compiler: runtime.MotrixSimSceneCompiler, scene, sim, *, render) -> _EngineModel:
+        compiler.entity_actuator_names = {}
+        return model
+
+    monkeypatch.setattr(runtime.MotrixSimSceneCompiler, "compile", compile_scene)
     monkeypatch.setattr(runtime.mtx, "SceneData", lambda *args, **kwargs: data)
     return runtime.MotrixSimBackend(SceneCfg(), SimCfg(), 3), model, data
 

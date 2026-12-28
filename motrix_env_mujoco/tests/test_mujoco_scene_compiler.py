@@ -45,7 +45,10 @@ def test_mujoco_backend_is_registered_and_loaded_lazily():
     assert isinstance(MuJoCoSceneCompiler().compile(SceneCfg(), SimCfg()), mj.MjModel)
 
     # Compile-only backend: construction compiles the scene, behavior gaps loudly.
-    backend = MuJoCoSimBackend(SceneCfg(), SimCfg(), 1)
+    from motrix_env_core.sim.backend import RenderConfig
+
+    assert not MuJoCoSimBackend.capabilities.env_creation
+    backend = MuJoCoSimBackend(SceneCfg(), SimCfg(), 1, render=RenderConfig(headless=True))
     with pytest.raises(NotImplementedError, match="no live simulation"):
         backend.compile_reads({})
     with pytest.raises(NotImplementedError):
@@ -94,12 +97,12 @@ def import_without_mujoco(name, *args, **kwargs):
 builtins.__import__ = import_without_mujoco
 
 import motrix_env_core
-from motrix_env_core.sim.registry import create_sim_backend, list_sim_backends
+from motrix_env_core.sim.registry import get_sim_backend_type, list_sim_backends
 
 assert "motrixsim" in list_sim_backends()
 assert "mujoco" in list_sim_backends()
 try:
-    create_sim_backend("mujoco")
+    get_sim_backend_type("mujoco")
 except ModuleNotFoundError as exc:
     assert "motrix-env-mujoco" in str(exc)
 else:
@@ -366,3 +369,10 @@ def test_mujoco_compiler_applies_urdf_augmentations(tmp_path):
     assert model.actuator_forcerange[actuator_id] == pytest.approx([-5.0, 5.0])
     assert model.actuator_gainprm[actuator_id, 0] == pytest.approx(20.0)
     assert model.actuator_biasprm[actuator_id, :3] == pytest.approx([0.0, -20.0, -2.0])
+
+
+def test_mujoco_factory_rejects_cuda():
+    from motrix_env_core import registry
+
+    with pytest.raises(ValueError, match="Sim backend 'mujoco' does not support simulation on sim_device=cuda:0"):
+        registry.resolve_sim_placement("mujoco", "cuda:0")

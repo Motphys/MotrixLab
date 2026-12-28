@@ -6,18 +6,20 @@ from typing import Any
 import torch
 import torch.nn as nn
 from motrix_rl_skrl.config import SkrlCfg, SkrlMemoryCfg
-from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, ppo_memory_size
+from motrix_rl_skrl.diagnostics import SkrlDiagnostics
+from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, instantiate_models, ppo_memory_size
 from motrix_rl_skrl.torch import wrap_env
+from motrix_rl_skrl.torch.models import build_mlp, resolve_activations
+from motrix_rl_skrl.torch.preprocessing import DeviceRunningStandardScaler
 from skrl.agents.torch.ppo import PPO as BasePPO
 from skrl.envs.wrappers.torch import Wrapper
 from skrl.models.torch import DeterministicMixin, GaussianMixin, Model
-from skrl.resources.preprocessors.torch import RunningStandardScaler
 from skrl.resources.schedulers.torch import KLAdaptiveLR
 from skrl.trainers.torch import SequentialTrainer
 from skrl.utils import set_seed
 
-from motrix_env_core import registry as env_registry
 from motrix_env_core.renderer import RenderConfig
+from motrix_env_core.sim.device import execution_device_context
 
 
 def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: int, device) -> Any:
@@ -51,7 +53,43 @@ def _instantiate_memory(memory_cfg: SkrlMemoryCfg, memory_size: int, num_envs: i
 
 
 class PPO(BasePPO):
-    _total_custom_rewards: dict[str, torch.Tensor] = {}
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._diagnostics = SkrlDiagnostics()
+        self._bootstrap_timeouts = self.cfg.time_limit_bootstrap
+        if self._bootstrap_timeouts:
+            # SKRL otherwise evaluates the auto-reset state. Its reward hook runs
+            # after raw reward logging and before writing the training transition.
+            self.cfg.time_limit_bootstrap = False
+            self._reward_shaper = self.cfg.rewards_shaper
+            self.cfg.rewards_shaper = self._bootstrap_rewards
+
+    def act(
+        self, observations: torch.Tensor, states: torch.Tensor | None, *, timestep: int, timesteps: int
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        if self._bootstrap_timeouts and self.training and timestep < self.cfg.random_timesteps:
+            # SKRL's random-action branch returns before caching a critic value.
+            inputs = {
+                "observations": self._observation_preprocessor(observations),
+                "states": self._state_preprocessor(states),
+            }
+            result = self.policy.random_act(inputs, role="policy")
+            with torch.no_grad(), torch.autocast(device_type=self._device_type, enabled=self.cfg.mixed_precision):
+                values, _ = self.value.act(inputs, role="value")
+                self._current_values = self._value_preprocessor(values, inverse=True)
+            return result
+        return super().act(observations, states, timestep=timestep, timesteps=timesteps)
+
+    def _bootstrap_rewards(self, rewards: torch.Tensor, timestep: int, timesteps: int) -> torch.Tensor:
+        if self._reward_shaper is not None:
+            rewards = self._reward_shaper(rewards, timestep, timesteps)
+        # PPO.act cached the unnormalized V(s_t) before stepping the environment.
+        return rewards + self.cfg.discount_factor * torch.where(self._timeout, self._current_values.detach(), 0.0)
+
+    def write_tracking_data(self, *, timestep: int, timesteps: int) -> None:
+        for key, value in self._diagnostics.collect_episodes().items():
+            self.track_data(key, value)
+        super().write_tracking_data(timestep=timestep, timesteps=timesteps)
 
     def record_transition(
         self,
@@ -67,6 +105,13 @@ class PPO(BasePPO):
         timestep,
         timesteps,
     ) -> None:
+        # The env owns these tensors and reuses them on the next step.
+        if "episode_metrics" in infos:
+            self._diagnostics.record_episodes(infos["episode_metrics"])
+        self._timeout = truncated & ~terminated
+        # With native bootstrapping off, SKRL 2.1 GAE stops only on terminated.
+        # Mark all episode boundaries so reset values cannot enter the old trace.
+        done = terminated | truncated
         super().record_transition(
             observations=observations,
             states=states,
@@ -74,67 +119,35 @@ class PPO(BasePPO):
             rewards=rewards,
             next_observations=next_observations,
             next_states=next_states,
-            terminated=terminated,
-            truncated=truncated,
+            terminated=done,
+            truncated=self._timeout,
             infos=infos,
             timestep=timestep,
             timesteps=timesteps,
         )
-        if "Reward" in infos:
-            for key, value in infos["Reward"].items():
-                value = torch.tensor(value, device=self.device)
-                self.tracking_data[f"Reward Instant / {key} (max)"].append(torch.max(value).item())
-                self.tracking_data[f"Reward Instant / {key} (min)"].append(torch.min(value).item())
-                self.tracking_data[f"Reward Instant / {key} (mean)"].append(torch.mean(value).item())
-                if key not in self._total_custom_rewards:
-                    self._total_custom_rewards[key] = torch.zeros_like(value)
-                self._total_custom_rewards[key] += value
-            done = terminated | truncated
-            done = done.reshape(-1)
-            if done.any():
-                for key in self._total_custom_rewards:
-                    self.tracking_data[f"Reward Total/ {key} (mean)"].append(
-                        torch.mean(self._total_custom_rewards[key][done]).item()
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (min)"].append(
-                        torch.min(self._total_custom_rewards[key][done]).item()
-                    )
-                    self.tracking_data[f"Reward Total/ {key} (max)"].append(
-                        torch.max(self._total_custom_rewards[key][done]).item()
-                    )
-
-                    self._total_custom_rewards[key] = self._total_custom_rewards[key] * (~done)
-
-        if "metrics" in infos:
-            for key, value in infos["metrics"].items():
-                tracked_value = torch.tensor(value, device=self.device)
-                self.tracking_data[f"metrics / {key} (max)"].append(torch.max(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (min)"].append(torch.min(tracked_value).item())
-                self.tracking_data[f"metrics / {key} (mean)"].append(torch.mean(tracked_value).item())
+        values = self._diagnostics.record_step(
+            reward_terms=infos.get("Reward", {}),
+            gauges=infos.get("metrics", {}),
+            done=done.detach(),
+        )
+        for key, value in values.items():
+            self.track_data(key, value)
 
 
 class Trainer(SkrlPpoTrainerBase):
     train_backend = "torch"
     checkpoint_format = "pt"
     scheduler_cls = KLAdaptiveLR
-    scaler_cls = RunningStandardScaler
+    scaler_cls = DeviceRunningStandardScaler
     trainer_cls = SequentialTrainer
 
     _trainer: SequentialTrainer
 
-    def _make_env(self, num_envs: int, mode: str = "train"):
-        return env_registry.make(
-            self._env_name,
-            num_envs=num_envs,
-            mode=mode,
-            sim=self._sim,
-            seed=self._context.seed,
-            headless=self._render.headless if self._render else False,
-            record=self._render.record if self._render else None,
-        )
-
     def _wrap_env(self, env, render: RenderConfig | None) -> Wrapper:
         return wrap_env(env, render)
+
+    def _policy_context(self, device):
+        return execution_device_context(device)
 
     def _set_seed(self, seed: int | None) -> None:
         set_seed(seed)
@@ -143,40 +156,22 @@ class Trainer(SkrlPpoTrainerBase):
         return torch.no_grad()
 
     def _make_model(self, env: Wrapper, rlcfg: SkrlCfg) -> dict[str, Model]:
-        _activation_fn = {
-            "elu": nn.ELU,
-            "relu": nn.ReLU,
-            "tanh": nn.Tanh,
-            "sigmoid": nn.Sigmoid,
-            "leaky_relu": nn.LeakyReLU,
-            "selu": nn.SELU,
-        }
+        if rlcfg.models.factory is not None:
+            return instantiate_models(
+                rlcfg.models.factory,
+                observation_space=env.observation_space,
+                state_space=env.state_space,
+                action_space=env.action_space,
+                device=env.device,
+                models_cfg=rlcfg.models,
+            )
 
         policy_cfg = rlcfg.models.policy
         value_cfg = rlcfg.models.value
         separate = rlcfg.models.separate
 
-        def resolve_activations(activation_names: list[str], hiddens: list[int]) -> list:
-            if len(activation_names) == 1:
-                return [_activation_fn[activation_names[0]]] * len(hiddens)
-            if len(activation_names) != len(hiddens):
-                raise ValueError(
-                    f"hidden_activation length ({len(activation_names)}) must be 1 or "
-                    f"match hiddens length ({len(hiddens)})"
-                )
-            return [_activation_fn[name] for name in activation_names]
-
         policy_acts = resolve_activations(policy_cfg.hidden_activation, policy_cfg.hiddens)
         value_acts = resolve_activations(value_cfg.hidden_activation, value_cfg.hiddens)
-
-        def build_mlp(input_size: int, hidden_sizes: list[int], activations: list) -> nn.Sequential:
-            layers = []
-            current_size = input_size
-            for hidden_size, act in zip(hidden_sizes, activations):
-                layers.append(nn.Linear(current_size, hidden_size))
-                layers.append(act())
-                current_size = hidden_size
-            return nn.Sequential(*layers)
 
         models = {}
 

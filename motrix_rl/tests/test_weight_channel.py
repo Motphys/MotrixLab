@@ -159,6 +159,29 @@ def test_maybe_load_rejects_flat_params_that_do_not_match_the_spec():
         )
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+def test_host_publish_completes_device_copy_before_announcing_version(device: str) -> None:
+    available = torch.cuda.is_available() if device == "cuda" else torch.backends.mps.is_available()
+    if not available:
+        pytest.skip(f"{device} unavailable")
+    # No normalizers: their blocking .cpu() copies must not accidentally hide
+    # an unfinished parameter transfer. Compare CPU slots without syncing GPU.
+    module = nn.Linear(2497, 1).to(device)
+    spec = InferenceBundleSpec(modules=(ModuleSection("policy", 2498),))
+    shared = WeightChannelShared(spec)
+    sender = HostWeightSender(shared)
+    for version in range(1, 6):
+        with torch.no_grad():
+            for parameter in module.parameters():
+                parameter.fill_(float(version))
+        sender.publish({"policy": module})
+        assert sender.version == version
+        torch.testing.assert_close(
+            sender.params[version % 2], torch.full((spec.params_numel,), float(version)), rtol=0, atol=0
+        )
+
+
 def test_statless_normalizer_sections_roundtrip_symmetrically():
     """Identity-style normalizers (no NORM_KEYS) skip the stat path on both ends.
 

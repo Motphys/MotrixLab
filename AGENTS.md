@@ -18,13 +18,16 @@ MotrixLab 是构建在 MotrixSim 仿真后端之上的强化学习框架，提�
 - `motrix_robots`：可复用机器人配置、默认姿态与模型资产；仅依赖 core。框架代码从定义模块导入模型类，例如 `motrix_robots.unitree`
 - `motrix_envs`：内置环境与任务资产
 - `motrix_rl`：RL 控制平面、训练编排与稳定 contracts（runner、run/checkpoint、backend 选择、`motrix_rl.frameworks` discovery、provider/trainer 接口）
-- `motrix_rl_builtin`：内置 Motrix FastSAC provider 插件
+- `motrix_rl_builtin`：内置 Motrix 算法集成插件，统一注册 FastSAC、SuperMimic 与 APPO provider（公开名分别为 `motrix.fastsac`、`motrix.supermimic`、`motrix.appo`）
+- `motrix_rl_supermimic`：独立的 SuperMimic world-model MBRL 实现与 provider，由 builtin 集成注册
 - `motrix_rl_skrl`：SKRL PPO provider 插件（Torch 必需，额外 JAX runtime 可选）
 - `motrix_rl_rslrl`：RSLRL PPO provider 插件（Torch）
+- `motrix_rl_appo`：独立的 APPO 异步 PPO 实现与 provider（Torch，V-trace / IMPACT），由 builtin 默认依赖并注册为 `motrix.appo`；不是独立 public framework 插件
 - `motrix_deploy`：框架无关的 artifact、运行时契约与部署 CLI
 - `motrix_deploy_mujoco`：SceneCfg 支撑的 MuJoCo 后端插件
 - `motrix_deploy_motrixsim`：SceneCfg 支撑的原生 MotrixSim 部署后端插件
 - `motrix_deploy_unitree`：Unitree 硬件配置、sensor/actuation 接线与 SDK2 DDS 硬件后端插件
+- `motrix_deploy_piper`：AgileX Piper CAN 硬件后端插件
 - `motrix_deploy_tasks`：具体部署任务实现
 
 `motrixlab` 提供唯一的 `mxlab` 入口，在 `motrixlab.commands.view` 实现环境与机器人可视化，并在 `motrixlab.configs` 打包 `view.yaml`。
@@ -33,6 +36,12 @@ MotrixLab 是构建在 MotrixSim 仿真后端之上的强化学习框架，提�
 版本查询只使用 `mxlab --version`。环境与机器人可视化使用 `mxlab view`；`scripts/` 保留其他仓库辅助工具。
 内置环境由环境 package 注册并通过项目 registry 暴露；simulator backend 通过项目 backend registry 选择，
 core package 不依赖任何具体 simulator 实现。
+
+## 本文件维护准则
+
+- 只记录长期稳定、跨任务适用的核心原则、职责边界与必要工作流程，保持精简。
+- 具体 API、字段与类型清单、shape、数值公式、内部时序及任务特例应维护在代码、`wiki/` 设计文档或 `docs/` 用户文档中；本文件仅概括原则并链接权威说明，不重复维护细节。
+- 不因每次实现调整追加规则，不记录修改历史或一次性迁移验收；更新前先确认是否属于长期规范，并优先合并、精简已有内容。
 
 ## 编码规范
 
@@ -76,19 +85,37 @@ README 从宏观上说明 package：它提供什么能力、如何安装与使�
 框架级契约（Runtime/ControlSession/Controller 语义、rollout result 口径等）只在一处维护——对应框架 package 的
 README 或教程；插件与任务 package 的 README 不重复这些内容，只描述本 package 特有的部分。
 
-### Manager term 入口方法
+### 用户文档修改与审查
 
-Manager 数值 term 是普通 Python 函数，契约由签名注解表达并由 resolver 校验（首参数注解
-`ManagerContext`，observation 的 `out` 注解 `torch.Tensor`）；sim-reset dispatch 签名为
-`(ctx: ManagerContext, env_ids: torch.Tensor, sim_writes: Map[torch.Tensor], *static)`。
-数值执行由 Torch 执行器按整批张量调度；reset 时 ctx 仍为全批 N，`env_ids` 是 K 个原始环境行号，
-`sim_writes` 为紧凑 K 行。kernel_data 类上的钩子方法由 resolver 按方法名与签名注解解析：
-`ActionState.current/previous` 为实例方法；CommandTerm 的 `update`/`advance` 签名为
-`(self, ctx: ManagerContext)`，`reset` 签名为
-`(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor)`，
-其中 `episode_reset` 为与 `env_ids` 对齐的 bool `(K,)`：True 表示回合级重置（含初始化与显式重开），
-False 表示仅 sim reset、当前回合继续；它不等于 `terminated`，也不必然表示上一回合已经结束。
-运行时契约见 `wiki/design/manager/runtime.md`。
+修改 `docs/source/{zh_CN,en}/user_guide/` 用户文档（包括代码变更附带的教程补充、PR review 修复）前，
+必须加载 `write-motrixlab-task-docs` skill 并读取对应 writing/tutorial standard。
+提交或推送前，必须由未参与本次文档编写的子 agent 对最终改动做只读规范审查；
+检查项、结果分类与复查要求以该 skill 的“Independent review before submission”为准。
+若无法使用子 agent，明确报告审查未执行，不得以作者自查冒充独立审查。
+
+### Manager term 与运行时边界
+
+- 简单数值项优先使用函数式配置，显式绑定参数；仅在任务需要构建期组装或自有状态时新增配置类与 runtime，不为参数转发增加薄包装。
+- 数值 term 使用明确的类型注解和整批 Torch 张量接口。框架负责初始化、观测规格推导、调度、history 与 reset 生命周期；term 不重复实现这些机制，也不在初始化前读取观测规格或 state。
+- reset 的 context 与读取保持全批，`env_ids` 表示选中的原始环境行号，写入 buffer 只包含对应的紧凑行。读取时按原始行号 gather，写入时不得再次按原始行号索引；区分回合重置与仅重置仿真的语义。
+- Action 配置声明仿真依赖，runtime 只持有绑定结果与自身加工状态；公共 action history 表达原始策略动作，与执行器目标及其延迟独立。动作输入是借用的只读数据，输出必须通过显式 Write 原地填写，不靠返回值或路由推断写入。
+- Command 配置负责资源与完整 runtime 的构造，只声明实时读取；term 负责命令状态推进、重置与指标，不通过模型输入 resolver 构造 runtime，也不将构建工作推迟到数值回调。
+- 绑定映射构建后结构固定，term 只读借用输入或原地更新声明的输出，不增删替换映射条目。查询读取最近 refresh 的快照，不因 term 执行隐式刷新。
+
+具体签名、批次布局与执行时序见 [Manager Runtime](wiki/design/manager/runtime.md)；
+执行器配置与目标延迟的所有权、支持范围见[执行器命令延迟](wiki/design/manager/actuator-delay.md)。
+
+### Manager 模型依赖与 Selector
+
+- MDP 与 term 工厂不读取 `ctx.model`，不手动调用 Input/Selector 的 `resolve()`。框架统一收集、解析、去重和绑定依赖，共享解析结果；不在 BuildContext 增加 resolver 或第二份缓存。
+- 模型 Query 必须在编译前由消费者显式声明：Manager 使用函数式参数或 Action 配置的依赖快照，Direct 使用模型编译查询列表。普通 Input 仅读取已编译事实，不隐藏查询依赖；不提前执行工厂探测依赖，也不自动补编译或新增平行登记入口。
+- 模型名义值与运行时 effective 参数读取严格区分。模型输入只读，不修改模型或借用的名义张量；动作推导、随机化等操作专用数据由消费组件负责，不塞入通用模型事实。
+- Selector 表达目标选择，Query/Input 表达所需数据，Write 表达输出。实体内选择使用不含场景装饰的 local 名，通过 backend 持有的场景映射解析到 engine 名；全场或精确 engine 目标须使用相应接口的显式入口，不做名称 fallback，也不把解析后的 engine 名重新作为 local 名匹配。
+- 名称路由与数值模型事实分离；Selector 和实时读写解析不依赖数值模型编译。数值回调只绑定 Tensor 或合法 kernel-data，不传完整模型、结构元数据大包或 simulator handle；结构信息留在构建层。
+- core 保持 backend 无关，不引入具体 simulator 类型或隐式 backend 访问；模型能力与支持限制由对应 backend 的显式契约定义。
+
+选择规则、模型字段与输入绑定细节见[构建期实体选择与 Sim Query](wiki/design/manager/typed-sim-inputs.md)；
+地形事实与坐标支持范围见[地形高度数据](wiki/design/manager/terrain-data.md)。
 
 ### 环境配置与注册规范
 
@@ -102,6 +129,7 @@ False 表示仅 sim reset、当前回合继续；它不等于 `terminated`，也
 
 - RL provider 配置使用对应插件包的 `@dataclass` 配置类：SKRL 使用 `motrix_rl_skrl.config.SkrlCfg`，RSLRL 使用 `motrix_rl_rslrl.cfg.RslrlCfg`，FastSAC 使用 `motrix_rl_builtin.fastsac.config.FastSacCfg`。
 - provider 配置的字段结构必须与对应的 `motrix_rl/src/motrix_rl/configs/algo_base/*.yaml` 保持一致；不要使用已经删除的 `@rlcfg` 或旧的嵌套结构。
+- APPO 的 dataclass 配置与训练实现归 `motrix_rl_appo`；builtin 拥有公开 provider 与 ConfigStore `algo_base/motrix.appo` 注册，默认依赖 APPO 实现包，不提供单独的 APPO extra。
 - 超参数在配置对象初始化或明确的配置组装流程中赋值；同一环境的多个变体应通过配置复用，子变体只覆写实际差异。
 - SKRL 和 RSLRL 的 provider 配置结构不同，不要为了统一接口强行增加无用的兼容层；框架通过 provider 的 `config_type` 和 trainer context 选择对应实现。
 
@@ -264,6 +292,20 @@ RL 测试按所有权组织：`motrix_rl/tests` 覆盖公共契约与控制面�
 ```bash
 python -m pytest motrix_rl/tests motrix_rl_builtin/tests motrix_rl_skrl/tests motrix_rl_rslrl/tests tests
 ```
+
+### Issue 与 PR 提交规范
+
+Agent 与人工贡献者均须遵循 [贡献指南](CONTRIBUTING.md) 中的分支、commit、测试和评审规范。
+提交可复现 Bug 使用 [Bug 模板](.github/ISSUE_TEMPLATE/bug_report.md)，具体功能请求使用
+[Feature 模板](.github/ISSUE_TEMPLATE/feature_request.md)；使用问题和设计讨论按
+[支持指引](SUPPORT.md) 进入 Discussions。
+
+创建或更新 PR 时按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写，关联 Issue，记录实际执行的
+验证命令、结果和未执行项及原因，不要将跳过、dry-run 或静态检查表述为运行验证通过。
+
+提交、push 或发布 Issue/PR 内容前，Agent 必须检查待提交 diff、待推送 commits，以及正文、日志、截图和附件，
+不得泄露本地敏感或隐私信息。具体检查范围与脱敏要求见
+[贡献指南的隐私与敏感信息规范](CONTRIBUTING.md#privacy-and-sensitive-information)。
 
 ### 提交前检查
 

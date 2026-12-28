@@ -102,6 +102,7 @@ def test_simulation_config_uses_independent_typed_sensor_defaults():
         "base_angular_velocity": None,
         "base_linear_acceleration": None,
         "base_linear_velocity": None,
+        "tool_position_site": None,
     }
 
 

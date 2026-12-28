@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
 from motrix_rl import numa as system_numa
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg, select_learner_cores
+from motrix_rl.device import index_cuda_device
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ class CollectorInfo:
         collector_id: Zero-based collector ID.
         num_envs: Number of environments assigned to the collector.
         infer_device: Device used for collector policy inference.
+        sim_device: Device used by the collector simulation and frontend.
         numa_node: NUMA node assigned to the collector, or ``None``.
         cpus: CPU IDs assigned to the collector.
     """
@@ -76,6 +79,7 @@ class CollectorInfo:
     infer_device: torch.device
     numa_node: int | None
     cpus: tuple[int, ...]
+    sim_device: torch.device = torch.device("cpu")
 
 
 @dataclass(frozen=True)
@@ -120,11 +124,30 @@ class AsyncTrainerTopology:
         return tuple(collector.num_envs for collector in self.collectors)
 
 
-def resolve_learner_numa_node(device: torch.device, multi_node: bool) -> int | None:
-    """Resolve the NUMA node local to a learner's accelerator.
+def _isolate_async_learners(
+    topology: AsyncTrainerTopology, scheduling: CpuSchedulingCfg | None
+) -> AsyncTrainerTopology:
+    """Keep spawned learner ranks on distinct cores in their assigned NUMA domains."""
+    if any(rank.device.type != "cuda" for rank in topology.learners):
+        return topology
+    cores = select_learner_cores(scheduling, tuple(rank.cpus for rank in topology.learners))
+    if not cores:
+        return topology
+    reserved = {cpu for core in cores for cpu in core}
+    collectors = tuple(
+        replace(worker, cpus=tuple(cpu for cpu in worker.cpus if cpu not in reserved)) for worker in topology.collectors
+    )
+    if any(not worker.cpus for worker in collectors):
+        return topology
+    learners = tuple(replace(rank, cpus=(core[0],)) for rank, core in zip(topology.learners, cores, strict=True))
+    return replace(topology, learners=learners, collectors=collectors)
+
+
+def _resolve_device_numa_node(device: torch.device, multi_node: bool) -> int | None:
+    """Resolve the NUMA node local to a worker's accelerator.
 
     Args:
-        device: Learner device.
+        device: Worker device.
         multi_node: Whether the host exposes multiple NUMA nodes.
 
     Returns:
@@ -348,6 +371,10 @@ def resolve_async_trainer_topology(
     default_device: torch.device,
     *,
     cpus_per_collector: int | None = None,
+    sim_device: str = "cpu",
+    cpu_scheduling: CpuSchedulingCfg | None = CpuSchedulingCfg(),
+    learner_cpu_cores: str | None = None,
+    collector_cpu_cores: str | None = None,
 ) -> AsyncTrainerTopology:
     """Resolve the generic worker layout for an asynchronous trainer.
 
@@ -359,6 +386,10 @@ def resolve_async_trainer_topology(
         collector_inference_device: Collector inference device specification.
         default_device: Device used by a single learner.
         cpus_per_collector: Optional number of CPUs per collector slice.
+        sim_device: Simulation placement. Unindexed CUDA follows the owning learner.
+        cpu_scheduling: Framework placement policy. Explicit worker budgets take precedence.
+        learner_cpu_cores: Optional learner CPU specification applied at worker startup.
+        collector_cpu_cores: Optional collector CPU specification applied at worker startup.
 
     Returns:
         A complete generic trainer topology.
@@ -371,6 +402,14 @@ def resolve_async_trainer_topology(
         raise ValueError(f"invalid worker counts: {num_collectors=} {num_learners=}")
     if num_collectors % num_learners != 0:
         raise ValueError(f"num_collectors={num_collectors} must divide evenly across num_learners={num_learners}")
+    default_device = index_cuda_device(default_device, 0)
+    requested_sim = torch.device(sim_device)
+    if requested_sim.type not in ("cpu", "cuda"):
+        raise ValueError(f"sim_device must be CPU or CUDA, got {requested_sim}")
+    if requested_sim.type == "cuda":
+        available = torch.cuda.device_count()
+        if not available or (requested_sim.index is not None and requested_sim.index >= available):
+            raise ValueError(f"Requested simulation device {requested_sim} is unavailable")
     learner_devices = resolve_learner_devices(learner_device_specs, num_learners, default_device)
     collector_devices = resolve_collector_inference_devices(
         collector_inference_device, learner_devices, num_collectors, num_learners, default_device
@@ -391,12 +430,6 @@ def resolve_async_trainer_topology(
             cpus &= inherited_cpus
         return sorted(cpus)
 
-    def learner_node(device: torch.device) -> int | None:
-        if not multi_node or device.type != "cuda":
-            return None
-        index = device.index if device.index is not None else 0
-        return system_numa.gpu_numa_node(index, runtime="hip" if torch.version.hip else "cuda")
-
     reserved_cpus: set[int] = set()
 
     def allocate_collector_cpus(node: int | None) -> tuple[int, ...]:
@@ -416,14 +449,14 @@ def resolve_async_trainer_topology(
     learners: list[LearnerInfo] = []
     for rank in range(num_learners):
         device = rank_device(rank)
-        node = learner_node(device)
-        learners.append(LearnerInfo(rank=rank, device=device, numa_node=node, cpus=base_cpus(node)))
+        node = _resolve_device_numa_node(device, multi_node)
+        learners.append(LearnerInfo(rank=rank, device=device, numa_node=node, cpus=tuple(base_cpus(node))))
 
     collectors: list[CollectorInfo] = []
     collector_learner_ranks: list[int] = []
     assigned_counts = [0] * num_learners
     for collector_id, (num_envs_i, collector_device) in enumerate(zip(env_shards, collector_devices)):
-        collector_node = learner_node(collector_device)
+        collector_node = _resolve_device_numa_node(collector_device, multi_node)
         learner_rank = _select_collector_learner(
             collector_device,
             collector_node,
@@ -433,12 +466,19 @@ def resolve_async_trainer_topology(
         )
         assigned_counts[learner_rank] += 1
         collector_learner_ranks.append(learner_rank)
-        owner_node = learners[learner_rank].numa_node
+        owner = learners[learner_rank]
+        collector_sim = requested_sim
+        if requested_sim.type == "cuda" and requested_sim.index is None:
+            if owner.device.type != "cuda":
+                raise ValueError("Unindexed CUDA simulation requires a CUDA learner for each collector")
+            collector_sim = owner.device
+        owner_node = owner.numa_node
         collectors.append(
             CollectorInfo(
                 collector_id=collector_id,
                 num_envs=num_envs_i,
                 infer_device=collector_device,
+                sim_device=collector_sim,
                 numa_node=owner_node,
                 cpus=allocate_collector_cpus(owner_node),
             )
@@ -460,9 +500,12 @@ def resolve_async_trainer_topology(
         )
         for collector, learner_rank in zip(collectors, collector_learner_ranks)
     )
-    return AsyncTrainerTopology(
+    topology = AsyncTrainerTopology(
         learners=tuple(learners),
         collectors=tuple(collectors),
         transition_channels=transition_channels,
         weight_channels=weight_channels,
     )
+    if cpus_per_collector is not None or learner_cpu_cores is not None or collector_cpu_cores is not None:
+        return topology
+    return _isolate_async_learners(topology, cpu_scheduling)

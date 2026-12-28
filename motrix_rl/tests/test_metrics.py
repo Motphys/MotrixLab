@@ -18,8 +18,8 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_rl import metrics as metrics_module
-from motrix_rl.metrics import JSONL_FILENAME, SCHEMA, HttpSink, JsonlSink, MetricsLogger
+from motrix_rl.log import live as metrics_module
+from motrix_rl.log.live import JSONL_FILENAME, SCHEMA, HttpSink, JsonlSink, MotrixLiveLogger
 
 FIXTURES = Path(__file__).parent / "fixtures" / "metrics_v1"
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
@@ -106,7 +106,7 @@ def _clean_env(monkeypatch):
 
 def _logger(tmp_path, url=None, token="", **http_kwargs):
     http = HttpSink(url, token, **http_kwargs) if url else None
-    return MetricsLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME), http=http)
+    return MotrixLiveLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME), http=http)
 
 
 def _wait_until(predicate, timeout=5.0):
@@ -140,7 +140,7 @@ def _metrics_threads():
 
 def test_without_url_or_jsonl_logger_is_disabled_and_inert(tmp_path):
     threads_before = _metrics_threads()
-    logger = MetricsLogger.from_env(tmp_path)
+    logger = MotrixLiveLogger.from_env(tmp_path)
 
     logger.run("running", total_steps=1)
     logger.scalars({"a": 1.0}, step=0)
@@ -258,7 +258,7 @@ def test_close_returns_at_once_and_join_waits_for_both_sinks_against_one_deadlin
             calls.append(("join", self.name, timeout))
             time.sleep(timeout)
 
-    logger = MetricsLogger("run-1", jsonl=Stuck("jsonl"), http=Stuck("http"))
+    logger = MotrixLiveLogger("run-1", jsonl=Stuck("jsonl"), http=Stuck("http"))
     logger.close()
     assert calls == [("close", "jsonl"), ("close", "http")]  # told, not waited for
 
@@ -270,7 +270,7 @@ def test_close_returns_at_once_and_join_waits_for_both_sinks_against_one_deadlin
 
 def test_exit_writes_what_a_logger_still_holds(monkeypatch, tmp_path):
     monkeypatch.setattr(metrics_module, "_OPEN", weakref.WeakSet())
-    logger = MetricsLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME, flush_interval=60))
+    logger = MotrixLiveLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME, flush_interval=60))
     logger.run("finished")
 
     metrics_module._join_at_exit()  # never closed: the exit hook closes it and waits
@@ -282,13 +282,13 @@ def test_run_id_prefers_environment_and_is_sanitized(monkeypatch, tmp_path):
     monkeypatch.setenv("MOTRIX_METRICS_JSONL", "1")
     run_dir = tmp_path / "runs" / "cartpole" / "skrl" / "torch" / "ppo" / "26-10-12_10-00-00-000000"
 
-    derived = MetricsLogger.from_env(run_dir)
+    derived = MotrixLiveLogger.from_env(run_dir)
     derived.close()
     derived.join(5)
     assert derived.run_id == "cartpole__skrl__torch__ppo__26-10-12_10-00-00-000000"
 
     monkeypatch.setenv("MOTRIX_METRICS_RUN_ID", "a b/c:" + "x" * 300 + "-tail")
-    explicit = MetricsLogger.from_env(run_dir)
+    explicit = MotrixLiveLogger.from_env(run_dir)
     explicit.close()
     explicit.join(5)
     assert RUN_ID_PATTERN.match(explicit.run_id)
@@ -296,7 +296,7 @@ def test_run_id_prefers_environment_and_is_sanitized(monkeypatch, tmp_path):
     assert explicit.run_id.endswith("x-tail")
 
     monkeypatch.setenv("MOTRIX_METRICS_RUN_ID", "ok.run_1-2")
-    kept = MetricsLogger.from_env(run_dir)
+    kept = MotrixLiveLogger.from_env(run_dir)
     kept.close()
     kept.join(5)
     assert kept.run_id == "ok.run_1-2"
@@ -305,7 +305,7 @@ def test_run_id_prefers_environment_and_is_sanitized(monkeypatch, tmp_path):
 @pytest.mark.integration
 def test_url_alone_pushes_without_writing_a_local_file(monkeypatch, tmp_path, ingest):
     monkeypatch.setenv("MOTRIX_METRICS_URL", ingest.url)
-    logger = MetricsLogger.from_env(tmp_path)
+    logger = MotrixLiveLogger.from_env(tmp_path)
 
     logger.run("running")
     logger.close()
@@ -319,7 +319,7 @@ def test_url_alone_pushes_without_writing_a_local_file(monkeypatch, tmp_path, in
 def test_jsonl_flag_alone_writes_locally_without_http(monkeypatch, tmp_path, flag):
     monkeypatch.setenv("MOTRIX_METRICS_JSONL", flag)
     before = set(threading.enumerate())  # other tests' senders may still be finishing in the background
-    logger = MetricsLogger.from_env(tmp_path)
+    logger = MotrixLiveLogger.from_env(tmp_path)
 
     assert logger.enabled
     assert [thread.name for thread in set(threading.enumerate()) - before] == ["motrix-metrics-jsonl"]
@@ -333,7 +333,7 @@ def test_jsonl_flag_alone_writes_locally_without_http(monkeypatch, tmp_path, fla
 def test_jsonl_flag_off_values_keep_the_logger_disabled(monkeypatch, tmp_path):
     monkeypatch.setenv("MOTRIX_METRICS_JSONL", "0")
 
-    assert not MetricsLogger.from_env(tmp_path).enabled
+    assert not MotrixLiveLogger.from_env(tmp_path).enabled
 
 
 def test_stuck_disk_does_not_block_emit_and_loses_nothing(tmp_path):
@@ -351,7 +351,7 @@ def test_stuck_disk_does_not_block_emit_and_loses_nothing(tmp_path):
             super()._write_batch(batch)
 
     sink = StuckSink(tmp_path / JSONL_FILENAME)
-    logger = MetricsLogger("run-1", jsonl=sink)
+    logger = MotrixLiveLogger("run-1", jsonl=sink)
     logger.scalars({"a": 0.0}, step=0)
     writing.wait(5)  # the writer took the first record and is stuck on it
 
@@ -375,7 +375,7 @@ def test_from_env_pushes_gzip_batches_with_bearer_token(monkeypatch, tmp_path, i
     monkeypatch.setenv("MOTRIX_METRICS_PROJECT", "proj")
     monkeypatch.setenv("MOTRIX_METRICS_GROUP", "grp")
     monkeypatch.setenv("MOTRIX_METRICS_META", '{"flow_run_id": "7"}')
-    logger = MetricsLogger.from_env(tmp_path)
+    logger = MotrixLiveLogger.from_env(tmp_path)
 
     logger.run("running", total_steps=10)
     logger.scalars({"rollout/mean_return": 1.0}, step=1, env_steps=8)
@@ -588,7 +588,7 @@ def test_unreachable_service_keeps_the_jsonl_and_gives_up_within_its_flush_budge
         endpoint.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{endpoint.getsockname()[1]}"
         http = HttpSink(url, flush_interval=0.01, backoff=0.01, flush_budget=0.2)
-        logger = MetricsLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME), http=http)
+        logger = MotrixLiveLogger("run-1", jsonl=JsonlSink(tmp_path / JSONL_FILENAME), http=http)
 
         for step in range(1000):
             logger.scalars({"a": float(step)}, step=step)
@@ -635,7 +635,7 @@ def test_idle_sink_sends_heartbeats_only_over_http(tmp_path, ingest):
 @pytest.mark.parametrize("name", ["pipeline_pending.json", "pipeline_failed.json"])
 def test_orchestrator_fixtures_share_the_record_format(name, captured_http):
     fixture = json.loads((FIXTURES / name).read_text())
-    logger = MetricsLogger("run-1", http=HttpSink("http://metrics.invalid", "fixture-token"))
+    logger = MotrixLiveLogger("run-1", http=HttpSink("http://metrics.invalid", "fixture-token"))
     logger.run("running")
     logger.close()
     logger.join(5)
@@ -651,7 +651,7 @@ def test_orchestrator_fixtures_share_the_record_format(name, captured_http):
 def test_logger_reproduces_motrixlab_fixtures(name, captured_http):
     fixture = json.loads((FIXTURES / name).read_text())
     expected = fixture["body"]["records"]
-    logger = MetricsLogger(
+    logger = MotrixLiveLogger(
         expected[0]["run_id"], http=HttpSink("http://metrics.invalid", "fixture-token", flush_interval=60)
     )
 

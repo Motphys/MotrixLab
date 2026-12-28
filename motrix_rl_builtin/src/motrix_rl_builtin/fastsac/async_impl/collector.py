@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import time
 
-import numpy as np
 import torch
 from torch import nn
 
+from motrix_env_core.sim.device import execution_device_context
+from motrix_rl.log.collector_metrics import CollectorMetrics
+from motrix_rl.log.collector_stats import CollectorStats
+from motrix_rl.log.perf_timing import PerfTimingWindow
+from motrix_rl.log.timing import TimingReport, TimingScope, TimingWindow
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsPayload,
     GpuIpcTransitionRing,
     HostTransitionRing,
     WeightReceiver,
@@ -75,9 +78,7 @@ class Collector:
         self.async_options = cfg.trainer.async_options
         acfg: FastSacAgentCfg = cfg.agent
         self.device = collector_device
-        if self.device.type == "cuda":
-            torch.cuda.set_device(self.device)
-        self.env_device = torch.device("cpu")
+        self.env_device = env.env.device
         self.num_envs = env.num_envs
         self.act_dim = act_dim
         self.ring = ring
@@ -85,12 +86,7 @@ class Collector:
         self.control = control
         self.collector_id = collector_id
         self.is_resume = is_resume
-        # Env-internal step profiling (Perf on the wrapped env, when present)
-        # feeds the panel's env_step sub-stage tree. ``env.env`` is the
-        # FastSacEnvWrap contract for reaching the original environment.
-        self._env_perf = getattr(env.env, "perf", None)
-        if self._env_perf is not None:
-            self._env_perf.enable()
+        self._perf_window = PerfTimingWindow(env.env.perf)
         self._learning_starts = acfg.learning_starts
 
         self.actor = Actor(
@@ -127,48 +123,35 @@ class Collector:
         self._obs_host = None
         self._obs_device = None
         self._actions_host = None
-        if self.device.type in ("cuda", "mps"):
+        if self.device.type in ("cuda", "mps") and self.env_device.type == "cpu":
             pin = self._is_cuda
-            self._obs_host = torch.empty((self.num_envs, obs_dim), dtype=torch.float32, pin_memory=pin)
+            self._obs_host = torch.empty((self.num_envs, obs_dim), dtype=torch.float32, device="cpu", pin_memory=pin)
             self._obs_device = torch.empty_like(self._obs_host, device=self.device)
-            self._actions_host = torch.empty((self.num_envs, act_dim), dtype=torch.float32, pin_memory=pin)
-            if self._is_cuda and bool(self.async_options.collector_compile):
-                import torch._inductor.config as inductor_config
+            self._actions_host = torch.empty(
+                (self.num_envs, act_dim), dtype=torch.float32, device="cpu", pin_memory=pin
+            )
+        if self._is_cuda and bool(self.async_options.collector_compile):
+            import torch._inductor.config as inductor_config
 
-                inductor_config.compile_threads = 1
-                self._policy_runtime = torch.compile(self._policy, mode="reduce-overhead")
+            inductor_config.compile_threads = 1
+            self._policy_runtime = torch.compile(self._policy, mode="reduce-overhead")
 
-        self._action_scale_cpu = self.actor.action_scale.detach().cpu()
-        self._action_bias_cpu = self.actor.action_bias.detach().cpu()
+        self._action_scale = self.actor.action_scale.detach().to(self.env_device)
+        self._action_bias = self.actor.action_bias.detach().to(self.env_device)
 
         # rollout state
         self.obs = None
         self.critic_obs = None
-        # episode bookkeeping (owned here since the collector sees reward/done)
-        self.ep_return = torch.zeros(self.num_envs, device=self.env_device)
-        self.ep_len = torch.zeros(self.num_envs, device=self.env_device)
-        self.recent_returns: list[float] = []
-        self.recent_lengths: list[float] = []
-        self.n_episodes = 0
-        self.term_accum: dict[str, float] = {}
-        self.term_count = 0
-        self.last_env_metrics: dict[str, float] = {}
-        # windowed collector timing (wall-clock spent producing one env-step batch)
-        self._collect_t = 0.0
-        self._sample_actions_t = 0.0
-        self._env_step_t = 0.0
-        self._push_t = 0.0
-        self._bookkeep_t = 0.0
-        self._sync_t = 0.0
-        self._sync_wait_writer_t = 0.0
-        self._sync_host_snapshot_t = 0.0
-        self._sync_actor_load_t = 0.0
-        self._wait_t = 0.0
+        self._metrics = CollectorMetrics(num_envs=self.num_envs, device=self.env_device)
+        self._timing = TimingWindow()
+        self._sync_stage_seconds = {"wait_writer": 0.0, "host_snapshot": 0.0, "actor_load": 0.0}
         self._wait_started: float | None = None
-        self._collect_n = 0
 
-    def reset(self) -> None:
-        self.obs, self.critic_obs = self.env.reset()
+    def reset(self, obs: torch.Tensor, critic_obs: torch.Tensor) -> None:
+        """Start collecting from the owner's explicit environment reset."""
+        self.obs, self.critic_obs = obs, critic_obs
+        self._metrics.reset_episodes()
+        self._perf_window.start()
 
     def _autocast(self):
         if self._amp_enabled:
@@ -179,12 +162,17 @@ class Collector:
 
     @torch.no_grad()
     def _infer(self, obs: torch.Tensor) -> torch.Tensor:
-        if self.device.type == "cpu":
-            return self._policy_runtime(obs)
+        if self._obs_host is None:
+            with execution_device_context(self.device), self._autocast():
+                actions = self._policy_runtime(obs.to(self.device))
+            # Graph-backed inference can reuse its output on the next replay.
+            return (
+                actions.clone() if actions.device == self.env_device and self._is_cuda else actions.to(self.env_device)
+            )
 
         self._obs_host.copy_(obs)
         self._obs_device.copy_(self._obs_host, non_blocking=True)
-        with self._autocast():
+        with execution_device_context(self.device), self._autocast():
             device_actions = self._policy_runtime(self._obs_device)
         self._actions_host.copy_(device_actions, non_blocking=True)
         # reduce-overhead may reuse CUDA Graph output storage. Complete D2H
@@ -203,19 +191,20 @@ class Collector:
     def _sample_actions(self, warming: bool) -> torch.Tensor:
         if warming and not self.is_resume:
             actions = torch.empty(self.num_envs, self.act_dim, device=self.env_device).uniform_(-1.0, 1.0)
-            return actions * self._action_scale_cpu + self._action_bias_cpu
+            return actions * self._action_scale + self._action_bias
         return self._infer(self.obs)
 
     def sync_weights(self, *, record_timing: bool = False) -> None:
-        version, wait_writer_s, host_snapshot_s, actor_load_s = self.weights.maybe_load(
-            {"actor": self.actor},
-            {"obs": self.obs_normalizer},
-            flat_params=None if self._flat_params is None else {"actor": self._flat_params},
-        )
+        with execution_device_context(self.device):
+            version, wait_writer_s, host_snapshot_s, actor_load_s = self.weights.maybe_load(
+                {"actor": self.actor},
+                {"obs": self.obs_normalizer},
+                flat_params=None if self._flat_params is None else {"actor": self._flat_params},
+            )
         if record_timing:
-            self._sync_wait_writer_t += wait_writer_s
-            self._sync_host_snapshot_t += host_snapshot_s
-            self._sync_actor_load_t += actor_load_s
+            self._sync_stage_seconds["wait_writer"] = wait_writer_s
+            self._sync_stage_seconds["host_snapshot"] = host_snapshot_s
+            self._sync_stage_seconds["actor_load"] = actor_load_s
 
     @property
     def policy_lag(self) -> int:
@@ -224,7 +213,7 @@ class Collector:
 
     # ------------------------------------------------------------------ step
     def step_once(self) -> bool:
-        """Publish one step after checking slot and worst-case final-row capacity.
+        """Publish one step after checking ring capacity.
 
         The SPSC producer is the only allocator and the consumer only frees
         capacity, so the pre-step check guarantees this step can be published.
@@ -235,26 +224,18 @@ class Collector:
                 self._wait_started = now
             return False
 
-        if self._wait_started is not None:
-            self._wait_t += now - self._wait_started
-            self._wait_started = None
+        waited = self._wait_started is not None
+        wait_s = now - self._wait_started if waited else 0.0
+        self._wait_started = None
 
         steps = self.control.collector_steps_at(self.collector_id)
         warming = steps < self._learning_starts
         t_sample = time.perf_counter()
         actions = self._sample_actions(warming)
         t_env = time.perf_counter()
+        frame = self.env.stage_frames(self.obs, self.critic_obs)
         result = self.env.step(actions)
         t_payload = time.perf_counter()
-        final_payload = None
-        if self.ring.payload_store is not None:
-            final = result.final_obs
-            if final is not None:
-                final_payload = FinalObsPayload(
-                    torch.as_tensor(final.env_ids, dtype=torch.long),
-                    torch.as_tensor(final.obs.policy),
-                    torch.as_tensor(final.obs.value_or_policy),
-                )
         rewards = result.reward.detach()
         terminated = result.terminated.detach().long()
         truncated = result.truncated.detach().long()
@@ -262,114 +243,92 @@ class Collector:
         # Capacity was established before stepping; no other producer can use it.
         self.ring.push(
             {
-                "obs": self.obs.detach(),
-                "critic_obs": self.critic_obs.detach(),
+                "obs": frame.policy.detach(),
+                "critic_obs": frame.value_or_policy.detach(),
                 "actions": actions.detach(),
                 "rewards": rewards,
                 "dones": terminated,
                 "truncations": truncated,
             },
-            payload=final_payload,
         )
         t_bookkeep = time.perf_counter()
 
-        # episode bookkeeping (mirrors sync agent.py collect phase)
-        self.ep_return += rewards
-        self.ep_len += 1
-        done_idx = torch.nonzero(terminated | truncated, as_tuple=False).flatten()
-        if done_idx.numel():
-            # Vectorized: one batched gather + clear instead of per-episode
-            # Python-level scalar indexing — early in training hundreds of
-            # dones per step make the scalar loop dominate bookkeeping.
-            self.recent_returns.extend(self.ep_return[done_idx].tolist())
-            self.recent_lengths.extend(self.ep_len[done_idx].tolist())
-            self.ep_return[done_idx] = 0.0
-            self.ep_len[done_idx] = 0.0
-            self.n_episodes += int(done_idx.numel())
-        self.recent_returns = self.recent_returns[-100:]
-        self.recent_lengths = self.recent_lengths[-100:]
-
-        info = result.info
-        reward_terms = info.get("Reward")
-        if reward_terms:
-            for k, v in reward_terms.items():
-                self.term_accum[k] = self.term_accum.get(k, 0.0) + float(v.mean())
-            self.term_count += 1
-        self.last_env_metrics = {k: float(np.mean(v)) for k, v in info.get("metrics", {}).items()}
-
+        self._metrics.record_step(
+            reward=result.reward,
+            done=result.terminated | result.truncated,
+            reward_terms=result.info.get("Reward", {}),
+            episode_metrics=result.episode_metrics,
+        )
         self.obs = result.obs
         self.critic_obs = result.critic_obs
         self.control.inc_collector_steps(self.collector_id)
         t_sync = time.perf_counter()
 
-        if self.control.collector_steps_at(self.collector_id) % max(self.async_options.weight_poll_interval, 1) == 0:
+        for key in self._sync_stage_seconds:
+            self._sync_stage_seconds[key] = 0.0
+        polled = (
+            self.control.collector_steps_at(self.collector_id) % max(self.async_options.weight_poll_interval, 1) == 0
+        )
+        if polled:
             self.sync_weights(record_timing=True)
         t_done = time.perf_counter()
 
-        self._collect_t += t_done - t_sample
-        self._sample_actions_t += t_env - t_sample
-        self._env_step_t += t_payload - t_env
-        self._push_t += t_bookkeep - t_push
-        self._bookkeep_t += t_sync - t_bookkeep
-        self._sync_t += t_done - t_sync
-        self._collect_n += 1
+        self._timing.record(
+            TimingReport(
+                (
+                    TimingScope(
+                        "collector",
+                        t_done - t_sample + wait_s,
+                        1,
+                        (
+                            TimingScope("wait", wait_s, int(waited)),
+                            TimingScope("sample_actions", t_env - t_sample, 1),
+                            TimingScope("env_step", t_payload - t_env, 1),
+                            TimingScope("payload", t_push - t_payload, 1),
+                            TimingScope("push", t_bookkeep - t_push, 1),
+                            TimingScope("bookkeep", t_sync - t_bookkeep, 1),
+                            TimingScope(
+                                "sync",
+                                t_done - t_sync if polled else 0.0,
+                                int(polled),
+                                tuple(
+                                    TimingScope(key, seconds, 1)
+                                    for key, seconds in self._sync_stage_seconds.items()
+                                    if seconds > 0.0
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            )
+        )
         return True
 
     # ------------------------------------------------------------------ stats
-    def snapshot_stats(self) -> dict:
-        """Compact rollout-stats snapshot for the learner's log panel.
+    def snapshot_stats(self) -> CollectorStats:
+        """Assemble owned episode, observation and profiler reporting windows."""
+        episodes = self._metrics.snapshot_episodes()
+        timings = self._timing.snapshot()
+        children = self._perf_window.snapshot()
 
-        Resets the windowed reward-term accumulator so each snapshot reflects the
-        interval since the last call. Used by the M1 collector process to ship
-        episode/reward info to the learner process (which owns logging).
-        """
-        rr, rl = self.recent_returns, self.recent_lengths
-        term_means = {k: v / max(self.term_count, 1) for k, v in self.term_accum.items()}
-        stats = {
-            "collector_id": self.collector_id,
-            "return": (sum(rr) / len(rr)) if rr else float("nan"),
-            "ep_len": (sum(rl) / len(rl)) if rl else float("nan"),
-            "episodes": self.n_episodes,
-            "reward_terms": term_means,
-            "env_metrics": dict(self.last_env_metrics),
-            "policy_lag": self.policy_lag,
-            # Average wall-clock milliseconds per successful env-step batch.
-            # Nested stages use dotted paths (``sync.wait_writer``,
-            # ``env_step.physics.read``): the panel rebuilds one tree from
-            # them with a single rule, so key prefixes never encode structure.
-            "timing_ms": {
-                "collect": self._collect_t * 1000.0 / max(self._collect_n, 1),
-                "wait": self._wait_t * 1000.0 / max(self._collect_n, 1),
-                "sample_actions": self._sample_actions_t * 1000.0 / max(self._collect_n, 1),
-                "env_step": self._env_step_t * 1000.0 / max(self._collect_n, 1),
-                "push": self._push_t * 1000.0 / max(self._collect_n, 1),
-                "bookkeep": self._bookkeep_t * 1000.0 / max(self._collect_n, 1),
-                "sync": self._sync_t * 1000.0 / max(self._collect_n, 1),
-                "sync.wait_writer": self._sync_wait_writer_t * 1000.0 / max(self._collect_n, 1),
-                "sync.host_snapshot": self._sync_host_snapshot_t * 1000.0 / max(self._collect_n, 1),
-                "sync.actor_load": self._sync_actor_load_t * 1000.0 / max(self._collect_n, 1),
-            },
-        }
-        env_perf = self._env_perf
-        if env_perf is not None:
-            for path, mean_ms in env_perf.stage_mean_ms("step").items():
-                if "." in path:
-                    # Only the first sub-stage level is reported: a parent's
-                    # total already includes its children, so deeper paths
-                    # would duplicate time without adding actionable signal.
-                    continue
-                stats["timing_ms"][f"env_step.{path}"] = mean_ms
-            env_perf.reset()
-        self.term_accum, self.term_count = {}, 0
-        self._collect_t = 0.0
-        self._sample_actions_t = 0.0
-        self._env_step_t = 0.0
-        self._push_t = 0.0
-        self._bookkeep_t = 0.0
-        self._sync_t = 0.0
-        self._sync_wait_writer_t = 0.0
-        self._sync_host_snapshot_t = 0.0
-        self._sync_actor_load_t = 0.0
-        self._wait_t = 0.0
-        self._collect_n = 0
-        return stats
+        def attach(scope: TimingScope) -> TimingScope:
+            if scope.name == self._perf_window.parent:
+                return TimingScope(scope.name, scope.total_s, scope.calls, children)
+            return TimingScope(scope.name, scope.total_s, scope.calls, tuple(attach(child) for child in scope.children))
+
+        result = CollectorStats(
+            collector_id=self.collector_id,
+            episodes=episodes.episodes,
+            mean_return=episodes.mean_return,
+            mean_episode_length=episodes.mean_episode_length,
+            reward_terms=self._metrics.collect_reward_terms(),
+            env_metrics=self._metrics.collect_env(self.env.env.state.process_metrics()),
+            diagnostics={"policy_lag": float(self.policy_lag)},
+            timings=TimingReport(tuple(attach(root) for root in timings.roots)),
+        )
+        self._timing.clear()
+        return result
+
+    def close(self) -> None:
+        """Release profiling ownership without closing the borrowed environment."""
+        self._perf_window.close()

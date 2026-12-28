@@ -3,17 +3,16 @@
 
 """Shared RL training console and panel data utilities."""
 
+from .boot import BootPanel, BootWorker
 from .data import (
     EpisodeWindow,
     EpisodeWindowStats,
     PanelClock,
-    PanelSystemSampler,
-    PanelSystemStats,
     RateTracker,
     ScalarWindow,
-    TimingWindow,
 )
 from .panel import (
+    TimingNode,
     TrainingPanelSession,
     TrainingPanelStats,
     emit_training_panel,
@@ -23,14 +22,14 @@ from .panel import (
 )
 
 __all__ = [
+    "BootPanel",
+    "BootWorker",
     "EpisodeWindow",
     "EpisodeWindowStats",
     "PanelClock",
-    "PanelSystemSampler",
-    "PanelSystemStats",
     "RateTracker",
     "ScalarWindow",
-    "TimingWindow",
+    "TimingNode",
     "TrainingPanelSession",
     "TrainingPanelStats",
     "emit_training_panel",

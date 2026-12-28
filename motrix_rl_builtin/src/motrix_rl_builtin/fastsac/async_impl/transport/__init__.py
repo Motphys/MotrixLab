@@ -15,9 +15,7 @@ submodules (or ``motrix_rl.transport``) for new internal uses.
 Local submodules:
 
 * :mod:`.schema`         — the FastSAC :class:`~.schema.TransitionSchema`
-  factory (six fields; next-obs derived from the successive slot).
-* :mod:`.final_obs`      — the sparse per-slot final-observation store for
-  auto-reset envs.
+  factory (six fields; replay reconstructs bootstrap windows).
 * :mod:`.handshake`      — one-shot startup handshake queues.
 * the seqlock weight channel (learner -> collector) lives in
   :mod:`motrix_rl.transport.weight_channel` with the other transport
@@ -49,10 +47,6 @@ from motrix_rl.transport.weight_channel import (
     WeightSender,
     weight_receiver_for,
 )
-from motrix_rl_builtin.fastsac.async_impl.transport.final_obs import (
-    FinalObsPayload,
-    FinalObsStorage,
-)
 from motrix_rl_builtin.fastsac.async_impl.transport.handshake import StartupHandshake
 from motrix_rl_builtin.fastsac.async_impl.transport.schema import (
     fastsac_inference_bundle_spec,
@@ -61,8 +55,6 @@ from motrix_rl_builtin.fastsac.async_impl.transport.schema import (
 
 __all__ = [
     "Control",
-    "FinalObsPayload",
-    "FinalObsStorage",
     "GpuIpcWeightReceiver",
     "GpuIpcWeightSender",
     "HostWeightReceiver",

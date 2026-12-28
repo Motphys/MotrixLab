@@ -33,9 +33,6 @@ from motrix_envs.motion.converters.lafan_converter import (
 )
 from motrix_envs.motion.schema import SCHEMA_VERSION, XYZW_FROM_WXYZ
 
-_K1_ROOT_BODY = "Trunk"
-_K1_REFERENCE_BODY = "Trunk"
-
 
 @configclass
 class _RobotOnlySceneObjsCfg(SceneObjsCfg):
@@ -96,7 +93,8 @@ def convert_k1_mujoco(
     if source_body_quat_wxyz.shape != (*expected_body_shape, 4):
         raise ValueError(f"body_quat_w shape {source_body_quat_wxyz.shape}, expected {(*expected_body_shape, 4)}")
 
-    root_index = source_body_names.index(_K1_ROOT_BODY)
+    root_body = str(model.body_names[0])
+    root_index = source_body_names.index(root_body)
     root_pos = source_body_pos[:, root_index]
     root_quat = _normalize(source_body_quat_wxyz[:, root_index][:, XYZW_FROM_WXYZ])
     source_to_model = [source_joint_names.index(name) for name in joint_names]
@@ -137,8 +135,8 @@ def convert_k1_mujoco(
         "body_quat_w": poses[:, :, 3:7].copy(),
         "body_lin_vel_w": np.asarray(model.get_link_linear_velocities(data), dtype=np.float32),
         "body_ang_vel_w": np.asarray(model.get_link_angular_velocities(data), dtype=np.float32),
-        "root_body_name": np.asarray(_K1_ROOT_BODY),
-        "reference_body_name": np.asarray(_K1_REFERENCE_BODY),
+        "root_body_name": np.asarray(root_body),
+        "reference_body_name": np.asarray(root_body),
         "clip_name": np.asarray(input_path.stem),
     }
     np.savez(output_path, **output)

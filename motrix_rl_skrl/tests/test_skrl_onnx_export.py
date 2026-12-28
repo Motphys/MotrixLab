@@ -15,7 +15,7 @@ from hydra.core.global_hydra import GlobalHydra
 from motrix_rl import checkpoints, runs
 from motrix_rl.cli import to_typed_config
 from motrix_rl.config import TrainConfig
-from motrix_rl.deploy import OnnxParityConfig, export_onnx
+from motrix_rl.deploy import OnnxParityConfig, PolicyTensorSpec, export_onnx
 from motrix_rl.deploy.onnx_validation import validate_onnx_policy
 
 CONFIG_DIR = str(Path(__file__).resolve().parents[2] / "configs")
@@ -63,7 +63,8 @@ def _run_with_checkpoint(tmp_path: Path, config: TrainConfig, checkpoint: dict) 
 
 
 @pytest.mark.integration
-def test_skrl_torch_export_bakes_observation_preprocessor(tmp_path: Path) -> None:
+@pytest.mark.parametrize("statistics_dtype", [torch.float32, torch.float64])
+def test_skrl_torch_export_bakes_observation_preprocessor(tmp_path: Path, statistics_dtype: torch.dtype) -> None:
     config = _train_config(
         "cartpole/skrl.ppo",
         ["task.train_backend=torch", "algo.models.policy.hiddens=[5,4]"],
@@ -79,9 +80,9 @@ def test_skrl_torch_export_bakes_observation_preprocessor(tmp_path: Path) -> Non
         "log_std_parameter": torch.zeros(2),
     }
     normalizer = {
-        "running_mean": torch.tensor([0.5, -0.25, 1.0], dtype=torch.float64),
-        "running_variance": torch.tensor([4.0, 0.25, 2.0], dtype=torch.float64),
-        "current_count": torch.tensor(128.0, dtype=torch.float64),
+        "running_mean": torch.tensor([0.5, -0.25, 1.0], dtype=statistics_dtype),
+        "running_variance": torch.tensor([4.0, 0.25, 2.0], dtype=statistics_dtype),
+        "current_count": torch.tensor(128.0, dtype=statistics_dtype),
     }
     run = _run_with_checkpoint(
         tmp_path,
@@ -119,8 +120,8 @@ def test_skrl_torch_export_bakes_observation_preprocessor(tmp_path: Path) -> Non
         validate_onnx_policy(
             result.path.read_bytes(),
             lambda observations: np.full((observations.shape[0], 2), 100.0, dtype=np.float32),
-            observation_size=3,
-            action_size=2,
+            inputs=(PolicyTensorSpec(name="obs", shape=(None, 3), dtype="float32"),),
+            outputs=(PolicyTensorSpec(name="actions", shape=(None, 2), dtype="float32"),),
             config=OnnxParityConfig(seed=1, samples=4, atol=0.0, rtol=0.0),
             source="test",
         )

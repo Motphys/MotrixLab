@@ -17,7 +17,7 @@ from motrix_env_core.config.scene import MjcfFileCfg, SystemCameraCfg, UrdfFileC
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig
 from motrix_env_motrixsim.compiler import MotrixSimSceneCompiler, build_scene_model
-from motrix_env_motrixsim.renderer import MotrixSimRenderer
+from motrix_env_motrixsim_common.renderer import MotrixSimRenderer
 from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

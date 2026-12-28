@@ -13,23 +13,35 @@ import torch
 
 @dataclass(frozen=True)
 class ObservationGroupSpec:
-    """One flat frame and its oldest-to-newest, repeat-filled history."""
+    """An observation payload, optionally a uniform oldest-to-newest history.
+
+    A manager group with multiple term-major windows uses history_length=1 and
+    describes the full payload as frame_space; it cannot be deduplicated as one
+    shared chronological frame sequence.
+    """
 
     frame_space: gym.spaces.Box
     history_length: int = 1
+    flatten_history_dim: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.history_length, Integral) or isinstance(self.history_length, bool):
             raise TypeError("Observation history_length must be an integer.")
         if self.history_length < 1:
             raise ValueError("Observation history_length must be at least 1.")
-        if len(self.frame_space.shape) != 1:
-            raise ValueError("Observation frame_space must be one-dimensional.")
+        if self.history_length > 1 and len(self.frame_space.shape) != 1:
+            raise ValueError("Observation history frame_space must be one-dimensional.")
 
     @property
     def space(self) -> gym.spaces.Box:
-        """Derive the final flat space without mutating the static description."""
+        """Derive the published space without mutating the static description."""
         space = self.frame_space
+        if not self.flatten_history_dim:
+            return gym.spaces.Box(
+                np.repeat(space.low[None], self.history_length, axis=0),
+                np.repeat(space.high[None], self.history_length, axis=0),
+                dtype=space.dtype,
+            )
         if self.history_length == 1:
             return space
         return gym.spaces.Box(

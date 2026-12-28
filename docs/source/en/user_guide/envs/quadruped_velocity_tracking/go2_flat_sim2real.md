@@ -12,6 +12,9 @@ This page explains how to deploy the `go2-walk-flat` policy to a Unitree Go2: ex
 :align: center
 ```
 
+The current unified recipe has not yet completed training validation. Existing video and older policies do not establish results
+for this recipe. Retrain and complete simulation and hardware safety checks before deployment.
+
 ## 1. Train and export the policy
 
 If you do not already have a training run, execute this from the repository root:
@@ -32,6 +35,8 @@ mxlab deploy inspect artifact=artifacts/go2-walk-flat.deploy
 ```
 
 Inspection must report `valid: true`. Add `output=<artifact-path>` only when a custom output location is needed.
+The exported deployment up-vector safety threshold comes from `terminations["fallen"].params["minimum"]` (default `0.5`).
+Export requires the standard `fallen` function with the `upvector` sensor; missing or unsupported declarations are rejected. Training also enables ground-collision termination, which is not exported.
 
 Deployment requires `motrix_deploy_tasks` and the backend plugin for the selected target. The deployment recipe uses `runtime.transport.network_interface` to select the hardware Ethernet interface.
 
@@ -54,7 +59,7 @@ mxlab deploy task=go2-walk-flat/sim \
   runtime.backend=motrixsim
 ```
 
-`task=go2-walk-rough/sim` selects the rough-terrain scene, but a flat-ground policy is not automatically suitable for rough terrain. Go2 flat-ground training uses approximately `kp=35, kd=0.5` by default, while the hardware recipe uses `kp=50, kd=1`; confirm such differences before hardware execution.
+`task=go2-walk-rough/sim` selects the rough-terrain scene, but a flat-ground policy is not automatically suitable for rough terrain. Go2 flat-ground training uses approximately `kp=20, kd=0.5` by default, while the hardware recipe uses `kp=50, kd=1`; confirm such differences before hardware execution.
 
 ## 3. Connect the robot and prepare safely
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import motrixsim as mtx
@@ -11,11 +12,6 @@ import torch
 
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
-    BatchLinkAngularVelocityQuery,
-    BatchLinkLinearVelocityQuery,
-    BatchLinkNetContactForceQuery,
-    BatchLinkPositionQuery,
-    BatchLinkQuaternionQuery,
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
     DofPositionQuery,
@@ -24,11 +20,21 @@ from motrix_env_core.sim import (
     GeomPairCollidingQuery,
     GeomPositionQuery,
     GeomQuaternionQuery,
+    LinkAngularVelocityQuery,
+    LinkLinearVelocityQuery,
+    LinkNetContactForceQuery,
+    LinkPositionQuery,
     LinkQuaternionQuery,
     SimDataQueryCompiler,
     SitePositionQuery,
     SiteQuaternionQuery,
 )
+from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomCartesianSelector, GeomPairSelector, GeomSelector
+from motrix_env_core.sim.selection.link import LinkSelector
+from motrix_env_core.sim.selection.site import SiteSelector
 from motrix_env_motrixsim.sim_data import compile_read_program
 
 # Native source kinds the fakes below know how to fill, mapped to their
@@ -43,7 +49,7 @@ _LINK_SOURCES = {
 
 # Fake geom offsets by geom index, mirroring _Model.geoms below.
 _GEOM_OFFSETS = {4: 50.0, 5: 60.0}
-_SITE_OFFSETS = {"tip": 40.0}
+_SITE_OFFSETS = {"tip": 40.0, "heel": 70.0}
 
 
 class _Data:
@@ -68,6 +74,11 @@ class _Link:
     def __init__(self, index: int, name: str) -> None:
         self.index = index
         self.name = name
+
+
+@dataclass(frozen=True)
+class _Actuator:
+    name: str
 
 
 class _Body:
@@ -257,7 +268,10 @@ class _Model:
         self.sensors = SimpleNamespace(names=())
         self.plans: list[_QueryPlan] = []
         self.calls: list[str] = []
-        self.sites = (_PoseObject(1, "tip", 40.0, self.calls, "site"),)
+        self.sites = (
+            _PoseObject(1, "tip", 40.0, self.calls, "site"),
+            _PoseObject(2, "heel", 70.0, self.calls, "site"),
+        )
         self._sites = {site.name: site for site in self.sites}
         self.geoms = (
             _PoseObject(4, "ball", 50.0, self.calls, "geom"),
@@ -269,6 +283,9 @@ class _Model:
         if name != "robot":
             raise KeyError(name)
         return self.body
+
+    def get_actuator(self, name: str) -> _Actuator | None:
+        return _Actuator(name) if name in ("a", "b") else None
 
     def get_link(self, name: str) -> _Link:
         return self._links[name]
@@ -288,15 +305,23 @@ class _Model:
         return plan
 
 
+def _entity_map() -> SceneEntityMap:
+    return SceneEntityMap(
+        entities={"robot": EntityNames(links={"root": "root", "foot": "foot"})},
+        root_links={"robot": "robot"},
+        actuator_names=("a", "b"),
+    )
+
+
 def _queries():
     links = ("root", "foot")
     return {
-        "dof_pos": BodyJointPositionQuery(body="robot"),
-        "dof_pos_alias": BodyJointPositionQuery(body="robot"),
-        "tracked_pos": BatchLinkPositionQuery(links=links),
-        "tracked_quat": BatchLinkQuaternionQuery(links=links),
-        "tracked_ang_vel": BatchLinkAngularVelocityQuery(links=links),
-        "contacts": BatchLinkNetContactForceQuery(links=links),
+        "dof_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+        "dof_pos_alias": BodyJointPositionQuery(selection=BodySelector("robot")),
+        "tracked_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names=links)),
+        "tracked_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=links)),
+        "tracked_ang_vel": LinkAngularVelocityQuery(selection=LinkSelector(entity=None, names=links)),
+        "contacts": LinkNetContactForceQuery(selection=LinkSelector(entity=None, names=links)),
     }
 
 
@@ -305,9 +330,10 @@ def test_motrixsim_provider_reads_joint_dof_positions_and_velocities() -> None:
         _Model(),
         _Data([0.0, 1.0]),
         {
-            "dof_pos": BodyJointPositionQuery(body="robot"),
-            "dof_vel": BodyJointVelocityQuery(body="robot"),
+            "dof_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+            "dof_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
         },
+        entity_map=_entity_map(),
     )
 
     compiled.execute()
@@ -319,10 +345,10 @@ def test_motrixsim_provider_reads_joint_dof_positions_and_velocities() -> None:
 def test_motrixsim_provider_compiles_stable_aliases_and_one_batch_query_plan() -> None:
     model = _Model()
     source = _Data([0.0, 1.0, 2.0, 3.0])
-    compiled = compile_read_program(model, source, _queries())
+    compiled = compile_read_program(model, source, _queries(), entity_map=_entity_map())
 
     # Aliases serve the same arena storage as one physical read.
-    assert compiled["dof_pos"].data_ptr() == compiled["dof_pos_alias"].data_ptr()
+    assert compiled["dof_pos"] is compiled["dof_pos_alias"]
     assert not hasattr(compiled, "arena")
     assert compiled["dof_pos"].dtype == torch.float32
     assert np.shares_memory(compiled["tracked_pos"].numpy(), model.plans[0].programs[0].buffer)
@@ -344,7 +370,7 @@ def test_motrixsim_provider_compiles_stable_aliases_and_one_batch_query_plan() -
 def test_motrixsim_provider_partial_read_scatter_preserves_other_rows_and_view_identity() -> None:
     model = _Model()
     source = _Data([0.0, 1.0, 2.0, 3.0])
-    compiled = compile_read_program(model, source, _queries())
+    compiled = compile_read_program(model, source, _queries(), entity_map=_entity_map())
     compiled.execute()
     dof_pos = compiled["dof_pos"]
     before = dof_pos.clone()
@@ -371,12 +397,13 @@ def test_motrixsim_provider_uses_one_batch_query_as_zero_copy_authoritative_stor
         model,
         _Data([0.0, 1.0, 2.0, 3.0]),
         {
-            "tracked_pos": BatchLinkPositionQuery(links=links),
-            "tracked_quat": BatchLinkQuaternionQuery(links=links),
-            "tracked_linear_vel": BatchLinkLinearVelocityQuery(links=links),
-            "tracked_angular_vel": BatchLinkAngularVelocityQuery(links=links),
-            "root_quat": LinkQuaternionQuery(link="root"),
+            "tracked_pos": LinkPositionQuery(selection=LinkSelector(entity=None, names=links)),
+            "tracked_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names=links)),
+            "tracked_linear_vel": LinkLinearVelocityQuery(selection=LinkSelector(entity=None, names=links)),
+            "tracked_angular_vel": LinkAngularVelocityQuery(selection=LinkSelector(entity=None, names=links)),
+            "root_quat": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="root")),
         },
+        entity_map=_entity_map(),
     )
 
     assert compiled.arena_bytes == 4 * 30 * 4
@@ -390,38 +417,57 @@ def test_motrixsim_provider_uses_one_batch_query_as_zero_copy_authoritative_stor
     assert model.plans[0].programs[0].execute_calls == 1
 
 
-def test_motrixsim_provider_aliases_identical_native_sources() -> None:
+@pytest.mark.parametrize(
+    ("query_type", "width", "offset"),
+    [
+        (LinkPositionQuery, 3, 0.0),
+        (LinkQuaternionQuery, 4, 10.0),
+        (LinkLinearVelocityQuery, 3, 20.0),
+        (LinkAngularVelocityQuery, 3, 30.0),
+    ],
+)
+@pytest.mark.parametrize("num_envs", [1, 2])
+def test_motrixsim_provider_aliases_identical_native_sources_and_singleton_tuple_retains_axis(
+    query_type: type[LinkPositionQuery | LinkQuaternionQuery | LinkLinearVelocityQuery | LinkAngularVelocityQuery],
+    width: int,
+    offset: float,
+    num_envs: int,
+) -> None:
     compiled = compile_read_program(
         _Model(),
-        _Data([0.0, 1.0]),
+        _Data([0.0, 1.0][:num_envs]),
         {
-            "root_quat": LinkQuaternionQuery(link="root"),
-            "root_quat_batch": BatchLinkQuaternionQuery(links=("root",)),
+            "root": query_type(selection=LinkSelector(entity=None, names="root")),
+            "root_batch": query_type(selection=LinkSelector(entity=None, names=("root",))),
         },
+        entity_map=_entity_map(),
     )
 
-    assert compiled.arena_bytes == 2 * 4 * 4
+    assert compiled.arena_bytes == num_envs * width * 4
     compiled.execute()
-    assert np.shares_memory(compiled["root_quat"].numpy(), compiled["root_quat_batch"].numpy())
-    assert compiled["root_quat"].shape == (2, 4)
-    assert compiled["root_quat_batch"].shape == (2, 1, 4)
-    np.testing.assert_array_equal(compiled["root_quat"], compiled["root_quat_batch"].reshape(2, 4))
-    np.testing.assert_array_equal(compiled["root_quat"], [[12, 12, 12, 12], [13, 13, 13, 13]])
+    assert np.shares_memory(compiled["root"].numpy(), compiled["root_batch"].numpy())
+    assert compiled["root"] is not compiled["root_batch"]
+    assert compiled["root"].shape == (num_envs, width)
+    assert compiled["root_batch"].shape == (num_envs, 1, width)
+    np.testing.assert_array_equal(compiled["root"], compiled["root_batch"].reshape(num_envs, width))
+    np.testing.assert_array_equal(compiled["root"], [[2 + offset] * width, [3 + offset] * width][:num_envs])
 
 
 def test_motrixsim_provider_validates_query_and_read_contracts() -> None:
-    with pytest.raises(ValueError, match="at least one links"):
+    with pytest.raises(ValueError, match="names must not be empty"):
         compile_read_program(
             _Model(),
             _Data([0.0, 1.0]),
-            {"empty": BatchLinkPositionQuery(links=())},
+            {"empty": LinkPositionQuery(selection=LinkSelector(entity=None, names=()))},
+            entity_map=_entity_map(),
         )
 
     model = _Model()
     compiled = compile_read_program(
         model,
         _Data([0.0, 1.0]),
-        {"dof_pos": BodyJointPositionQuery(body="robot")},
+        {"dof_pos": BodyJointPositionQuery(selection=BodySelector("robot"))},
+        entity_map=_entity_map(),
     )
     with pytest.raises(TypeError, match="integer tensor"):
         compiled.execute(np.asarray([0], dtype=np.int32))
@@ -450,8 +496,9 @@ def test_whole_space_reads_compile_and_execute() -> None:
         {
             "dof_pos": DofPositionQuery(),
             "dof_vel": DofVelocityQuery(),
-            "actuator_ctrls": ActuatorCtrlQuery(),
+            "actuator_ctrls": ActuatorCtrlQuery(selection=ActuatorSelector(entity=None)),
         },
+        entity_map=_entity_map(),
     )
 
     compiled.execute()
@@ -473,30 +520,31 @@ def test_site_and_geom_pose_queries_group_getter_fills() -> None:
         model,
         _Data([0.0, 1.0, 2.0]),
         {
-            "tip_pos": SitePositionQuery(site="tip"),
-            "tip_quat": SiteQuaternionQuery(site="tip"),
-            "ball_pos": GeomPositionQuery(geom="ball"),
-            "ball_quat": GeomQuaternionQuery(geom="ball"),
+            "tip_pos": SitePositionQuery(selection=SiteSelector(entity=None, names=("tip",))),
+            "tip_quat": SiteQuaternionQuery(selection=SiteSelector(entity=None, names=("tip",))),
+            "ball_pos": GeomPositionQuery(selection=GeomSelector(entity=None, names=("ball",))),
+            "ball_quat": GeomQuaternionQuery(selection=GeomSelector(entity=None, names=("ball",))),
         },
+        entity_map=_entity_map(),
     )
 
-    assert compiled["tip_pos"].shape[1:] == (3,)
-    assert compiled["tip_quat"].shape[1:] == (4,)
-    assert compiled["ball_pos"].shape[1:] == (3,)
-    assert compiled["ball_quat"].shape[1:] == (4,)
+    assert compiled["tip_pos"].shape[1:] == (1, 3)
+    assert compiled["tip_quat"].shape[1:] == (1, 4)
+    assert compiled["ball_pos"].shape[1:] == (1, 3)
+    assert compiled["ball_quat"].shape[1:] == (1, 4)
 
     compiled.execute()
 
-    np.testing.assert_allclose(compiled["tip_pos"], [[40, 41, 42], [41, 42, 43], [42, 43, 44]])
-    np.testing.assert_allclose(compiled["tip_quat"][:, 0], [140, 141, 142])
-    np.testing.assert_allclose(compiled["ball_pos"], [[50, 51, 52], [51, 52, 53], [52, 53, 54]])
-    np.testing.assert_allclose(compiled["ball_quat"][:, 0], [150, 151, 152])
+    np.testing.assert_allclose(compiled["tip_pos"][:, 0], [[40, 41, 42], [41, 42, 43], [42, 43, 44]])
+    np.testing.assert_allclose(compiled["tip_quat"][:, 0, 0], [140, 141, 142])
+    np.testing.assert_allclose(compiled["ball_pos"][:, 0], [[50, 51, 52], [51, 52, 53], [52, 53, 54]])
+    np.testing.assert_allclose(compiled["ball_quat"][:, 0, 0], [150, 151, 152])
     # Site and geom pose queries all ride the native batch query.
     assert model.calls == []
 
     compiled.execute(torch.tensor([2], dtype=torch.int64))
-    np.testing.assert_allclose(compiled["tip_pos"][2], [42, 43, 44])
-    np.testing.assert_allclose(compiled["tip_pos"][0], [40, 41, 42])
+    np.testing.assert_allclose(compiled["tip_pos"][2, 0], [42, 43, 44])
+    np.testing.assert_allclose(compiled["tip_pos"][0, 0], [40, 41, 42])
     assert model.calls == []
 
 
@@ -505,26 +553,93 @@ def test_geom_linear_velocity_query_reads_world_frame_velocity() -> None:
     compiled = compile_read_program(
         model,
         _Data([0.0, 1.0, 2.0]),
-        {"ball_lin_vel": GeomLinearVelocityQuery(geom="ball")},
+        {"ball_lin_vel": GeomLinearVelocityQuery(selection=GeomSelector(entity=None, names=("ball",)))},
+        entity_map=_entity_map(),
     )
 
-    assert compiled["ball_lin_vel"].shape[1:] == (3,)
+    assert compiled["ball_lin_vel"].shape[1:] == (1, 3)
 
     compiled.execute()
 
-    np.testing.assert_allclose(compiled["ball_lin_vel"], [[53, 54, 55], [54, 55, 56], [55, 56, 57]])
+    np.testing.assert_allclose(compiled["ball_lin_vel"][:, 0], [[53, 54, 55], [54, 55, 56], [55, 56, 57]])
     assert np.shares_memory(compiled["ball_lin_vel"].numpy(), model.plans[0].programs[0].buffer)
 
     compiled.execute(torch.tensor([2], dtype=torch.int64))
-    np.testing.assert_allclose(compiled["ball_lin_vel"][2], [55, 56, 57])
-    np.testing.assert_allclose(compiled["ball_lin_vel"][0], [53, 54, 55])
+    np.testing.assert_allclose(compiled["ball_lin_vel"][2, 0], [55, 56, 57])
+    np.testing.assert_allclose(compiled["ball_lin_vel"][0, 0], [53, 54, 55])
 
 
-def test_motrixsim_provider_rejects_unknown_site_and_geom_names() -> None:
-    with pytest.raises(KeyError, match="unknown site"):
-        compile_read_program(_Model(), _Data([0.0, 1.0]), {"site": SitePositionQuery(site="missing")})
-    with pytest.raises(KeyError, match="unknown geom"):
-        compile_read_program(_Model(), _Data([0.0, 1.0]), {"geom": GeomQuaternionQuery(geom="missing")})
+@pytest.mark.parametrize(
+    ("query_type", "selector_type", "names", "width", "first_components"),
+    [
+        (SitePositionQuery, SiteSelector, ("heel", "tip"), 3, [70.0, 40.0]),
+        (SiteQuaternionQuery, SiteSelector, ("heel", "tip"), 4, [170.0, 140.0]),
+        (GeomPositionQuery, GeomSelector, ("hand", "ball"), 3, [60.0, 50.0]),
+        (GeomQuaternionQuery, GeomSelector, ("hand", "ball"), 4, [160.0, 150.0]),
+        (GeomLinearVelocityQuery, GeomSelector, ("hand", "ball"), 3, [63.0, 53.0]),
+    ],
+)
+def test_site_and_geom_collection_reads_preserve_target_order_and_singleton_axis(
+    query_type: type[
+        SitePositionQuery | SiteQuaternionQuery | GeomPositionQuery | GeomQuaternionQuery | GeomLinearVelocityQuery
+    ],
+    selector_type: type[SiteSelector | GeomSelector],
+    names: tuple[str, ...],
+    width: int,
+    first_components: list[float],
+) -> None:
+    model = _Model()
+    data = _Data([0.0, 1.0])
+    compiled = compile_read_program(
+        model,
+        data,
+        {
+            "selected": query_type(selection=selector_type(entity=None, names=names)),
+            "singleton": query_type(selection=selector_type(entity=None, names=names[:1])),
+        },
+        entity_map=_entity_map(),
+    )
+    compiled.execute()
+
+    assert compiled["selected"].shape == (2, 2, width)
+    assert compiled["singleton"].shape == (2, 1, width)
+    torch.testing.assert_close(
+        compiled["selected"][:, :, 0], torch.tensor(first_components)[None, :] + torch.tensor([[0.0], [1.0]])
+    )
+    torch.testing.assert_close(compiled["singleton"], compiled["selected"][:, :1])
+    assert np.shares_memory(compiled["selected"].numpy(), model.plans[0].programs[0].buffer)
+
+    before = compiled["selected"].clone()
+    data.values[1] = 10.0
+    compiled.execute(torch.tensor([1], dtype=torch.int64))
+    torch.testing.assert_close(compiled["selected"][0], before[0])
+    torch.testing.assert_close(compiled["selected"][1], before[1] + 9.0)
+
+
+@pytest.mark.parametrize(
+    ("query_type", "selection", "kind"),
+    [
+        (SitePositionQuery, SiteSelector(entity=None, names=("tip", "missing")), "site"),
+        (SiteQuaternionQuery, SiteSelector(entity=None, names=("tip", "missing")), "site"),
+        (GeomPositionQuery, GeomSelector(entity=None, names=("ball", "missing")), "geom"),
+        (GeomQuaternionQuery, GeomSelector(entity=None, names=("ball", "missing")), "geom"),
+        (GeomLinearVelocityQuery, GeomSelector(entity=None, names=("ball", "missing")), "geom"),
+    ],
+)
+def test_motrixsim_provider_rejects_unknown_site_and_geom_names(
+    query_type: type[
+        SitePositionQuery | SiteQuaternionQuery | GeomPositionQuery | GeomQuaternionQuery | GeomLinearVelocityQuery
+    ],
+    selection: SiteSelector | GeomSelector,
+    kind: str,
+) -> None:
+    with pytest.raises(KeyError, match=f"unknown {kind} 'missing'"):
+        compile_read_program(
+            _Model(),
+            _Data([0.0, 1.0]),
+            {"selected": query_type(selection=selection)},
+            entity_map=_entity_map(),
+        )
 
 
 def test_geom_pair_colliding_reads_boolean_pairs_as_float() -> None:
@@ -533,7 +648,8 @@ def test_geom_pair_colliding_reads_boolean_pairs_as_float() -> None:
     compiled = compile_read_program(
         model,
         data,
-        {"colliding": GeomPairCollidingQuery(pairs=(("hand", "ball"), ("ball", "hand")))},
+        {"colliding": GeomPairCollidingQuery(selection=GeomPairSelector((("hand", "ball"), ("ball", "hand"))))},
+        entity_map=_entity_map(),
     )
 
     assert compiled["colliding"].shape[1:] == (2,)
@@ -547,6 +663,31 @@ def test_geom_pair_colliding_reads_boolean_pairs_as_float() -> None:
     np.testing.assert_allclose(compiled["colliding"], [[0.0, 0.0], [1.0, 0.0]])
 
 
+def test_collision_cartesian_and_explicit_pairs_alias_without_losing_order_or_metadata() -> None:
+    model = _Model()
+    pairs = (("hand", "ball"), ("hand", "hand"), ("ball", "ball"), ("ball", "hand"))
+    declarations = {
+        "explicit": GeomPairCollidingQuery(selection=GeomPairSelector(pairs)),
+        "cartesian": GeomPairCollidingQuery(
+            selection=GeomCartesianSelector(
+                first=GeomSelector(entity=None, names=("hand", "ball")),
+                second=GeomSelector(entity=None, names=("ball", "hand")),
+            )
+        ),
+        "reversed": GeomPairCollidingQuery(selection=GeomPairSelector(pairs[::-1])),
+    }
+    compiled = compile_read_program(model, _Data([0.0, 1.0]), declarations, entity_map=_entity_map())
+    compiled.execute()
+    assert compiled["explicit"] is compiled["cartesian"]
+    assert not np.shares_memory(compiled["explicit"].numpy(), compiled["reversed"].numpy())
+    sources = tuple(model.plans[0]._sources.values())
+    assert len(sources) == 2
+    assert sources[0].pairs == [(5, 4), (5, 5), (4, 4), (4, 5)]
+    assert sources[1].pairs == [(4, 5), (4, 4), (5, 5), (5, 4)]
+    for key, declaration in declarations.items():
+        assert compiled.query(key) is declaration
+
+
 def test_geom_pair_colliding_query_validates_pair_structure() -> None:
     provider = (_Model(), _Data([0.0, 1.0]))
     for pairs in (
@@ -557,11 +698,34 @@ def test_geom_pair_colliding_query_validates_pair_structure() -> None:
         (("", "ball"),),
     ):
         with pytest.raises(TypeError, match="geom pairs"):
-            compile_read_program(*provider, {"colliding": GeomPairCollidingQuery(pairs=pairs)})
+            compile_read_program(
+                *provider,
+                {"colliding": GeomPairCollidingQuery(selection=GeomPairSelector(pairs))},
+                entity_map=_entity_map(),
+            )
     with pytest.raises(ValueError, match="duplicate"):
         compile_read_program(
             *provider,
-            {"colliding": GeomPairCollidingQuery(pairs=(("hand", "ball"), ("hand", "ball")))},
+            {"colliding": GeomPairCollidingQuery(selection=GeomPairSelector((("hand", "ball"), ("hand", "ball"))))},
+            entity_map=_entity_map(),
         )
     with pytest.raises(ValueError, match="at least one"):
-        compile_read_program(*provider, {"colliding": GeomPairCollidingQuery(pairs=())})
+        compile_read_program(
+            *provider, {"colliding": GeomPairCollidingQuery(selection=GeomPairSelector(()))}, entity_map=_entity_map()
+        )
+
+
+def test_logical_names_do_not_collide_with_native_source_identifiers() -> None:
+    model = _Model()
+    declarations = {
+        "read:1": LinkPositionQuery(selection=LinkSelector(entity=None, names="root")),
+        "read:0": LinkQuaternionQuery(selection=LinkSelector(entity=None, names="foot")),
+    }
+    reads = compile_read_program(model, _Data([0.0, 1.0]), declarations, entity_map=_entity_map())
+    reads.execute()
+    assert reads.keys == tuple(declarations)
+    assert reads.arena_bytes == 2 * 7 * 4
+    np.testing.assert_array_equal(reads["read:1"], [[2.0] * 3, [3.0] * 3])
+    np.testing.assert_array_equal(reads["read:0"], [[17.0] * 4, [18.0] * 4])
+    for key, declaration in declarations.items():
+        assert reads.query(key) is declaration

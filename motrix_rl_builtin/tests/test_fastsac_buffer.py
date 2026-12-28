@@ -4,7 +4,7 @@
 """Behavioral contract tests for the FastSAC replay buffer.
 
 The buffer shares observation storage across time steps (``next_obs`` of step
-``t`` is the stored observation of step ``t + 1``). These tests verify sampled
+``t`` normally uses the stored observation of step ``t + 1``). These tests verify sampled
 transitions against an independently computed ground truth: n-step returns,
 effective step counts, terminal flags and next observations must match the
 original transition sequence even after the ring has wrapped several times.
@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 import torch
-from motrix_rl_builtin.fastsac.buffer import SimpleReplayBuffer
+from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization, SimpleReplayBuffer
 
 N_ENV = 3
 N_OBS = 4
@@ -55,7 +55,7 @@ def _expected_n_step(t0, last, n_steps, dones_by_t, truncs_by_t):
     for k in range(n_steps):
         if k > max_off:
             break
-        if k > 0 and dones_by_t[t0 + k - 1]:
+        if k > 0 and (dones_by_t[t0 + k - 1] or truncs_by_t[t0 + k - 1]):
             break
         ret += (GAMMA**k) * float(t0 + k)
         eff += 1
@@ -72,6 +72,70 @@ def _sample_all(rb, batch_size):
         ),
     ):
         return rb.sample(batch_size)
+
+
+@pytest.mark.parametrize(
+    "batches",
+    [
+        [torch.tensor([[0.0]]), torch.tensor([[10.0]])],
+        [
+            torch.tensor([[0.0, 2.0], [0.0, 4.0]]),
+            torch.tensor([[8.0, -2.0], [10.0, -4.0], [12.0, -6.0]]),
+            torch.tensor([[-3.0, 9.0]]),
+        ],
+        [torch.full((n, 2), 5.0) for n in (1, 3, 2)],
+    ],
+    ids=["two-singletons", "unequal-batches", "constant-features"],
+)
+def test_normalizer_streaming_statistics_match_concatenated_samples(batches: list[torch.Tensor]) -> None:
+    """Partitioning samples preserves their population statistics and local sums."""
+    normalizer = EmpiricalNormalization(batches[0].shape[1], device="cpu")
+    normalizer.seed_local_accumulators()
+    seen = []
+    for batch in batches:
+        seen.append(batch)
+        normalizer.update(batch)
+        samples = torch.cat(seen)
+        mean = samples.mean(dim=0, keepdim=True)
+        variance = samples.var(dim=0, keepdim=True, unbiased=False)
+        assert normalizer.count.item() == len(samples)
+        torch.testing.assert_close(normalizer._mean, mean)
+        torch.testing.assert_close(normalizer._var, variance)
+        torch.testing.assert_close(normalizer._std, variance.sqrt())
+        sufficient_stats = normalizer.local_sufficient_stats_flat()
+        expected = torch.cat(
+            (
+                torch.tensor([len(samples)], dtype=torch.float64),
+                samples.double().sum(dim=0),
+                samples.double().square().sum(dim=0),
+            )
+        )
+        torch.testing.assert_close(sufficient_stats, expected)
+
+
+def test_normalizer_preserves_variance_when_new_mean_rounds_to_batch_mean() -> None:
+    """One zero and many ones retain nonzero variance despite float32 mean rounding."""
+    normalizer = EmpiricalNormalization(1, device="cpu")
+    normalizer.seed_local_accumulators()
+    normalizer.update(torch.zeros(1, 1))
+    batch_size = 2**24
+    # A stride-zero batch avoids allocating millions of identical samples.
+    normalizer.update(torch.ones(1, 1).expand(batch_size, 1))
+    # Bernoulli population with one zero and batch_size ones, calculated in Python float64.
+    expected_variance = batch_size / (batch_size + 1) ** 2
+    assert normalizer._mean.item() == 1.0
+    torch.testing.assert_close(
+        normalizer._var,
+        torch.tensor([[expected_variance]]),
+        rtol=1e-6,
+        atol=0,
+    )
+    torch.testing.assert_close(
+        normalizer._local_var,
+        torch.tensor([expected_variance], dtype=torch.float64),
+        rtol=1e-12,
+        atol=0,
+    )
 
 
 def test_observations_stored_once_per_timestep():
@@ -119,7 +183,7 @@ def test_one_step_samples_after_wrap():
         assert batch["effective_n_steps"][row] == 1
 
 
-@pytest.mark.parametrize("n_steps", [2, 3])
+@pytest.mark.parametrize("n_steps", [1, 2, 3])
 def test_n_step_matches_ground_truth_with_terminations(n_steps):
     total = BUFFER_SIZE * 2 + 4
     dones = [1 if t % 5 == 4 else 0 for t in range(total)]
@@ -133,7 +197,10 @@ def test_n_step_matches_ground_truth_with_terminations(n_steps):
         ret, eff, final = _expected_n_step(t0, total - 2, n_steps, dones, truncs)
         assert batch["rewards"][row] == pytest.approx(ret, abs=1e-5), f"t0={t0}"
         assert int(batch["effective_n_steps"][row]) == eff, f"t0={t0}"
-        assert int(batch["next_obs"][row, 0]) == t0 + final + 1, f"t0={t0}"
+        endpoint = t0 + final
+        expected = endpoint if truncs[endpoint] else endpoint + 1
+        assert int(batch["next_obs"][row, 0]) == expected
+        assert int(batch["next_critic_obs"][row, 0]) == 100 + expected
         assert int(batch["dones"][row]) == dones[t0 + final], f"t0={t0}"
         assert int(batch["truncations"][row]) == truncs[t0 + final], f"t0={t0}"
 

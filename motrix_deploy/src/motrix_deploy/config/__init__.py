@@ -48,6 +48,8 @@ class SimRuntimeCfg:
     robot_rotation: tuple[float, float, float, float] | None = None
     physics: SimCfg = field(default_factory=lambda: SimCfg(dt=0.002, solver_iterations=100))
     sensor_bindings: SensorBindings = field(default_factory=SensorBindings)
+    native_position_control: bool = False
+    auxiliary_position_targets: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.backend:
@@ -69,6 +71,8 @@ class SimRuntimeCfg:
             scene=scene,
             physics=self.physics,
             sensor_bindings=self.sensor_bindings,
+            native_position_control=self.native_position_control,
+            auxiliary_position_targets=self.auxiliary_position_targets,
             render=self.viewer,
             realtime=self.viewer if self.realtime is None else self.realtime,
         )

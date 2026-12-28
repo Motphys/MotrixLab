@@ -11,6 +11,7 @@ class EvaluationOutputs(NamedTuple):
 
     reward: torch.Tensor
     terminated: torch.Tensor
+    truncated: torch.Tensor
 
 
 __all__ = ["EvaluationOutputs"]

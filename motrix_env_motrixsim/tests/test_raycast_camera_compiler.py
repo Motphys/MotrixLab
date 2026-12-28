@@ -190,6 +190,6 @@ def _write_urdf(tmp_path, filename, link):
 
 
 def _all_links(world):
-    from motrix_env_motrixsim.urdf import _iter_links
+    from motrix_env_motrixsim_common.urdf import _iter_links
 
     return [link for body in world.hierarchy.bodies for link in _iter_links(body.link)]

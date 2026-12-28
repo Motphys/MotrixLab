@@ -10,14 +10,13 @@ from typing import cast
 import gymnasium as gym
 import hydra
 import motrixsim as mtx
-import numpy as np
+import torch
 from hydra.core.config_store import ConfigStore
 from motrixsim.render import RenderApp, RenderClosedError, RenderSettings
 from omegaconf import DictConfig, OmegaConf
 
 from motrix_env_core import registry
 from motrix_env_core.array.env import ArrayEnv
-from motrix_env_core.base import ABEnv
 from motrix_env_core.config import SimCfg, configclass
 from motrix_env_core.config.scene.base import RobotCfg, SceneCfg, SceneObjsCfg, SceneVisualCfg, SystemCameraCfg
 from motrix_env_core.config.scene.geometry import FlatTerrainCfg
@@ -37,37 +36,37 @@ class ViewConfig:
     robot: str | None = None
     sim: str | None = None
     num_envs: int = 1
+    sim_device: str | None = None
 
 
-def _sample_random_action_np(env: ABEnv) -> np.ndarray:
+def _run_env(env: ArrayEnv) -> None:
     action_space = env.action_space
-    if isinstance(action_space, gym.spaces.Box):
-        size = (env.num_envs, *action_space.shape)
-        low = action_space.low
-        high = action_space.high
-        low = np.where(np.isneginf(low), -1e6, low)
-        high = np.where(np.isposinf(high), 1e6, high)
-        return np.random.uniform(low=low, high=high, size=size).astype(action_space.dtype)
-    else:
+    if not isinstance(action_space, gym.spaces.Box):
         raise NotImplementedError("Only Box action space is supported")
-
-
-def _run_np(env: ArrayEnv):
-    import torch
+    shape = (env.num_envs, *action_space.shape)
+    low = torch.as_tensor(action_space.low)
+    high = torch.as_tensor(action_space.high)
+    low = torch.where(torch.isneginf(low), -1e6, low)
+    high = torch.where(torch.isposinf(high), 1e6, high)
+    span = high.to(torch.float64) - low
+    generator = torch.Generator(device=low.device)
+    generator.seed()
 
     renderer = create_renderer(env, RenderConfig())
     env_dt = env.cfg.ctrl_dt
-    # ArrayEnv frontends (DirectEnv and ManagerEnv alike) consume torch
-    # tensor actions; sample in numpy and hand the env its tensor currency.
-    while True:
-        t0 = time.monotonic()
-        actions = torch.from_numpy(_sample_random_action_np(env))
-        env.step(actions)
-        renderer.render()
-        real_dt = time.monotonic() - t0
-        sleep_dt = env_dt - real_dt
-        if sleep_dt > 0:
-            time.sleep(sleep_dt)
+    try:
+        while not renderer.is_closed:
+            t0 = time.monotonic()
+            actions = torch.rand(shape, generator=generator, dtype=torch.float64) * span + low
+            actions = actions.to(dtype=low.dtype)
+            env.step(actions)
+            renderer.render()
+            real_dt = time.monotonic() - t0
+            sleep_dt = env_dt - real_dt
+            if sleep_dt > 0:
+                time.sleep(sleep_dt)
+    finally:
+        renderer.close()
 
 
 @configclass
@@ -181,23 +180,25 @@ def run(cfg: ViewConfig) -> None:
     if cfg.robot is not None:
         if cfg.num_envs != 1:
             raise ValueError("num_envs must be 1 when viewing a robot")
+        if cfg.sim_device is not None and torch.device(cfg.sim_device).type != "cpu":
+            raise ValueError(f"Robot viewing requires CPU simulation, got sim_device={cfg.sim_device!r}")
         _run_robot(registry.make_robot_config(cfg.robot), cfg.sim)
         return
 
     env_name = cfg.env or DEFAULT_ENV_NAME
     try:
-        env = registry.make(env_name, num_envs=cfg.num_envs)
+        # The play variant carries the visualization-only configuration
+        # (e.g. navigation heading arrows) and deterministic evaluation setup.
+        env = registry.make(env_name, sim=cfg.sim, sim_device=cfg.sim_device, num_envs=cfg.num_envs, mode="play")
+        with env.device_context():
+            if not isinstance(env, ArrayEnv):
+                raise TypeError(f"Unsupported environment type '{type(env).__name__}'.")
+            _run_env(env)
     except ModuleNotFoundError as exc:
         # Torch-frontend environments import torch when their factory resolves the env class.
         if exc.name == "torch":
             raise _torch_frontend_missing(env_name) from exc
         raise
-
-    if isinstance(env, ArrayEnv):
-        _run_np(env)
-        return
-
-    raise TypeError(f"Unsupported environment type '{type(env).__name__}'.")
 
 
 def _hydra_main(cfg: DictConfig) -> None:

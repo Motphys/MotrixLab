@@ -18,11 +18,34 @@ extras. The workspace root requires `motrix-rl-builtin` and `motrix-rl-skrl`, en
 for the built-in demos. The root `skrl-jax` extra adds the JAX backend; `rslrl` adds the optional RSLRL plugin.
 Runtime installation does not force other optional workspace packages.
 
+## Training observations
+
+Providers report scalar observations and structured timing trees through `TrainingMetrics` to independently scheduled
+logs and terminal panels. Timing reports retain accumulated seconds and invocation counts; the panel displays
+root-normalized Time (ms), Share and Calls. Log outputs persist only root and immediate-stage durations in seconds;
+detailed descendants and call counts remain available in the timing panel.
+See the [training statistics design](../wiki/design/training-console.md) for the reporting and aggregation contract.
+
+## Asynchronous transition transport
+
+`motrix_rl.transport` provides bounded host and CUDA-IPC rings for provider collectors. Transition schemas distinguish
+per-environment fields (the default) from `scope="global"` fields, which carry one native-shaped value per slot.
+CUDA IPC stores the two scopes in separate shared GPU allocations and publishes them together; task-global state does
+not need to be repeated across environments. Consumers must finish reads before acknowledging slots for reuse.
+
 ## GPU installation profiles
 
 `motrix-rl[cuda]` and `motrix-rl[rocm]` define the tested NVIDIA and AMD Torch dependency profiles. Without either extra,
 Torch uses the default package index; this does not imply a CPU-only build. The workspace forwards its `cuda`/`rocm` extras
 to this package, so `sh install.sh --gpu cuda` and `sh install.sh --gpu rocm` remain unchanged.
+
+Base packages require `torch>=2.12,<3` for the CPU Inductor mutation-ordering fix used by compiled manager tasks
+([upstream fix](https://github.com/pytorch/pytorch/pull/175623)). The CUDA profile pins Torch 2.12.0 from the CUDA 13.0
+wheel index and requires a CUDA-13-compatible NVIDIA driver; the ROCm profile pins Torch 2.12.0 with ROCm 7.2 and
+Triton 3.7.0. Re-run the selected installation profile after updating the checkout.
+When installing the optional JAX CUDA 12 runtime alongside Torch CUDA 13, the JAX extra requires NCCL 2.29.7 or newer:
+the two NVIDIA NCCL distributions share `libnccl.so.2`, and older CUDA 12 NCCL lacks symbols needed by Torch 2.12.
+Use a complete profile synchronization rather than individually uninstalling either NCCL distribution.
 
 For an external **uv project consuming Git sources**, select one profile and pin the source revision:
 
@@ -155,8 +178,7 @@ from hydra.plugins.search_path_plugin import SearchPathPlugin
 class MyProjectSearchPathPlugin(SearchPathPlugin):
     def manipulate_search_path(self, search_path: ConfigSearchPath) -> None:
         if not any(
-            item.provider == "main" and item.path == "pkg://motrix_rl.configs"
-            for item in search_path.get_path()
+            item.provider == "main" and item.path == "pkg://motrix_rl.configs" for item in search_path.get_path()
         ):
             return
         search_path.append(provider="my_project", path="pkg://my_project.configs")

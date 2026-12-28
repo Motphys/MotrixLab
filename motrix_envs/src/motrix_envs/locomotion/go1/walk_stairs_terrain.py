@@ -1,5 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 
+import math
+
 import gymnasium as gym
 import numpy as np
 import torch
@@ -10,43 +12,38 @@ from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math.quaternion import rotate_inverse
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import (
-    ActuatorCtrlQuery,
-    BodyAngularVelocityWrite,
     BodyJointPositionQuery,
-    BodyJointPositionWrite,
     BodyJointVelocityQuery,
-    BodyLinearVelocityWrite,
-    BodyPositionWrite,
-    BodyRotationWrite,
-    GeomPairCollidingQuery,
-    LinkPositionQuery,
-    LinkQuaternionQuery,
-    SensorValuesQuery,
 )
-from motrix_env_core.sim.write import BodyJointVelocityWrite, CtrlTargetsWrite
+from motrix_env_core.sim.selection.actuator import ActuatorSelector
+from motrix_env_core.sim.selection.body import BodySelector
+from motrix_env_core.sim.selection.geom import GeomPairSelector
+from motrix_env_core.sim.selection.joint import JointSelector
+from motrix_env_core.sim.selection.link import RootLinkSelector
+from motrix_env_core.sim.selection.sensor import SensorSelector
 from motrix_envs.locomotion.go1.cfg import Go1WalkDirectStairsEnvCfg
 
-from .common import generate_repeating_array
-
-_GRAVITY = torch.tensor([0, 0, -1], dtype=torch.float32)
+_CONTROL_RANGE = ActuatorSelector(entity=None).default_range
+_INITIAL_BASE_POSITION = BodySelector("robot").default_position
+_INITIAL_BASE_QUATERNION = BodySelector("robot").default_quaternion
 
 
 def _sim_data_queries(cfg: Go1WalkDirectStairsEnvCfg):
     return {
-        "robot_joint_pos": BodyJointPositionQuery(body=cfg.asset.body_name),
-        "robot_joint_vel": BodyJointVelocityQuery(body=cfg.asset.body_name),
-        "actuator_ctrls": ActuatorCtrlQuery(),
-        "root_pos": LinkPositionQuery(link="trunk"),
-        "root_quat": LinkQuaternionQuery(link="trunk"),
-        "local_linvel": SensorValuesQuery(sensors=("local_linvel",)),
-        "gyro": SensorValuesQuery(sensors=("gyro",)),
-        "foot_contact_forces": SensorValuesQuery(
-            sensors=("FR_foot_contact", "FL_foot_contact", "RR_foot_contact", "RL_foot_contact")
-        ),
-        "termination_colliding": GeomPairCollidingQuery(pairs=(("trunk", "floor"),)),
-        "foot_colliding": GeomPairCollidingQuery(
+        "robot_joint_pos": BodyJointPositionQuery(selection=BodySelector("robot")),
+        "robot_joint_vel": BodyJointVelocityQuery(selection=BodySelector("robot")),
+        "actuator_ctrls": ActuatorSelector(entity=None).ctrl,
+        "root_pos": RootLinkSelector("robot").position,
+        "root_quat": RootLinkSelector("robot").quaternion,
+        "local_linvel": SensorSelector(names=("local_linvel",)).values,
+        "gyro": SensorSelector(names=("gyro",)).values,
+        "foot_contact_forces": SensorSelector(
+            names=("FR_foot_contact", "FL_foot_contact", "RR_foot_contact", "RL_foot_contact")
+        ).values,
+        "termination_colliding": GeomPairSelector(pairs=(("trunk", "floor"),)).colliding,
+        "foot_colliding": GeomPairSelector(
             pairs=(("FR_foot", "floor"), ("FL_foot", "floor"), ("RR_foot", "floor"), ("RL_foot", "floor"))
-        ),
+        ).colliding,
     }
 
 
@@ -60,17 +57,25 @@ class Go1WalkStairsTask(DirectEnv):
         **kwargs,
     ):
         super().__init__(cfg, num_envs, backend=backend, **kwargs)
-        self.model = self.sim.compile_model({})
+        self._gravity = torch.tensor([0, 0, -1], dtype=torch.float32)
+        self.model = self.sim.compile_model((_CONTROL_RANGE, _INITIAL_BASE_POSITION, _INITIAL_BASE_QUATERNION))
+        self._actuator_ctrl_range = _CONTROL_RANGE.resolve(self.model, context=type(self).__name__)
+        self._init_base_pose = torch.cat(
+            (
+                _INITIAL_BASE_POSITION.resolve(self.model, context=type(self).__name__),
+                _INITIAL_BASE_QUATERNION.resolve(self.model, context=type(self).__name__),
+            )
+        )
         self.sim_data = self.sim.compile_reads(_sim_data_queries(cfg))
-        self._ctrl_writes = self.sim.write_compiler.compile({"ctrl": CtrlTargetsWrite()})
-        self._reset_program = self.sim.write_compiler.compile(
+        self._ctrl_writes = self.sim.compile_writes({"ctrl": ActuatorSelector(entity=None).write.ctrl})
+        self._reset_program = self.sim.compile_writes(
             {
-                "base_position": BodyPositionWrite((cfg.asset.body_name,)),
-                "base_rotation": BodyRotationWrite((cfg.asset.body_name,)),
-                "base_linear_velocity": BodyLinearVelocityWrite((cfg.asset.body_name,)),
-                "base_angular_velocity": BodyAngularVelocityWrite((cfg.asset.body_name,)),
-                "joints_position": BodyJointPositionWrite(cfg.asset.body_name),
-                "joints_velocity": BodyJointVelocityWrite(cfg.asset.body_name),
+                "base_position": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.position,
+                "base_rotation": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.quaternion,
+                "base_linear_velocity": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.linear_velocity,
+                "base_angular_velocity": BodySelector(entity=None, names=(cfg.asset.body_name,)).write.angular_velocity,
+                "joints_position": JointSelector("robot").write.position,
+                "joints_velocity": JointSelector("robot").write.velocity,
             },
             reset=True,
         )
@@ -92,7 +97,6 @@ class Go1WalkStairsTask(DirectEnv):
                 h_index = offset_h[j][i]
                 offset.append([(i - 2) * 8.0, (j - 2) * 8.0, height_list[h_index]])
         self.offset_list = torch.tensor(offset, dtype=torch.float32)
-        self._init_base_pose = self.model.init_dof_pos[:7].clone()
         self._init_buffer()
         self.period_counter = 0
 
@@ -112,8 +116,8 @@ class Go1WalkStairsTask(DirectEnv):
         )
 
     def _init_action_space(self):
-        lows = np.asarray([spec.ctrl_range[0] for spec in self.model.actuators], dtype=np.float32)
-        highs = np.asarray([spec.ctrl_range[1] for spec in self.model.actuators], dtype=np.float32)
+        lows = self._actuator_ctrl_range[:, 0].cpu().numpy()
+        highs = self._actuator_ctrl_range[:, 1].cpu().numpy()
         self._action_space = gym.spaces.Box(
             lows,
             highs,
@@ -157,7 +161,7 @@ class Go1WalkStairsTask(DirectEnv):
         self.default_angles = torch.zeros(self._num_action, dtype=torch.float32)
         self.hip_indices = []
         self.calf_indices = []
-        actuator_names = [spec.name for spec in self.model.actuators]
+        actuator_names = self.model.entity_map.actuator_names
         for i in range(self.num_actuators):
             for name in cfg.init_state.default_joint_angles.keys():
                 if name in actuator_names[i]:
@@ -178,6 +182,8 @@ class Go1WalkStairsTask(DirectEnv):
         # Episode-scoped task state: full-batch buffers, reset writes the done
         # rows in place.
         num_envs = self._num_envs
+        self._command_low, high = torch.tensor(cfg.commands.vel_limit, dtype=torch.float32).unbind()
+        self._command_span = high - self._command_low
         self._commands = torch.zeros((num_envs, 3), dtype=torch.float32)
         self._contacts = torch.zeros((num_envs, self.foot_check_num), dtype=torch.bool)
         self._contact_force = torch.zeros((num_envs, 12), dtype=torch.float32)
@@ -187,7 +193,7 @@ class Go1WalkStairsTask(DirectEnv):
         self._last_actions = torch.zeros((num_envs, self._num_action), dtype=torch.float32)
 
         spacing = 2.0
-        cols = int(np.ceil(np.sqrt(self._num_envs)))
+        cols = int(math.ceil(math.sqrt(self._num_envs)))
         offsets = []
         for i in range(self._num_envs):
             row = i // cols
@@ -208,7 +214,7 @@ class Go1WalkStairsTask(DirectEnv):
         ctrl = self._ctrl_writes.buffer("ctrl")
         ctrl.copy_(self._compute_torques(actions))
         self._ctrl_writes.execute()
-        return state
+        return None
 
     def _compute_torques(self, actions):
         # Compute torques from actions.
@@ -229,7 +235,7 @@ class Go1WalkStairsTask(DirectEnv):
         linear_vel = inputs["local_linvel"]
         gyro = inputs["gyro"]
         base_quat = inputs["root_quat"]
-        local_gravity = rotate_inverse(base_quat, _GRAVITY)
+        local_gravity = rotate_inverse(base_quat, self._gravity)
         diff = inputs["robot_joint_pos"] - self.default_angles
         noisy_linvel = linear_vel * self.cfg.normalization.lin_vel
         noisy_gyro = gyro * self.cfg.normalization.ang_vel
@@ -252,7 +258,7 @@ class Go1WalkStairsTask(DirectEnv):
             ],
             dim=1,
         )
-        return state.replace(obs=obs)
+        state.obs.policy.copy_(obs)
 
     def compute_transition(self, state):
         self.sim_data.execute()
@@ -260,9 +266,9 @@ class Go1WalkStairsTask(DirectEnv):
         self._contacts.copy_(self.sim_data["foot_colliding"])
         self.update_feet_air_time()
         self.update_contact_force()
-        state = self.update_terminated(state)
-        state = self.update_reward(state)
-        return state
+        self.update_terminated(state)
+        self.update_reward(state)
+        return None
 
     def update_terminated(self, state: ArrayEnvState) -> ArrayEnvState:
         termination_check = self.sim_data["termination_colliding"]
@@ -270,9 +276,7 @@ class Go1WalkStairsTask(DirectEnv):
 
         over_speed = torch.sum(torch.square(self.get_local_linvel()[:, :2]), dim=1) > 1e8
         terminated = terminated | over_speed
-        return state.replace(
-            terminated=terminated,
-        )
+        state.terminated.copy_(terminated)
 
     def update_feet_air_time(self):
         self._feet_air_time += self.cfg.ctrl_dt
@@ -288,10 +292,8 @@ class Go1WalkStairsTask(DirectEnv):
             force.append(contact_force)
         self._contact_force.copy_(torch.cat(force, dim=1))
 
-    def resample_commands(self, num_envs: int):
-        low = torch.tensor(self.cfg.commands.vel_limit[0], dtype=torch.float32)
-        high = torch.tensor(self.cfg.commands.vel_limit[1], dtype=torch.float32)
-        return low + (high - low) * torch.rand((num_envs, 3), dtype=torch.float32)
+    def resample_commands(self, num_envs: int) -> torch.Tensor:
+        return self._command_low + self._command_span * torch.rand((num_envs, 3), dtype=torch.float32)
 
     def update_reward(self, state: ArrayEnvState) -> ArrayEnvState:
         terminated = state.terminated
@@ -307,17 +309,17 @@ class Go1WalkStairsTask(DirectEnv):
 
         rwd = torch.where(terminated, torch.zeros((), dtype=torch.float32), rwd)
 
-        return state.replace(reward=rwd)
+        state.reward.copy_(rwd)
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def _reset_idx(self, env_ids: torch.Tensor) -> None:
         num_reset = env_ids.numel()
 
         base_pose = self._init_base_pose.repeat(num_reset, 1)
 
         num_period = 25
-        idx = generate_repeating_array(num_period, num_reset, self.period_counter)
+        idx = (torch.arange(num_reset) + self.period_counter) % num_period
         self.period_counter = (self.period_counter + num_reset) % num_period
-        base_pose[:, :3] = self.offset_list[torch.as_tensor(idx, dtype=torch.int64)]
+        base_pose[:, :3] = self.offset_list[idx]
 
         _reset_pose = base_pose
         self._reset_position[env_ids] = _reset_pose[:, :3]
@@ -368,7 +370,7 @@ class Go1WalkStairsTask(DirectEnv):
     def _reward_orientation(self):
         # Penalize non flat base orientation
         base_quat = self.sim_data["root_quat"]
-        gravity = rotate_inverse(base_quat, _GRAVITY)
+        gravity = rotate_inverse(base_quat, self._gravity)
         return torch.sum(torch.square(gravity[:, :2]), dim=1)
 
     def _reward_torques(self):

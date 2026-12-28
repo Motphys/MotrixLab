@@ -62,6 +62,35 @@ def test_spawn_placement_keeps_memory_policy_when_snapshot_denied(monkeypatch):
         pass
 
 
+@pytest.mark.parametrize("node,requested,expected", [(None, (2, 4, 99), {2, 4}), (0, (2, 4, 99), {4})])
+def test_spawn_intersects_cpu_budget_with_inherited_and_numa(monkeypatch, node, requested, expected):
+    mask = {2, 4, 6, 8}
+    original = mask.copy()
+
+    def set_mask(pid, cpus):
+        mask.clear()
+        mask.update(cpus)
+
+    monkeypatch.setattr(numa.os, "sched_getaffinity", lambda pid: mask.copy())
+    monkeypatch.setattr(numa.os, "sched_setaffinity", set_mask)
+    monkeypatch.setattr(numa, "numa_node_cpus", lambda node: [4, 6, 8])
+    monkeypatch.setattr(numa, "get_memory_policy", lambda: numa.MemoryPolicy(0, (0,)))
+    monkeypatch.setattr(numa, "apply_memory_policy", lambda *args: False)
+    with spawn_placement(node, "collector", requested):
+        assert mask == expected
+    assert mask == original
+
+
+def test_spawn_rejects_empty_effective_budget_and_restores(monkeypatch):
+    mask = {2, 4}
+    monkeypatch.setattr(numa.os, "sched_getaffinity", lambda pid: mask.copy())
+    monkeypatch.setattr(numa.os, "sched_setaffinity", lambda pid, cpus: None)
+    with pytest.raises(ValueError, match="no inherited allowed CPUs"):
+        with spawn_placement(None, "collector", (99,)):
+            pytest.fail("empty CPU plan must not spawn")
+    assert mask == {2, 4}
+
+
 def test_default_memory_policy_restore_uses_null_mask(monkeypatch):
     calls = []
 
@@ -76,3 +105,31 @@ def test_default_memory_policy_restore_uses_null_mask(monkeypatch):
     monkeypatch.setattr(numa, "_load_libnuma", lambda: Library())
     numa.set_memory_policy(numa.MemoryPolicy(0, (0,)))
     assert calls == [(0, None, 0)]
+
+
+def test_worker_cpu_spec_intersects_allocation_and_preserves_empty_default(monkeypatch):
+    monkeypatch.setattr(numa, "available_cpu_ids", lambda: {2, 4, 6})
+    assert numa.resolve_worker_cpus(None, "worker") == set()
+    assert numa.resolve_worker_cpus("0:4,6,6,99", "worker") == {2, 4, 6}
+    assert numa.resolve_worker_cpus("0:1000000000", "worker") == {2, 4, 6}
+    assert numa.resolve_worker_cpus("7:9", "worker") == set()
+    with pytest.raises(ValueError, match="start > end"):
+        numa.resolve_worker_cpus("6:2", "worker")
+    with pytest.raises(ValueError, match="invalid core spec"):
+        numa.resolve_worker_cpus("two", "worker")
+
+
+def test_worker_budget_does_not_override_default_and_survives_denied_affinity(monkeypatch):
+    import torch
+
+    threads = []
+    monkeypatch.setattr(torch, "set_num_threads", threads.append)
+
+    def denied(cpus):
+        raise PermissionError("restricted")
+
+    monkeypatch.setattr(numa, "_set_worker_cpu_affinity", denied)
+    numa.pin_worker_cpus(set())
+    assert threads == []
+    numa.pin_worker_cpus({2, 4})
+    assert threads == [2]

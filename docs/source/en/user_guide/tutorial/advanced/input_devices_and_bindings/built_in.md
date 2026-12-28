@@ -112,7 +112,7 @@ axis by its scale. The task validates the final command against its allowed rang
 
 ### Task-specific Binding
 
-`RandomPlanarVelocityBinding` lives in `motrix_envs.locomotion.quadruped.velocity_command`. It independently samples each
+`RandomPlanarVelocityBinding` lives in `motrix_envs.locomotion.quadruped.walk.velocity_command`. It independently samples each
 training environment from configured lower/upper ranges and replaces some samples with zero according to
 `standing_probability`. The quadruped task package owns these training-specific distribution and standing semantics.
 

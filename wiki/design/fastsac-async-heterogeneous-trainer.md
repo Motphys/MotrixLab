@@ -105,12 +105,12 @@ mxlab train task=g1-walk-flat/motrix.fastsac algo.asynchronous=false # 同步 ba
 
 ### 4.1 SharedTransitionRing — SPSC 有界背压环
 
-单生产者（collector）单消费者（learner）的环形缓冲。每个 slot 存**一个 env-step 的全 `num_envs` 批**，与同步版「一次 `extend` 写 `num_envs` 条」的粒度一致。八个字段各为一块 `(capacity, num_envs, dim)` 共享 tensor，与 `SimpleReplayBuffer.extend` 入参一一对应：
+单生产者（collector）单消费者（learner）的环形缓冲。每个 slot 存**一个 env-step 的全 `num_envs` 批**，与同步版「一次 `extend` 写 `num_envs` 条」的粒度一致。六个字段与同步 replay 的输入一一对应，观测只传动作前的实际尾帧：
 
 | 字段 | dtype | 形状 |
 |---|---|---|
-| `obs` / `next_obs` | f32 | `(C, N, obs_dim)` |
-| `critic_obs` / `next_critic_obs` | f32 | `(C, N, critic_obs_dim)` |
+| `obs` | f32 | `(C, N, obs_dim)` |
+| `critic_obs` | f32 | `(C, N, critic_obs_dim)` |
 | `actions` | f32 | `(C, N, act_dim)` |
 | `rewards` | f32 | `(C, N)` |
 | `dones` / `truncations` | i64 | `(C, N)` |
@@ -129,27 +129,22 @@ mxlab train task=g1-walk-flat/motrix.fastsac algo.asynchronous=false # 同步 ba
 
 host 环下 learner 的 drain 承担全部搬运：ring→pinned 的 CPU memcpy 与 H2D 都在 learner 关键路径上。设备环把这段搬运整体移到 collector 侧并隐藏：
 
-- **融合 slot 布局**：全部字段放进一块 `(C, num_envs, obs_dim + critic_obs_dim + act_dim + 3)` 的 f32 设备 tensor（reward/done/truncation 以 0/1 float 存储，learner 拷入 i64 buffer 时由 `copy_` 顺手完成数值恒等的类型转换）。collector 每步把六个 CPU 字段拼进一块 pinned staging，**一次 H2D** 写入整个 slot；learner 侧按最后一维 offset 切出六个 strided 视图直接喂 `extend_batch`（纯 D2D）。
+- **融合 slot 布局**：全部字段放进一块 `(C, num_envs, obs_dim + critic_obs_dim + act_dim + 3)` 的 f32 设备 tensor（done/truncation 以 0/1 float 存储，learner 拷入 i64 buffer 时由 `copy_` 顺手完成数值恒等的类型转换）。collector 每步把六个 CPU 字段拼进一块 pinned staging，**一次 H2D** 写入整个 slot；learner 侧按最后一维 offset 切出六个 strided 视图直接喂 `extend_batch`（纯 D2D）。
 - **归属与交接**：设备字段由 learner 进程分配（IPC handle 导出方需要 CUDA context 且必须保活），经既有的 `slot_queue` 握手随权重 slot 一起 ship 给 collector（`torch.multiprocessing` 已注册 CUDA tensor 的跨进程 reducer）；collector 侧从到达的 tensor 建立接收端。游标沿用父进程创建的 host `RingCursors`，两进程可见。
 - **发布定序（正确性核心）**：GPU 写入不受 x86/TSO 保障，游标 bump 前必须让设备写入落定——生产者在 H2D 入队后对该 slot record 一个 CUDA event，`_write` 只推进到「event 已完成的最旧 slot + 1」（惰性 flush：`is_full`/`push` 前查询队首 event，完成即推进）。消费侧对称：`commit_reads` 在 D2D 读取入队后 record event，`_read` 只推进到「event 已完成」的边界。staging 复用同样由 event 守护：覆写前确认上一次 H2D 已完成（正常节奏下 env.step 的毫秒级间隔使其成为 no-op）。
 - **采样无竞争**：learner 的 D2D ingest 与 `sample()` 在同一条默认流上，流内天然有序，不需要额外 event；event 只服务于跨进程游标推进。
 - **传输选择**：`transition_ipc: auto/on/off`。`auto` 要求 learner 设备与 `collector_inference_device` 解析后同为 CUDA（未显式给 index 时视为同卡；显式 index 不同则回退）；`on` 在不满足时告警回退 host 环。host 环是永久保留的回退路径，覆盖 CPU collector、异卡与 IPC 建立失败的边界。
 - **代价**：显存增加约 `C × num_envs × feat × 4` 字节（microduck-walk-flat 量级约 130MB），高维 critic_obs 任务需把 `ring_capacity` 纳入显存预算。
 
+#### 回放与截断补值
 
+同步和异步采集都把 `terminated` 写入 `dones`，把 `truncated` 独立写入 `truncations`。每条 ring 仅按可用 slot 背压；回合时长和截断频率不决定传输字段或 replay 容量。多 collector 按 generation 对齐各分片，使同一环境行的记录保持时间连续。
 
-**语义一致性**：collector 只是把同步版 collect 相位原样搬到另一进程，transition 的构造代码相同——调用顺序、dtype（dones/truncations 用 long）、auto-reset 后的 next_obs 语义与同步版逐字节一致。这是「算法未变、只变执行拓扑」的基础。
+Replay 从起点 `t` 累积至最后一个有效转移 `k`，遇到终止或截断均计入当步奖励后停止，折扣指数为 `k - t + 1`。按各组的[历史窗口契约](./manager/observation-history.md#72-replay-重建)组装策略与价值输入：
 
-#### 终态观测 payload
-
-Async Env 声明 episode horizon 时，trainer 为所有 collector 创建各自的稀疏行区并启用 ring payload。每个 learner 收到本 rank 的 `final_stores` 列表，从其是否为 None 推导 agent 的 `final_obs_bootstrap`，让 replay 在构造时建立终态行表（bool 本身不参与容量推导）。所有 collector 的终态支持统一启用或禁用。Env 快照契约见 [ArrayEnv 终态观测](./array-env-final-observation.md)。普通 next observation 由 successor slot 推导，截断 transition 使用紧凑的 `FinalObsPayload(env_ids, obs, critic_obs)` 覆盖 bootstrap 观测。
-
-- `FinalObsStorage` 是每条 ring 独立的稀疏共享行区（3*num_envs 行，num_envs 为该 collector 的分片大小），slot 记录起点、行数及绝对行尾。主字段与 payload 完整写入后一起发布，消费确认后一起回收；CUDA IPC 的确认由完成事件控制。容量只影响背压，不依赖截断间隔。
-- Collector 在采样动作和推进 Env 前检查主 ring 空 slot 与至少 num_envs 个空闲终态行，按本步最坏情况保守检查；consumer 只释放容量，SPSC 下本步不会再因容量失败。两种容量背压均计入 collector 的 wait timing。
-- Learner 在释放 slot 前复制终态行，并通过 replay 的 `extend_batch(..., final_payloads=...)` 一起 ingest，warmup 和不训练的循环也执行。多 collector 按普通 transition 的 generation 顺序合并 payload，env_ids 加上本 rank 内前序 collector 的累计环境数偏移；无终态行的 generation 使用 None。未完成 generation 的 slot 与行保持未确认，快慢 collector 不会引起错配。设备采样等待全部 ingest 写入。
-- Replay 以存活 transition 引用管理空闲行，覆盖 slot 时回收；行表按需几何增长，最多 n_env*(buffer_size+1) 行，不缩短 replay 窗口或覆盖有效引用。sample 在 compiled 网络更新之外执行；罕见 CUDA 表增长先同步 outstanding work。
-
-内存预算：终态观测额外 backing 为 live_rows*(obs_dim+critic_obs_dim)*4 bytes。连续每步截断会达到 dense 最坏规模；正常稀疏场景只分配所需行。同步训练路径与 Torch 前端的终态快照尚未接入。
+- 普通步从同一行的后继记录 `k+1` 重建窗口。
+- 纯截断从 `k` 重建动作前的两个完整窗口。单步时 `k = t`，多步时不能直接复用采样起点。learner 用当前 actor 在该策略窗口重新采样动作，结合对应的 critic 窗口、目标 critic 和熵项估计软价值，不复用行为动作或新回合首帧。这是[截断补值近似](./array-env-episode-boundaries.md)。
+- `dones[k]` 为真时，即使同时截断，目标也只含已累积的折扣奖励。
 
 ### 4.2 WeightSnapshot — seqlock 双缓冲（learner → collector）
 
@@ -203,11 +198,11 @@ producer lifetime 和 compiled collector 固定参数地址，不能只把 H2D �
 
 **三种模式（`utd_mode`）**：
 
-1. `learner_bound`（**吞吐优先**）：只要 buffer 就绪，每轮固定做 `num_updates` 次更新、GPU 打满；collector 满速采样，UTD 随两进程相对速度浮动 → 最高 wall-clock 吞吐。代价是 UTD 偏离同步版，样本效率曲线会偏移，故实际 UTD 作为 `async/utd` 一等指标输出。
+1. `learner_bound`（**吞吐优先**）：只要 buffer 就绪，每轮固定做 `num_updates` 次更新、GPU 打满；collector 满速采样，UTD 随两进程相对速度浮动 → 最高 wall-clock 吞吐。代价是 UTD 偏离同步版，样本效率曲线会偏移，故实际 UTD 作为 `train/UTD` 一等指标输出。
 2. `strict`（对比验证用）：`n = ingested * num_updates`，严格维持 `UTD == num_updates`，只买「相位重叠」的加速、不改样本效率 → 与同步版最可比；无新数据时 `n=0`，learner 让出时间片等数据。
 
 
-**权重发布与 staleness**：learner 每 `weight_publish_interval` 次更新调用一次 `publish`。collector 用的是「上次拉取的权重版本」，滞后 ≈ 发布间隔 × learner 速度 + 环内在途 slots。`learner_bound` 下 staleness 比 `strict` 大，故 `async/policy_lag`（= `weights.version − collector 本地版本`）作为一等诊断指标输出，必要时缩短 `weight_publish_interval` 主动压低。
+**权重发布与 staleness**：learner 每 `weight_publish_interval` 次更新调用一次 `publish`。collector 用的是「上次拉取的权重版本」，滞后 ≈ 发布间隔 × learner 速度 + 环内在途 slots。`learner_bound` 下 staleness 比 `strict` 大，故 `collector/policy_lag`（= `weights.version − collector 本地版本`）作为一等诊断指标输出，必要时缩短 `weight_publish_interval` 主动压低。
 
 ---
 
@@ -224,7 +219,7 @@ producer lifetime 和 compiled collector 固定参数地址，不能只把 H2D �
 
 episode return / length、reward 分项、env metrics、collector timing 都发生在 collector（它才有 reward/done）。collector 按根级 `logging.interval` 把一份紧凑 `snapshot_stats()` 放进 `StatsQueue`（先清掉旧快照，保证 learner 总见最新）；learner 在日志相位 drain 出来，喂给与同步版**完全复用**的 rich 训练面板。
 
-TensorBoard scalar 与同步版同名（`rollout/mean_return`、`rollout/mean_ep_len`、`perf/env_steps_per_s` 等），并新增异构专属：`async/policy_lag`、`async/ring_fill`、`async/weight_version`、`async/utd`，以及 collector 细分 timing `perf/collector_{sample_actions,env_step,env_step.*,push,bookkeep,sync,sync.*}_ms`（嵌套阶段为点分路径，如 `collector_env_step.physics.read_ms`）、整体 `perf/collect_ms_per_batch`，learner 侧 `perf/learn_ms_per_update`、`perf/learn_pct`、`perf/updates_per_s`。
+TensorBoard scalar 与同步版同名（`rollout/mean_return`、`rollout/mean_ep_len`、`perf/env_steps_per_s` 等），并新增异构专属：`collector/policy_lag`、`collector/ring_fill`、`learner/weight_version`、`train/UTD`，以及 collector 细分 timing `perf/collector_{sample_actions,env_step,env_step.*,push,bookkeep,sync,sync.*}_ms`（嵌套阶段为点分路径，如 `collector_env_step.physics.read_ms`）、整体 `perf/collect_ms_per_batch`，learner 侧 `perf/learn_ms_per_update`、`perf/learn_pct`、`perf/updates_per_s`。
 
 > 面板中 `collect_ms` / `learn_ms` / `learn_pct` 因两进程并发，**不像同步版那样相加为 100%**：`learn_pct` 表示 learner wall-clock 中真正用于更新（vs 空转/欠数据）的比例，≈100% 表示 GPU-bound，偏低表示 collector 喂不满 buffer。
 
@@ -290,11 +285,11 @@ class FastSacCfg:
 **拓扑扩展**：
 
 - **每 collector 一条独立 SPSC ring**（不做共享 MPSC 环）：ring 的 slot 形状为 `(capacity, num_envs/N, dim)`，所有无锁原语（单写方游标、seqlock）原样保留。满环背压按 ring 独立——快的 collector 阻塞在自己的满环上，不拖住别人。
-- **每 collector 一份独立 `WeightSnapshot`**：learner 逐份非阻塞 `publish`，某份正在被读（seqlock odd）不影响其他份；staleness 以 `async/policy_lag`（聚合 max）与 `async/policy_lag_collector{i}`（多 collector 时分列）监控，不做版本对齐屏障。
+- **每 collector 一份独立 `WeightSnapshot`**：learner 逐份非阻塞 `publish`，某份正在被读（seqlock odd）不影响其他份；staleness 以 `collector/policy_lag`（聚合 max）与 `collector/{i}/policy_lag`（多 collector 时分列）监控，不做版本对齐屏障。
 - **learner 轮询多路 ring 并按「代」合并**：`drain()` 对每条 ring 至多消费 `max_ingest_per_iter` 个 slot；第 k 代（各 collector 的第 k 个 slot）拼成完整 `num_envs` 批（env 按 collector 连续分块映射，保证 n-step 的时间相邻性）。一个循环内所有完整批次先各自 `.to(device)`，再在 GPU 侧沿时间轴 stack，最后用 `SimpleReplayBuffer.extend_batch` 每字段一次连续列写入（H2D 次数与 GPU kernel 数不随批量增长——RTX 3090 + 双 CUDA collector 实测，逐批 `extend` 的阻塞式 CPU 源拷贝在多 CUDA context 争用下显著变慢）。未集齐的「代」以 CPU slot 视图挂起——慢 collector 自己的 ring 会先填满并背压它自己，不拖住别人；所有 ring 的读游标只在合并批到达 GPU 后推进，保持 ring 的 no-clobber 保证。`strict` 模式的 UTD 记账因此无需按 collector 数缩放（合并批就是完整 `num_envs` 批），任意 collector 数下长期 UTD 精确等于 `num_updates`；`learner_bound` 下 ring 全空时 learner 不等待，在已有 buffer 上继续 `num_updates`。
 - **数据顺序无关**：off-policy + i.i.d. 采样，多 collector 的 transition 入 buffer 顺序无关，不引入全局序号。
 - **seed 按 collector 划分**（`seed + collector_id`），保证可复现且样本不重复。
-- **进度与日志**：`Control.collector_steps` 是 per-collector 计数器数组（单写方不变），聚合求和后除以 collector 数得到「完整 num_envs 批等价步」，作为训练进度 / 日志 / checkpoint / resume 的统一基准——任意 collector 数下 `num_learning_iterations`、`learning_starts`、TensorBoard x 轴与同步版语义一致；每 collector 有独立 `StatsQueue`（快照携带 `collector_id`）、每个 learner rank 每 log 窗口发一份轻量 payload，全部汇到**父进程**——worker 完全对等，父进程聚合（return/ep_len/timing 取均值、episodes 求和、policy_lag 取 max）后渲染面板并写 TensorBoard。面板/系统采样由未绑定的父进程执行，CPU 视图是全机（所有 core）而非某个 node；多 collector 时额外输出 `async/policy_lag_collector{i}`、`async/ring_fill_collector{i}`，单 collector 的标量键保持不变。
+- **进度与日志**：`Control.collector_steps` 是 per-collector 计数器数组（单写方不变），聚合求和后除以 collector 数得到「完整 num_envs 批等价步」，作为训练进度 / 日志 / checkpoint / resume 的统一基准——任意 collector 数下 `num_learning_iterations`、`learning_starts`、TensorBoard x 轴与同步版语义一致；每 collector 有独立 `StatsQueue`（快照携带 `collector_id`）、每个 learner rank 每 log 窗口发一份轻量 payload，全部汇到**父进程**——worker 完全对等，父进程聚合（return/ep_len/timing 取均值、episodes 求和、policy_lag 取 max）后渲染面板并写 TensorBoard。面板/系统采样由未绑定的父进程执行，CPU 视图是全机（所有 core）而非某个 node；多 collector 时额外输出 `collector/{i}/policy_lag`、`collector/{i}/ring_fill`，单 collector 的标量键保持不变。
 - **resume 语义**：多 collector 下 resume 与单 collector 相同——learner 从 checkpoint 恢复网络与优化器，所有 collector 重新 reset env 后从 checkpointed iteration 继续采样；ring / 在途 transition 不跨进程恢复。
 
 **NUMA 绑定**（FastSAC 拓扑决策在 `async_impl/topology.py`，collector CPU 分片策略在 `async_impl/numa.py`；通用节点发现、GPU locality 查询、spawn 预绑定与绑定原语统一在 `motrix_rl.numa`，等价 `numactl --cpunodebind= --membind=`，best-effort，**自动分配**）：

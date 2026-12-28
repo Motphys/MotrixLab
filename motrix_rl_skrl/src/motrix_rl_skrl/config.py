@@ -19,6 +19,7 @@ Configuration Hierarchy:
 
 import dataclasses
 from dataclasses import dataclass, field
+from typing import Any
 
 from omegaconf import MISSING
 
@@ -258,6 +259,7 @@ class SkrlModelsCfg:
     """
 
     separate: bool = MISSING
+    factory: dict[str, Any] | None = None
     policy: SkrlPolicyCfg = field(default_factory=SkrlPolicyCfg)
     value: SkrlValueCfg = field(default_factory=SkrlValueCfg)
 
@@ -265,6 +267,7 @@ class SkrlModelsCfg:
         """Convert to dict with nested configs."""
         return {
             "separate": self.separate,
+            "factory": dict(self.factory) if self.factory is not None else None,
             "policy": self.policy.to_dict(),
             "value": self.value.to_dict(),
         }
@@ -317,6 +320,9 @@ class SkrlAgentCfg:
     rewards_shaper_scale: float = MISSING
     time_limit_bootstrap: bool = MISSING
     mixed_precision: bool = MISSING
+    observation_preprocessor: str | None = MISSING
+    state_preprocessor: str | None = MISSING
+    value_preprocessor: str | None = MISSING
 
     def to_dict(self) -> dict:
         """Convert configuration to dictionary for SKRL PPO agent.
@@ -350,6 +356,9 @@ class SkrlAgentCfg:
             "rewards_shaper_scale": self.rewards_shaper_scale,
             "time_limit_bootstrap": self.time_limit_bootstrap,
             "mixed_precision": self.mixed_precision,
+            "observation_preprocessor": self.observation_preprocessor,
+            "state_preprocessor": self.state_preprocessor,
+            "value_preprocessor": self.value_preprocessor,
         }
 
         return result

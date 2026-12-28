@@ -123,6 +123,23 @@ class RaycastCameraSensorCfg(SceneSensorCfg):
             raise ValueError("RaycastCameraSensorCfg.outputs requires at least one distance field")
 
 
+@configclass(kw_only=True)
+class ActuatorForceSensorCfg(SceneSensorCfg):
+    """Scalar actual actuator force after actuator force limits, not control input.
+
+    The named sensor is read through ``SensorValuesQuery``. For a gear-1 hinge
+    motor its output is joint torque in N.m; other transmissions retain their
+    actuator-space force units rather than summing joint generalized forces.
+    """
+
+    actuator: str
+
+    def validate(self, name: str) -> None:
+        super().validate(name)
+        if not self.actuator:
+            raise ValueError("ActuatorForceSensorCfg.actuator must not be empty")
+
+
 class ContactReportField(str, Enum):
     """Fields reported by contact sensors."""
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import checkpoints
-from motrix_rl.runs import RunContext
+from motrix_rl.runs import RunContext, open_run_context
 
 
 @dataclass(frozen=True)
@@ -42,9 +42,10 @@ class TrainResult:
         """
         from motrix_rl import runner
 
+        run = open_run_context(self.run_dir)
         trainer = runner.create_run_handle(
-            self.run,
+            run,
             cfg_override=cfg_override,
             render=render,
         )
-        trainer.play(str(self.find_best_policy()))
+        trainer.play(str(checkpoints.best_policy(run.metadata, run.run_dir)))

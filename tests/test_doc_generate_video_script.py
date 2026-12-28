@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from motrix_env_core.renderer import RecordConfig, RenderConfig
-from motrix_envs.locomotion.wbt.g1.common import G1WbtEnvCfg
+from motrix_envs.locomotion.wbt.g1.common import make_g1_wbt_cfg
 from motrix_rl import checkpoints, runs
 
 GENERATE_VIDEO_SCRIPT = Path(__file__).resolve().parents[1] / "docs" / "scripts" / "generate_video.py"
@@ -48,13 +48,21 @@ def test_latest_playable_target_skips_newer_incomplete_run(monkeypatch, tmp_path
     assert target.policy_path.name == "best.pt"
 
 
-def test_sim_override_replaces_metadata_sim_field(monkeypatch, tmp_path):
-    _metadata_run(tmp_path, "playable", playable=True)
+@pytest.mark.parametrize("explicit_policy", [False, True])
+@pytest.mark.parametrize(
+    ("sim", "expected_device"), [(None, "cuda:1"), ("motrixsim-warp", "cuda:1"), ("motrixsim", None)]
+)
+def test_video_device_follows_simulator_selection(monkeypatch, tmp_path, explicit_policy, sim, expected_device):
+    run_dir = _metadata_run(tmp_path, "playable", playable=True)
+    runs.annotate_run(run_dir, sim="motrixsim-warp", sim_device="cuda:1")
     monkeypatch.setattr(generate_video, "RUNS_ROOT", tmp_path)
 
-    target = generate_video._latest_playable_target("cartpole", "motrixsim")
+    policy = run_dir / "checkpoints" / "best.pt" if explicit_policy else None
+    target = generate_video._resolve_target("cartpole", policy, sim)
 
-    assert target.run.metadata.sim == "motrixsim"
+    assert target.run.metadata.sim == (sim or "motrixsim-warp")
+    assert target.run.metadata.sim_device == expected_device
+    assert runs.read_metadata(run_dir).sim_device == "cuda:1"
 
 
 def test_missing_policy_prints_train_command(monkeypatch, tmp_path, capsys):
@@ -93,8 +101,8 @@ def test_record_config_requires_force_to_overwrite(tmp_path):
 
 
 def test_wbt_default_duration_spans_the_whole_motion_source(monkeypatch):
-    cfg = G1WbtEnvCfg()
-    cfg.commands.motion.motion_files = ("demo_a.npz", "demo_b.npz")
+    cfg = make_g1_wbt_cfg()
+    cfg.command_cfgs()["motion"].motion_files = ("demo_a.npz", "demo_b.npz")
 
     class FakeMotion:
         def __init__(self, path):

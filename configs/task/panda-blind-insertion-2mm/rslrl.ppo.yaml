@@ -1,0 +1,7 @@
+# @package _global_
+# First stage of the Panda blind insertion curriculum.
+defaults:
+  - /task/panda-blind-insertion/rslrl.ppo@_global_
+  - _self_
+task:
+  env: panda-blind-insertion-2mm

@@ -29,12 +29,6 @@ logger = logging.getLogger(__name__)
 _NODE_SYSFS = Path("/sys/devices/system/node")
 
 
-@dataclass(frozen=True)
-class NodePlacement:
-    node_id: int | None
-    cpus: tuple[int, ...]
-
-
 def parse_cpulist(text: str) -> list[int]:
     """Parse Linux CPU/node lists with sparse IDs and inclusive ranges."""
     result: set[int] = set()
@@ -65,37 +59,6 @@ def numa_node_cpus(node: int, sysfs_root: str | Path = _NODE_SYSFS) -> list[int]
         return parse_cpulist(cpulist.read_text())
     except FileNotFoundError as error:
         raise ValueError(f"NUMA node {node} does not exist ({cpulist} missing)") from error
-
-
-def discover_nodes(
-    sysfs_root: str | Path = _NODE_SYSFS,
-    status_path: str | Path = "/proc/self/status",
-    affinity: set[int] | None = None,
-) -> list[NodePlacement]:
-    """Intersect online nodes with inherited CPU and allowed-memory constraints.
-
-    Unavailable topology yields one inherited-placement entry. A known topology
-    without a usable CPU/memory node raises rather than bypassing restrictions.
-    """
-    try:
-        if affinity is None:
-            affinity = set(os.sched_getaffinity(0))
-        online = available_numa_nodes(sysfs_root)
-        if not online:
-            return [NodePlacement(None, ())]
-        status = Path(status_path).read_text()
-        allowed_line = next(line for line in status.splitlines() if line.startswith("Mems_allowed_list:"))
-        allowed = set(parse_cpulist(allowed_line.split(":", 1)[1]))
-        nodes = []
-        for node_id in sorted(set(online) & allowed):
-            usable = tuple(sorted(set(numa_node_cpus(node_id, sysfs_root)) & affinity))
-            if usable:
-                nodes.append(NodePlacement(node_id, usable))
-    except (OSError, AttributeError, StopIteration):
-        return [NodePlacement(None, ())]
-    if not nodes:
-        raise ValueError("No online NUMA nodes have both allowed memory and CPUs in the initial affinity")
-    return nodes
 
 
 def apply_cpu_affinity(cpus: list[int] | tuple[int, ...], role: str) -> list[int]:
@@ -190,60 +153,36 @@ def apply_memory_policy(node: int, role: str) -> bool:
     return True
 
 
-def apply_placement(node: NodePlacement) -> dict[str, object]:
-    """Bind CPUs and future allocations, reporting effective affinity and errors."""
-    result: dict[str, object] = {
-        "node_id": node.node_id,
-        "requested_cpus": list(node.cpus),
-        "cpu_bound": False,
-        "memory_bound": False,
-        "memory_policy": "inherited",
-    }
-    if node.node_id is None:
-        if hasattr(os, "sched_getaffinity"):
-            result["actual_cpus"] = sorted(os.sched_getaffinity(0))
-        result["placement_warning"] = "NUMA topology unavailable; worker is unbound"
-        return result
-    actual_cpus = apply_cpu_affinity(node.cpus, "worker")
-    result["cpu_bound"] = bool(actual_cpus)
-    result["actual_cpus"] = actual_cpus
-    try:
-        bind_memory(node.node_id)
-        result["memory_bound"] = True
-        result["memory_policy"] = "bind"
-    except (OSError, AttributeError) as error:
-        if isinstance(error, OSError) and error.errno is not None:
-            result["memory_errno"] = error.errno
-        result["memory_error"] = str(error)
-        result["memory_policy"] = "cpu-only" if actual_cpus else "inherited"
-    return result
-
-
 @contextlib.contextmanager
-def spawn_placement(node: int | None, role: str):
+def spawn_placement(node: int | None, role: str, cpus: tuple[int, ...] = ()):
     """Pre-place a spawn child's import-time allocations, then restore the parent.
 
     CPU affinity and memory policy survive fork+exec. Temporarily binding the
     parent around ``Process.start()`` therefore places allocations made before
     the child's worker entry point, including runtime imports, on the node.
     """
-    if node is None:
+    if node is None and not cpus:
         yield
         return
     saved_affinity = os.sched_getaffinity(0)
     saved_policy = None
     memory_changed = False
     try:
-        cpus = sorted(set(numa_node_cpus(node)) & saved_affinity)
-        if not cpus:
-            raise ValueError(f"{role}: no allowed CPUs on NUMA node {node}")
-        apply_cpu_affinity(cpus, role)
-        try:
-            saved_policy = get_memory_policy()
-        except (OSError, AttributeError) as error:
-            logger.warning("%s: cannot snapshot memory policy; retaining inherited policy: %s", role, error)
-        if saved_policy is not None:
-            memory_changed = apply_memory_policy(node, role)
+        effective = saved_affinity.copy()
+        if node is not None:
+            effective &= set(numa_node_cpus(node))
+        if cpus:
+            effective &= set(cpus)
+        if not effective:
+            raise ValueError(f"{role}: CPU/NUMA constraints contain no inherited allowed CPUs")
+        apply_cpu_affinity(sorted(effective), role)
+        if node is not None:
+            try:
+                saved_policy = get_memory_policy()
+            except (OSError, AttributeError) as error:
+                logger.warning("%s: cannot snapshot memory policy; retaining inherited policy: %s", role, error)
+            if saved_policy is not None:
+                memory_changed = apply_memory_policy(node, role)
         yield
     finally:
         try:
@@ -471,3 +410,96 @@ def _gpu_node_from_topology(device_index: int) -> int | None:
         if overlap > best_overlap:
             best_node, best_overlap = node, overlap
     return best_node
+
+
+def available_cpu_ids() -> set[int]:
+    """CPU ids this process may run on (Linux affinity mask, Windows process mask)."""
+    if hasattr(os, "sched_getaffinity"):
+        return set(os.sched_getaffinity(0))
+    if sys.platform == "win32":
+        import ctypes
+
+        process_mask = ctypes.c_ulonglong()
+        system_mask = ctypes.c_ulonglong()
+        kernel32 = ctypes.windll.kernel32
+        got = kernel32.GetProcessAffinityMask(
+            kernel32.GetCurrentProcess(), ctypes.byref(process_mask), ctypes.byref(system_mask)
+        )
+        if got:
+            return {i for i in range(64) if process_mask.value & (1 << i)}
+    return set(range(os.cpu_count() or 1))
+
+
+def _set_worker_cpu_affinity(cpus: set[int]) -> None:
+    """Pin this process to ``cpus``; best-effort and never fatal.
+
+    Raises OSError (or skips with a warning on platforms without an affinity
+    API) so the caller can decide; permission-constrained environments
+    (cgroups/cpusets) degrade to a warning instead of killing the worker.
+    """
+    if hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, cpus)
+    elif sys.platform == "win32":
+        import ctypes
+
+        mask = ctypes.c_ulonglong(sum(1 << c for c in cpus))
+        current = ctypes.windll.kernel32.GetCurrentProcess()
+        if not ctypes.windll.kernel32.SetProcessAffinityMask(current, mask):
+            raise OSError(f"SetProcessAffinityMask failed for cpus {sorted(cpus)}")
+    else:
+        logging.getLogger(__name__).warning(
+            "CPU affinity is unsupported on this platform; skipping pinning to %s", sorted(cpus)
+        )
+
+
+def resolve_worker_cpus(spec: str | None, field: str) -> set[int]:
+    """Resolve one worker's CPU affinity from a spec like ``"0:5,7"``.
+
+    Each comma-separated item is a single core id or an inclusive ``A:B``
+    range; cores outside the process's available set are dropped. An empty
+    spec or an empty effective set disables pinning.
+    """
+    if not spec:
+        return set()
+    available = available_cpu_ids()
+    cpus: set[int] = set()
+    for item in spec.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            if ":" in item:
+                start_s, _, end_s = item.partition(":")
+                start, end = int(start_s), int(end_s)
+            else:
+                start = end = int(item)
+        except ValueError as exc:
+            raise ValueError(
+                f"{field}='{spec}': invalid core spec item '{item}' "
+                "(expected core ids or inclusive A:B ranges, e.g. '0:5,7')"
+            ) from exc
+        if start > end:
+            raise ValueError(f"{field}='{spec}': range '{item}' has start > end")
+        # Clamp to the available core span instead of enumerating the raw
+        # range: a typo like 0:1000000000 must not iterate billions of ids.
+        lo, hi = min(available), max(available)
+        cpus.update(range(max(start, lo), min(end, hi) + 1))
+    return cpus & available
+
+
+def pin_worker_cpus(cpus: set[int]) -> None:
+    """Pin this worker process and cap its torch threads to its CPU slice.
+
+    The thread cap applies even when the affinity call fails (cgroup/cpuset
+    constraints): limiting torch to the configured core count still reduces
+    CPU contention when running unpinned.
+    """
+    if not cpus:
+        return
+    try:
+        _set_worker_cpu_affinity(cpus)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("CPU pinning to %s failed (%s); continuing unpinned", sorted(cpus), exc)
+    import torch
+
+    torch.set_num_threads(max(len(cpus), 1))

@@ -849,13 +849,15 @@ def _context() -> RuntimeCreateContext:
 def test_open_reports_available_interfaces_when_dds_interface_is_invalid(monkeypatch) -> None:
     bus = _Bus().install(monkeypatch)
     backend = _backend(_config(network_interface="missing0"), bus)
+    dds_error = RuntimeError("missing0: does not match an available interface")
 
-    def fail_factory(domain_id, network_interface):
-        raise RuntimeError(f"{network_interface}: does not match an available interface")
+    def fail_factory(_domain_id: int, _network_interface: str) -> None:
+        raise dds_error
 
     monkeypatch.setattr("motrix_deploy_unitree.go2.robot.ChannelFactoryInitialize", fail_factory)
-    with pytest.raises(RuntimeError, match="Available interfaces:.*runtime.transport.network_interface"):
+    with pytest.raises(RuntimeError, match="Available interfaces:.*runtime.transport.network_interface") as exc_info:
         backend.open()
+    assert exc_info.value.__cause__ is dds_error
 
 
 def test_plugin_factory_creates_robot_without_sdk_or_operator_actions(monkeypatch) -> None:

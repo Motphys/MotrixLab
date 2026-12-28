@@ -96,6 +96,7 @@ class TrainConfig(TaskConfig):
     play: bool = False
     sim: str | None = None
     resume: str | None = None
+    sim_device: str | None = None
 
 
 @dataclass
@@ -115,6 +116,7 @@ class PlayConfig:
     # Deprecated for play; only used to filter metadata-backed runs.
     rllib: str | None = None
     rl: Any = field(default_factory=dict)
+    sim_device: str | None = None
 
 
 def register_configs() -> None:

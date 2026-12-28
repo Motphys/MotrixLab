@@ -66,6 +66,10 @@ class VideoRecorder:
         self._closed = False
 
     @property
+    def is_closed(self) -> bool:
+        return self._closed
+
+    @property
     def is_done(self) -> bool:
         return self._frames_written >= self._num_frames
 

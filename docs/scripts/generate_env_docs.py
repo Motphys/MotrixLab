@@ -17,6 +17,9 @@ POSTER_SRC_PREFIX = "../../_static/images/poster"
 START_MARKER = "<!-- ENV_OVERVIEW_TABLE_START -->"
 END_MARKER = "<!-- ENV_OVERVIEW_TABLE_END -->"
 
+# These presets differ only in reset randomization, not scene appearance.
+POSTER_ALIASES = {"panda-blind-insertion-2mm": "panda-blind-insertion"}
+
 _DOC_CONFIGS = {
     "en": {
         "path": REPO_ROOT / "docs" / "source" / "en" / "user_guide" / "envs" / "index.md",
@@ -61,7 +64,9 @@ def _validate_inputs(
     if missing_descriptions:
         raise RuntimeError(f"Registered environments have missing docstring descriptions: {missing_descriptions}")
 
-    missing_posters = sorted(env_id for env_id in registered_envs if not (poster_dir / f"{env_id}.jpg").is_file())
+    missing_posters = sorted(
+        env_id for env_id in registered_envs if not (poster_dir / f"{POSTER_ALIASES.get(env_id, env_id)}.jpg").is_file()
+    )
     if missing_posters:
         raise RuntimeError(f"Registered environments have missing poster images: {missing_posters}")
 
@@ -86,7 +91,8 @@ def _render_env_table(
         f"| {' | '.join('---' for _ in headers)} |",
     ]
     for env_id in sorted(registered_envs):
-        poster = f'<img src="{POSTER_SRC_PREFIX}/{env_id}.jpg" alt="{env_id}" width="240">'
+        poster_name = POSTER_ALIASES.get(env_id, env_id)
+        poster = f'<img src="{POSTER_SRC_PREFIX}/{poster_name}.jpg" alt="{env_id}" width="240">'
         description = registered_envs[env_id]["description"][language]
         algorithms = training_algorithms.get(env_id, ())
         algorithm_cell = ", ".join(f"`{algorithm}`" for algorithm in algorithms) or "—"

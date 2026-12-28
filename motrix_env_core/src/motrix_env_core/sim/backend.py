@@ -12,17 +12,34 @@ interact with the backend through the shared query and write interfaces.
 from __future__ import annotations
 
 import abc
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 import torch
 
 from motrix_env_core.config import SimCfg
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.sim.model import ModelQuery, SimModel, SimModelCompiler
-from motrix_env_core.sim.read import PhysicsReadProgram
-from motrix_env_core.sim.write import SimWrite, SimWriteCompiler, WriteProgram
+from motrix_env_core.sim.device import execution_device_context
+from motrix_env_core.sim.effective_parameters import (
+    CachedParameterReadProgram,
+    CombinedReadProgram,
+    EffectiveParameterCache,
+    InvalidatingWriteProgram,
+)
+from motrix_env_core.sim.entity_map import SceneEntityMap
+from motrix_env_core.sim.model import ModelQuery, SimModel
+from motrix_env_core.sim.read import OverrideParameterQuery, ReadProgram, SimDataQuery
+from motrix_env_core.sim.write import ParameterOverrideWrite, SimWrite, WriteProgram
+
+
+@dataclass(frozen=True)
+class SimBackendCapabilities:
+    """Capabilities exposed by a simulator backend to environment frontends."""
+
+    env_creation: bool = True
+    env_creation_unavailable_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +95,11 @@ class SimRenderer(abc.ABC):
     are no pixels to return.
     """
 
+    @property
+    @abc.abstractmethod
+    def is_closed(self) -> bool:
+        """Whether the viewer was closed or renderer resources were released."""
+
     @abc.abstractmethod
     def render(self) -> None:
         """Present one frame from the current simulator state (sync + viewer input)."""
@@ -98,14 +120,26 @@ class SimBackend(abc.ABC):
     neutral ``SceneCfg`` into the simulator's own model and batched data —
     scene compilation is the backend's internal affair and no compiled
     artifact crosses this boundary. Afterwards the backend serves both
-    faces: static translation (:attr:`model_compiler`,
-    :meth:`compile_reads`, :attr:`write_compiler`) and live
-    behavior (:meth:`step`, :meth:`reset`, shape properties).
+    faces: static translation (:meth:`compile_model`,
+    :meth:`compile_reads`, :meth:`compile_writes`) and live
+    behavior (:meth:`step`, shape properties).
     """
 
     name: str
+    device_type: ClassVar[str] = "cpu"
+    device: torch.device  #: Device of the backend's live state and program storage.
+    capabilities: ClassVar[SimBackendCapabilities] = SimBackendCapabilities()
 
-    def __init__(self, scene: SceneCfg, sim: SimCfg, num_envs: int, *, render: RenderConfig | None = None) -> None:
+    def __init__(
+        self,
+        scene: SceneCfg,
+        sim: SimCfg,
+        num_envs: int,
+        *,
+        render: RenderConfig | None = None,
+        device: torch.device = torch.device("cpu"),
+        effective_parameters: EffectiveParameterCache | None = None,
+    ) -> None:
         """Compile ``scene`` and allocate ``num_envs`` batched data rows.
 
         Concrete backends own this contract: they must finish all scene
@@ -115,7 +149,19 @@ class SimBackend(abc.ABC):
         feed the model compiler both of its inputs.
         """
         self._scene = scene
-        del sim, num_envs, render
+        self.device = device
+        self._effective_parameters = effective_parameters
+        del sim, render
+
+    def invalidate_effective_parameters(self, env_ids: torch.Tensor | None = None) -> None:
+        """Invalidate snapshots after parameter mutations outside compiled writes.
+
+        Compiled writes automatically invalidate snapshots when they modify
+        physical parameters or reset the simulator with ``reset_overrides=True``.
+        Existing read views change only when their own read program executes again.
+        """
+        if self._effective_parameters is not None:
+            self._effective_parameters.invalidate(env_ids)
 
     @property
     @abc.abstractmethod
@@ -132,15 +178,40 @@ class SimBackend(abc.ABC):
     def num_actuators(self) -> int:
         """Number of actuators in the canonical actuator order."""
 
-    @abc.abstractmethod
-    def compile_reads(self, queries) -> PhysicsReadProgram:
-        """Lower the complete declared query set into one fixed read program.
+    @property
+    def num_links(self) -> int | None:
+        """Number of model links, when available as backend metadata."""
+        return None
 
-        ``queries`` carries concrete simulator-data query declarations;
-        duplicates may be present. The backend owns
-        the memory planning: it must serve ``view(key)`` for **every** declared
-        key — equal queries may share one physical region — and each served
-        view must be float32 with leading dimension ``num_envs``.
+    def compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
+        """Resolve selections and compile live state and effective parameter reads.
+
+        Typed compiler dispatch resolves declarations against the backend-owned
+        scene entity map; numerical model compilation is not needed.
+        Native programs own their readback storage. Core coordinates which
+        parameter rows need refreshing without exposing cache state to backends.
+        """
+        parameters = {}
+        state = {}
+        for key, query in queries.items():
+            if isinstance(query, OverrideParameterQuery):
+                parameters[key] = query
+            else:
+                state[key] = query
+        if not parameters or self._effective_parameters is None:
+            return self._compile_reads(queries)
+        cached = CachedParameterReadProgram(self._compile_reads(parameters), self._effective_parameters)
+        if not state:
+            return cached
+        return CombinedReadProgram(tuple(queries), self._compile_reads(state), cached)
+
+    @abc.abstractmethod
+    def _compile_reads(self, queries: Mapping[str, SimDataQuery]) -> ReadProgram:
+        """Compile uncached native readbacks, serving stable views for every key.
+
+        Equal declarations may share storage. Every served view must be float32
+        with leading dimension ``num_envs``. Each execution refreshes the selected
+        rows from actual simulator values, including effective parameters.
         """
 
     @abc.abstractmethod
@@ -171,47 +242,65 @@ class SimBackend(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not provide rendering")
 
-    def sample_terrain_height(self, geom_name: str, env_ids: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+    def sample_terrain_height(self, geom_name: str, env_ids: torch.Tensor | None, xy: torch.Tensor) -> torch.Tensor:
         """Sample terrain height at ``(rows, ..., 2)`` query points for selected rows.
+
+        ``None`` selects the full batch. Explicit indices must be unique and in bounds.
+        The result follows caller row order and resides on :attr:`device`.
 
         Optional capability covering both height-field and flat ground geoms;
         backends without terrain sampling report the gap loudly.
         """
         raise NotImplementedError(f"{type(self).__name__} does not provide terrain sampling")
 
+    @abc.abstractmethod
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        """Compile native model facts after entering the public backend boundary."""
+
+    def compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        """Lower the scene surface and model-query declarations into one model."""
+        with execution_device_context(self.device):
+            return self._compile_model(queries)
+
     @property
     @abc.abstractmethod
-    def model_compiler(self) -> SimModelCompiler:
-        """Return the compiler bound to this backend's static model."""
-        raise NotImplementedError(f"{type(self).__name__} does not provide model compilation")
-
-    def compile_model(self, queries: Mapping[str, ModelQuery]) -> SimModel:
-        """Lower the scene surface and model-query declarations into one model."""
-        return self.model_compiler.compile(self._scene, queries)
+    def entity_map(self) -> SceneEntityMap:
+        """Scene routing built at backend construction, shared with model metadata."""
 
     def compile_writes(
         self,
         writes: Mapping[str, SimWrite],
         *,
         reset: bool = False,
+        reset_overrides: bool = True,
         forward_kinematics: bool = True,
     ) -> WriteProgram:
         """Lower named write declarations into one executable write program.
 
-        Convenience twin of :meth:`compile_reads` and :meth:`compile_model`
-        for the write path: it forwards to :attr:`write_compiler`, so
-        backends without live write support report the gap when the property
-        is accessed.
+        Typed write dispatch resolves against the backend-owned scene entity map.
+        With ``reset=True``, set ``reset_overrides=False`` to preserve existing
+        physical parameter overrides before applying the declared writes.
+        Invalidate cached parameters only when clearing overrides or writing physical parameters.
         """
-        return self.write_compiler.compile(writes, reset=reset, forward_kinematics=forward_kinematics)
+        program = self._compile_writes(
+            writes, reset=reset, reset_overrides=reset_overrides, forward_kinematics=forward_kinematics
+        )
+        invalidates = (reset and reset_overrides) or any(
+            isinstance(write, ParameterOverrideWrite) for write in writes.values()
+        )
+        if not invalidates or self._effective_parameters is None:
+            return program
+        return InvalidatingWriteProgram(program, self._effective_parameters)
 
-    @property
-    def write_compiler(self) -> SimWriteCompiler:
-        """Return the compiler bound to this backend's model and live data.
-
-        Optional capability: backends without live write support report the
-        gap when the property is accessed.
-        """
+    def _compile_writes(
+        self,
+        writes: Mapping[str, SimWrite],
+        *,
+        reset: bool,
+        reset_overrides: bool,
+        forward_kinematics: bool,
+    ) -> WriteProgram:
+        """Compile original write declarations; callers use compile_writes for invalidation."""
         raise NotImplementedError(f"{type(self).__name__} does not provide write compilation")
 
 

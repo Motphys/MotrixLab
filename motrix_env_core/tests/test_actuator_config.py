@@ -6,7 +6,7 @@
 import pytest
 from omegaconf import OmegaConf
 
-from motrix_env_core.config.scene.actuator import MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config.scene.actuator import MotorActuatorCfg, PositionActuatorCfg, RefActuatorCfg
 from motrix_env_core.config.scene.base import BodyCfg, RobotCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 
@@ -41,6 +41,51 @@ def test_named_actuator_override_preserves_other_fields():
     assert overridden.actuators["servo"].kv == 1.0
     assert overridden.actuators["servo"].joint_name == "hinge"
     assert body.actuators["servo"].kp == 10.0
+
+
+@pytest.mark.parametrize("minimum,maximum", [(-1, 1), (2, 1)])
+def test_actuator_delay_requires_ordered_nonnegative_bounds(minimum: int, maximum: int) -> None:
+    with pytest.raises(ValueError, match="delay"):
+        RefActuatorCfg(delay_min_lag=minimum, delay_max_lag=maximum).validate()
+
+
+@pytest.mark.parametrize("bound", [True, 1.5, "1"])
+@pytest.mark.parametrize("field", ["delay_min_lag", "delay_max_lag"])
+def test_actuator_delay_requires_integer_bounds(field: str, bound: bool | float | str) -> None:
+    actuator = RefActuatorCfg()
+    setattr(actuator, field, bound)
+    with pytest.raises(TypeError, match="integers"):
+        actuator.validate()
+
+
+def test_xml_wrapper_omegaconf_roundtrip_and_shared_delay():
+    body = BodyCfg(
+        model=MjcfFileCfg(file="unused.xml"),
+        base_link_name="base",
+        actuators={"legs": RefActuatorCfg(patterns=("leg.*",), delay_max_lag=3)},
+    )
+    config = OmegaConf.merge(OmegaConf.structured(body), {"actuators": {"legs": {"delay_min_lag": 1}}})
+    restored = OmegaConf.to_object(config)
+    wrapper = restored.actuators["legs"]
+    assert isinstance(wrapper, RefActuatorCfg)
+    assert tuple(wrapper.patterns) == ("leg.*",)
+    assert (wrapper.delay_min_lag, wrapper.delay_max_lag) == (1, 3)
+    assert body.actuators["legs"].delay_min_lag == 0
+    assert wrapper.select_names(("arm", "leg2", "leg1")) == ("leg2", "leg1")
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        RefActuatorCfg(names=("missing",)),
+        RefActuatorCfg(patterns=("none.*",)),
+        RefActuatorCfg(names=("a",), patterns=("a",)),
+        RefActuatorCfg(patterns=("a.*", ".*")),
+    ],
+)
+def test_xml_wrapper_rejects_invalid_selection(wrapper):
+    with pytest.raises(ValueError):
+        wrapper.select_names(("a", "b"))
 
 
 def test_position_actuator_range_sources_are_exclusive():

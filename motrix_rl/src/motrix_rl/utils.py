@@ -14,13 +14,13 @@ class DeviceSupports:
     jax_gpu: bool = False
 
 
-def _check_gpu_available_for_torch():
+def _check_gpu_available_for_torch() -> bool:
     try:
         import torch
 
         if not torch.cuda.is_available():
             return False
-        torch.zeros((1,)).cuda().numpy(force=True)
+        torch.zeros((), device="cuda").item()
         return True
     except Exception:
         return False
@@ -80,14 +80,3 @@ def class_to_dict(obj) -> dict | list | Any:
         return {k: class_to_dict(v) for k, v in obj.items()}
     else:
         return obj
-
-
-def env_infos(state) -> dict:
-    """Compose Gym-style step infos for the RL-library boundary.
-
-    The env state keeps the per-term reward breakdown (``reward_terms``) and
-    metrics as first-class fields; RL libraries receive the breakdown under
-    ``infos["Reward"]`` and reduced batch-level scalar metrics under
-    ``infos["metrics"]``.
-    """
-    return {"Reward": state.reward_terms, "metrics": state.process_metrics()}

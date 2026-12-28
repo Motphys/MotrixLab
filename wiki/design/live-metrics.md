@@ -9,7 +9,7 @@
 不变）与 live metrics。终端面板保持原样。
 
 范围：公开协议 `motrix.metrics/v1`（环境变量、记录格式、请求体、状态机、幂等、重试规则）、规范 key 与各
-provider 的映射、控制平面中的 `MetricsLogger` 与 `TrainingLogger`、FastSAC sync/async 的接入点、失败语义与测试
+provider 的映射、控制平面中的 `MotrixLiveLogger` 与 `TrainingLogger`、FastSAC sync/async 的接入点、失败语义与测试
 策略。非目标：SKRL / RSLRL 接入（见 §5.4）、wandb sink、media 上传、pod sidecar 采集、新增 `logging.backend` 取值、
 服务端实现。
 
@@ -168,16 +168,16 @@ FastSAC async 只是近似：训练按 learner 的迭代数停止，而 `env_ste
 `num_envs` 不能被 `num_collectors` 整除时也会少计，所以进度可能略超或略低于 100%。看板按进度展示时应截断到
 `[0, 1]`，不能把它当作结束判据（结束以 `run` 状态为准）。
 
-## 4. 组件：`motrix_rl/src/motrix_rl/metrics.py`
+## 4. 组件：`motrix_rl/src/motrix_rl/log/live.py`
 
 控制平面只新增这一个模块，只用标准库（json、gzip、urllib.request、threading、queue、socket）。
 
 ```python
-class MetricsLogger:
+class MotrixLiveLogger:
     @classmethod
-    def from_env(cls, run_dir: Path, *, role: str = "trainer") -> MetricsLogger: ...
+    def from_env(cls, run_dir: Path, *, role: str = "trainer") -> MotrixLiveLogger: ...
     @classmethod
-    def disabled(cls) -> MetricsLogger: ...
+    def disabled(cls) -> MotrixLiveLogger: ...
     enabled: bool
     run_id: str
     def run(self, state: str, **data) -> None: ...
@@ -194,7 +194,7 @@ class MetricsLogger:
   退出。序列化或 IO 异常吞掉并告警，不打断训练。
 - **`HttpSink`**：daemon 线程 + 单一有界队列；入队一律 `put_nowait`，满了丢最旧的 scalars 并计数告警（run / event
   记录不丢）；每 2 s 或攒满 500 条发一批，请求超时 5 s，重试规则见 §2.3；空闲时补发 heartbeat。
-- 两个 sink 都是具体类，不建基类或注册表。`MetricsLogger._emit` 在训练线程只做数据清洗、分配 seq 与入队；scalars
+- 两个 sink 都是具体类，不建基类或注册表。`MotrixLiveLogger._emit` 在训练线程只做数据清洗、分配 seq 与入队；scalars
   在 `scalars()` 中已转成 float，不再二次清洗。
 - **关闭是异步的**：`close()` 只表示没有后续数据，立即返回。每个 sink 按自己的节奏收尾：jsonl 写完队列后退出；http 发完
   队列后退出，失败按 §2.3 重试，最多重试 `flush_budget`（60 s）后丢弃剩余。训练结束不等待任何 sink；下一个训练任务用
@@ -204,11 +204,11 @@ class MetricsLogger:
   只需毫秒。
 - logger 带线程与锁，不可 pickle；FastSAC async 只有父进程持有 logger，worker 子进程不接触。
 
-### 4.1 统一日志接口：`motrix_rl/src/motrix_rl/training_logger.py`
+### 4.1 统一日志接口：`motrix_rl/src/motrix_rl/log/training_logger.py`
 
 ```python
 class TrainingLogger:
-    def __init__(self, log_dir: Path, live: MetricsLogger) -> None: ...
+    def __init__(self, log_dir: Path, live: MotrixLiveLogger) -> None: ...
     def scalars(self, values: Mapping[str, float], step: int, *, env_steps: int,
                 live_extra: Callable[[], Mapping[str, float]] | None = None,
                 placeholders: Collection[str] = ()) -> None: ...
@@ -229,7 +229,7 @@ class TrainingLogger:
 
 ### 5.1 控制平面
 
-- **构造**：只在 `runner.create_training_handle` 中用 `MetricsLogger.from_env(run.run_dir)` 构造，经 `metrics=` 参数传给
+- **构造**：只在 `runner.create_training_handle` 中用 `MotrixLiveLogger.from_env(run.run_dir)` 构造，经 `metrics=` 参数传给
   `create_trainer_context`。play 路径（`create_run_handle`）一律使用 disabled，避免设置了环境变量时 play 也起线程或
   改写原训练 run 的 `metadata.json`。
 - **契约字段**：`TrainerContext.metrics` 与 `TrainerHandle.metrics`，均有 disabled 默认值，第三方 provider 不接入也能

@@ -201,11 +201,11 @@ target_distributions = self.qnet_target.projection(
 
 这段代码可以拆开看：
 
-- `next_actions` 是从当前 actor 在下一状态 `s'` 采样出来的动作。
+- `next_actions` 是当前 actor 在补值用的策略窗口上重新采样的动作。普通步使用后继窗口，纯截断使用截断步动作前的窗口；下面用 `s'` 表示补值输入。
 - `next_logp` 是 $\log \pi(a' \mid s')$。
 - `self.log_alpha.exp()` 是 `alpha`。
 - `discount` 是 $\gamma^n$，因为实现支持 n-step return。
-- `bootstrap` 控制是否允许从下一状态继续 bootstrap。
+- `bootstrap` 控制是否将估计的软价值计入目标。
 
 传给 projection 的 reward 参数是：
 
@@ -348,18 +348,11 @@ alpha_loss = (-self.log_alpha.exp() * (next_logp.detach() + self.target_entropy)
 
 第一，使用 replay buffer。采样训练批次来自 `SimpleReplayBuffer.sample()`，所以 FastSAC 是 off-policy 算法。环境交互得到的数据可以被多次复用，样本效率比纯 on-policy 方法更高。
 
-第二，支持 n-step return。虽然默认 `num_steps = 1`，但 buffer 已经支持把连续多步 reward 折扣求和，再用第 n 步后的状态 bootstrap。
+第二，支持 n-step return。buffer 将连续多步 reward 折扣求和，遇到回合边界时计入当步奖励后停止，根据实际有效步数和结束原因决定折扣与补值。
 
 第三，使用 distributional critic。critic 输出的是 Q 分布，`projection()` 把 soft Bellman target 投影回固定的 Q 支撑点。相比直接回归标量 Q，这类 C51 风格的 critic 可以保留价值分布信息。
 
-第四，支持 asymmetric observation。actor 使用 policy observation，critic 可以使用 privileged critic observation。相关字段在 replay buffer 中分别存储为：
-
-```python
-self.observations
-self.critic_observations
-self.next_observations
-self.next_critic_observations
-```
+第四，支持 asymmetric observation。actor 使用 policy observation，critic 可以使用 privileged critic observation。replay 保存动作前单帧，在采样时分别重建当前窗口和补值窗口，不单独存储两份后继观测。
 
 第五，面向大规模并行环境。FastSAC 的训练循环一次处理 `num_envs` 个环境，把数据按 per-environment circular buffer 存储，并用较大的 batch 做多次更新。
 
@@ -367,12 +360,12 @@ self.next_critic_observations
 
 ## 一次训练迭代的代码流程
 
-当前训练主循环在 `FastSacAgent.learn()` 中。一个迭代可以按下面顺序理解：
+一次同步训练迭代可以按下面顺序理解：
 
 ```text
 1. 根据当前 obs 选择 actions
-2. env.step(actions) 得到 next_obs, rewards, terminated, truncated
-3. 把 transition 写入 replay buffer
+2. env.step(actions) 得到下一次决策的观测、本步奖励和独立的终止、截断标记
+3. 把动作前的 policy/critic 单帧、动作、奖励及两个标记写入 replay buffer
 4. 更新日志用的 episode return
 5. 如果 warmup 结束，从 replay buffer 采样 batch
 6. 更新 critic
@@ -380,19 +373,7 @@ self.next_critic_observations
 8. soft update target critic
 ```
 
-对应代码片段：
-
-```python
-actions = self.act(obs, deterministic=False)
-next_obs, next_critic_obs, rewards, terminated, truncated = env.step(actions)
-
-self.rb.extend(obs, critic_obs, actions, rewards, terminated.long(), truncated.long(), next_obs, next_critic_obs)
-
-if not warming:
-    metrics = self._train_step()
-```
-
-`_train_step()` 中会重复执行若干次 gradient update：
+每次更新从 replay 采样，按以下顺序执行：
 
 ```python
 for i in range(cfg.num_updates):
@@ -427,27 +408,19 @@ $$
 
 ## done、truncated 与 bootstrap
 
-训练 target 时，是否允许继续加未来价值由 `bootstrap` 控制：
+令 `k` 为最后计入奖励的转移，`n` 为实际累计步数。FastSAC 的 `dones` 存的是 `terminated`，而不是两个结束信号的并集。因此 `bootstrap = (~b["dones"].bool()).float()`：
 
-```python
-dones = b["dones"].bool()
-truncations = b["truncations"].bool()
-bootstrap = (truncations | ~dones).float()
-```
+- 真正终止时，即使同时截断，也不补值。
+- 纯截断时，使用 `k` 的动作前策略和价值窗口近似补值，不使用新回合首帧。例如从第 4 步开始采样，在第 6 步截断，则累计第 4–6 步奖励，并使用第 6 步动作前窗口，而非第 4 步的窗口。
+- 未结束时，使用 `k+1` 的窗口补值。
 
-含义是：
-
-- 真正 terminated 的 episode 不继续 bootstrap。
-- 因时间限制等原因 truncated 的 episode 可以 bootstrap。
-- 没结束的 transition 也可以 bootstrap。
-
-这会影响 target：
+目标为：
 
 $$
-y = r^{(n)} + b \gamma^n V_{\mathrm{future}}
+y = r^{(n)} + b \gamma^n V_{\mathrm{soft}}(s')
 $$
 
-如果 `bootstrap = 0`，target 就只剩已经拿到的 reward。
+`b = 0` 时只保留已累计的奖励。详见 [FastSAC 回放与截断补值](../design/fastsac-async-heterogeneous-trainer.md#回放与截断补值)。
 
 ## 初学者如何读这份实现
 

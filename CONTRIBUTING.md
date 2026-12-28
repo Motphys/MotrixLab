@@ -173,19 +173,38 @@ branch unless the change specifically requires them.
 
 ## Tests and checks
 
-Run the full test suite before opening a pull request:
+Select validation by the behavior and packages affected. Run the fast suite
+for code changes, and run relevant slow regressions and integration tests in
+an environment with their required dependencies:
 
 ```bash
-python -m pytest -q
+# Fast tests (no slow or integration tests)
+python -m pytest -q -m "not slow and not integration"
+# Slow regressions, separate from integration tests
+python -m pytest -q -m "not integration and slow"
+# Cross-system tests; install the required runtimes first
+python -m pytest -q -m integration
 ```
 
-For an iteration on one package, run its tests directly, then run the full
-suite before requesting review:
+For an iteration on one package, narrow the paths while preserving the test
+selection, for example:
 
 ```bash
-python -m pytest motrix_env_core/tests -q
-python -m pytest motrix_deploy/tests motrix_deploy_mujoco/tests -q
+python -m pytest motrix_env_core/tests -q -m "not slow and not integration"
+python -m pytest motrix_deploy/tests motrix_deploy_mujoco/tests -q -m integration
 ```
+
+Cross-package changes need validation across the affected packages and workspace
+contracts. Real GPU, training, performance, and hardware validation require a
+suitably configured environment; a skipped test is not evidence that the runtime
+works. Dependency resolution, installation plans, actual installation, and runtime
+execution are separate validation steps. Do not claim runtime compatibility based
+only on a dry-run or metadata check.
+
+A full run (`python -m pytest -q`, without `-m`) includes slow and integration
+tests and requires their dependencies and runtime setup. Documentation-only
+changes can use the relevant formatting, link, and documentation-build checks
+instead of the Python suites; explain the validation scope in the PR.
 
 Run the repository's formatting, license-header, and lint hooks:
 
@@ -210,10 +229,12 @@ or a runtime install with `--docs` provides the required docs toolchain):
 sphinx-build -W -b html docs/source docs/build/html
 ```
 
-The public CI runs the complete workspace test command on Linux for both
-`main` and `stable`. A local test run that cannot install a platform-specific
-simulator wheel should be reported in the pull request rather than silently
-omitted.
+The public [test workflow](.github/workflows/tests.yml) runs separate fast and
+slow suites, excluding integration tests, for PRs and pushes to `main` and
+`stable`. Scheduled and manually dispatched runs select the full suite; required
+hardware may still be unavailable. Record the exact commands, results, skips,
+and unexecuted checks with reasons in the PR. Report unavailable dependencies
+or hardware rather than silently omitting validation.
 
 ## Pull requests and review
 
@@ -233,6 +254,32 @@ implications. A PR should have all required CI checks passing, no unresolved
 review conversations, and an approving maintainer review before merge. If a
 change is not ready for review, open it as a draft PR. Do not use
 `pull_request_target` or execute code from an untrusted fork with write tokens.
+
+### Privacy and sensitive information
+
+These requirements apply to both human contributors and AI agents. Before
+committing, pushing, or publishing an Issue, PR, or review comment, inspect the
+staged diff, all commits to be pushed, and any text, logs, screenshots, or
+attachments being published. Do not upload local files or raw command output
+without reviewing them first; `.gitignore` and automated checks are not a
+substitute for this review.
+
+- Never include credentials, API tokens, passwords, SSH/private keys, cookies,
+  authentication files, or `.env` contents.
+- Remove personal or machine-specific information not needed to reproduce the
+  problem: local usernames, home-directory paths, hostnames, email addresses,
+  private IPs, robot network addresses, and device identifiers. Use repository-
+  relative paths or neutral placeholders such as `<workspace>` and `<user>`.
+- Do not expose private registry/index URLs, internal service URLs, private
+  repository names, customer data, sensitive robot data, or proprietary assets.
+  Keep local configuration and generated training/deployment artifacts out of
+  the PR unless explicitly intended, licensed, and reviewed for publication.
+- Redact sensitive values while retaining the minimal technical context needed
+  for reproduction. Check logs and screenshots as well as source changes.
+- If a secret has already been committed or published, stop further publication,
+  notify the maintainer privately, and revoke or rotate it. Deleting it in a
+  later commit does not remove it from Git history. Follow the
+  [security policy](SECURITY.md) for private vulnerability reporting.
 
 ## Release flow
 

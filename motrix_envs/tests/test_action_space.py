@@ -1,25 +1,20 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
+import torch
 
 from motrix_env_core import registry
-from motrix_env_core.mdp.action_space import joint_position_action_space
-from motrix_env_core.sim.model import ActuatorType
+from motrix_env_core.mdp.action_space import joint_position_action_space_from_ctrl_ranges
+from motrix_env_core.sim.model import ActuatorJointPositionQuery
 
 
 def test_joint_position_action_space_uses_symmetric_position_ranges():
-    actuators = [
-        SimpleNamespace(name="motor_b", actuator_type=ActuatorType.POSITION, ctrl_range=[-1.0, 3.0]),
-        SimpleNamespace(name="motor_a", actuator_type=ActuatorType.POSITION, ctrl_range=[-0.5, 0.75]),
-    ]
-    space = joint_position_action_space(
-        actuators,
-        default_angles=np.asarray([-0.25, 0.5], dtype=np.float32),
-        action_scales=np.asarray([0.25, 0.5], dtype=np.float32),
+    space = joint_position_action_space_from_ctrl_ranges(
+        torch.tensor([[-1.0, 3.0], [-0.5, 0.75]]),
+        default_angles=torch.tensor([-0.25, 0.5], dtype=torch.float32),
+        action_scales=torch.tensor([0.25, 0.5], dtype=torch.float32),
     )
 
     np.testing.assert_allclose(space.low, [-13.0, -2.0])
@@ -27,18 +22,12 @@ def test_joint_position_action_space_uses_symmetric_position_ranges():
 
 
 def test_joint_position_action_space_subset_indices_keep_their_own_bounds():
-    actuators = [
-        SimpleNamespace(name="motor_0", actuator_type=ActuatorType.POSITION, ctrl_range=[-1.0, 1.0]),
-        SimpleNamespace(name="motor_1", actuator_type=ActuatorType.POSITION, ctrl_range=[-2.0, 2.0]),
-        SimpleNamespace(name="motor_2", actuator_type=ActuatorType.POSITION, ctrl_range=[-4.0, 4.0]),
-    ]
-    # A subset in explicit order: the space must keep motor_2's wider bound
-    # first and motor_0's narrower bound second, without re-indexing rows.
-    space = joint_position_action_space(
-        actuators,
-        default_angles=np.zeros(2, dtype=np.float32),
+    # A subset in explicit order keeps its own bounds without re-indexing twice.
+    space = joint_position_action_space_from_ctrl_ranges(
+        torch.tensor([[-1.0, 1.0], [-2.0, 2.0], [-4.0, 4.0]]),
+        default_angles=torch.zeros(2, dtype=torch.float32),
         action_scales=1.0,
-        actuator_indices=np.asarray([2, 0], dtype=np.int64),
+        actuator_indices=torch.tensor([2, 0], dtype=torch.int64),
     )
 
     np.testing.assert_allclose(space.low, [-4.0, -1.0])
@@ -56,19 +45,27 @@ def test_joint_position_action_space_subset_indices_keep_their_own_bounds():
         "go2-walk-rough",
     ],
 )
-def test_quadruped_action_space_maps_to_actuator_control_limits(env_name):
-    env = registry.make(env_name, num_envs=2, mode="train")
-    control_ranges = np.asarray([spec.ctrl_range for spec in env.model.actuators], dtype=np.float32)
-    action_scale = env.cfg.control_config.action_scale
+@pytest.mark.integration
+def test_quadruped_action_space_maps_to_actuator_control_limits(env_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch.compiler.reset()
+    compile_torch = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend="eager", fullgraph=True))
+    # Play disables actuator delay, isolating the action-to-target mapping.
+    env = registry.make(env_name, num_envs=2, mode="play")
+    action = env.cfg.actions["joints"]
+    default_query = ActuatorJointPositionQuery(selection=action.actuators, key_pose=action.key_pose)
+    model = env.sim.compile_model((action.actuators.default_range, default_query))
+    control_ranges = action.actuators.default_range.resolve(model, context="action bounds")
+    default = default_query.resolve(model, context="action default")
+    reads = env.sim.compile_reads({"ctrl": action.actuators.ctrl})
+    env.reset()
+    env.step(torch.zeros((2, *env.action_space.shape), dtype=torch.float32))
+    reads.execute()
+    torch.testing.assert_close(reads["ctrl"], default.expand(2, -1), rtol=1e-7, atol=0)
 
-    state = env.init_state()
-    state = env.apply_action(np.zeros((2, env._num_action), dtype=np.float32), state)
-    env.sim_data.execute()
-    np.testing.assert_allclose(
-        env.sim_data["actuator_ctrls"], np.broadcast_to(env.default_angles, (2, env._num_action))
-    )
-
-    target_low = env.default_angles + action_scale * env.action_space.low
-    target_high = env.default_angles + action_scale * env.action_space.high
-    np.testing.assert_allclose(target_low, control_ranges[:, 0])
-    np.testing.assert_allclose(target_high, control_ranges[:, 1])
+    action_low = torch.as_tensor(env.action_space.low)
+    action_high = torch.as_tensor(env.action_space.high)
+    target_low = default + action.action_scale * action_low
+    target_high = default + action.action_scale * action_high
+    torch.testing.assert_close(target_low, control_ranges[:, 0], rtol=1e-7, atol=0)
+    torch.testing.assert_close(target_high, control_ranges[:, 1], rtol=1e-7, atol=0)

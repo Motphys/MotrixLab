@@ -13,7 +13,7 @@ from motrix_env_core.config.scene.urdf import UrdfFileCfg
 
 mj = pytest.importorskip("mujoco")
 
-from motrix_env_mujoco.compiler import build_mujoco_spec  # noqa: E402
+from motrix_env_mujoco.compiler import MuJoCoSceneCompiler  # noqa: E402
 
 
 @pytest.fixture(params=["mjcf", "urdf"])
@@ -54,7 +54,7 @@ def test_two_bodies_resolve_site_parent_by_owning_body(tmp_path):
             model=MjcfFileCfg(file=_write_link_model(tmp_path, "r.xml", "tool")), base_link_name="tool", prefix="b_"
         )
 
-    spec = build_mujoco_spec(SceneCfg(objs=Objects()))
+    spec = MuJoCoSceneCompiler().build_spec(SceneCfg(objs=Objects()))
     assert spec.site("a_optical").parent.name == "a_base"
     assert spec.site("b_second").parent.name == "b_tool"
 
@@ -72,10 +72,10 @@ def test_two_bodies_with_same_link_name_require_decorated_parent(tmp_path):
 
     objs = Objects()
     with pytest.raises(ValueError, match="multiple attached bodies"):
-        build_mujoco_spec(SceneCfg(objs=objs))
+        MuJoCoSceneCompiler().build_spec(SceneCfg(objs=objs))
 
     objs.optical.parent_link_name = "b_base"
-    spec = build_mujoco_spec(SceneCfg(objs=objs))
+    spec = MuJoCoSceneCompiler().build_spec(SceneCfg(objs=objs))
     assert spec.site("optical").parent.name == "b_base"
 
 
@@ -88,7 +88,7 @@ def _write_link_model(tmp_path, filename, link):
 
 
 def test_mounts_before_attach_with_decorated_name_and_xyzw_rotation(scene):
-    spec = build_mujoco_spec(scene)
+    spec = MuJoCoSceneCompiler().build_spec(scene)
     site = spec.site("p_optical")
     assert site.parent.name == "p_base"
     np.testing.assert_allclose(site.pos, [0.1, 0.2, 0.3])
@@ -101,7 +101,7 @@ def test_mounts_before_attach_with_decorated_name_and_xyzw_rotation(scene):
 def test_site_rejects_unknown_parent(scene):
     scene.objs.optical.parent_link_name = "missing"
     with pytest.raises(ValueError, match="parent link"):
-        build_mujoco_spec(scene)
+        MuJoCoSceneCompiler().build_spec(scene)
 
 
 def test_site_does_not_replace_imported_site(scene):
@@ -112,7 +112,7 @@ def test_site_does_not_replace_imported_site(scene):
 
     scene.objs = Objects()
     with pytest.raises(ValueError, match="already exist"):
-        build_mujoco_spec(scene)
+        MuJoCoSceneCompiler().build_spec(scene)
 
 
 def test_mjcf_model_level_sites_are_applied_and_decorated(tmp_path):
@@ -127,7 +127,7 @@ def test_mjcf_model_level_sites_are_applied_and_decorated(tmp_path):
             prefix="p_",
         )
 
-    spec = build_mujoco_spec(SceneCfg(objs=Objects()))
+    spec = MuJoCoSceneCompiler().build_spec(SceneCfg(objs=Objects()))
     assert spec.site("p_marker").parent.name == "p_base"
 
 
@@ -144,4 +144,4 @@ def test_raycast_camera_is_explicitly_unsupported(scene):
 
     scene.sensors = Sensors()
     with pytest.raises(NotImplementedError, match="MuJoCo does not support RaycastCameraSensorCfg"):
-        build_mujoco_spec(scene)
+        MuJoCoSceneCompiler().build_spec(scene)

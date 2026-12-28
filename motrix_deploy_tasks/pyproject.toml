@@ -4,16 +4,16 @@ build-backend = "uv_build"
 
 [project]
 name = "motrix-deploy-tasks"
-version = "0.5.0"
+version = "0.6.0"
 description = "Concrete policy deployment tasks for MotrixLab."
 authors = [{ name = "Motphys", email = "developers@motphys.com" }]
 requires-python = ">=3.10,<3.14"
 readme = "README.md"
 license = "Apache-2.0"
 dependencies = [
-    "motrix-deploy==0.5.0",
-    "motrix-env-core==0.5.0",
-    "motrix-robots==0.5.0",
+    "motrix-deploy==0.6.0",
+    "motrix-env-core==0.6.0",
+    "motrix-robots==0.6.0",
     "hydra-core>=1.3,<1.4",
     "numpy>=1.26",
 ]
@@ -22,10 +22,12 @@ dependencies = [
 "go2_walk/v1" = "motrix_deploy_tasks.tasks.go2_walk:Go2WalkDeployTask"
 "g1_wbt/v1" = "motrix_deploy_tasks.tasks.g1_wbt:G1WbtDeployTask"
 "g1_walk/v1" = "motrix_deploy_tasks.tasks.g1_walk:G1WalkDeployTask"
+"piper_reach/v1" = "motrix_deploy_tasks.tasks.piper_reach:PiperReachDeployTask"
 
 [project.entry-points."motrix_deploy.envs"]
 flat = "motrix_deploy_tasks.envs.flat:build_scene"
 rough = "motrix_deploy_tasks.envs.rough:build_scene"
+piper_workbench = "motrix_robots.piper:build_workbench_scene"
 
 [project.entry-points."motrix_deploy.programs"]
 g1-hot-swapping = "motrix_deploy_tasks.programs.g1_hot_swapping:create_program"

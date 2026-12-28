@@ -1,22 +1,15 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared G1 whole-body tracking configuration."""
+"""Shared G1 whole-body tracking assembly."""
 
-from dataclasses import InitVar
 from pathlib import Path
 
 from motrix_robots.unitree import UnitreeG129Dof
 
 from motrix_env_core.base import SimCfg
-from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
-from motrix_env_core.mdp.rewards import ActionRateRewardCfg
-from motrix_env_core.sim import BodyLinkNetContactForceQuery
-from motrix_envs.config.scene import StandardSceneCfg, StandardSceneObjsCfg
-from motrix_envs.locomotion.wbt.cfg import CommandsCfg, RewardsCfg, TerminationsCfg, WbtEnvCfg
-from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommandCfg
-from motrix_envs.locomotion.wbt.mdp.terminations import BadBodyZTerminationCfg
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg, make_wbt_env_cfg
 
 MOTION_DIR = Path(__file__).resolve().parent.parent / "assets" / "motion" / "g1"
 G1_TRACKED_BODY_NAMES = (
@@ -37,43 +30,30 @@ G1_TRACKED_BODY_NAMES = (
 )
 
 
-@configclass(kw_only=True)
-class G1WbtEnvCfg(WbtEnvCfg):
-    """Whole-body tracking configuration specialized for Unitree G1."""
+G1_END_EFFECTOR_NAMES = (
+    "left_ankle_roll_link",
+    "right_ankle_roll_link",
+    "left_wrist_yaw_link",
+    "right_wrist_yaw_link",
+)
 
-    motion_files: InitVar[tuple[str, ...] | None] = None
-    commands: CommandsCfg = CommandsCfg(motion=WbtMotionCommandCfg())
-    sim: SimCfg = SimCfg(dt=0.005, solver_iterations=3)
-    scene: StandardSceneCfg = StandardSceneCfg(
-        system_camera=SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0),
-        objs=StandardSceneObjsCfg(robot=UnitreeG129Dof()),
-    )
-    rewards: RewardsCfg = RewardsCfg(action_rate_l2=ActionRateRewardCfg(weight=-0.5))
-    terminations: TerminationsCfg = TerminationsCfg(
-        bad_body_z=BadBodyZTerminationCfg(
-            threshold=0.25,
-            body_names=(
-                "left_ankle_roll_link",
-                "right_ankle_roll_link",
-                "left_wrist_yaw_link",
-                "right_wrist_yaw_link",
-            ),
+
+def make_g1_wbt_cfg(*, motion_files: tuple[str, ...] = ()) -> WbtEnvCfg:
+    """Assemble the G1 robot, motion dependencies and tracking recipe."""
+    cfg = make_wbt_env_cfg(
+        UnitreeG129Dof(),
+        tracked_body_names=G1_TRACKED_BODY_NAMES,
+        reference_body_name="torso_link",
+        motion_files=motion_files,
+        bad_body_names=G1_END_EFFECTOR_NAMES,
+        exclude_contact_links=(
+            "left_wrist_yaw_link",
+            "right_wrist_yaw_link",
+            "left_ankle_roll_link",
+            "right_ankle_roll_link",
         ),
     )
-
-    def __post_init__(self, motion_files: tuple[str, ...] | None) -> None:
-        super().__post_init__()
-        if motion_files is not None:
-            self.commands.motion.motion_files = motion_files
-        self._set_tracked_body_names(G1_TRACKED_BODY_NAMES)
-        self.commands.motion.reference_body_name = "torso_link"
-
-        self.queries.data["undesired_contact_forces"] = BodyLinkNetContactForceQuery(
-            body=self.scene.objs.robot.resolved_base_link_name,
-            exclude_links=(
-                "left_wrist_yaw_link",
-                "right_wrist_yaw_link",
-                "left_ankle_roll_link",
-                "right_ankle_roll_link",
-            ),
-        )
+    cfg.sim = SimCfg(dt=0.005, solver_iterations=3)
+    cfg.scene.system_camera = SystemCameraCfg(distance=6.0, elevation=-20.0, azimuth=180.0)
+    cfg.rewards["action_rate_l2"].weight = -0.5
+    return cfg

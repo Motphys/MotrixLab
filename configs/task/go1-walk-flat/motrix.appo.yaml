@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /task/go2-walk-flat/motrix.appo@_global_
+  - _self_
+
+task:
+  env: go1-walk-flat

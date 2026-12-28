@@ -22,6 +22,8 @@ known-first-party = [
     "motrix_deploy_tasks",
     "motrix_env_core",
     "motrix_env_motrixsim",
+    "motrix_env_motrixsim_common",
+    "motrix_env_motrixsim_warp",
     "motrix_env_mujoco",
     "motrix_envs",
     "motrix_rl",

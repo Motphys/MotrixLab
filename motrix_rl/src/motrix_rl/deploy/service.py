@@ -48,6 +48,12 @@ def export_deploy_run(
         atol=atol,
         rtol=rtol,
     )
+    if exported.report.extra_inputs or exported.report.extra_outputs:
+        # The onnx/v1 policy component feeds one observation tensor per step and
+        # returns one action tensor, so it cannot run a policy with further step tensors.
+        raise ValueError(
+            "deployment policy component 'onnx/v1' is stateless and cannot wrap a policy with further step tensors"
+        )
     policy_bytes = exported.model_bytes
     input_spec = _deployment_tensor_spec(
         exported.report.input_spec,

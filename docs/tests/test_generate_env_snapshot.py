@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import importlib.util
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,10 +92,12 @@ def test_validate_options_rejects_invalid_values(args, message):
 
 def test_generate_snapshot_initializes_registered_env(monkeypatch, tmp_path):
     class FakeArrayEnv:
-        pass
+        device_context = staticmethod(nullcontext)
+
+        def reset(self) -> None:
+            self.initialized = True
 
     env = FakeArrayEnv()
-    env.init_state = lambda: setattr(env, "initialized", True)
     monkeypatch.setattr(generate_env_snapshot, "ArrayEnv", FakeArrayEnv)
     make_calls = []
     snapshot_calls = []
@@ -138,7 +141,9 @@ def test_generate_snapshot_requires_force_to_overwrite_existing_image(monkeypatc
     assert make_calls == []
 
     class FakeArrayEnv:
-        def init_state(self):
+        device_context = staticmethod(nullcontext)
+
+        def reset(self) -> None:
             pass
 
     env = FakeArrayEnv()

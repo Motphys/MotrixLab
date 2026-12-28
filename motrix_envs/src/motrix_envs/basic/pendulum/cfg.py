@@ -1,9 +1,8 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import os
-
-import numpy as np
 
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
@@ -33,4 +32,4 @@ class PendulumEnvCfg(DirectEnvCfg):
     # -- docs-tag-end: pendulum-env-cfg --
 
     def __post_init__(self):
-        self.cosing_bound = float(np.cos(np.deg2rad(self.angle_bound)))
+        self.cosing_bound = math.cos(math.radians(self.angle_bound))

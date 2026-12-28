@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from motrix_rl.console import EpisodeWindow, PanelClock, RateTracker, ScalarWindow, TimingWindow
+from motrix_rl.console.data import EpisodeWindow, PanelClock, RateTracker, ScalarWindow
 
 
 def test_panel_clock_uses_monotonic_start() -> None:
@@ -26,15 +26,6 @@ def test_episode_window_keeps_bounded_recent_values_and_total_count() -> None:
     assert stats.mean_return == 4.0
     assert stats.mean_length == 40.0
     assert stats.episodes == 3
-
-
-def test_timing_window_reports_mean_milliseconds_and_resets() -> None:
-    window = TimingWindow()
-    window.add("learn", 0.1)
-    window.add("learn", 0.3)
-    assert window.mean_ms("learn") == 200.0
-    window.reset()
-    assert window.mean_ms("learn") == 0.0
 
 
 def test_scalar_window_drains_means_and_ranges() -> None:

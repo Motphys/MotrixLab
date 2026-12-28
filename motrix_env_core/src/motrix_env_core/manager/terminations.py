@@ -5,28 +5,43 @@ from __future__ import annotations
 
 import abc
 from collections.abc import Callable
-from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args
+from motrix_env_core.config.manager import manager_group_to_dict
+from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.functional import bind_functional_params
+from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
 
-if TYPE_CHECKING:
-    from motrix_env_core.manager.env import ManagerEnv
+
+def time_out(ctx: ManagerContext) -> torch.Tensor:
+    """Flag the transition reaching the episode limit, before ArrayEnv increments its clock."""
+    if not ctx.max_episode_steps:
+        return torch.zeros_like(ctx.episode_steps, dtype=torch.bool)
+    return ctx.episode_steps >= ctx.max_episode_steps - 1
 
 
-@dataclass(frozen=True, slots=True, init=False)
-class TerminationTerm(BaseTerm):
+@dataclass(slots=True, init=False)
+class TerminationTerm(BaseTerm[Callable[..., torch.Tensor]]):
     """Termination dispatch invocation with manager-allocated metric names."""
 
     metric_names: tuple[str, ...]
+    time_out: bool
 
-    def __init__(self, dispatch: Callable[..., bool], *args: Any, metric_names: tuple[str, ...] = ()) -> None:
-        object.__setattr__(self, "metric_names", tuple(metric_names))
-        BaseTerm.__init__(self, dispatch, *args)
+    def __init__(
+        self,
+        dispatch: Callable[..., torch.Tensor],
+        *args: Any,
+        metric_names: tuple[str, ...] = (),
+        time_out: bool = False,
+        kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        self.time_out = time_out
+        self.metric_names = tuple(metric_names)
+        BaseTerm.__init__(self, dispatch, *args, kwargs=kwargs)
 
     def __post_init__(self) -> None:
         BaseTerm.__post_init__(self)
@@ -38,16 +53,30 @@ class TerminationTerm(BaseTerm):
 
 @configclass(kw_only=True)
 class TerminationTermCfg(abc.ABC):
-    """Configuration that creates one immutable termination term.
+    """Configuration that creates one environment-local termination term."""
 
-    Terms that read simulator state may declare their queries by overriding
-    :meth:`required_sim_queries`; declarations are merged into the compiled
-    read set like task-declared queries.
-    """
+    time_out: bool = False
+    """Route this condition to truncated rather than terminated."""
 
     @abc.abstractmethod
     def __call__(self, ctx: BuildContext) -> TerminationTerm:
         """Assemble the runtime term dispatched by the torch executor."""
+
+
+@configclass(kw_only=True)
+class FuncTerminationCfg(TerminationTermCfg):
+    """Declare a batched termination function called as ``func(ctx, **params)``."""
+
+    func: Callable[..., torch.Tensor]
+    params: dict[str, Any] = field(default_factory=dict)
+    metric_names: tuple[str, ...] = ()
+
+    def __call__(self, ctx: BuildContext) -> TerminationTerm:
+        return TerminationTerm(
+            self.func,
+            metric_names=self.metric_names,
+            kwargs=bind_functional_params(self.func, self.params),
+        )
 
 
 @configclass
@@ -56,50 +85,41 @@ class ManagerTerminationsCfg:
 
     def to_dict(self) -> dict[str, TerminationTermCfg]:
         """Return termination configs keyed by their declaration names."""
-        term_cfgs: dict[str, TerminationTermCfg] = {}
-        for term_field in fields(self):
-            term_cfg = getattr(self, term_field.name)
-            if not isinstance(term_cfg, TerminationTermCfg):
-                raise TypeError(
-                    f"Manager termination {term_field.name!r} must be a TerminationTermCfg, "
-                    f"got {type(term_cfg).__name__}."
-                )
-            term_cfgs[term_field.name] = term_cfg
-        return term_cfgs
+        return manager_group_to_dict(self, ManagerTerminationsCfg, TerminationTermCfg, label="termination")
 
 
 class TerminationManager:
     """Create and own configured termination terms."""
 
-    def __init__(self, cfg: dict[str, TerminationTermCfg], env: ManagerEnv) -> None:
-        self._env = env
+    def __init__(self, cfg: dict[str, TerminationTermCfg], context: BuildContext) -> None:
         self._terms: dict[str, TerminationTerm] = {}
-        self._initialize(cfg)
+        self.terminated = torch.zeros(context.num_envs, dtype=torch.bool)
+        self.metrics: dict[str, torch.Tensor] = {}
+        self._initialize(cfg, context)
+        # The evaluate kernel and published metric views use declaration order.
+        self.term_masks = torch.empty((context.num_envs, len(self._terms)), dtype=torch.bool)
 
-    def _initialize(self, cfg: dict[str, TerminationTermCfg]) -> None:
-        termination_types: dict[type[TerminationTermCfg], str] = {}
+    def _initialize(self, cfg: dict[str, TerminationTermCfg], context: BuildContext) -> None:
         for name, term_cfg in cfg.items():
-            existing_name = termination_types.get(type(term_cfg))
-            if existing_name is not None:
-                raise ValueError(
-                    f"Termination config type {type(term_cfg).__name__} is used by both "
-                    f"{existing_name!r} and {name!r}; each configured termination type must be unique."
-                )
-            termination_types[type(term_cfg)] = name
-            created = term_cfg(self._env.build_context())
+            try:
+                created = term_cfg(context)
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"Manager term termination.{name}: {error}") from error
             if not isinstance(created, TerminationTerm):
                 raise TypeError(
                     f"Manager termination {name} __call__() must return TerminationTerm, got {type(created).__name__}."
                 )
             canonical_args = canonicalize_term_args(created.args, context=f"Manager term termination.{name}")
             for metric_name in created.metric_names:
-                if metric_name in self._env.metrics:
+                if metric_name in self.metrics:
                     raise ValueError(f"Duplicate per-environment metric name: {metric_name!r}")
-                self._env.metrics[metric_name] = torch.empty((self._env.num_envs, 1), dtype=torch.float32)
+                self.metrics[metric_name] = torch.empty((context.num_envs, 1), dtype=torch.float32)
             self._terms[name] = TerminationTerm(
                 created.dispatch,
                 *canonical_args,
                 metric_names=created.metric_names,
+                time_out=term_cfg.time_out,
+                kwargs=canonicalize_term_kwargs(created.kwargs, context=f"Manager term termination.{name}"),
             )
 
     @property

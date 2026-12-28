@@ -1,8 +1,9 @@
 # @package _global_
-# Task go2-walk-flat: skrl.ppo shared training recipe.
+
 defaults:
   - /algo_base@algo: skrl.ppo
   - _self_
+
 task:
   env: go2-walk-flat
   rllib: skrl
@@ -12,29 +13,35 @@ num_envs: 1024
 play_num_envs: 16
 seed: 1
 checkpoint:
-  interval: 100
+  interval: 1200
 algo:
   models:
-    value:
-      hiddens:
-        - 512
-        - 256
-        - 128
-    policy:
-      initial_log_std: -0.6931471805599453
-      hiddens:
-        - 512
-        - 256
-        - 128
     separate: true
+    policy:
+      initial_log_std: 0.0
+      hiddens: [256, 128, 64]
+      hidden_activation: [elu]
+    value:
+      hiddens: [256, 128, 64]
+      hidden_activation: [elu]
   agent:
     rollouts: 24
-    mini_batches: 4
     learning_epochs: 5
-    learning_rate: 0.0003
+    mini_batches: 4
+    discount_factor: 0.99
+    lam: 0.95
+    learning_rate: 0.001
+    learning_rate_scheduler: KLAdaptiveLR
     learning_rate_scheduler_kwargs:
       kl_threshold: 0.01
-    entropy_loss_scale: 0.001
+    entropy_loss_scale: 0.01
     value_loss_scale: 1.0
+    grad_norm_clip: 1.0
+    ratio_clip: 0.2
+    value_clip: 0.2
+    # This recipe trains without input/value normalization.
+    observation_preprocessor: null
+    state_preprocessor: null
+    value_preprocessor: null
   trainer:
-    timesteps: 12000
+    timesteps: 24000

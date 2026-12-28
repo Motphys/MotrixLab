@@ -3,7 +3,7 @@
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 
 import pytest
 from motrix_robots.unitree import UnitreeGo2Robot
@@ -14,16 +14,16 @@ from motrix_env_core import registry
 
 
 def test_default_view_target_is_cartpole(monkeypatch):
-    env = Mock(spec=view.ArrayEnv)
+    env = MagicMock(spec=view.ArrayEnv)
     make_calls = []
     run_calls = []
 
-    def make(name, *, num_envs):
+    def make(name, *, num_envs, mode, sim, sim_device):
         make_calls.append((name, num_envs))
         return env
 
     monkeypatch.setattr(view.registry, "make", make)
-    monkeypatch.setattr(view, "_run_np", run_calls.append)
+    monkeypatch.setattr(view, "_run_env", run_calls.append)
 
     view.run(ViewConfig())
 
@@ -65,6 +65,7 @@ def test_robot_view_passes_mujoco_backend(monkeypatch):
     [
         (ViewConfig(env="cartpole", robot="go2"), "mutually exclusive"),
         (ViewConfig(robot="go2", num_envs=2), "num_envs"),
+        (ViewConfig(robot="go2", sim_device="cuda"), "sim_device"),
     ],
 )
 def test_robot_view_rejects_incompatible_options(cfg, message):

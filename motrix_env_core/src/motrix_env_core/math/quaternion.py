@@ -245,9 +245,11 @@ def get_euler_xyz(q):
     return roll, pitch, yaw
 
 
-def get_yaw(quat):
-    _, _, yaw = get_euler_xyz(quat)
-    return yaw
+def get_yaw(quat: np.ndarray | _torch.Tensor) -> np.ndarray | _torch.Tensor:
+    """Extract z-up yaw in radians from ``(..., 4)`` unit xyzw quaternions."""
+    xp = _array_namespace(quat)
+    x, y, z, w = (quat[..., i] for i in range(4))
+    return xp.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 def from_yaw(yaw):
@@ -274,19 +276,20 @@ def from_angle_axis(angle, axis):
             (a leading ``(3,)`` axis broadcasts against batched angles).
 
     Returns:
-        Unit quaternion(s) in (x, y, z, w) format.
+        Unit quaternion(s) in (x, y, z, w) format. The angle and axis batch
+        dimensions broadcast together. A single rotation has shape ``(1, 4)``.
     """
+    if isinstance(axis, _torch.Tensor) and not isinstance(angle, _torch.Tensor):
+        angle = _torch.as_tensor(angle, device=axis.device)
     xp = _array_namespace(angle, axis)
     angle = xp.asarray(angle)
     if angle.ndim == 0:
         angle = angle[xp.newaxis]
-    # Torch concat requires matching dtypes; angles and axes commonly differ.
-    axis = xp.asarray(axis, dtype=angle.dtype)
-    axis = _normalize(xp, axis)
-    if axis.ndim == 1:
-        axis = axis[xp.newaxis, :]
     half = angle / 2.0
-    quat = xp.concat((axis * xp.sin(half)[..., xp.newaxis], xp.cos(half)[..., xp.newaxis]), axis=-1)
+    axis = _normalize(xp, xp.asarray(axis, dtype=half.dtype))
+    xyz = axis * xp.sin(half)[..., xp.newaxis]
+    w = xp.broadcast_to(xp.cos(half), xyz.shape[:-1])
+    quat = xp.concat((xyz, w[..., xp.newaxis]), axis=-1)
     return _normalize(xp, quat)
 
 

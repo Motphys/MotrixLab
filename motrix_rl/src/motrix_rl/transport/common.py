@@ -49,7 +49,7 @@ from torch import nn
 
 def _shared(shape, dtype) -> torch.Tensor:
     """Allocate a zero-initialized CPU tensor in shared memory (usable across spawn children)."""
-    return torch.zeros(shape, dtype=dtype).share_memory_()
+    return torch.zeros(shape, dtype=dtype, device="cpu").share_memory_()
 
 
 # ---------------------------------------------------------------- control block

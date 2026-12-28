@@ -63,7 +63,9 @@ def test_best_policy_missing_manifest_artifact_raises(tmp_path):
         checkpoints.best_policy(metadata, tmp_path)
 
 
-def test_train_result_finds_motrix_fastsac_policy(tmp_path):
+def test_train_result_finds_motrix_fastsac_policy(tmp_path, monkeypatch):
+    from motrix_rl import runner
+
     run = runs.create_run_context(
         env_name="cartpole",
         rllib="motrix",
@@ -71,6 +73,7 @@ def test_train_result_finds_motrix_fastsac_policy(tmp_path):
         algo="fastsac",
         seed=None,
         checkpoint_format="pt",
+        sim_device="cuda",
         runs_root=tmp_path,
     )
     expected = run.checkpoint_dir / "policy.pt"
@@ -86,6 +89,18 @@ def test_train_result_finds_motrix_fastsac_policy(tmp_path):
     result = TrainResult(run=run)
 
     assert result.find_best_policy() == expected
+    runs.annotate_run(run.run_dir, sim_device="cuda:1")
+
+    class Replay:
+        def play(self, policy):
+            assert Path(policy) == expected
+
+    def create_handle(replay_run, **kwargs):
+        assert replay_run.metadata.sim_device == "cuda:1"
+        return Replay()
+
+    monkeypatch.setattr(runner, "create_run_handle", create_handle)
+    result.play(render=None)
 
 
 def test_best_policy_prefers_manifest_best_policy(tmp_path):

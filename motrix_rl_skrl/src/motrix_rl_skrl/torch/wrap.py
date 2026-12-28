@@ -10,8 +10,7 @@ from skrl.envs.wrappers.torch import Wrapper as SkrlWrapper
 from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
 from motrix_env_core.sim.backend import SimRenderer
-from motrix_rl.device import resolve_default_device
-from motrix_rl.utils import env_infos
+from motrix_rl.device import index_cuda_device, resolve_training_device
 
 
 class SkrlTorchEnvWrap(SkrlWrapper):
@@ -19,26 +18,28 @@ class SkrlTorchEnvWrap(SkrlWrapper):
     Wrap a Motrix ArrayEnv (Direct or Manager frontend) for skrl (PyTorch)
 
     The environment exposes torch state and consumes torch actions; the
-    wrapper only moves tensors onto the training device.
+    wrapper flattens observations for SKRL memory and moves them onto the training device.
     """
 
+    # Owners reset explicitly before reading observation spaces or building models.
     _env: ArrayEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
-    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None):
+    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
         super().__init__(env)
-        # skrl's fallback for device-less envs is cuda-else-cpu; resolve with
-        # the shared cuda -> mps -> cpu policy so Apple Silicon trains on MPS.
-        # CUDA is normalized to an explicit index: skrl realizes tensors on
-        # cuda:<current>, and torch.device("cuda") != torch.device("cuda:0").
-        if not hasattr(env, "device"):
-            device = resolve_default_device()
-            self._device = torch.device("cuda", torch.cuda.current_device()) if device.type == "cuda" else device
-        self._renderer = create_renderer(env, render)
+        # Keep CUDA rollouts on the simulator GPU. CPU simulation uses the
+        # project's default learning device (CUDA, MPS, or CPU).
+        self._device = index_cuda_device(resolve_training_device(env.device))
+        with self._env.device_context():
+            self._renderer = create_renderer(env, render)
 
     def reset(self) -> tuple[torch.Tensor, Any]:
-        state = self._env.init_state()
-        return state.obs.policy.to(device=self.device, dtype=torch.float32), env_infos(state)
+        with self._env.device_context():
+            state = self._env.reset()
+        return state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32), {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+        }
 
     def step(
         self, actions: torch.Tensor
@@ -49,26 +50,35 @@ class SkrlTorchEnvWrap(SkrlWrapper):
         torch.Tensor,
         Any,
     ]:
-        state = self._env.step(torch.as_tensor(actions, dtype=torch.float32).detach().cpu())
+        with self._env.device_context():
+            state = self._env.step(torch.as_tensor(actions, dtype=torch.float32, device=self._env.device).detach())
+        infos = {
+            "Reward": state.reward_terms,
+            "metrics": state.process_metrics(),
+            "episode_metrics": state.episode_metrics,
+        }
         return (
-            state.obs.policy.to(device=self.device, dtype=torch.float32),
+            state.obs.policy.flatten(1).to(device=self.device, dtype=torch.float32),
             state.reward.reshape(-1, 1).to(device=self.device, dtype=torch.float32),
             state.terminated.reshape(-1, 1).to(device=self.device, dtype=torch.bool),
             state.truncated.reshape(-1, 1).to(device=self.device, dtype=torch.bool),
-            env_infos(state),
+            infos,
         )
 
     def state(self) -> torch.Tensor:
-        return self._env.state.obs.value_or_policy.to(device=self.device, dtype=torch.float32)
+        return self._env.state.obs.value_or_policy.flatten(1).to(device=self.device, dtype=torch.float32)
 
     def render(self, *args, **kwargs) -> bool | None:
         if self._renderer is None:
             return None
-        return self._renderer.render()
+        with self._env.device_context():
+            return self._renderer.render()
 
     def close(self) -> None:
         if self._renderer is not None:
-            self._renderer.close()
+            with self._env.device_context():
+                self._renderer.close()
+                self._renderer = None
 
     @property
     def num_envs(self) -> int:

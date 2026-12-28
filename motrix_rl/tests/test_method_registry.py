@@ -9,7 +9,6 @@ from motrix_env_core.renderer import RenderConfig
 from motrix_rl import frameworks, runs
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.frameworks import RlFramework
-from motrix_rl.method import RlMethod, parse_method
 from motrix_rl.result import TrainResult
 
 
@@ -36,22 +35,6 @@ def _create_context(run, *, rl_cfg, **kwargs):
     )
 
 
-def test_parse_method_prefers_rllib_algo_form():
-    assert parse_method("skrl.ppo") == RlMethod(rllib="skrl", algo="ppo")
-    assert parse_method("rslrl.ppo") == RlMethod(rllib="rslrl", algo="ppo")
-    assert parse_method("motrix.fastsac") == RlMethod(rllib="motrix", algo="fastsac")
-
-
-def test_parse_method_supports_deprecated_rllib_shorthand():
-    assert parse_method("ppo", deprecated_rllib="skrl") == RlMethod(rllib="skrl", algo="ppo")
-
-    with pytest.raises(ValueError, match="conflicts"):
-        parse_method("skrl.ppo", deprecated_rllib="rslrl")
-
-    with pytest.raises(ValueError, match="rllib.algo"):
-        parse_method("ppo")
-
-
 def test_frameworks_register_provider(monkeypatch):
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
@@ -59,7 +42,6 @@ def test_frameworks_register_provider(monkeypatch):
     provider = _UnitProvider("skrl", "torch", "unit")
     _register_unit_provider(provider)
 
-    assert frameworks.agent_exists("skrl", "unit", "torch")
     assert frameworks.get_agent_provider("skrl", "unit", "torch") is provider
 
 
@@ -88,6 +70,7 @@ def test_framework_rejects_backend_config_type_mismatch():
 
 
 def test_frameworks_create_standard_trainer(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "default")
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
     provider = _UnitProvider("skrl", "torch", "unit")
@@ -121,6 +104,7 @@ def test_frameworks_create_standard_trainer(monkeypatch, tmp_path):
     assert trainer.trainer.args[0].seed == 7
     assert trainer.trainer.args[0].rl_cfg == _UnitCfg(value=4)
     assert trainer.trainer.args[0].resume_from == "checkpoint.pt"
+    assert trainer.trainer.args[0].cpu_scheduling.placement == "default"
 
 
 def test_frameworks_pass_trainer_context(monkeypatch, tmp_path):
@@ -304,3 +288,41 @@ class _UnitProvider(frameworks.AgentProvider[_UnitCfg]):
 
 class _OtherUnitProvider(_UnitProvider):
     config_type = _OtherUnitCfg
+
+
+@pytest.mark.parametrize("lanes", [1, 32])
+def test_provider_budget_counts_batched_control_steps(monkeypatch, tmp_path, lanes):
+    from dataclasses import replace
+
+    from motrix_env_core import registry
+    from motrix_env_core.config.scene import SceneCfg
+    from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+
+    class BudgetProvider(_UnitProvider):
+        def total_env_steps(self, config: _UnitCfg, num_envs: int) -> int:
+            return config.value * num_envs
+
+    monkeypatch.setattr(frameworks, "_frameworks", {})
+    monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
+    monkeypatch.setattr(registry, "_envs", {})
+    monkeypatch.setattr(registry, "_discover_envs", lambda: None)
+
+    @registry.envcfg("budget-demo")
+    def budget_demo() -> ManagerBasedEnvCfg:
+        return ManagerBasedEnvCfg(scene=SceneCfg())
+
+    registry.env("budget-demo")(ManagerEnv)
+    _register_unit_provider(BudgetProvider("skrl", "torch", "unit"))
+    run = runs.create_run_context(
+        env_name="budget-demo",
+        rllib="skrl",
+        train_backend="torch",
+        algo="unit",
+        seed=1,
+        checkpoint_format="pt",
+        runs_root=tmp_path,
+    )
+    context = replace(_create_context(run, rl_cfg=_UnitCfg(value=710)), num_envs=lanes)
+    trainer = frameworks.create_trainer(context).trainer
+    assert trainer.context.resolve_env().env_cfg.max_common_steps == 710
+    assert registry.resolve("budget-demo").env_cfg.max_common_steps == 0

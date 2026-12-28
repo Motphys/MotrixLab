@@ -107,7 +107,7 @@ class CommandBinding(ABC, Generic[CommandT]):
 
 ### Task-specific Binding
 
-`RandomPlanarVelocityBinding` 位于 `motrix_envs.locomotion.quadruped.velocity_command`。它从训练配置的 lower/upper
+`RandomPlanarVelocityBinding` 位于 `motrix_envs.locomotion.quadruped.walk.velocity_command`。它从训练配置的 lower/upper
 范围独立采样每个环境，并按 `standing_probability` 将部分 command 设为零。随机分布和 standing sampling 是四足
 训练语义，因此随四足任务 package 提供。
 

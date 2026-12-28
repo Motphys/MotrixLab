@@ -3,7 +3,7 @@
 
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import gymnasium as gym
@@ -20,13 +20,14 @@ from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
 from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import ModelQuery
-from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend
+from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
+from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModel
-from motrix_env_core.sim.read import PhysicsReadProgram
+from motrix_env_core.sim.read import ReadProgram
 from motrix_env_core.sim.registry import register_sim_backend
 
 
-class _EmptyReadProgram(PhysicsReadProgram):
+class _EmptyReadProgram(ReadProgram):
     """Serves an empty declared query set."""
 
     @property
@@ -57,6 +58,10 @@ class _FakeRegistryBackend(SimBackend):
         self.num_envs = num_envs
 
     @property
+    def entity_map(self) -> SceneEntityMap:
+        return SceneEntityMap()
+
+    @property
     def num_dof_pos(self) -> int:
         return 0
 
@@ -71,18 +76,11 @@ class _FakeRegistryBackend(SimBackend):
     def step(self, substeps: int, result: torch.Tensor | None = None) -> None:
         pass
 
-    @property
-    def model_compiler(self):
-        return self
+    def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
+        del queries
+        return SimModel(entity_map=SceneEntityMap(), query_values={})
 
-    def compile(self, scene, queries: Mapping[str, ModelQuery]) -> SimModel:
-        del scene, queries
-        return SimModel(
-            actuators=(),
-            init_dof_pos=np.zeros((0,), dtype=np.float32),
-        )
-
-    def compile_reads(self, queries) -> PhysicsReadProgram:
+    def _compile_reads(self, queries) -> ReadProgram:
         assert not queries
         return _EmptyReadProgram()
 
@@ -188,9 +186,10 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
     @configclass
     class RenderEnvCfg(cfg_base):
         scene: SceneCfg = SceneCfg()
+        max_common_steps: int = 120
 
         def for_play(self):
-            return type(self)(max_episode_seconds=5.0)
+            return type(self)(max_episode_seconds=5.0, max_common_steps=self.max_common_steps)
 
     @registry.env(env_name)
     class RenderEnv(env_base):
@@ -207,7 +206,7 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
         def compute_transition(self, state):
             return state
 
-        def reset(self, env_ids):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     record = RecordConfig(width=640, height=480)
@@ -221,6 +220,8 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
     assert env.output_at_construction == (headless, record)
     assert env.output_at_construction[1] is record
     assert cfg.max_episode_seconds == (5.0 if mode == "play" else None)
+    assert cfg.max_common_steps == (0 if mode == "play" else 120)
+    assert spec.make().cfg_at_construction.max_common_steps == 120
     # Output requests belong to the rollout, not the reusable spec or task config.
     assert spec.make().output_at_construction == (False, None)
     assert not hasattr(cfg, "headless")
@@ -242,7 +243,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
         def compute_transition(self, state):
             return state
 
-        def reset(self, env_ids):
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     class BackendConstructionReached(Exception):
@@ -251,16 +252,68 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
     cfg_type = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
     cfg = cfg_type(scene=SceneCfg())
 
-    def factory(scene, sim, num_envs, *, render: RenderConfig):
-        assert render == RenderConfig(headless=headless, record=record)
-        assert render.record is record
-        assert scene is cfg.scene
-        raise BackendConstructionReached
+    class RenderBackend(_FakeRegistryBackend):
+        def __init__(self, scene, sim, num_envs, *, render: RenderConfig):
+            assert render == RenderConfig(headless=headless, record=record)
+            assert render.record is record
+            assert scene is cfg.scene
+            raise BackendConstructionReached
 
-    monkeypatch.setattr(sim_registry, "create_sim_backend", lambda name: factory)
+    factory = RenderBackend
+
+    monkeypatch.setattr(sim_registry, "get_sim_backend_type", lambda name: factory)
     env_type = DirectRenderEnv if workflow == "direct" else ManagerEnv
     with pytest.raises(BackendConstructionReached):
         env_type(cfg, backend="render-test", headless=headless, record=record)
+
+
+@pytest.mark.parametrize("workflow", ["direct", "manager"])
+@pytest.mark.parametrize("headless", [False, True])
+@pytest.mark.parametrize("use_spec", [False, True], ids=["registry", "build-spec"])
+def test_environment_creation_rejects_compile_only_backends(workflow, headless, use_spec, monkeypatch):
+    """Reject unsupported runtime selection before constructing or compiling a backend."""
+    from motrix_env_core.sim import registry as sim_registry
+
+    class CompileOnlyBackend(_FakeRegistryBackend):
+        name = "compile-only"
+        capabilities = SimBackendCapabilities(
+            env_creation=False,
+            env_creation_unavailable_reason="This backend only supports scene compilation.",
+        )
+
+        def __init__(self, scene: SceneCfg, sim, num_envs: int) -> None:
+            pytest.fail("Compile-only backend must not be constructed by an environment")
+
+    monkeypatch.setitem(sim_registry._sim_backends, "compile-only", lambda: CompileOnlyBackend)
+    env_name = "core-test-compile-only-env"
+    cfg_type = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
+    env_base = DirectEnv if workflow == "direct" else ManagerEnv
+
+    @registry.envcfg(env_name)
+    @configclass
+    class RuntimeEnvCfg(cfg_type):
+        scene: SceneCfg = SceneCfg()
+
+    @registry.env(env_name)
+    class RuntimeEnv(env_base):
+        observation_spec = property(lambda self: None)
+        action_space = property(lambda self: None)
+
+        def apply_action(self, actions, state):
+            pass
+
+        def compute_transition(self, state):
+            pass
+
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
+            pass
+
+    with pytest.raises(ValueError, match="Backend 'compile-only'.*cannot create a DirectEnv or ManagerEnv") as exc_info:
+        if use_spec:
+            registry.resolve(env_name, sim="compile-only").make(headless=headless)
+        else:
+            registry.make(env_name, sim="compile-only", headless=headless)
+    assert CompileOnlyBackend.capabilities.env_creation_unavailable_reason in str(exc_info.value)
 
 
 def test_custom_environment_can_be_registered_and_created_without_builtins():
@@ -278,6 +331,15 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
 
     @registry.env(env_name)
     class CustomEnv(DirectEnv[CustomEnvCfg]):
+        def __init__(self, cfg, num_envs=1, backend=None):
+            self.constructor_tensor = torch.empty(1)
+            super().__init__(cfg, num_envs, backend)
+            self.task_tensor = torch.empty(self.num_envs)
+
+        def _init_owned_state(self):
+            super()._init_owned_state()
+            self.initialization_tensor = torch.empty(1)
+
         @property
         def observation_spec(self) -> ObservationSpec:
             return ObservationSpec(
@@ -288,16 +350,30 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
         def action_space(self) -> gym.spaces.Box:
             return gym.spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
 
-        def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> ArrayEnvState:
+        def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
             return state
 
-        def compute_transition(self, state: ArrayEnvState) -> ArrayEnvState:
+        def compute_transition(self, state: ArrayEnvState) -> None:
             return state
 
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
-    env = registry.make(env_name, num_envs=2, sim="fake-registry")
+    with torch.device("meta"):
+        with pytest.raises(RuntimeError, match="rollout interrupted"):
+            env = registry.make(env_name, num_envs=2, sim="fake-registry")
+            assert torch.empty(0).device.type == "meta"
+            with env.device_context():
+                env.reset()
+                assert torch.empty(0).device == env.device
+                raise RuntimeError("rollout interrupted")
+        assert torch.empty(0).device.type == "meta"
+        assert env.constructor_tensor.device.type == "cpu"
+        assert env.initialization_tensor.device.type == "cpu"
+        assert env.task_tensor.device.type == "cpu"
+        bare_env = registry.EnvBuildSpec(CustomEnv, env.cfg, sim="fake-registry").make(num_envs=2)
+        assert bare_env.task_tensor.device.type == "cpu"
+        assert torch.empty(1).device.type == "meta"
 
     assert isinstance(env, CustomEnv)
     assert env.num_envs == 2
@@ -349,13 +425,13 @@ def test_direct_env_resolves_sim_backend_through_registry():
         def action_space(self) -> gym.spaces.Box:
             return gym.spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
 
-        def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> ArrayEnvState:
+        def apply_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:
             return state
 
-        def compute_transition(self, state: ArrayEnvState) -> ArrayEnvState:
+        def compute_transition(self, state: ArrayEnvState) -> None:
             return state
 
-        def reset(self, env_ids: torch.Tensor) -> None:
+        def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
     env = registry.make(env_name, num_envs=2, sim="fake-registry")
@@ -393,6 +469,26 @@ def _register_plugin_env(name):
     registry.env(name)(_PluginEnv)
 
 
+def test_resolve_validates_device_override_and_preserves_input(monkeypatch):
+    from motrix_env_core.sim import registry as sim_registry
+
+    class AcceleratedBackend(_FakeRegistryBackend):
+        device_type = "cuda"
+
+    monkeypatch.setattr(sim_registry, "_discovered", True)
+    monkeypatch.setattr(sim_registry, "_default_sim_backend", "fake-registry")
+    monkeypatch.setitem(sim_registry._sim_backends, "fake-gpu", lambda: AcceleratedBackend)
+
+    _register_plugin_env("device-override")
+    cfg = registry.make_env_config("device-override")
+    with pytest.raises(ValueError, match="sim_device"):
+        registry.resolve("device-override", cfg, sim_device="cuda:0")
+    assert registry.resolve("device-override", cfg, sim_device="cpu").sim_device == "cpu"
+    spec = registry.resolve("device-override", cfg, sim="fake-gpu", sim_device="cuda:2")
+    assert spec.sim_device == "cuda:2"
+    assert cfg.backend is None
+
+
 @pytest.mark.parametrize("query", ["contains", "config", "resolve", "make", "list"])
 def test_env_plugins_are_lazy_sorted_once_at_every_query_boundary(monkeypatch, query):
     calls = []
@@ -420,7 +516,7 @@ def test_env_plugins_are_lazy_sorted_once_at_every_query_boundary(monkeypatch, q
     elif query == "resolve":
         assert registry.resolve("plugin-a", env_cfg=_PluginEnvCfg()).env_cls is _PluginEnv
     elif query == "make":
-        cls, cfg = registry.make("plugin-a")
+        cls, cfg = registry.make("plugin-a", sim="fake-registry")
         assert cls is _PluginEnv
         assert isinstance(cfg, _PluginEnvCfg)
     else:

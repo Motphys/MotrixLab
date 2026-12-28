@@ -1,9 +1,11 @@
 # Generic Quadruped Velocity-Tracking Environment
 
-`QuadrupedWalkTask` is MotrixLab's generic velocity-tracking environment for quadruped robots. It provides one shared
-task for body-frame `[vx, vy, yaw_rate]` commands, a diagonal-trot reference, action and observation construction,
-rewards, termination, and reset. The implementation is independent of a concrete robot model and assumes no fixed joint
-count. A new robot only needs a `QuadrupedRobotCfg`, the task-required sensors, and a `QuadrupedWalkEnvCfg` config;
+`QuadrupedWalkCfg` declares MotrixLab's generic quadruped velocity-tracking task for standard `ManagerEnv`.
+The shared task provides body-frame `[vx, vy, yaw_rate]` commands, a diagonal-trot reference, action and observation construction,
+rewards, termination, and reset. The implementation is independent of a concrete robot model. Default command declarations
+use 12 joints; other counts require explicit command-state dimensions, selectors, and model-specific reward declarations,
+as described in [Add a Robot Task](quadruped_velocity_tracking/adding_robot.md). A new robot supplies a `QuadrupedRobotCfg`,
+the task-required sensors, and a configured `QuadrupedWalkCfg` instance;
 the environment implementation does not need to be copied.
 
 ## Rough-terrain demos
@@ -71,7 +73,7 @@ quadruped_velocity_tracking/go2_flat_sim2real
 ## Built-in robots
 
 MotrixLab provides flat-ground and procedural rough-height-field configs for the following robots. Every environment ID
-registers the same `QuadrupedWalkTask`, but selects its own complete configuration. Click a training-curve thumbnail to
+registers the same `ManagerEnv`, but selects its own complete configuration. Click a training-curve thumbnail to
 open the full-size SVG.
 
 :::{div} task-table
@@ -103,12 +105,14 @@ open the full-size SVG.
   <p id="anymalc-walk-rough-curve-caption">ANYmal-C (<code>anymalc-walk-rough</code>) training curve</p>
 </dialog>
 
-The flat-ground and rough-terrain configs for each robot share the robot, control, commands, rewards, spawn range, and
-termination logic; only the scene terrain differs. The curves in the table show rough-terrain training progress: the x-axis
-reports cumulative environment steps, and the y-axis reports mean episode return, making learning progress and convergence
-trends easy to inspect. Returns rise rapidly early in training and then stabilize, showing that the policies quickly learn
-sustained rough-terrain locomotion. Under the current training configs and hardware, the tasks shown here converge in roughly
-1–2 minutes, demonstrating the high throughput of the parallel simulation and training pipeline.
+Flat and rough variants register complete configs but share each robot's control, commands, observations, rewards, and randomization;
+rough terrain only replaces the floor and sets spawn range to `4 m`. All six presets share 13 reward terms, 6 events,
+`dt=0.005 s`, `ctrl_dt=0.02 s`, `solver_iterations=3`, and zero actuator delay.
+ANYmal-C retains native assets/actuators, sensor wiring, and size adaptations. See [Task Environment Design](quadruped_velocity_tracking/env_design.md).
+
+Existing curves and videos were produced with an older recipe, including `solver_iterations=1` and different termination thresholds.
+They do not establish results for the current unified recipe, which has not yet completed training validation; no convergence,
+performance, or deployment-readiness claim follows from those artifacts.
 
 ## Commands
 

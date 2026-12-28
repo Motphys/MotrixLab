@@ -7,7 +7,6 @@ import pytest
 import torch
 
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.kernel_data import Map
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.observations import add_uniform_noise
 
@@ -15,13 +14,18 @@ from motrix_env_core.mdp.observations import add_uniform_noise
 def _context() -> ManagerContext:
     return ManagerContext(
         env_id=torch.arange(4),
-        actions=Map({}),
-        commands=Map({}),
-        metrics=Map({}),
-        sim=Map({}),
+        actions=dict({}),
+        commands=dict({}),
+        metrics=dict({}),
         dt=0.02,
         sim_reset_requested=torch.zeros(4, dtype=torch.bool),
         terminated=torch.zeros(4, dtype=torch.bool),
+        truncated=torch.zeros(4, dtype=torch.bool),
+        sim_failed=torch.zeros(4, dtype=torch.bool),
+        episode_steps=torch.zeros(4, dtype=torch.int64),
+        common_steps=torch.zeros((), dtype=torch.int64),
+        max_episode_steps=0,
+        reward=torch.zeros(4),
         rand=RandomSource(),
     )
 
@@ -54,7 +58,10 @@ def test_random_sources_share_default_torch_draws_and_preserve_layout() -> None:
     first, second = RandomSource(), RandomSource()
     assert torch.equal(before, torch.get_rng_state())
     value = torch.zeros(2, 3, dtype=torch.float64).T
-    sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
+    # Exercise a distinct default device without requiring a GPU.
+    with torch.device("meta"):
+        assert first.uniform((3, 2)).device.type == "meta"
+        sample = first.uniform((3, 2), dtype=torch.float64, device=value.device)
     interleaved = torch.rand(11)
     like = second.uniform_like(value)
     after = torch.get_rng_state().clone()

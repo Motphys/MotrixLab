@@ -19,7 +19,7 @@ from __future__ import annotations
 import torch
 
 from motrix_env_core.math.quaternion import to_matrix
-from motrix_env_core.math.rotation import axis_angle_to_mat
+from motrix_env_core.math.rotation import axis_angle_to_mat, mm3, mv3
 
 __all__ = ["KinematicTree"]
 
@@ -41,7 +41,7 @@ class KinematicTree:
         off_R: Body orientations in the parent frame, as ``xyzw`` quaternions
             ``(N, 4)`` (the repo-wide convention of :mod:`motrix_env_core.math.quaternion`)
             or rotation matrices ``(N, 3, 3)``.
-        device: Device for the constant buffers.
+        device: Optional placement override for the constant buffers.
     """
 
     def __init__(
@@ -54,8 +54,8 @@ class KinematicTree:
         link_names: list[str] | None = None,
         joint_names: list[str] | None = None,
         *,
-        device: str | torch.device = "cpu",
-    ):
+        device: str | torch.device | None = None,
+    ) -> None:
         self.parent = list(parent)
         self.joint_idx = list(joint_idx)
         self.link_names = list(link_names) if link_names is not None else [str(i) for i in range(len(parent))]
@@ -71,6 +71,23 @@ class KinematicTree:
         self.num_bodies = len(self.parent)
         # Leaf rotations cannot affect any link origin, including all-body output.
         self._position_rotation_needed = frozenset(par for par in self.parent if par >= 0)
+
+    def to(self, device: str | torch.device) -> KinematicTree:
+        """Return a tree on the requested device without modifying this tree.
+
+        Topology and names are copied; tensor storage may be shared when the
+        requested device already matches, as with ``Tensor.to``.
+        """
+        return KinematicTree(
+            parent=self.parent,
+            joint_idx=self.joint_idx,
+            axes=self.axes,
+            off_p=self.off_p,
+            off_R=self.off_R,
+            link_names=self.link_names,
+            joint_names=self.joint_names,
+            device=device,
+        )
 
     def positions(
         self,
@@ -136,6 +153,10 @@ class KinematicTree:
         Rs = P.copy()
         V = P.copy()
         W = P.copy()
+        # Unbind once so backward packs joint gradients instead of accumulating
+        # one full-width select/slice scatter per joint.
+        angles = q.unbind(-1)
+        rates = qd.unbind(-1)
         for i in range(self.num_bodies):
             par = self.parent[i]
             if par < 0:
@@ -143,11 +164,19 @@ class KinematicTree:
                 continue
             j = self.joint_idx[i]
             Rp = Rs[par]
-            pi = P[par] + (Rp @ self.off_p[i].unsqueeze(-1)).squeeze(-1)
-            R_off = Rp @ self.off_R[i]
-            Ri = R_off @ axis_angle_to_mat(self.axes[i], q[..., j])
-            axis_w = (R_off @ self.axes[i].unsqueeze(-1)).squeeze(-1)
-            wi = W[par] + axis_w * qd[..., j : j + 1]
+            if torch.compiler.is_compiling():
+                # Fuse tiny products into the compiled FK instead of dispatching
+                # batches of 3x3 GEMMs. Eager execution keeps native matmul.
+                pi = P[par] + mv3(Rp, self.off_p[i])
+                R_off = mm3(Rp, self.off_R[i])
+                Ri = mm3(R_off, axis_angle_to_mat(self.axes[i], angles[j]))
+                axis_w = mv3(R_off, self.axes[i])
+            else:
+                pi = P[par] + (Rp @ self.off_p[i].unsqueeze(-1)).squeeze(-1)
+                R_off = Rp @ self.off_R[i]
+                Ri = R_off @ axis_angle_to_mat(self.axes[i], angles[j])
+                axis_w = (R_off @ self.axes[i].unsqueeze(-1)).squeeze(-1)
+            wi = W[par] + axis_w * rates[j].unsqueeze(-1)
             vi = V[par] + torch.cross(W[par], pi - P[par], dim=-1)
             P[i], Rs[i], V[i], W[i] = pi, Ri, vi, wi
         idx = range(self.num_bodies) if bodies is None else bodies

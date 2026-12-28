@@ -14,13 +14,15 @@ native simulator.
 from collections.abc import Callable
 from importlib.metadata import entry_points
 
+import torch
+
 from motrix_env_core.sim.backend import SimBackend
 
-SimBackendFactory = Callable[[], SimBackend]
+SimBackendLoader = Callable[[], type[SimBackend]]
 
 SIM_BACKEND_ENTRY_POINT_GROUP = "motrix_env.sim_backends"
 
-_sim_backends: dict[str, SimBackendFactory] = {}
+_sim_backends: dict[str, SimBackendLoader] = {}
 _default_sim_backend: str | None = None
 _discovered = False
 _discovering = False
@@ -28,7 +30,7 @@ _discovering = False
 
 def register_sim_backend(
     name: str,
-    factory: SimBackendFactory,
+    factory: SimBackendLoader,
     *,
     default: bool = False,
 ) -> None:
@@ -64,17 +66,32 @@ def default_sim_backend_name() -> str:
     return _default_sim_backend
 
 
-def create_sim_backend(name: str) -> type[SimBackend]:
+def get_sim_backend_type(name: str) -> type[SimBackend]:
     """Return the :class:`SimBackend` subclass registered for ``name``.
 
     Backends are constructed with ``(scene, sim, num_envs)`` — scene
     compilation is the backend's internal affair — so the registry hands
-    out the class (or any ``(scene, sim, num_envs)`` factory), never an
-    instance.
+    out the backend class, never an instance.
     """
     factory = _lookup(name)()
     if not (isinstance(factory, type) and issubclass(factory, SimBackend)):
         raise TypeError(f"Sim backend factory for {name!r} returned {type(factory).__name__}")
+    return factory
+
+
+def resolve_env_backend(name: str | None) -> type[SimBackend]:
+    """Load an environment-capable backend for the active construction device."""
+    factory = get_sim_backend_type(default_sim_backend_name() if name is None else name)
+    if not factory.capabilities.env_creation:
+        raise ValueError(
+            f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
+            f"{factory.capabilities.env_creation_unavailable_reason}"
+        )
+    device = torch.get_default_device()
+    if device.type != factory.device_type:
+        raise ValueError(
+            f"Sim backend {factory.name!r} requires a {factory.device_type} construction context, got {device}"
+        )
     return factory
 
 
@@ -84,7 +101,7 @@ def list_sim_backends() -> tuple[str, ...]:
     return tuple(_sim_backends)
 
 
-def _lookup(name: str) -> SimBackendFactory:
+def _lookup(name: str) -> SimBackendLoader:
     _discover()
     try:
         return _sim_backends[name]
@@ -119,8 +136,8 @@ def _discover() -> None:
 
 __all__ = [
     "SIM_BACKEND_ENTRY_POINT_GROUP",
-    "SimBackendFactory",
-    "create_sim_backend",
+    "SimBackendLoader",
+    "get_sim_backend_type",
     "default_sim_backend_name",
     "list_sim_backends",
     "register_sim_backend",

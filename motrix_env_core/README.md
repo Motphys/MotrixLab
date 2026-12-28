@@ -7,7 +7,12 @@ environments:
 - environment registry and registration decorators;
 - backend-independent scene configuration and the simulator boundary (`motrix_env_core.sim`);
 - Torch-tensor environment frontends and lifecycle management, with backend-neutral rendering interfaces;
-- framework-level math and reward utilities.
+- Manager action terms that borrow the live `ManagerContext` in `process(ctx, actions)` before physics
+  advances; see the [Manager runtime contract](../wiki/design/manager/runtime.md);
+- framework-level math and reward utilities;
+- opt-in Manager reset randomization for joint, actuator, inertia and contact parameters,
+  including physically realizable inertia sampling; see the
+  [parameter randomization design and configuration example](../wiki/design/physics-parameter-randomization.md).
 
 It intentionally contains no built-in tasks, robot models, meshes, textures, or motion data, and no
 simulator: importing `motrix_env_core` never imports MotrixSim or MuJoCo. Install `motrix-envs` when

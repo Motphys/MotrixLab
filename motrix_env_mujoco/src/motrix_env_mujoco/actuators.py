@@ -5,11 +5,16 @@ import math
 
 import mujoco as mj
 
-from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config.scene.actuator import (
+    ActuatorCfg,
+    MotorActuatorCfg,
+    PositionActuatorCfg,
+    RefActuatorCfg,
+)
 
 
 def apply_actuator_cfgs(spec: mj.MjSpec, cfgs: dict[str, ActuatorCfg] | None) -> None:
-    """Replace an imported model's actuators before attachment, or preserve them for ``None``.
+    """Apply imported wrappers and new declarations before attachment.
 
     Replacement resets keyframe controls and activations: source actuator ordering and
     dynamics no longer describe the new actuators. Other keyframe state is preserved.
@@ -18,27 +23,52 @@ def apply_actuator_cfgs(spec: mj.MjSpec, cfgs: dict[str, ActuatorCfg] | None) ->
         return
 
     if any(not isinstance(name, str) or not name for name in cfgs):
-        raise ValueError("Configured actuator names must be non-empty strings")
-    target_names = {cfg.joint_name for cfg in cfgs.values()}
-    if len(target_names) != len(cfgs):
+        raise ValueError("Configured actuator names must not be empty; use non-empty strings")
+    imported = list(spec.actuators)
+    wrappers = {name: cfg for name, cfg in cfgs.items() if isinstance(cfg, RefActuatorCfg)}
+    new_cfgs = {name: cfg for name, cfg in cfgs.items() if not isinstance(cfg, RefActuatorCfg)}
+    selected: set[str] = set()
+    for name, cfg in cfgs.items():
+        cfg.validate()
+        if isinstance(cfg, RefActuatorCfg):
+            names = cfg.select_names(
+                tuple(actuator.name for actuator in imported), context=f"XML actuator group {name!r}"
+            )
+            overlap = selected.intersection(names)
+            if overlap:
+                raise ValueError(f"XML actuator groups overlap: {sorted(overlap)}")
+            selected.update(names)
+        elif not isinstance(cfg, (MotorActuatorCfg, PositionActuatorCfg)):
+            raise TypeError(f"MuJoCo does not support actuator config {type(cfg).__name__}")
+    target_names = {cfg.joint_name for cfg in new_cfgs.values()}
+    if len(target_names) != len(new_cfgs):
         raise ValueError("Multiple actuator configs target the same joint")
+    if wrappers:
+        collisions = set(new_cfgs).intersection(actuator.name for actuator in imported)
+        if collisions:
+            raise ValueError(f"New actuator names collide with imported actuators: {sorted(collisions)}")
+        imported_targets = {
+            actuator.target
+            for actuator in imported
+            if actuator.trntype in (mj.mjtTrn.mjTRN_JOINT, mj.mjtTrn.mjTRN_JOINTINPARENT)
+        }
+        if target_names.intersection(imported_targets):
+            raise ValueError("New and imported actuators target the same joint")
+        if not new_cfgs:
+            return
     joints = {joint.name: joint for joint in spec.joints}
     unknown_joints = sorted(target_names.difference(joints))
     if unknown_joints:
         raise ValueError(f"Configured actuator joints do not exist in model: {unknown_joints}")
-    for cfg in cfgs.values():
-        if not isinstance(cfg, (PositionActuatorCfg, MotorActuatorCfg)):
-            raise TypeError(f"MuJoCo does not support actuator config {type(cfg).__name__}")
-        cfg.validate()
-
-    # Materialize the collection before deleting: deletion invalidates the spec iterator.
-    for actuator in list(spec.actuators):
-        spec.delete(actuator)
+    # Materialize before deleting: deletion invalidates the spec iterator.
+    if not wrappers:
+        for actuator in imported:
+            spec.delete(actuator)
     for key in spec.keys:
         key.ctrl = []
         key.act = []
 
-    for name, cfg in cfgs.items():
+    for name, cfg in new_cfgs.items():
         ctrl_range = cfg.ctrl_range
         gain = 1.0
         bias = [0.0] * 10

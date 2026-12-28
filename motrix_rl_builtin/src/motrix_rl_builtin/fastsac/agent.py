@@ -20,10 +20,12 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from torch import nn, optim
 
+from motrix_env_core.observations import ObservationSpec
+from motrix_rl.log.tensor_window import TensorMetricWindow
+from motrix_rl.log.timing import TimingScope
 from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization, SimpleReplayBuffer
 from motrix_rl_builtin.fastsac.config import FastSacAgentCfg
 from motrix_rl_builtin.fastsac.networks import Actor, Critic
-from motrix_rl_builtin.fastsac.window_metrics import WindowMetrics
 
 
 class FastSacAgent:
@@ -37,9 +39,8 @@ class FastSacAgent:
         device: torch.device,
         action_scale: torch.Tensor | None = None,
         action_bias: torch.Tensor | None = None,
-        writer=None,
         world_size: int = 1,
-        final_obs_bootstrap: bool = False,
+        observation_spec: ObservationSpec | None = None,
     ):
         """Build the actor, twin distributional critics, optimizers and replay buffer.
 
@@ -53,8 +54,6 @@ class FastSacAgent:
         across ranks manually after each backward and splits ``batch_size``
         across ranks; the all-reduce stays in the eager orchestrator so the
         compiled halves remain CUDA-graph capturable (see _update_main).
-        ``final_obs_bootstrap`` enables the replay buffer's terminal-observation
-        storage for time-limit-truncated bootstrapping.
         """
         self.cfg = cfg
         self.device = device
@@ -63,18 +62,30 @@ class FastSacAgent:
         self.critic_obs_dim = critic_obs_dim
         self.act_dim = act_dim
         self.num_envs = num_envs
-        self.writer = writer
         self.global_step = 0
         # Persistent gradient-update counter shared by all trainers. Used for
         # policy_frequency gating (so the actor/Q ratio is exactly 1/policy_freq
         # across calls, not just within one) and exposed to trainers for UTD /
         # publish-cadence bookkeeping.
         self.update_idx = 0
-        self._last_update_timing_ms: dict[str, float] = {}
-        # Window-aggregated diagnostics (see window_metrics.py): means and
+        self._last_update_timing = TimingScope("update", 0.0, 0)
+        # Device-resident window diagnostics: means and
         # per-key extremes accumulated across update() calls until the trainer
         # drains them at a logging boundary.
-        self.window_metrics = WindowMetrics()
+        self.window_metrics = TensorMetricWindow(
+            {
+                "qf_loss": "mean",
+                "qf_max": "range",
+                "qf_min": "range",
+                "alpha_loss": "mean",
+                "alpha_loss_abs": "range",
+                "alpha": "mean",
+                "policy_entropy": "range",
+                "actor_loss": "mean",
+                "batch_reward_max": "range",
+                "batch_reward_mean": "mean",
+            }
+        )
 
         self.actor = Actor(
             n_obs=obs_dim,
@@ -130,16 +141,22 @@ class FastSacAgent:
             self.obs_normalizer = nn.Identity()
             self.critic_obs_normalizer = nn.Identity()
 
+        # Preserve FastSAC's normalization policy: update statistics from
+        # sampled final-width windows, not independently from transported frames.
         self.rb = SimpleReplayBuffer(
             n_env=num_envs,
             buffer_size=cfg.buffer_size,
-            n_obs=obs_dim,
+            n_obs=obs_dim if observation_spec is None else observation_spec.policy.frame_space.shape[-1],
             n_act=act_dim,
-            n_critic_obs=critic_obs_dim,
+            n_critic_obs=critic_obs_dim
+            if observation_spec is None
+            else observation_spec.value_or_policy.frame_space.shape[-1],
+            policy_history=1 if observation_spec is None else observation_spec.policy.history_length,
+            value_history=1 if observation_spec is None else observation_spec.value_or_policy.history_length,
+            shared_observations=observation_spec is not None and observation_spec.value is None,
             n_steps=cfg.num_steps,
             gamma=cfg.gamma,
             device=device,
-            final_obs_bootstrap=final_obs_bootstrap,
         )
 
         # AMP / autocast setup: auto-disabled on CPU. dtype resolved from cfg.amp_dtype.
@@ -247,9 +264,9 @@ class FastSacAgent:
         """
         cfg = self.cfg
         rewards = b["rewards"]
-        dones = b["dones"].bool()
-        truncations = b["truncations"].bool()
-        bootstrap = (truncations | ~dones).float()
+        # Replay stores terminated in "dones", independently of truncations.
+        # A real terminal state wins even if a timeout fired on the same step.
+        bootstrap = (~b["dones"].bool()).float()
 
         with self._autocast():
             with torch.no_grad():
@@ -284,9 +301,9 @@ class FastSacAgent:
         self._allreduce_module_grads([self.qnet])
         if cfg.max_grad_norm > 0:
             torch.nn.utils.clip_grad_norm_(self.qnet.parameters(), cfg.max_grad_norm)
-        self.window_metrics.add("qf_loss", qf_loss)
-        self.window_metrics.add("qf_max", tv_max, track_range=True)
-        self.window_metrics.add("qf_min", tv_min, track_range=True)
+        self.window_metrics.record("qf_loss", qf_loss)
+        self.window_metrics.record("qf_max", tv_max)
+        self.window_metrics.record("qf_min", tv_min)
         self.q_optimizer.step()
 
         # Target-network soft update. Ordering constraints: after the target
@@ -309,9 +326,9 @@ class FastSacAgent:
                 # gradient manually to keep every rank's temperature identical.
                 dist.all_reduce(self.log_alpha.grad, op=dist.ReduceOp.AVG)
             self.alpha_optimizer.step()
-        self.window_metrics.add("alpha_loss", alpha_loss)
-        self.window_metrics.add("alpha_loss_abs", alpha_loss.abs(), track_range=True)
-        self.window_metrics.add("alpha", self.log_alpha.exp())
+        self.window_metrics.record("alpha_loss", alpha_loss)
+        self.window_metrics.record("alpha_loss_abs", alpha_loss.abs())
+        self.window_metrics.record("alpha", self.log_alpha.exp())
 
         return (qf_loss, alpha_loss.detach().float(), tv_max, tv_min)
 
@@ -342,8 +359,8 @@ class FastSacAgent:
         self._allreduce_module_grads([self.actor, self.qnet])
         if self.cfg.max_grad_norm > 0:
             torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.max_grad_norm)
-        self.window_metrics.add("policy_entropy", neg_logp, track_range=True)
-        self.window_metrics.add("actor_loss", actor_loss)
+        self.window_metrics.record("policy_entropy", neg_logp)
+        self.window_metrics.record("actor_loss", actor_loss)
         self.actor_optimizer.step()
         return actor_loss, neg_logp
 
@@ -369,6 +386,7 @@ class FastSacAgent:
         # trainer's single global-batch step.
         batch_per_env = max(cfg.batch_size // self.world_size // self.num_envs, 1)
         timing_s = {key: 0.0 for key in ("sample_normalize", "critic_alpha", "actor")}
+        actor_calls = 0
         update_started = time.perf_counter()
         # Batched data preparation (Holosoma-style): sample once and normalize
         # once per update() call, then slice views into per-gradient-step
@@ -396,8 +414,8 @@ class FastSacAgent:
 
         for i in range(num_updates):
             b = prepared[i]
-            self.window_metrics.add("batch_reward_max", b["rewards"].max(), track_range=True)
-            self.window_metrics.add("batch_reward_mean", b["rewards"].mean())
+            self.window_metrics.record("batch_reward_max", b["rewards"].max())
+            self.window_metrics.record("batch_reward_mean", b["rewards"].mean())
             # Required with reduce-overhead (CUDA graph trees): open a new graph
             # generation for this update. NOTE it does not preserve anything --
             # it *invalidates* the previous generation's outputs, which is why
@@ -410,11 +428,21 @@ class FastSacAgent:
             if (self.update_idx + i) % cfg.policy_frequency == 0:
                 stage_started = time.perf_counter()
                 self._update_pol(b)
+                actor_calls += 1
                 timing_s["actor"] += time.perf_counter() - stage_started
 
         self.update_idx += num_updates
         timing_s["total"] = time.perf_counter() - update_started
-        self._last_update_timing_ms = {key: value * 1000.0 for key, value in timing_s.items()}
+        self._last_update_timing = TimingScope(
+            "compute",
+            timing_s["total"],
+            1,
+            (
+                TimingScope("sample_normalize", timing_s["sample_normalize"], 1),
+                TimingScope("critic_alpha", timing_s["critic_alpha"], num_updates),
+                TimingScope("actor", timing_s["actor"], actor_calls),
+            ),
+        )
 
     # --------------------------------------------------------------- rollout
     @torch.no_grad()

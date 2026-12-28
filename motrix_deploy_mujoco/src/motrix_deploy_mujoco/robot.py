@@ -59,6 +59,8 @@ class Robot(RobotInterface):
         self._joint_qvel_indices: NDArray[np.int64] = np.empty(0, dtype=np.int64)
         self._actuator_indices: NDArray[np.int64] = np.empty(0, dtype=np.int64)
         self._base_body_id = -1
+        self._tool_site_id: int | None = None
+        self._fixed_base = False
         self._sensor_slices: dict[str, slice] = {}
         self._last_communication_ns = 0
         self._health_reason = "backend is not open"
@@ -79,12 +81,22 @@ class Robot(RobotInterface):
         spec = self._spec
         self._bind_base()
         self._bind_joints_and_actuators(spec)
-        self._validate_torque_actuator_contract(spec)
+        if not self.config.native_position_control:
+            self._validate_torque_actuator_contract(spec)
         self._bind_sensors()
+        tool_site = self.config.sensor_bindings.tool_position_site
+        if tool_site is not None:
+            self._tool_site_id = self._name_id(
+                self._runtime.mj.mjtObj.mjOBJ_SITE, self._cfg.resolve_name(tool_site), "tool position site"
+            )
         self._runtime.reset(self._joint_qpos_indices, self._runtime.initial_joint_position(spec))
         self._command = None
         self._capabilities = RobotCapabilities(
-            control_modes=(JointControlMode.SERVO, JointControlMode.TORQUE),
+            control_modes=(
+                (JointControlMode.SERVO,)
+                if self.config.native_position_control
+                else (JointControlMode.SERVO, JointControlMode.TORQUE)
+            ),
             state_fields=frozenset(
                 {
                     "joint_position",
@@ -93,11 +105,12 @@ class Robot(RobotInterface):
                     "base_angular_velocity",
                     "base_linear_acceleration",
                     "base_linear_velocity",
+                    *(("tool_position",) if tool_site is not None else ()),
                 }
             ),
             supports_rendering=True,
             max_command_rate_hz=1.0 / self._runtime.sim.dt,
-            stop_semantics="zero_torque",
+            stop_semantics="hold_position" if self.config.native_position_control else "zero_torque",
         )
         self._opened = True
         self._closed = False
@@ -117,7 +130,7 @@ class Robot(RobotInterface):
         fields: tuple[str, ...]
         if isinstance(command, JointServoCommand):
             fields = ("joint_position", "joint_velocity", "feedforward_torque", "kp", "kd")
-        elif isinstance(command, JointTorqueCommand):
+        elif isinstance(command, JointTorqueCommand) and not self.config.native_position_control:
             fields = ("torque",)
         else:
             raise ValidationError("command", "JointServoCommand or JointTorqueCommand", type(command).__name__)
@@ -158,6 +171,10 @@ class Robot(RobotInterface):
     def apply_control(self) -> None:
         assert self._runtime.data is not None
         command = self._command
+        if self.config.native_position_control:
+            if isinstance(command, JointServoCommand):
+                self._runtime.data.ctrl[self._actuator_indices] = command.joint_position
+            return
         if command is None:
             self._runtime.data.ctrl[self._actuator_indices] = 0.0
             return
@@ -187,7 +204,9 @@ class Robot(RobotInterface):
         self._command = None
         if not self._opened or self._closed or self._runtime.data is None:
             return
-        self._runtime.data.ctrl[self._actuator_indices] = 0.0
+        self._runtime.data.ctrl[self._actuator_indices] = (
+            self._runtime.data.qpos[self._joint_qpos_indices] if self.config.native_position_control else 0.0
+        )
 
     def open(self) -> None:
         """Check that the owning runtime has prepared and bound robot I/O."""
@@ -210,7 +229,9 @@ class Robot(RobotInterface):
         body_name = self._cfg.resolved_base_link_name
         body_id = self._name_id(self._runtime.mj.mjtObj.mjOBJ_BODY, body_name, "base body")
         joint_address = int(self._runtime.model.body_jntadr[body_id])
-        if joint_address < 0 or self._runtime.model.jnt_type[joint_address] != self._runtime.mj.mjtJoint.mjJNT_FREE:
+        if self.config.native_position_control and joint_address < 0:
+            self._fixed_base = True
+        elif joint_address < 0 or self._runtime.model.jnt_type[joint_address] != self._runtime.mj.mjtJoint.mjJNT_FREE:
             raise ValidationError("backend.robot.base_link_name", "a body with a free joint", body_name)
         self._base_body_id = body_id
 
@@ -218,6 +239,10 @@ class Robot(RobotInterface):
         robot = self._spec
         self._bind_joints_and_actuators(robot)
         self._validate_actuator_transmission()
+        if self.config.native_position_control:
+            self._validate_position_actuator_contract(robot)
+            return
+
         motors = source_model.actuator_biastype[self._actuator_indices] == self._runtime.mj.mjtBias.mjBIAS_NONE
         if np.all(motors):
             self._validate_torque_actuator_contract(robot)
@@ -281,11 +306,13 @@ class Robot(RobotInterface):
             ("dyntype", self._runtime.mj.mjtDyn.mjDYN_NONE),
             ("gaintype", self._runtime.mj.mjtGain.mjGAIN_FIXED),
             ("ctrllimited", True),
-            ("forcelimited", True),
         ):
             actual = getattr(model, f"actuator_{field}")[indices]
             if not np.all(actual == expected):
                 raise ValidationError(f"backend.actuators.{field}", str(expected), actual)
+
+        if not self.config.native_position_control and not np.all(model.actuator_forcelimited[indices]):
+            raise ValidationError("backend.actuators.forcelimited", "True", model.actuator_forcelimited[indices])
 
     def _validate_position_actuator_contract(self, spec: RobotSpec) -> None:
         assert self._runtime.model is not None
@@ -339,7 +366,7 @@ class Robot(RobotInterface):
             path = f"runtime.sensor_bindings.{role}"
             local_name = getattr(self.config.sensor_bindings, role)
             if local_name is None:
-                if role == "base_linear_velocity":
+                if self._fixed_base or role == "base_linear_velocity":
                     continue
                 raise ValidationError(path, "an explicit model-local sensor name", "missing")
             sensor_name = self._cfg.resolve_name(local_name)
@@ -385,12 +412,20 @@ class Robot(RobotInterface):
             joint_position=np.asarray(self._runtime.data.qpos[self._joint_qpos_indices], dtype=np.float32),
             joint_velocity=np.asarray(self._runtime.data.qvel[self._joint_qvel_indices], dtype=np.float32),
             base_orientation_xyzw=orientation_xyzw,
-            base_angular_velocity=self._sensor("base_angular_velocity"),
-            base_linear_acceleration=self._sensor("base_linear_acceleration"),
+            base_angular_velocity=self._base_sensor("base_angular_velocity"),
+            base_linear_acceleration=self._base_sensor("base_linear_acceleration"),
             base_linear_velocity=(
                 self._sensor("base_linear_velocity") if "base_linear_velocity" in self._sensor_slices else None
             ),
+            tool_position=(
+                None
+                if self._tool_site_id is None
+                else self._runtime.data.site_xpos[self._tool_site_id].astype(np.float32)
+            ),
         )
+
+    def _base_sensor(self, role: str) -> NDArray[np.float32]:
+        return self._sensor(role) if role in self._sensor_slices else np.zeros(3, dtype=np.float32)
 
     def _sensor(self, role: str) -> NDArray[np.float32]:
         assert self._runtime.data is not None

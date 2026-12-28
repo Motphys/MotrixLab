@@ -3,40 +3,57 @@
 
 """Backend-neutral resolver for manager task programs.
 
-Lowers one constructed manager environment into its execution metadata: the
-simulator read plan, the live manager context handed to terms, prepared term
+Lowers explicit manager construction inputs into execution metadata: the
+simulator read plan, the supplied live manager context, prepared term
 arguments, and one typed call record per manager term (command hooks,
 observations, rewards, terminations, simulator resets). Numerical executors —
-currently the Torch executor in :mod:`motrix_env_core.torch_manager` —
+currently the Torch executor in :mod:`motrix_env_core.manager.executor` —
 consume this metadata and schedule the typed calls; no code generation or
 dispatcher compilation happens here.
 """
 
 from __future__ import annotations
 
+import abc
 import inspect
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from time import perf_counter
-from types import MappingProxyType
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, get_args, get_origin, get_type_hints
 
 import numpy as np
 import torch
 
+from motrix_env_core.manager.actions import ActionTermLayout
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.env import ManagerEnv, ReadPlan
 from motrix_env_core.manager.kernel_data import (
-    Map,
     is_kernel_data,
-    iter_leaves,
-    leaf_value_type,
+    validate_kernel_data,
 )
-from motrix_env_core.manager.observations import ObservationGroupEntry, ObsTerm
-from motrix_env_core.manager.rewards import RewardTerm
+from motrix_env_core.manager.metrics import MetricTerm
+from motrix_env_core.manager.observations import (
+    ObservationGroupEntry,
+    ObservationPostprocessing,
+    ObservationRuntime,
+    ObsTerm,
+)
+from motrix_env_core.manager.parameter_tree import parameter_path
+from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.manager.terminations import TerminationTerm
-from motrix_env_core.sim import PhysicsReadProgram, SimDataQuery
+from motrix_env_core.manager.terms import (
+    canonicalize_term_args,
+    canonicalize_term_kwargs,
+    validate_input_annotation,
+    validate_model_declaration_value,
+)
+from motrix_env_core.observations import ObservationSpec
+from motrix_env_core.sim import SimDataQuery
+from motrix_env_core.sim.model import SimModelDeclaration
+from motrix_env_core.sim.write import SimWrite
+
+if TYPE_CHECKING:
+    from motrix_env_core.manager.reset import SimResetTerm
 
 logger = logging.getLogger(__name__)
 
@@ -47,17 +64,10 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class SimInputLayout:
+class SimStateLayout:
     key: str
     shape: tuple[int, ...]
     consumers: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ActionTermLayout:
-    name: str
-    input_slice: slice
-    actuator_names: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)
@@ -88,20 +98,21 @@ class MetricFieldLayout:
 
 @dataclass(frozen=True)
 class ManagerLayout:
-    sim_inputs: tuple[SimInputLayout, ...]
+    sim_states: tuple[SimStateLayout, ...]
     actions: tuple[ActionTermLayout, ...]
     observations: dict[str, ObservationGroupLayout]
     rewards: tuple[ScalarTermLayout, ...]
     terminations: tuple[ScalarTermLayout, ...]
-    metrics: tuple[MetricFieldLayout, ...]
+    metric_fields: tuple[MetricFieldLayout, ...]
+    metric_terms: tuple[ScalarTermLayout, ...]
 
     def dump(self) -> str:
         lines = [
-            "sim_inputs:",
+            "sim_states:",
         ]
         lines.extend(
-            f"  {sim_input.key}: shape={sim_input.shape} consumers={sim_input.consumers}"
-            for sim_input in self.sim_inputs
+            f"  {sim_state.key}: shape={sim_state.shape} consumers={sim_state.consumers}"
+            for sim_state in self.sim_states
         )
         lines.append("actions:")
         lines.extend(
@@ -118,8 +129,10 @@ class ManagerLayout:
         lines.extend(f"  [{term.index}] {term.name}" for term in self.rewards)
         lines.append("terminations:")
         lines.extend(f"  [{term.index}] {term.name}" for term in self.terminations)
-        lines.append("metrics:")
-        lines.extend(f"  [{metric.index}] dtype={metric.dtype} {metric.name}" for metric in self.metrics)
+        lines.append("metric_terms:")
+        lines.extend(f"  [{term.index}] {term.name}" for term in self.metric_terms)
+        lines.append("metric_fields:")
+        lines.extend(f"  [{metric.index}] dtype={metric.dtype} {metric.name}" for metric in self.metric_fields)
         return "\n".join(lines)
 
 
@@ -128,21 +141,76 @@ class ManagerLayout:
 # ---------------------------------------------------------------------------
 
 
+class PreparedArg(abc.ABC):
+    """Resolve one prepared parameter from this invocation's simulator mappings."""
+
+    @abc.abstractmethod
+    def resolve(
+        self,
+        sim_states: Mapping[str, torch.Tensor] | None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> Any:
+        """Return the numerical argument without retaining execution mappings."""
+
+
 @dataclass(frozen=True)
-class ConstantArg:
+class ConstantArg(PreparedArg):
     """Literal term argument passed through unchanged (strings, tensors...)."""
 
     value: Any
 
+    def resolve(
+        self,
+        sim_states: Mapping[str, torch.Tensor] | None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> Any:
+        return self.value
+
 
 @dataclass(frozen=True)
-class SimArg:
+class SimArg(PreparedArg):
     """Term argument resolving to one sim read-program batched array."""
 
     key: str
 
+    def resolve(
+        self,
+        sim_states: Mapping[str, torch.Tensor] | None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        if sim_states is None:
+            raise ValueError(f"Manager query input {self.key!r} requires explicit sim_states.")
+        return sim_states[self.key]
 
-PreparedArg = ConstantArg | SimArg
+
+@dataclass(frozen=True)
+class WriteArg(PreparedArg):
+    """One event output buffer, keyed by its fixed declaration path."""
+
+    key: str
+
+    def resolve(
+        self,
+        sim_states: Mapping[str, torch.Tensor] | None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        if sim_writes is None:
+            raise ValueError(f"Manager write output {self.key!r} requires explicit sim_writes.")
+        return sim_writes[self.key]
+
+
+@dataclass(frozen=True)
+class MapArg(PreparedArg):
+    """Prepared fixed mapping tree; no declaration scanning at invocation."""
+
+    items: tuple[tuple[str, PreparedArg], ...]
+
+    def resolve(
+        self,
+        sim_states: Mapping[str, torch.Tensor] | None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> dict[str, Any]:
+        return {key: child.resolve(sim_states, sim_writes) for key, child in self.items}
 
 
 @dataclass(frozen=True)
@@ -151,6 +219,10 @@ class CommandUpdateHook:
 
     receiver_key: str
     function: Callable
+
+    def invoke(self, ctx: ManagerContext) -> None:
+        receiver = ctx.commands[self.receiver_key]
+        self.function(receiver, ctx)
 
 
 @dataclass(frozen=True)
@@ -170,29 +242,50 @@ class CommandResetHook:
 
 
 @dataclass(frozen=True)
-class TermCall:
-    """A resolved invocation bound to the context supplied at execution time."""
+class FunctionCall:
+    """Prepared numerical invocation resolving queries from each execution's maps."""
 
     function: Callable
     args: tuple[PreparedArg, ...]
+    kwargs: dict[str, PreparedArg] = field(default_factory=dict, kw_only=True)
 
-    def invoke(self, ctx: ManagerContext, *outputs: torch.Tensor | Map[torch.Tensor]) -> Any:
-        args = tuple(ctx.sim[arg.key] if isinstance(arg, SimArg) else arg.value for arg in self.args)
-        return self.function(ctx, *outputs, *args)
+    def invoke(
+        self,
+        *runtime_args: Any,
+        sim_states: Mapping[str, torch.Tensor] | None = None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> Any:
+        args = tuple(arg.resolve(sim_states, sim_writes) for arg in self.args)
+        kwargs = {name: arg.resolve(sim_states, sim_writes) for name, arg in self.kwargs.items()}
+        return self.function(*runtime_args, *args, **kwargs)
 
 
 @dataclass(frozen=True)
-class RewardTermCall(TermCall):
-    """One reward term call with its resolver-assigned buffer column."""
+class TermCall(FunctionCall):
+    """A resolved invocation bound to the context supplied at execution time."""
 
-    index: int
+    def invoke(
+        self,
+        ctx: ManagerContext,
+        *outputs: torch.Tensor | Mapping[str, torch.Tensor] | None,
+        sim_states: Mapping[str, torch.Tensor] | None = None,
+        sim_writes: Mapping[str, torch.Tensor] | None = None,
+    ) -> Any:
+        return super().invoke(ctx, *outputs, sim_states=sim_states, sim_writes=sim_writes)
+
+
+@dataclass(frozen=True)
+class MetricTermCall(TermCall):
+    """One independently configured metric sampled before command advance."""
+
+    name: str
 
 
 @dataclass(frozen=True)
 class TerminationTermCall(TermCall):
-    """One termination term call with its resolver-assigned buffer column."""
+    """One condition contributing to the termination or timeout union."""
 
-    index: int
+    time_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +294,63 @@ class ObservationTermCall(TermCall):
 
     group: str
     name: str
+    postprocessing: ObservationPostprocessing = ObservationPostprocessing()
+
+    def observe(
+        self, ctx: ManagerContext, out: torch.Tensor, *, sim_states: Mapping[str, torch.Tensor] | None = None
+    ) -> None:
+        out.copy_(self.invoke(ctx, sim_states=sim_states))
+        self.postprocessing.apply(ctx, out)
+
+
+def infer_observation_size(
+    call: ObservationTermCall, ctx: ManagerContext, *, sim_states: Mapping[str, torch.Tensor] | None = None
+) -> int:
+    """Probe a pure raw dispatch with real inputs without consuming its RNG draws.
+
+    The caller supplies a valid context. As in normal observation execution,
+    dispatch must not mutate its inputs; probing does not isolate side effects.
+    Postprocessing and history publication are deliberately not executed.
+    """
+    label = f"Manager observation {call.group}.{call.name}"
+    if inspect.ismethod(call.function) and isinstance(call.function.__self__, ObservationRuntime):
+        raise ValueError(f"{label} needs a real initial sample for shape inference.")
+    devices: set[int] = set()
+    visited: set[int] = set()
+
+    def collect(value: Any) -> None:
+        if id(value) in visited:
+            return
+        visited.add(id(value))
+        if isinstance(value, torch.Tensor):
+            if value.device.type == "cuda":
+                devices.add(value.device.index if value.device.index is not None else torch.cuda.current_device())
+        elif is_dataclass(value) and not isinstance(value, type):
+            for item in fields(value):
+                collect(getattr(value, item.name))
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                collect(item)
+
+    collect((ctx, call.args, call.kwargs, sim_states))
+    try:
+        with torch.no_grad(), torch.random.fork_rng(devices=sorted(devices)):
+            value = call.invoke(ctx, sim_states=sim_states)
+    except Exception as error:
+        raise ValueError(f"{label} cannot probe a fixed (N, D) shape: {error}") from error
+    return observation_width(call, value, ctx.env_id.shape[0])
+
+
+def observation_width(call: ObservationTermCall, value: torch.Tensor, rows: int) -> int:
+    label = f"Manager observation {call.group}.{call.name}"
+    if not isinstance(value, torch.Tensor):
+        raise TypeError(f"{label} must return a torch.Tensor, got {type(value).__name__}.")
+    if value.ndim != 2 or value.shape[0] != rows or value.shape[1] <= 0:
+        raise ValueError(f"{label} must return shape (N, D) with N={rows} and D > 0, got {tuple(value.shape)}.")
+    return value.shape[1]
 
 
 @dataclass(frozen=True)
@@ -217,31 +367,44 @@ class ResolvedSimReset:
 
 
 @dataclass(frozen=True)
+class ResolvedResetProgram:
+    """Shape-independent reset schedule over the persistent live context."""
+
+    context: ManagerContext
+    sim_states: Mapping[str, torch.Tensor]
+    command_updates: tuple[CommandUpdateHook, ...]
+    episode_reset_calls: tuple[TermCall, ...]
+    command_reset_hooks: tuple[CommandResetHook, ...]
+    sim_reset_terms: tuple[ResolvedSimReset, ...]
+
+
+@dataclass(frozen=True)
 class ResolvedManagerProgram:
     """Resolved execution metadata for one manager environment.
 
     The phase sequences encode the execution contract structurally: evaluate
-    runs command updates, then rewards, then terminations, then command
+    runs post-physics events, command updates, terminations, reward updates,
+    rewards and independent metrics, then command
     advances (declaration order within each phase); observe iterates the
-    per-group observation calls; reset runs the command reset hooks followed
-    by the simulator reset terms. Reward and termination indices match
-    ``ManagerLayout.rewards``/``terminations`` ordering.
+    per-group observation calls. Reset execution belongs to
+    ``ResolvedResetProgram`` and ``ResetManager``. Reward and termination
+    calls follow ``ManagerLayout.rewards``/``terminations`` column order.
 
     ``context`` is the live :class:`ManagerContext` host instance handed to
-    every term; its tensors and Map entries alias the environment's
+    every term; its tensors and mapping entries alias the environment's
     persistent state, so it is built once and never rebuilt.
     """
 
-    read_plan: ReadPlan
     layout: ManagerLayout
     context: ManagerContext
+    sim_states: Mapping[str, torch.Tensor]
     command_updates: tuple[CommandUpdateHook, ...]
-    rewards: tuple[RewardTermCall, ...]
+    rewards: tuple[TermCall, ...]
     terminations: tuple[TerminationTermCall, ...]
     command_advances: tuple[CommandAdvanceHook, ...]
-    command_reset_hooks: tuple[CommandResetHook, ...]
-    sim_reset_terms: tuple[ResolvedSimReset, ...]
     observations: dict[str, tuple[ObservationTermCall, ...]]
+    metrics: tuple[MetricTermCall, ...] = ()
+    reward_updates: tuple[TermCall, ...] = ()
 
 
 __all__ = [
@@ -250,21 +413,26 @@ __all__ = [
     "CommandResetHook",
     "CommandUpdateHook",
     "ConstantArg",
+    "FunctionCall",
+    "MapArg",
+    "WriteArg",
     "ManagerLayout",
     "ManagerProgramResolver",
     "MetricFieldLayout",
+    "MetricTermCall",
     "ObservationGroupLayout",
     "ObservationTermCall",
     "ManagerTermResolver",
+    "resolve_observation_calls",
     "ObservationTermLayout",
     "PreparedArg",
     "ResolvedManagerProgram",
+    "ResolvedResetProgram",
     "ResolvedSimReset",
     "TermCall",
-    "RewardTermCall",
     "ScalarTermLayout",
     "SimArg",
-    "SimInputLayout",
+    "SimStateLayout",
     "SimResetTermCall",
     "TerminationTermCall",
 ]
@@ -275,86 +443,206 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class ManagerSimInput:
-    """One compiled simulator input exposed through ``ManagerContext.sim``."""
-
-    value: torch.Tensor
-    query: SimDataQuery
-
-
-def _manager_sim_inputs(sim_data: PhysicsReadProgram) -> Mapping[str, ManagerSimInput]:
-    inputs = {key: ManagerSimInput(sim_data.view(key), sim_data.query(key)) for key in sim_data.keys}
-    return MappingProxyType(inputs)
-
-
 class ManagerTermResolver:
     """Resolve numerical Manager terms against an explicit simulator query map."""
 
-    def __init__(self, query_keys: Mapping[SimDataQuery, str] | None = None) -> None:
+    def __init__(
+        self,
+        query_keys: Mapping[SimDataQuery, str] | None = None,
+        sim_model_params: Mapping[SimModelDeclaration, Any] | None = None,
+    ) -> None:
         self._query_keys = {} if query_keys is None else dict(query_keys)
+        self._sim_model_params = {} if sim_model_params is None else dict(sim_model_params)
 
-    def resolve_observation(self, group: str, name: str, term: ObsTerm) -> ObservationTermCall:
-        function = term.dispatch
-        parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
-        ):
-            raise TypeError(f"Manager observation {group}.{name} dispatch args must be positional parameters.")
-        if len(parameters) != 2 + len(term.args):
-            raise TypeError(
-                f"Manager observation {group}.{name} dispatch must take a ManagerContext parameter, an "
-                "torch.Tensor output parameter, and "
-                f"{len(term.args)} positional args; got "
-                f"{tuple(parameter.name for parameter in parameters)}."
-            )
-        annotations = get_type_hints(function, include_extras=True)
-        if (
-            annotations.get(parameters[0].name) is not ManagerContext
-            or annotations.get(parameters[1].name) is not torch.Tensor
-        ):
-            raise TypeError(
-                f"Manager observation {group}.{name} dispatch must annotate its first two parameters as "
-                "ManagerContext and torch.Tensor (conventionally named ctx and out)."
-            )
-        args = tuple(self._resolve_term_arg(value) for index, value in enumerate(term.args))
-        return ObservationTermCall(function=function, args=args, group=group, name=name)
-
-    def resolve_reward(self, name: str, index: int, term: RewardTerm) -> RewardTermCall:
-        return RewardTermCall(
-            function=term.dispatch, args=self._resolve_dispatch_args("reward", name, term), index=index
+    def resolve_observation(
+        self,
+        group: str,
+        name: str,
+        term: ObsTerm,
+        *,
+        postprocessing: ObservationPostprocessing = ObservationPostprocessing(),
+    ) -> ObservationTermCall:
+        label = f"{group}.{name}"
+        dispatch = term.dispatch
+        if isinstance(dispatch, ObservationRuntime):
+            context = f"Manager observation {label}"
+            validate_kernel_data(dispatch, context=context)
+            params = tuple(inspect.signature(dispatch.reset).parameters.values())
+            hints = get_type_hints(dispatch.reset, include_extras=True)
+            if tuple(hints.get(p.name) for p in params) != (ManagerContext, torch.Tensor) or any(
+                p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for p in params
+            ):
+                raise TypeError(f"{context} reset requires (ctx: ManagerContext, env_ids: torch.Tensor).")
+            function = dispatch.compute
+        else:
+            function = dispatch
+        args = self._resolve_dispatch_args("observation", label, function, term)
+        kwargs = {
+            key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in term.kwargs.items()
+        }
+        if get_type_hints(function, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"Manager observation {label} must annotate its return as torch.Tensor.")
+        return ObservationTermCall(
+            function=function,
+            args=args,
+            kwargs=kwargs,
+            group=group,
+            name=name,
+            postprocessing=postprocessing,
         )
 
-    def resolve_termination(self, name: str, index: int, term: TerminationTerm) -> TerminationTermCall:
+    def resolve_reward_dispatch(self, name: str, term: RewardTerm) -> TermCall:
+        """Bind declared inputs once, to either a plain reward or a runtime update."""
+        function = term.dispatch.update if isinstance(term.dispatch, RewardRuntime) else term.dispatch
+        args = self._resolve_dispatch_args("reward", name, function, term)
+        kwargs = {
+            key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in term.kwargs.items()
+        }
+        return TermCall(function, args, kwargs=kwargs)
+
+    def resolve_reward(self, name: str, term: RewardTerm) -> TermCall:
+        """Resolve scoring only; the manager schedules state updates separately."""
+        if isinstance(term.dispatch, RewardRuntime):
+            return TermCall(term.dispatch.compute, ())
+        return self.resolve_reward_dispatch(name, term)
+
+    def resolve_metric(self, name: str, term: MetricTerm) -> MetricTermCall:
+        args = self._resolve_dispatch_args("metric", name, term.dispatch, term)
+        if get_type_hints(term.dispatch, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"Manager metric {name} must annotate its return as torch.Tensor.")
+        return MetricTermCall(
+            function=term.dispatch,
+            args=args,
+            name=name,
+            kwargs={
+                key: self._resolve_term_arg(value, path=parameter_path("params", key))
+                for key, value in term.kwargs.items()
+            },
+        )
+
+    def resolve_termination(self, name: str, term: TerminationTerm) -> TerminationTermCall:
         return TerminationTermCall(
-            function=term.dispatch, args=self._resolve_dispatch_args("termination", name, term), index=index
+            function=term.dispatch,
+            args=self._resolve_dispatch_args("termination", name, term.dispatch, term),
+            time_out=term.time_out,
+            kwargs={
+                name: self._resolve_term_arg(value, path=parameter_path("params", name))
+                for name, value in term.kwargs.items()
+            },
         )
 
-    def _resolve_dispatch_args(self, group: str, name: str, term: Any) -> tuple[PreparedArg, ...]:
-        function = term.dispatch
+    def _resolve_dispatch_args(
+        self,
+        group: str,
+        name: str,
+        function: Callable[..., Any],
+        term: RewardTerm | TerminationTerm | ObsTerm | MetricTerm,
+    ) -> tuple[PreparedArg, ...]:
         parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
+        if (
+            not parameters
+            or parameters[0].kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            or get_type_hints(function, include_extras=True).get(parameters[0].name) is not ManagerContext
         ):
-            raise TypeError(f"Manager {group} {name} dispatch args must be positional parameters.")
-        if len(parameters) != 1 + len(term.args):
-            raise TypeError(
-                f"Manager {group} {name} dispatch must take a ManagerContext parameter followed by "
-                f"{len(term.args)} positional args; got {tuple(parameter.name for parameter in parameters)}."
-            )
-        annotations = get_type_hints(function, include_extras=True)
-        if annotations.get(parameters[0].name) is not ManagerContext:
             raise TypeError(
                 f"Manager {group} {name} dispatch must annotate its first parameter as ManagerContext "
                 f"(conventionally named ctx)."
             )
-        return tuple(self._resolve_term_arg(value) for index, value in enumerate(term.args))
+        return self._resolve_function_args(
+            function, parameters[1:], term.args, term.kwargs, context=f"Manager {group} {name}"
+        )
+
+    def _resolve_function_args(
+        self,
+        function: Callable,
+        parameters: tuple[inspect.Parameter, ...],
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+        *,
+        context: str,
+    ) -> tuple[PreparedArg, ...]:
+        positional_count = len(args)
+        if (
+            len(parameters) != positional_count + len(kwargs)
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for parameter in parameters[:positional_count]
+            )
+            or set(parameter.name for parameter in parameters[positional_count:]) != kwargs.keys()
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                for parameter in parameters[positional_count:]
+            )
+        ):
+            raise TypeError(
+                f"{context} dispatch must match its positional args and keyword parameters {tuple(kwargs)}; "
+                f"got {tuple(parameter.name for parameter in parameters)}."
+            )
+        annotations = get_type_hints(function, include_extras=True)
+        arguments = tuple(zip((parameter.name for parameter in parameters), args)) + tuple(kwargs.items())
+        for parameter_name, value in arguments:
+            self.validate_input_annotation(
+                value, annotations.get(parameter_name), context=f"{context}.{parameter_name}"
+            )
+
+        return tuple(self._resolve_term_arg(value, path=f"args[{index}]") for index, value in enumerate(args))
+
+    def validate_input_annotation(
+        self, value: Any, annotation: Any, *, context: str, _mapping_leaf: bool = False
+    ) -> None:
+        if isinstance(value, Mapping):
+            arguments = get_args(annotation)
+            if get_origin(annotation) not in (Mapping, dict) or len(arguments) != 2 or arguments[0] is not str:
+                raise TypeError(f"{context}: mapping input requires annotation Mapping[str, ValueType].")
+            for key, child in value.items():
+                self.validate_input_annotation(
+                    child, arguments[1], context=parameter_path(context, key), _mapping_leaf=True
+                )
+        elif isinstance(value, SimModelDeclaration):
+            resolved = self._resolve_term_arg(value).value
+            validate_input_annotation(resolved, annotation, context=context)
+        elif isinstance(value, (SimDataQuery, SimWrite)):
+            if annotation is not torch.Tensor:
+                raise TypeError(f"{context}: typed sim input/output requires annotation Tensor.")
+        elif _mapping_leaf:
+            # Mapping leaf annotations describe the complete value tree, including
+            # literal tensors/scalars, not just deferred simulator declarations.
+            if get_origin(annotation) in (Mapping, dict):
+                raise TypeError(f"{context}: expected a Mapping value.")
+            if annotation is Any or annotation is None or not isinstance(annotation, type):
+                raise TypeError(f"{context}: mapping leaves require a concrete value annotation.")
+            if not isinstance(value, annotation):
+                raise TypeError(f"{context}: expected {annotation.__name__}, got {type(value).__name__}.")
+
+    def resolve_function(
+        self,
+        function: Callable[..., torch.Tensor],
+        args: tuple[Any, ...] = (),
+        kwargs: Mapping[str, Any] | None = None,
+        *,
+        context: str = "Function",
+    ) -> FunctionCall:
+        """Prepare a context-free Tensor function without reading live simulator inputs."""
+        if not inspect.isfunction(function):
+            raise TypeError(f"{context} dispatch must be a Python function.")
+        args = canonicalize_term_args(args, context=context)
+        kwargs = canonicalize_term_kwargs({} if kwargs is None else kwargs, context=context)
+        parameters = tuple(inspect.signature(function).parameters.values())
+        prepared_args = self._resolve_function_args(function, parameters, args, kwargs, context=context)
+        if get_type_hints(function, include_extras=True).get("return") is not torch.Tensor:
+            raise TypeError(f"{context} must annotate its return as torch.Tensor.")
+        return FunctionCall(
+            function,
+            prepared_args,
+            kwargs={
+                key: self._resolve_term_arg(value, path=parameter_path("params", key)) for key, value in kwargs.items()
+            },
+        )
 
     # -- argument resolution ---------------------------------------------------
 
-    def _resolve_term_arg(self, value: Any) -> PreparedArg:
+    def _resolve_term_arg(self, value: Any, *, path: str = "") -> PreparedArg:
         """Resolve one manager term argument into a prepared descriptor.
 
         Carrier dataclass and tensor/ndarray arguments pass through as
@@ -363,6 +651,20 @@ class ManagerTermResolver:
         simulator queries resolve to their read-program batched array; every
         other value is a literal constant.
         """
+        if isinstance(value, Mapping):
+            return MapArg(
+                tuple(
+                    (key, self._resolve_term_arg(child, path=parameter_path(path, key))) for key, child in value.items()
+                )
+            )
+        if isinstance(value, SimWrite):
+            return WriteArg(path)
+        if isinstance(value, SimModelDeclaration):
+            if value not in self._sim_model_params:
+                raise ValueError(f"Manager model input {value!r} has no compiled binding")
+            return ConstantArg(
+                validate_model_declaration_value(self._sim_model_params[value], context="Manager model declaration")
+            )
         if is_kernel_data(value):
             return ConstantArg(value)
         if isinstance(value, (torch.Tensor, np.ndarray)):
@@ -379,108 +681,149 @@ class ManagerTermResolver:
         return ConstantArg(value)
 
 
+def resolve_observation_calls(
+    terms: dict[str, dict[str, ObsTerm]],
+    query_keys: Mapping[SimDataQuery, str] | None = None,
+    sim_model_params: Mapping[SimModelDeclaration, Any] | None = None,
+) -> dict[str, dict[str, ObservationTermCall]]:
+    """Resolve observation dependencies without invoking dispatches or probing widths."""
+    resolver = ManagerTermResolver(query_keys, sim_model_params=sim_model_params)
+    return {
+        group_name: {name: resolver.resolve_observation(group_name, name, term) for name, term in group.items()}
+        for group_name, group in terms.items()
+    }
+
+
 class ManagerProgramResolver:
     """Resolve one fixed manager config into executor-neutral metadata."""
 
-    def __init__(self, env: ManagerEnv):
-        self._env = env
-        self._sim_inputs = _manager_sim_inputs(env.sim_data)
-        self._term_resolver = ManagerTermResolver(env._term_query_keys)
+    def __init__(
+        self,
+        *,
+        read_views: Mapping[str, torch.Tensor],
+        term_query_keys: Mapping[SimDataQuery, str],
+        model_values: Mapping[SimModelDeclaration, Any],
+    ) -> None:
+        self._readviews = read_views
+        self._term_resolver = ManagerTermResolver(term_query_keys, sim_model_params=model_values)
 
-    def build(self) -> ResolvedManagerProgram:
+    def resolve_reset_program(
+        self,
+        *,
+        context: ManagerContext,
+        episode_reset_calls: tuple[TermCall, ...],
+        sim_reset_terms: dict[str, SimResetTerm],
+        reward_terms: Mapping[str, RewardTerm],
+        observation_terms: Mapping[str, Mapping[str, ObsTerm]],
+    ) -> ResolvedResetProgram:
+        reward_resets = tuple(
+            TermCall(term.dispatch.reset, ())
+            for term in reward_terms.values()
+            if isinstance(term.dispatch, RewardRuntime)
+        )
+        observation_resets = tuple(
+            TermCall(term.dispatch.reset, ())
+            for group in observation_terms.values()
+            for term in group.values()
+            if isinstance(term.dispatch, ObservationRuntime)
+        )
+        return ResolvedResetProgram(
+            context=context,
+            sim_states=self._readviews,
+            command_updates=self._resolve_command_updates(context),
+            episode_reset_calls=episode_reset_calls + reward_resets + observation_resets,
+            command_reset_hooks=self._resolve_command_resets(context),
+            sim_reset_terms=self._resolve_sim_resets(sim_reset_terms),
+        )
+
+    def build(
+        self,
+        *,
+        context: ManagerContext,
+        action_layout: tuple[ActionTermLayout, ...],
+        reward_cfgs: Mapping[str, RewardTermCfg],
+        reward_terms: dict[str, RewardTerm],
+        termination_terms: dict[str, TerminationTerm],
+        observation_groups: dict[str, ObservationGroupEntry],
+        observation_spec: ObservationSpec,
+        metric_terms: dict[str, MetricTerm] | None = None,
+    ) -> ResolvedManagerProgram:
         build_started = perf_counter()
-        observation_groups = self._env.observation_groups
-        reward_terms = self._env._reward_terms
-        termination_terms = self._env.termination_manager.terms
-        context = self._resolve_manager_context()
-        command_updates = tuple(
-            CommandUpdateHook(key, function) for key, function in self._resolve_command_hooks("update")
-        )
-        command_advances = tuple(
-            CommandAdvanceHook(key, function) for key, function in self._resolve_command_hooks("advance")
-        )
-        command_reset_hooks = tuple(
-            CommandResetHook(key, function) for key, function in self._resolve_command_hooks("reset")
-        )
-        observation_terms, observation_layout = self._resolve_observations(observation_groups)
-        reward_calls, reward_layout, _ = self._resolve_rewards(self._env.cfg, reward_terms)
+        command_updates = self._resolve_command_updates(context)
+        command_advances = self._resolve_command_advances(context)
+        observation_terms, observation_layout = self._build_observation_layouts(observation_groups)
+        reward_updates, reward_calls, reward_layout = self._resolve_rewards(reward_cfgs, reward_terms)
         termination_calls, termination_layout = self._resolve_terminations(termination_terms)
-        sim_reset_terms = self._resolve_resets()
+        metric_calls = tuple(
+            self._term_resolver.resolve_metric(name, term) for name, term in (metric_terms or {}).items()
+        )
+        num_envs = context.env_id.numel()
         per_env_metric_layout = tuple(
             MetricFieldLayout(name, index, value.dtype)
-            for index, (name, value) in enumerate(self._env.metrics.items())
-            if value.shape in {(self._env.num_envs,), (self._env.num_envs, 1)}
+            for index, (name, value) in enumerate(context.metrics.items())
+            if value.shape in {(num_envs,), (num_envs, 1)}
         )
-        self._validate_observation_spaces(observation_groups)
+        self._validate_observation_spaces(observation_groups, observation_spec)
 
         layout = ManagerLayout(
-            sim_inputs=tuple(
-                SimInputLayout(
+            sim_states=tuple(
+                SimStateLayout(
                     key=key,
-                    shape=binding.value.shape[1:],
-                    consumers=("ManagerContext.sim",),
+                    shape=value.shape[1:],
+                    consumers=("explicit query bindings",),
                 )
-                for key, binding in self._sim_inputs.items()
+                for key, value in self._readviews.items()
             ),
-            actions=tuple(
-                ActionTermLayout(
-                    name,
-                    action_slice,
-                    None
-                    if self._env.action_actuators[name] is None
-                    else tuple(spec.name for spec in self._env.action_actuators[name]),
-                )
-                for name, action_slice in self._env.action_slices.items()
-            ),
+            actions=action_layout,
             observations=observation_layout,
             rewards=reward_layout,
             terminations=termination_layout,
-            metrics=per_env_metric_layout,
+            metric_fields=per_env_metric_layout,
+            metric_terms=tuple(ScalarTermLayout(call.name, index) for index, call in enumerate(metric_calls)),
         )
         call_count = (
             len(command_updates)
             + len(command_advances)
-            + len(command_reset_hooks)
             + sum(len(terms) for terms in observation_terms.values())
             + len(reward_calls)
+            + len(reward_updates)
             + len(termination_calls)
-            + len(sim_reset_terms)
+            + len(metric_calls)
         )
         logger.info(
-            "Manager startup %s: resolve finished in %.3fs (%d term calls)",
-            type(self._env).__name__,
+            "Manager program: resolve finished in %.3fs (%d term calls)",
             perf_counter() - build_started,
             call_count,
         )
         return ResolvedManagerProgram(
-            read_plan=ReadPlan(self._env.sim_data),
             layout=layout,
             context=context,
+            sim_states=self._readviews,
             command_updates=command_updates,
+            reward_updates=reward_updates,
             rewards=reward_calls,
             terminations=termination_calls,
             command_advances=command_advances,
-            command_reset_hooks=command_reset_hooks,
-            sim_reset_terms=sim_reset_terms,
             observations=observation_terms,
+            metrics=metric_calls,
         )
 
     # -- resets -------------------------------------------------------------
 
-    def _resolve_resets(self) -> tuple[ResolvedSimReset, ...]:
+    def _resolve_sim_resets(self, terms: dict[str, SimResetTerm]) -> tuple[ResolvedSimReset, ...]:
         resolved = []
         output_offset = 0
-        for index, (name, term) in enumerate(self._env.sim_reset_terms.items()):
-            writes = self._env.sim_reset_writes[name]
+        for index, (name, term) in enumerate(terms.items()):
+            writes = term.writes
             outputs = tuple(writes)
-            resolved.append(self._resolve_reset(name, term, index, output_offset, outputs, writes))
+            resolved.append(self._resolve_sim_reset(name, term, index, output_offset, outputs, writes))
             output_offset += len(outputs)
         return tuple(resolved)
 
-    def _resolve_reset(
+    def _resolve_sim_reset(
         self,
         name: str,
-        term: Any,
+        term: SimResetTerm,
         term_index: int,
         output_offset: int,
         fields: tuple[str, ...],
@@ -488,16 +831,24 @@ class ManagerProgramResolver:
     ) -> ResolvedSimReset:
         function = term.dispatch
         parameters = tuple(inspect.signature(function).parameters.values())
-        if any(
-            parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            for parameter in parameters
+        runtime_count = 2
+        positional_count = runtime_count + len(term.args)
+        if (
+            len(parameters) != positional_count + len(term.kwargs)
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for parameter in parameters[:positional_count]
+            )
+            or set(parameter.name for parameter in parameters[positional_count:]) != term.kwargs.keys()
+            or any(
+                parameter.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                for parameter in parameters[positional_count:]
+            )
         ):
-            raise TypeError(f"Manager simulator reset term {name!r} dispatch args must be positional parameters.")
-        if len(parameters) != 3 + len(term.args):
             raise TypeError(
                 f"Manager simulator reset term {name!r} dispatch must take a ManagerContext parameter, a "
-                "torch.Tensor env-ids parameter, a Map[torch.Tensor] sim-writes parameter, "
-                f"and {len(term.args)} positional args; got "
+                "torch.Tensor env-ids parameter, "
+                f"and {len(term.args)} positional args plus keyword parameters {tuple(term.kwargs)}; got "
                 f"{tuple(parameter.name for parameter in parameters)}."
             )
         annotations = get_type_hints(function, include_extras=True)
@@ -508,16 +859,24 @@ class ManagerProgramResolver:
             )
         if annotations.get(parameters[1].name) is not torch.Tensor:
             raise TypeError(f"Manager simulator reset term {name!r} must annotate env_ids as torch.Tensor.")
-        sim_writes_annotation = annotations.get(parameters[2].name)
-        if get_origin(sim_writes_annotation) is not Map or get_args(sim_writes_annotation) != (torch.Tensor,):
-            raise TypeError(
-                f"Manager simulator reset term {name!r} dispatch must annotate its third parameter as "
-                "Map[torch.Tensor] (conventionally named sim_writes)."
+        arguments = tuple(zip((parameter.name for parameter in parameters[runtime_count:]), term.args)) + tuple(
+            term.kwargs.items()
+        )
+        for parameter_name, value in arguments:
+            self._term_resolver.validate_input_annotation(
+                value, annotations.get(parameter_name), context=f"reset.{name}.{parameter_name}"
             )
         dispatcher = function
-        args = tuple(self._resolve_term_arg(value) for index, value in enumerate(term.args))
+        args = tuple(self._resolve_term_arg(value, path=f"args[{index}]") for index, value in enumerate(term.args))
         return ResolvedSimReset(
-            SimResetTermCall(function=dispatcher, args=args),
+            SimResetTermCall(
+                function=dispatcher,
+                args=args,
+                kwargs={
+                    key: self._resolve_term_arg(value, path=parameter_path("params", key))
+                    for key, value in term.kwargs.items()
+                },
+            ),
             f"sim_reset_{name}_writes",
             output_offset,
             len(fields),
@@ -525,41 +884,28 @@ class ManagerProgramResolver:
 
     # -- layouts ------------------------------------------------------------
 
-    def _resolve_manager_context(self) -> ManagerContext:
-        actions = {name: term.state for name, term in self._env.action_terms.items()}
-        # Sim views enter the context as zero-copy tensor views over the
-        # read-program arena: the read program rewrites the arena contents in
-        # place, so the pre-built views stay valid for the program's lifetime.
-        sim = {key: binding.value for key, binding in self._sim_inputs.items()}
-        metrics = dict(self._env.metrics)
-        commands = dict(self._env.command_terms)
-        value = ManagerContext(
-            env_id=torch.arange(self._env.num_envs, dtype=torch.int64),
-            actions=Map(actions),
-            commands=Map(commands),
-            metrics=Map(metrics),
-            sim=Map(sim),
-            dt=float(self._env.cfg.ctrl_dt),
-            rand=self._env._random,
-            sim_reset_requested=self._env._sim_reset_requested,
-            terminated=torch.zeros(self._env.num_envs, dtype=torch.bool),
-        )
-        self._validate_context_leaves(value)
-        return value
-
-    def _resolve_command_hooks(self, function_name: str) -> tuple[tuple[str, Callable], ...]:
-        """Resolve one hook family over all command terms in declaration order.
-
-        Returns ``(receiver_key, function)`` pairs; the static function
-        signature is validated against the command hook contract.
-        """
+    def _resolve_command_updates(self, context: ManagerContext) -> tuple[CommandUpdateHook, ...]:
         hooks = []
-        for name, command_term in self._env.command_terms.items():
-            function = inspect.getattr_static(type(command_term), function_name)
-            if isinstance(function, staticmethod):
-                function = function.__func__
-            self._validate_command_hook(name, function, function_name)
-            hooks.append((name, function))
+        for name, command_term in context.commands.items():
+            function = type(command_term).update
+            self._validate_command_hook(name, function, "update")
+            hooks.append(CommandUpdateHook(name, function))
+        return tuple(hooks)
+
+    def _resolve_command_advances(self, context: ManagerContext) -> tuple[CommandAdvanceHook, ...]:
+        hooks = []
+        for name, command_term in context.commands.items():
+            function = type(command_term).advance
+            self._validate_command_hook(name, function, "advance")
+            hooks.append(CommandAdvanceHook(name, function))
+        return tuple(hooks)
+
+    def _resolve_command_resets(self, context: ManagerContext) -> tuple[CommandResetHook, ...]:
+        hooks = []
+        for name, command_term in context.commands.items():
+            function = type(command_term).reset
+            self._validate_command_hook(name, function, "reset")
+            hooks.append(CommandResetHook(name, function))
         return tuple(hooks)
 
     def _validate_command_hook(self, name: str, function: Any, function_name: str) -> None:
@@ -588,13 +934,13 @@ class ManagerProgramResolver:
         elif argument_parameters:
             raise TypeError(
                 f"Manager term command.{name} {function_name} has unsupported dependency parameters "
-                f"{[parameter.name for parameter in argument_parameters]}; read manager and simulator data "
-                "from the ManagerContext parameter."
+                f"{[parameter.name for parameter in argument_parameters]}; declare simulator Query inputs "
+                "through the CommandCfg.simbinding property."
             )
 
     # -- observations --------------------------------------------------------
 
-    def _resolve_observations(
+    def _build_observation_layouts(
         self,
         groups: dict[str, ObservationGroupEntry],
     ) -> tuple[dict[str, tuple[ObservationTermCall, ...]], dict[str, ObservationGroupLayout]]:
@@ -605,7 +951,7 @@ class ManagerProgramResolver:
             layouts = []
             offset = 0
             for entry in group.terms:
-                terms.append(self._resolve_observation(group_name, entry.name, entry.term))
+                terms.append(entry.call)
                 output_slice = slice(offset, offset + entry.size)
                 layouts.append(ObservationTermLayout(entry.name, output_slice))
                 offset = output_slice.stop
@@ -615,74 +961,51 @@ class ManagerProgramResolver:
             layout_groups[group_name] = ObservationGroupLayout(group_name, tuple(layouts), group.size)
         return resolved_groups, layout_groups
 
-    def _resolve_observation(self, group: str, name: str, term: ObsTerm) -> ObservationTermCall:
-        return self._term_resolver.resolve_observation(group, name, term)
-
     # -- rewards and terminations --------------------------------------------
 
     def _resolve_rewards(
         self,
-        cfg: Any,
+        reward_cfgs: Mapping[str, RewardTermCfg],
         reward_terms: dict[str, RewardTerm],
-    ) -> tuple[tuple[RewardTermCall, ...], tuple[ScalarTermLayout, ...], tuple[float, ...]]:
-        term_cfgs = cfg.reward_cfgs()
+    ) -> tuple[tuple[TermCall, ...], tuple[TermCall, ...], tuple[ScalarTermLayout, ...]]:
+        # Contract: indices follow the reward_terms declaration order, which
+        # is also the column order of RewardManager's per-term buffers.
+        updates = []
         terms = []
         layout = []
-        weights = []
         for index, (name, term) in enumerate(reward_terms.items()):
-            terms.append(self._term_resolver.resolve_reward(name, index, term))
+            if isinstance(term.dispatch, RewardRuntime):
+                updates.append(self._term_resolver.resolve_reward_dispatch(name, term))
+            terms.append(self._term_resolver.resolve_reward(name, term))
             layout.append(ScalarTermLayout(name, index))
             try:
-                weights.append(float(term_cfgs[name].weight))
+                float(reward_cfgs[name].weight)
             except (TypeError, ValueError) as error:
                 raise TypeError(f"Manager reward term reward.{name} weight must be float-compatible.") from error
-        return tuple(terms), tuple(layout), tuple(weights)
+        return tuple(updates), tuple(terms), tuple(layout)
 
     def _resolve_terminations(
         self,
         termination_terms: dict[str, TerminationTerm],
     ) -> tuple[tuple[TerminationTermCall, ...], tuple[ScalarTermLayout, ...]]:
+        # Contract: indices follow the termination_terms declaration order,
+        # which is also the column order of TerminationManager's term_masks buffer.
         terms = []
         layout = []
         for index, (name, term) in enumerate(termination_terms.items()):
-            terms.append(self._term_resolver.resolve_termination(name, index, term))
+            terms.append(self._term_resolver.resolve_termination(name, term))
             layout.append(ScalarTermLayout(name, index))
         return tuple(terms), tuple(layout)
 
-    def _resolve_term_arg(self, value: Any) -> PreparedArg:
-        return self._term_resolver._resolve_term_arg(value)
+    def _resolve_term_arg(self, value: Any, *, path: str = "") -> PreparedArg:
+        return self._term_resolver._resolve_term_arg(value, path=path)
 
-    def _validate_context_leaves(self, value: ManagerContext) -> None:
-        """Validate the context tree's leaves once at resolution time.
-
-        Command terms and action states are already
-        canonicalized at construction; this walk covers the assembled context
-        itself (env id, sim views, metric views) with the same leaf-type
-        contract. Nothing is stored: terms hold the live host objects.
-        """
-        for leaf_path, annotation, leaf_value in iter_leaves(value):
-            value_type = leaf_value_type(annotation)
-            if value_type is None:
-                raise TypeError(
-                    f"manager_context KernelData {'.'.join(leaf_path)} expected a tensor, an ndarray, or a numeric "
-                    "scalar."
-                )
-            if value_type in (np.ndarray, torch.Tensor):
-                if not isinstance(leaf_value, value_type):
-                    raise TypeError(f"manager_context field {'.'.join(leaf_path)!r} must be {value_type.__name__}.")
-            elif type(leaf_value) is not value_type:
-                raise TypeError(
-                    f"manager_context field {'.'.join(leaf_path)!r} must return "
-                    f"{value_type.__name__}, got {type(leaf_value).__name__}."
-                )
-
-    def _validate_observation_spaces(self, groups: dict[str, ObservationGroupEntry]) -> None:
-        spec = self._env.observation_spec
+    def _validate_observation_spaces(self, groups: dict[str, ObservationGroupEntry], spec: ObservationSpec) -> None:
         if spec.groups.keys() != groups.keys():
             raise ValueError("Environment observation groups must match the manager config's groups.")
         for name, group in groups.items():
             space = spec[name].space
-            expected = (group.size * group.history_length,)
+            expected = group.output_shape
             if space.shape != expected:
                 raise ValueError(
                     f"Observation group {name!r} space has shape {space.shape}, manager config produces {expected}."

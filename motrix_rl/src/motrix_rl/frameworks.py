@@ -24,7 +24,7 @@ from motrix_rl.contracts import (
     TrainerContext,
     TrainerHandle,
 )
-from motrix_rl.metrics import MetricsLogger
+from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
     from motrix_env_core.renderer import RenderConfig
@@ -90,10 +90,6 @@ def iter_frameworks() -> tuple[RlFramework, ...]:
     return tuple(_frameworks[name] for name in sorted(_frameworks))
 
 
-def agent_exists(framework_name: str, agent_name: str, train_backend: str) -> bool:
-    return get_agent_provider(framework_name, agent_name, train_backend) is not None
-
-
 def supported_train_backends(framework_name: str, agent_name: str) -> tuple[str, ...]:
     return get_framework(framework_name).supported_train_backends(agent_name)
 
@@ -152,7 +148,13 @@ def create_trainer(context: TrainerContext[Any]) -> TrainerHandle:
             f"'{metadata.train_backend}', agent '{metadata.algo}'."
         )
     typed_cfg = provider.validate_config(context.rl_cfg)
-    typed_context = replace(context, rl_cfg=typed_cfg)
+    total = provider.total_env_steps(typed_cfg, context.num_envs)
+    budget = context.max_common_steps
+    if total is not None:
+        if context.num_envs <= 0 or type(total) is not int or total <= 0 or total % context.num_envs:
+            raise ValueError("total_env_steps must represent whole control steps across all environments")
+        budget = total // context.num_envs
+    typed_context = replace(context, rl_cfg=typed_cfg, max_common_steps=budget)
     typed_context = _validated_trainer_context(provider, typed_context)
     from motrix_rl.result import TrainResult
 
@@ -175,8 +177,10 @@ def create_trainer_context(
     checkpoint: CheckpointConfig,
     render: RenderConfig | None = None,
     resume_from: str | None = None,
-    metrics: MetricsLogger | None = None,
+    metrics: MotrixLiveLogger | None = None,
 ) -> TrainerContext[Any]:
+    from motrix_rl.cpu_scheduling import resolve_cpu_scheduling
+
     _validate_runtime_config(logging, checkpoint)
     metadata = run.metadata
     return TrainerContext(
@@ -185,6 +189,7 @@ def create_trainer_context(
         run_dir=run.run_dir,
         checkpoint_dir=run.checkpoint_dir,
         sim=run.sim,
+        sim_device=run.metadata.sim_device,
         checkpoint_format=metadata.checkpoint_format,
         num_envs=num_envs,
         play_num_envs=play_num_envs,
@@ -194,7 +199,8 @@ def create_trainer_context(
         checkpoint=checkpoint,
         render=render,
         resume_from=resume_from,
-        metrics=metrics or MetricsLogger.disabled(),
+        metrics=metrics or MotrixLiveLogger.disabled(),
+        cpu_scheduling=resolve_cpu_scheduling(),
     )
 
 

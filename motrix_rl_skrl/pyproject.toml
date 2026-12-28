@@ -4,21 +4,24 @@ build-backend = "uv_build"
 
 [project]
 name = "motrix-rl-skrl"
-version = "0.5.0"
+version = "0.6.0"
 description = "SKRL plugin for MotrixLab reinforcement learning."
 authors = [{ name = "Motphys", email = "developers@motphys.com" }]
 requires-python = ">=3.10,<3.14"
 readme = "README.md"
 license = "Apache-2.0"
 dependencies = [
-    "motrix-rl==0.5.0",
+    "motrix-rl==0.6.0",
     "skrl>=2.1,<2.2",
-    "torch>=2.7,<3",
+    "torch>=2.12,<3",
 ]
 
 [project.optional-dependencies]
 jax = [
     "jax[cuda12]==0.4.34; sys_platform == 'linux'",
+    # CUDA 12/13 NCCL wheels share libnccl.so.2; either installed copy must
+    # provide the symbols required by the Torch 2.12 CUDA profile.
+    "nvidia-nccl-cu12>=2.29.7; sys_platform == 'linux'",
     "flax==0.10.4; sys_platform == 'linux'",
     "tensorflow==2.20.0; sys_platform == 'linux'",
 ]

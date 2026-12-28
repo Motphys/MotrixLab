@@ -6,15 +6,23 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from motrix_rl.metrics import MetricsLogger
+from motrix_rl.cpu_scheduling import CpuSchedulingCfg, collector_startup_affinity
+from motrix_rl.log.live import MotrixLiveLogger
 
 if TYPE_CHECKING:
+    from multiprocessing.context import BaseContext
+
+    import torch
+
+    from motrix_env_core.registry import EnvBuildSpec
     from motrix_env_core.renderer import RenderConfig
+    from motrix_rl.worker import Worker, WorkerHandle, WorkerPlacement, WorkerRuntime
 
 CfgT = TypeVar("CfgT")
 
@@ -23,6 +31,28 @@ _FAILURE_REASON_LIMIT = 2048
 
 class TrainerBase(ABC):
     """Runnable trainer contract implemented by RL integrations."""
+
+    @contextmanager
+    def collector_startup(
+        self,
+        collector: Worker,
+        ctx: BaseContext,
+        *,
+        resources: ExitStack,
+        learner_device: torch.device,
+        scheduling: CpuSchedulingCfg | None,
+        name: str,
+        runtime: WorkerRuntime,
+        placement: WorkerPlacement | None = None,
+    ) -> Iterator[WorkerHandle]:
+        """Start one collector for an in-process learner and scope their startup handshake.
+
+        Register worker cleanup immediately inside the block. Initialization stays
+        on the wide collector mask; the parent switches to its learner core only
+        after successful startup. The enclosing training stack restores affinity.
+        """
+        with collector_startup_affinity(resources, scheduling, cuda=learner_device.type == "cuda"):
+            yield collector.start(ctx, name=name, placement=placement, runtime=runtime)
 
     @abstractmethod
     def train(self) -> None:
@@ -52,7 +82,19 @@ class TrainerContext(Generic[CfgT]):
     render: RenderConfig | None = None
     resume_from: str | None = None
     # Live metrics for this run; disabled unless the control plane enabled it for training.
-    metrics: MetricsLogger = field(default_factory=MetricsLogger.disabled)
+    metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
+    cpu_scheduling: CpuSchedulingCfg = field(default_factory=CpuSchedulingCfg)
+    sim_device: str | None = None
+    max_common_steps: int = 0
+
+    def resolve_env(self) -> EnvBuildSpec:
+        """Resolve a spawn-safe environment spec carrying this run's simulator selection."""
+        from motrix_env_core.registry import resolve
+
+        spec = resolve(self.env_name, sim=self.sim, sim_device=self.sim_device)
+        if self.max_common_steps:
+            spec.env_cfg.max_common_steps = self.max_common_steps
+        return spec
 
 
 @dataclass(frozen=True)
@@ -62,7 +104,7 @@ class TrainerHandle:
     run: Any
     trainer: TrainerBase
     result_factory: Any = None
-    metrics: MetricsLogger = field(default_factory=MetricsLogger.disabled)
+    metrics: MotrixLiveLogger = field(default_factory=MotrixLiveLogger.disabled)
     # Extra fields of the ``running`` record (see wiki/design/live-metrics.md).
     run_info: Mapping[str, Any] = field(default_factory=dict)
 
@@ -143,7 +185,7 @@ class AgentProvider(Generic[CfgT], ABC):
         return None
 
     def total_env_steps(self, config: CfgT, num_envs: int) -> int | None:
-        """Environment steps a training run with *config* covers, for progress reporting."""
+        """Planned transitions across all lanes, or None for an unknown budget."""
         return None
 
 

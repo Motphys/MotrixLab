@@ -14,9 +14,30 @@ from motrix_rl.topology import (
     resolve_async_trainer_topology,
     resolve_collector_inference_devices,
     resolve_learner_devices,
-    resolve_learner_numa_node,
     split_num_envs,
 )
+
+
+def test_async_rank_isolation_preserves_numa_domains_and_excludes_siblings(monkeypatch):
+    domains = ((0, 1, 4, 5), (2, 3, 6, 7))
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0, 1])
+    monkeypatch.setattr(system_numa, "gpu_numa_node", lambda index, runtime: index)
+    monkeypatch.setattr(system_numa, "numa_node_cpus", lambda node: domains[node])
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(8)), raising=False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+
+    def reserve(cfg, cpus):
+        assert cpus == domains
+        return ((1, 5), (3, 7))
+
+    monkeypatch.setattr("motrix_rl.topology.select_learner_cores", reserve)
+    args = (16, 2, 2, ["cuda:0", "cuda:1"], "cpu", torch.device("cuda:0"))
+    isolated = resolve_async_trainer_topology(*args)
+    assert [rank.cpus for rank in isolated.learners] == [(1,), (3,)]
+    assert [worker.cpus for worker in isolated.collectors] == [(0, 4), (2, 6)]
+    for options in ({"learner_cpu_cores": "1"}, {"collector_cpu_cores": "0"}, {"cpus_per_collector": 1}):
+        explicit = resolve_async_trainer_topology(*args, **options)
+        assert [tuple(rank.cpus) for rank in explicit.learners] == list(domains)
 
 
 def test_split_num_envs_requires_even_division() -> None:
@@ -184,14 +205,14 @@ def test_topology_unbound_without_gpu_locality(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("hip_version", "runtime"), [(None, "cuda"), ("6.3", "hip")])
-def test_resolve_learner_numa_node_passes_runtime(monkeypatch, hip_version, runtime) -> None:
+def test_topology_uses_device_runtime_for_numa_lookup(monkeypatch, hip_version, runtime) -> None:
     seen = []
     monkeypatch.setattr(torch.version, "hip", hip_version)
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0, 2])
+    monkeypatch.setattr(system_numa, "numa_node_cpus", lambda _: [])
     monkeypatch.setattr(system_numa, "gpu_numa_node", lambda index, runtime: seen.append((index, runtime)) or 2)
-    assert resolve_learner_numa_node(torch.device("cuda:1"), multi_node=True) == 2
-    assert seen == [(1, runtime)]
-    assert resolve_learner_numa_node(torch.device("cpu"), multi_node=True) is None
-    assert resolve_learner_numa_node(torch.device("cuda:1"), multi_node=False) is None
+    topology = resolve_async_trainer_topology(2, 2, 1, None, "cpu", torch.device("cuda:1"))
+    assert topology.learners[0].numa_node == 2
     assert seen == [(1, runtime)]
 
 
@@ -278,3 +299,27 @@ def test_resolve_learner_devices_rejects_bad_configs(monkeypatch) -> None:
         resolve_learner_devices(["cuda:0", "cuda:5"], 2, torch.device("cuda"))
     with pytest.raises(ValueError, match="requires CUDA"):
         resolve_learner_devices(None, 2, torch.device("cpu"))
+
+
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        ("cpu", ["cpu", "cpu"]),
+        ("cuda", ["cuda:0", "cuda:1"]),
+        ("cuda:1", ["cuda:1", "cuda:1"]),
+    ],
+)
+def test_collector_sim_placement_is_independent_of_policy_device(monkeypatch, requested, expected):
+    monkeypatch.setattr(system_numa, "available_numa_nodes", lambda: [0])
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    topology = resolve_async_trainer_topology(
+        8,
+        2,
+        2,
+        ["cuda:0", "cuda:1"],
+        "cpu",
+        torch.device("cuda:0"),
+        sim_device=requested,
+    )
+    assert [str(collector.infer_device) for collector in topology.collectors] == ["cpu", "cpu"]
+    assert [str(collector.sim_device) for collector in topology.collectors] == expected

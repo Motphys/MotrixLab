@@ -1,0 +1,6 @@
+# @package _global_
+defaults:
+  - /task/piper-reach/skrl.ppo@_global_
+  - _self_
+task:
+  train_backend: torch

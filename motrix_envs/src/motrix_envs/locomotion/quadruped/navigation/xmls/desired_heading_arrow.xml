@@ -1,0 +1,11 @@
+<mujoco model="desired_heading_arrow">
+  <asset>
+    <mesh name="desired_heading_arrow_mesh" file="assets/arrow.obj" />
+  </asset>
+  <worldbody>
+    <body name="desired_heading_arrow" pos="0 0 0.76" mocap="true">
+      <geom name="desired_arrow_head" type="mesh" mesh="desired_heading_arrow_mesh" pos="0.25 0 0.08"
+        rgba="0 0 1 0.8" contype="0" conaffinity="0" />
+    </body>
+  </worldbody>
+</mujoco>

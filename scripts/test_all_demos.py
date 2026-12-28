@@ -27,7 +27,6 @@ ALL_DEMOS = [
     "go1-walk-flat",
     "go1-walk-rough",
     "go1-stairs-terrain-walk",
-    "anymal_c_navigation_flat",
     "franka-lift-cube",
     "franka-open-cabinet",
 ]

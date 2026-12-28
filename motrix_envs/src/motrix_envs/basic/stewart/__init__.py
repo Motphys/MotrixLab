@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .cfg import StewartDisturbXYEnvCfg, StewartEnvCfg
-from .stewart_np import StewartEnv
+from .stewart import StewartEnv
 
 __all__ = ["StewartEnvCfg", "StewartDisturbXYEnvCfg", "StewartEnv"]

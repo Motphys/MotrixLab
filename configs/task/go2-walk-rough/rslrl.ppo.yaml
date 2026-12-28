@@ -26,6 +26,7 @@ algo:
       - 256
       - 128
     init_noise_std: 0.5
+    noise_std_type: log
   critic:
     hidden_dims:
       - 512

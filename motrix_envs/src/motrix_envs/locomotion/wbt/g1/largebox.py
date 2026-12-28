@@ -4,20 +4,20 @@
 """G1 large-box carrying tracking task."""
 
 from motrix_env_core import registry
-from motrix_env_core.base import EnvCfg
 from motrix_env_core.manager import ManagerEnv
+from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 
-from .common import MOTION_DIR, G1WbtEnvCfg
+from .common import MOTION_DIR, make_g1_wbt_cfg
 
 
 @registry.envcfg("g1-29dof-wbt-largebox")
-def make_g129dof_wbt_largebox_cfg() -> EnvCfg:
+def make_g129dof_wbt_largebox_cfg() -> WbtEnvCfg:
     """Track a large-box carrying reference motion with Unitree G1.
 
     zh_CN: 让 Unitree G1 跟踪搬运大箱子的参考动作。
     """
 
-    return G1WbtEnvCfg(motion_files=(str(MOTION_DIR / "sub3_largebox_003.npz"),))
+    return make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "sub3_largebox_003.npz"),))
 
 
 registry.env("g1-29dof-wbt-largebox")(ManagerEnv)

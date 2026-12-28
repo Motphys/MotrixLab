@@ -108,3 +108,37 @@ written from memory during drafting.
 
 Inspect the final HTML for the changed page, especially wide tables, formulas, captions, navigation titles, and internal
 links. Report warnings or unrelated failures precisely; do not claim an unobserved build succeeded.
+
+## Independent review before submission
+
+After changing user documentation, including small additions and PR-review fixes, obtain a read-only review from a
+subagent that did not write the documentation before committing or pushing. One focused reviewer is sufficient; do not
+create a multi-reviewer workflow for a small change. Author proofreading and build checks do not replace this review.
+
+Give the reviewer the final diff or commit range, affected bilingual pages, relevant implementation paths, and validation
+results with unexecuted checks identified. Require it to read applicable repository/docs instructions, this skill, and the
+standard for the target surface. The review must check:
+
+- **User perspective:** answer the user's question; omit unnecessary implementation internals, change history and debugging
+  narration. Retain user-relevant safety, compatibility and input/output constraints.
+- **Information architecture:** follow the standard's example-first and macro-before-detail guidance; reuse the shared
+  workflow rather than presenting an algorithm variant as a parallel process. Do not split thin content into extra pages
+  or top-level sections.
+- **Evidence:** verify public commands, installation requirements, supported capabilities and limitations against current
+  code/configuration. Separate runtime evidence from fixtures, static checks and untested claims.
+- **Bilingual alignment:** match structure, examples, technical meaning, numbers and limitations in Chinese and English,
+  unless the user explicitly scoped the change to one language.
+- **Validation honesty:** distinguish strict builds, generated-HTML/content inspection and visual inspection. A successful
+  build or HTML text assertion does not establish visual correctness; report unavailable checks and unrelated failures.
+
+Require concrete findings with file/line, the applicable rule or source evidence, impact and the smallest correction.
+Separate factual errors/clear standard violations, nonblocking readability suggestions, and pre-existing issues or
+unverified areas. If no actionable findings remain, state that explicitly and list residual validation gaps; a generic
+"looks good" is not sufficient. Do not demand unrelated page-wide restructuring or treat stylistic preferences as bugs.
+
+Address factual errors and clear violations, then inspect the final diff. If a correction or later edit changes structure,
+examples or technical meaning, ask the same reviewer to recheck the affected portions; if that reviewer is unavailable,
+use another reviewer who did not write the documentation. Whitespace-only fixes do not require another review.
+Report which suggestions were intentionally not adopted and why. Do not claim documentation completion with unresolved
+factual errors or clear violations. If subagents are unavailable, report that independent
+review was not performed rather than presenting author self-review as independent review.

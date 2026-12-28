@@ -4,8 +4,8 @@
 import numpy as np
 import pytest
 
-from motrix_env_core.config import configclass
-from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg
+from motrix_env_core.config import SimCfg, configclass
+from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, PositionActuatorCfg, RefActuatorCfg
 from motrix_env_core.config.scene.base import BodyCfg, SceneCfg, SceneObjsCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.config.scene.urdf import JointCfg, SiteCfg, UrdfFileCfg
@@ -13,7 +13,7 @@ from motrix_env_core.config.scene.urdf import JointCfg, SiteCfg, UrdfFileCfg
 mj = pytest.importorskip("mujoco")
 
 from motrix_env_mujoco.actuators import apply_actuator_cfgs  # noqa: E402
-from motrix_env_mujoco.compiler import build_mujoco_model  # noqa: E402
+from motrix_env_mujoco.compiler import MuJoCoSceneCompiler  # noqa: E402
 
 
 @pytest.fixture
@@ -82,7 +82,7 @@ def _body(model, actuators=None, prefix="", suffix=""):
 def test_mjcf_preserve_source_actuators_and_root_model(mjcf_file):
     source = mj.MjSpec.from_file(str(mjcf_file)).compile()
     for scene in (SceneCfg(file=mjcf_file), _scene(_body(MjcfFileCfg(file=mjcf_file)))):
-        model = build_mujoco_model(scene)
+        model = MuJoCoSceneCompiler().compile(scene, SimCfg())
         assert model.nu == 2
         np.testing.assert_array_equal(model.actuator_gear, source.actuator_gear)
         np.testing.assert_array_equal(model.actuator_dyntype, source.actuator_dyntype)
@@ -92,7 +92,7 @@ def test_mjcf_preserve_source_actuators_and_root_model(mjcf_file):
 
 @pytest.mark.parametrize("actuators", [{}, {"source": MotorActuatorCfg(joint_name="hinge")}])
 def test_mjcf_replacement_resets_keyframe_controls_and_activations(mjcf_file, actuators):
-    model = build_mujoco_model(_scene(_body(MjcfFileCfg(file=mjcf_file), actuators)))
+    model = MuJoCoSceneCompiler().compile(_scene(_body(MjcfFileCfg(file=mjcf_file), actuators)), SimCfg())
     assert model.nu == len(actuators)
     assert model.na == 0
     assert model.nkey == 1
@@ -107,7 +107,7 @@ def test_position_and_motor_parameters(mjcf_file):
         "servo": PositionActuatorCfg(joint_name="hinge", kp=12, kv=3, inherit_joint_range=True, force_range=(-8, 9)),
         "torque": MotorActuatorCfg(joint_name="other", ctrl_range=(-4, 5), force_range=(-6, 7)),
     }
-    model = build_mujoco_model(_scene(_body(MjcfFileCfg(file=mjcf_file), actuators)))
+    model = MuJoCoSceneCompiler().compile(_scene(_body(MjcfFileCfg(file=mjcf_file), actuators)), SimCfg())
     assert [model.actuator(i).name for i in range(model.nu)] == ["servo", "torque"]
     np.testing.assert_allclose(model.actuator_gainprm[:, 0], [12, 1])
     np.testing.assert_allclose(model.actuator_biasprm[:, :3], [[0, -12, -3], [0, 0, 0]])
@@ -130,7 +130,7 @@ def test_two_instances_prefix_suffix_without_shared_mutation(mjcf_file, urdf_fil
         _body(source, {"drive": PositionActuatorCfg(joint_name="hinge", kp=7)}, prefix="right_", suffix="_b"),
     )
     for _ in range(2):
-        model = build_mujoco_model(scene)
+        model = MuJoCoSceneCompiler().compile(scene, SimCfg())
         assert model.nu == 2
         for index, (prefix, suffix) in enumerate((("left_", "_a"), ("right_", "_b"))):
             assert model.actuator(index).name == f"{prefix}drive{suffix}"
@@ -150,7 +150,7 @@ def test_urdf_overrides_follow_joint_and_site_augmentation(urdf_file, actuators)
         joints=[JointCfg(joint_name="hinge", armature=0.04)],
         sites=[SiteCfg(name="marker", parent_link_name="tip")],
     )
-    model = build_mujoco_model(_scene(_body(source, actuators, prefix="u_")))
+    model = MuJoCoSceneCompiler().compile(_scene(_body(source, actuators, prefix="u_")), SimCfg())
     assert model.nu == (0 if not actuators else 1)
     assert model.site("u_marker").id >= 0
     np.testing.assert_allclose(model.dof_armature, [0.04])
@@ -172,7 +172,7 @@ def test_urdf_overrides_follow_joint_and_site_augmentation(urdf_file, actuators)
             "non-empty",
         ),
         ({"motor": MotorActuatorCfg(joint_name="missing")}, ValueError, "do not exist"),
-        ({"unsupported": ActuatorCfg(joint_name="hinge")}, TypeError, "does not support"),
+        ({"unsupported": ActuatorCfg()}, TypeError, "does not support"),
     ],
 )
 def test_invalid_replacement_does_not_mutate_spec(mjcf_file, actuators, error, message):
@@ -219,3 +219,42 @@ def test_source_defaults_do_not_leak_into_canonical_actuators():
     np.testing.assert_allclose(model.actuator_gear[0], [1, 0, 0, 0, 0, 0])
     np.testing.assert_allclose(model.actuator_gainprm[0], [1] + [0] * 9)
     np.testing.assert_allclose(model.actuator_biasprm[0], [0] * 10)
+
+
+def test_xml_wrapper_preserves_physics_names_and_keyframes(mjcf_file):
+    source = mj.MjSpec.from_file(str(mjcf_file)).compile()
+    cfgs = {"renaming_is_not_allowed": RefActuatorCfg(names=("source",))}
+    model = MuJoCoSceneCompiler().compile(_scene(_body(MjcfFileCfg(file=mjcf_file), cfgs, prefix="r_")), SimCfg())
+    assert [model.actuator(i).name for i in range(model.nu)] == ["r_source", "r_dynamic"]
+    for field in ("actuator_gainprm", "actuator_biasprm", "actuator_gear", "key_ctrl", "key_act"):
+        np.testing.assert_array_equal(getattr(model, field), getattr(source, field))
+
+
+def test_xml_mixed_appends_and_resets_actuator_keyframes(mjcf_file):
+    spec = mj.MjSpec.from_file(str(mjcf_file))
+    # Free a target while keeping a dynamic imported actuator and its activation.
+    spec.delete(spec.actuator("source"))
+    spec.keys[0].ctrl = [2]
+    apply_actuator_cfgs(spec, {"xml": RefActuatorCfg(), "new": MotorActuatorCfg(joint_name="hinge")})
+    model = spec.compile()
+    assert [model.actuator(i).name for i in range(model.nu)] == ["dynamic", "new"]
+    np.testing.assert_allclose(model.key_ctrl, [[0, 0]])
+    np.testing.assert_allclose(model.key_act, [[0]])
+    np.testing.assert_allclose(model.key_qpos, [[0.2, 0.3]])
+
+
+@pytest.mark.parametrize(
+    "cfgs, message",
+    [
+        ({"a": RefActuatorCfg(), "b": RefActuatorCfg(names=("source",))}, "overlap"),
+        ({"xml": RefActuatorCfg(), "source": MotorActuatorCfg(joint_name="hinge")}, "collide"),
+        ({"xml": RefActuatorCfg(), "new": MotorActuatorCfg(joint_name="hinge")}, "same joint"),
+        ({"xml": RefActuatorCfg(names=("hinge",))}, "unknown name"),
+    ],
+)
+def test_invalid_xml_collection_does_not_mutate_spec(mjcf_file, cfgs, message):
+    spec = mj.MjSpec.from_file(str(mjcf_file))
+    before = spec.to_xml()
+    with pytest.raises(ValueError, match=message):
+        apply_actuator_cfgs(spec, cfgs)
+    assert spec.to_xml() == before

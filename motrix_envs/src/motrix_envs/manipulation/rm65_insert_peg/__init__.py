@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .cfg import PegInsertEnvCfg
-from .insert_peg_np import PegInsertEnv
+from .insert_peg import PegInsertEnv
 
 __all__ = ["PegInsertEnv", "PegInsertEnvCfg"]

@@ -150,6 +150,29 @@ def test_positions_matches_forward():
     torch.testing.assert_close(tree.positions(p, R, q), P)
 
 
+def test_compiled_forward_preserves_values_and_gradients():
+    """Compiled tiny-product fusion must preserve FK and BPTT derivatives."""
+    torch.manual_seed(7)
+    tree = planar_arm()
+    p, rotation, velocity, angular = root_pose(torch.randn(4))
+    inputs = (
+        p.requires_grad_(),
+        rotation.requires_grad_(),
+        velocity.requires_grad_(),
+        angular.requires_grad_(),
+        torch.randn(4, 2, requires_grad=True),
+        torch.randn(4, 2, requires_grad=True),
+    )
+    eager = tree.forward(*inputs)
+    compiled = torch.compile(tree.forward, backend="eager", fullgraph=True)(*inputs)
+    for actual, expected in zip(compiled, eager, strict=True):
+        torch.testing.assert_close(actual, expected)
+    expected_grads = torch.autograd.grad(sum(value.square().sum() for value in eager), inputs)
+    actual_grads = torch.autograd.grad(sum(value.square().sum() for value in compiled), inputs)
+    for actual, expected in zip(actual_grads, expected_grads, strict=True):
+        torch.testing.assert_close(actual, expected)
+
+
 def test_gradients_flow_to_q_and_root():
     tree = planar_arm()
     q = torch.rand(6, 2, requires_grad=True)
@@ -225,3 +248,31 @@ def _double(tree: KinematicTree) -> KinematicTree:
     child.off_p = tree.off_p.double()
     child.off_R = tree.off_R.double()
     return child
+
+
+def test_tree_follows_construction_device_and_explicit_move_overrides_it() -> None:
+    tree = planar_arm()
+    with torch.device("meta"):
+        scoped = KinematicTree(tree.parent, tree.joint_idx, tree.axes, tree.off_p, tree.off_R)
+        moved = tree.to("cpu")
+    assert scoped.axes.device.type == scoped.off_p.device.type == scoped.off_R.device.type == "meta"
+    assert moved.axes.device.type == moved.off_p.device.type == moved.off_R.device.type == "cpu"
+
+
+def test_tree_to_preserves_fk_and_does_not_move_source() -> None:
+    tree = planar_arm()
+    moved = tree.to(torch.device("cpu"))
+    p, R, v, w = root_pose(torch.tensor([0.2]))
+    q = torch.tensor([[0.3, -0.4]])
+    qd = torch.tensor([[0.1, 0.2]])
+    for actual, expected in zip(moved.forward(p, R, v, w, q, qd), tree.forward(p, R, v, w, q, qd)):
+        torch.testing.assert_close(actual, expected)
+    assert moved.link_names == tree.link_names
+    assert moved.joint_names == tree.joint_names
+    assert moved.parent == tree.parent
+    assert moved.joint_idx == tree.joint_idx
+    moved.parent[1] = -1
+    assert tree.parent[1] == 0
+    meta = tree.to("meta")
+    assert meta.axes.device.type == meta.off_p.device.type == meta.off_R.device.type == "meta"
+    assert tree.axes.device.type == tree.off_p.device.type == tree.off_R.device.type == "cpu"

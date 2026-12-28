@@ -3,7 +3,7 @@
 
 """Direct Go2 walking deployment-task tests."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -148,11 +148,12 @@ def test_simulated_standing_preparation_gates_policy_and_damps_after_budget() ->
     state = _state(robot)
     state.joint_position[:] = -0.5
     state.joint_velocity[:] = 0.0
-    task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
     settings = Go2WalkPreparationSettings(
         ramp_duration_s=0.04, settle_duration_s=0.02, timeout_s=0.2, damping_duration_s=0.04
     )
-    task.enable_simulation_preparation(settings)
+    task = Go2WalkDeployTask(
+        _task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1, settings={"preparation": asdict(settings)}
+    )
     task.reset(state)
     assert task.phase == "wait_stand"
     first = task.step(state, _context(0, 0.0, [0.0, 0.0, 0.0]))
@@ -180,9 +181,12 @@ def test_simulated_standing_preparation_gates_policy_and_damps_after_budget() ->
 def test_simulated_preparation_rejects_tilt_and_timeout() -> None:
     robot = _robot()
     state = _state(robot)
-    task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
-    task.enable_simulation_preparation(
-        Go2WalkPreparationSettings(ramp_duration_s=0.02, settle_duration_s=0.02, timeout_s=0.04)
+    task = Go2WalkDeployTask(
+        _task_spec(),
+        robot,
+        NoOpPolicy(robot.joint_count),
+        steps=1,
+        settings={"preparation": {"ramp_duration_s": 0.02, "settle_duration_s": 0.02, "timeout_s": 0.04}},
     )
     task.reset(state)
     state.base_orientation_xyzw[:] = [1.0, 0.0, 0.0, 0.0]
@@ -197,9 +201,13 @@ def test_simulated_preparation_rejects_tilt_and_timeout() -> None:
 def test_preparation_timeout_describes_unmet_conditions_and_joint_values(failure) -> None:
     robot = _robot()
     state = _state(robot)
-    settings = Go2WalkPreparationSettings(ramp_duration_s=0.02, settle_duration_s=0.02, timeout_s=0.04)
-    task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
-    task.enable_simulation_preparation(settings)
+    task = Go2WalkDeployTask(
+        _task_spec(),
+        robot,
+        NoOpPolicy(robot.joint_count),
+        steps=1,
+        settings={"preparation": {"ramp_duration_s": 0.02, "settle_duration_s": 0.02, "timeout_s": 0.04}},
+    )
     task.reset(state)
     if failure == "position":
         state.joint_position[2] = robot.default_joint_position[2] + 0.3
@@ -238,9 +246,12 @@ def test_viewer_requires_separate_stand_and_policy_button_edges() -> None:
     robot = _robot()
     state = _state(robot)
     state.joint_velocity[:] = 0.0
-    task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
-    task.enable_simulation_preparation(
-        Go2WalkPreparationSettings(ramp_duration_s=0.02, settle_duration_s=0.02, timeout_s=0.1)
+    task = Go2WalkDeployTask(
+        _task_spec(),
+        robot,
+        NoOpPolicy(robot.joint_count),
+        steps=1,
+        settings={"preparation": {"ramp_duration_s": 0.02, "settle_duration_s": 0.02, "timeout_s": 0.1}},
     )
     keyboard = _FakeKeyboard()
     task.attach_keyboard(keyboard)
@@ -301,7 +312,6 @@ def test_o_keeps_damping_for_ten_seconds_before_closing() -> None:
     robot = _robot()
     state = _state(robot)
     task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
-    task.enable_simulation_preparation()
     keyboard = _FakeKeyboard()
     task.attach_keyboard(keyboard)
     task.reset(state)
@@ -323,7 +333,6 @@ def test_shared_keyboard_velocity_binding_does_not_consume_operator_key_edges() 
     robot = _robot()
     state = _state(robot)
     task = Go2WalkDeployTask(_task_spec(), robot, NoOpPolicy(robot.joint_count), steps=1)
-    task.enable_simulation_preparation()
     keyboard = _FakeKeyboard()
     task.attach_keyboard(keyboard, poll=False)
     task.reset(state)
@@ -599,7 +608,7 @@ def test_previous_action_and_trot_phase_advance_after_first_tick() -> None:
     np.testing.assert_allclose(observation[45:49], [0.04, 0.54, 0.54, 0.04])
 
 
-def test_gait_phase_restarts_after_standing_and_reset() -> None:
+def test_gait_phase_starts_from_full_support_after_standing_and_reset() -> None:
     robot = _robot()
     state = _state(robot)
     task = Go2WalkPolicyProcessor(_task_spec(), robot)
@@ -607,18 +616,19 @@ def test_gait_phase_restarts_after_standing_and_reset() -> None:
     standing = [0.0, 0.0, 0.0]
     task.reset(state, _context(0, 0.0, moving))
 
-    phases = [
-        task.build_observation(state, _context(step, step * 0.02, command))[45:49]
-        for step, command in enumerate((moving, moving, standing, standing, moving, moving))
-    ]
-    np.testing.assert_allclose(phases[0], 0.0)
-    np.testing.assert_allclose(phases[1], [0.04, 0.54, 0.54, 0.04])
-    np.testing.assert_allclose(phases[2:4], 0.0)
-    np.testing.assert_allclose(phases[4], phases[1])
-    np.testing.assert_allclose(phases[5], [0.08, 0.58, 0.58, 0.08])
+    first = task.build_observation(state, _context(0, 0.0, moving))[45:49]
+    second = task.build_observation(state, _context(1, 0.02, moving))[45:49]
+    stand = task.build_observation(state, _context(2, 0.04, standing))[45:49]
+    resumed = task.build_observation(state, _context(3, 0.06, moving))[45:49]
+
+    np.testing.assert_allclose(first, 0.0)
+    np.testing.assert_allclose(second, [0.04, 0.54, 0.54, 0.04])
+    np.testing.assert_allclose(stand, 0.0)
+    # Stand and walk share phase zero so startup begins from full support.
+    np.testing.assert_allclose(resumed, [0.04, 0.54, 0.54, 0.04])
 
     task.reset(state, _context(0, 0.0, moving))
-    np.testing.assert_allclose(task.build_observation(state, _context(1, 0.02, moving))[45:49], phases[1])
+    np.testing.assert_allclose(task.build_observation(state, _context(1, 0.02, moving))[45:49], second)
 
 
 def test_standing_command_freezes_deployment_gait_phase() -> None:

@@ -3,8 +3,6 @@
 
 import os
 
-import numpy as np
-
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
@@ -25,7 +23,7 @@ class InitState:
         "joint_6",
         "gripper_Left_1_Joint",
     ]
-    default_joint_pos = np.array([0.09, 0.71, 0.92, -0.18, 1.19, -0.85, 0.0], np.float32)
+    default_joint_pos: tuple[float, ...] = (0.09, 0.71, 0.92, -0.18, 1.19, -0.85, 0.0)
     joint_pos_reset_noise_scale = 0.005
 
 
@@ -102,7 +100,7 @@ class PegInsertEnvCfg(DirectEnvCfg):
     render_spacing: float = 2.0
     scene: SceneCfg = SceneCfg(file=model_file)
     max_episode_seconds: float = 3.0
-    sim: SimCfg = SimCfg(dt=0.002)
+    sim: SimCfg = SimCfg(dt=0.002, max_contacts=128, max_contact_constraints=384)
     move_speed: float = 0.5
     ctrl_dt: float = 0.01
     reset_noise_scale: float = 0.005

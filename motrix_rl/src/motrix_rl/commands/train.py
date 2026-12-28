@@ -2,14 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import os
 
-# FastSAC runs learner and collector processes concurrently. Let idle GNU
-# OpenMP workers sleep instead of spinning and stealing CPU from the other
-# process. These defaults must be set before importing Torch through motrix_rl;
-# explicit user settings still take precedence.
-os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
-os.environ.setdefault("GOMP_SPINCOUNT", "0")
+# Establish shared CPU startup policy before plugin imports initialize Torch.
+from motrix_rl.cpu_scheduling import apply_default_wait_policy
+
+apply_default_wait_policy()
 
 import hydra  # noqa: E402
 from omegaconf import DictConfig  # noqa: E402

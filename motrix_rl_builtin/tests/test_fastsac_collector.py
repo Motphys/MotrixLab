@@ -5,13 +5,11 @@ import sys
 import time
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl.collector import Collector
 from motrix_rl_builtin.fastsac.async_impl.transport import (
     Control,
-    FinalObsStorage,
     HostTransitionRing,
     HostWeightReceiver,
     HostWeightSender,
@@ -23,7 +21,8 @@ from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization
 from motrix_rl_builtin.fastsac.networks import Actor
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
-from motrix_env_core.array.env import EnvObs, FinalObs
+from motrix_env_core.array.env import EnvObs
+from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.perf import Perf
 
 _NUM_ENVS = 8
@@ -35,13 +34,27 @@ _ACT_DIM = 3
 class _CpuEnv:
     """Wrapper stand-in: the collector reads the original env via ``.env``."""
 
+    device = torch.device("cpu")
+
     def __init__(self):
+        self.perf = Perf()
         self.num_envs = _NUM_ENVS
         self.last_actions = None
+        self.metrics = {}
 
     @property
     def env(self):
         return self
+
+    @property
+    def state(self):
+        return self
+
+    def process_metrics(self) -> dict[str, float]:
+        return dict(self.metrics)
+
+    def stage_frames(self, obs, critic_obs):
+        return EnvObs({"policy": obs.clone(), "value": critic_obs.clone()})
 
     def reset(self):
         return torch.zeros(_NUM_ENVS, _OBS_DIM), torch.zeros(_NUM_ENVS, _CRITIC_OBS_DIM)
@@ -55,7 +68,6 @@ class _CpuEnv:
             reward=torch.ones(_NUM_ENVS),
             terminated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
             truncated=torch.zeros(_NUM_ENVS, dtype=torch.bool),
-            final_obs=None,
             info={},
         )
 
@@ -151,7 +163,7 @@ def _collector(device: str, *, compile: bool = False, amp: bool = False):
         Control(),
         collector_device=resolved_device,
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     collector.sync_weights()
     return collector, source_actor, source_normalizer, weight_tx
 
@@ -226,14 +238,62 @@ def test_collector_explicit_cpu_placement_and_timing() -> None:
 
     assert collector.step_once()
     stats = collector.snapshot_stats()
-    assert "collect" in stats["timing_ms"]
-    assert "sample_actions" in stats["timing_ms"]
-    assert "sync" in stats["timing_ms"]
-    assert "sync.wait_writer" in stats["timing_ms"]
-    assert "sync.host_snapshot" in stats["timing_ms"]
-    assert "sync.actor_load" in stats["timing_ms"]
+    timings = {node.name: node for node in stats.timings.roots[0].children}
+    assert stats.timings.roots[0].total_s >= 0.0
+    assert timings["sample_actions"].total_s >= 0.0
+    assert timings["sync"].total_s >= 0.0
+    assert {node.name for node in timings["sync"].children} <= {"wait_writer", "host_snapshot", "actor_load"}
+    assert all(node.total_s > 0.0 and node.calls == 1 for node in timings["sync"].children)
+    assert stats.collector_id == collector.collector_id
+    assert stats.episodes == 0
+    assert stats.mean_return is None
+    assert stats.mean_episode_length is None
+    assert stats.diagnostics == {"policy_lag": 0.0}
     assert collector.ring.data["obs"].device.type == "cpu"
     assert collector.ring.data["critic_obs"].device.type == "cpu"
+
+
+def test_collector_snapshot_preserves_episode_means_and_resets_reward_window() -> None:
+    collector, _, _, weight_tx = _collector("cpu")
+    # Earlier episodes leave the recent window but remain in the cumulative count.
+    done = torch.zeros(_NUM_ENVS, dtype=torch.bool)
+    done[:2] = True
+    for length, episode_return in ((100, 100.0), (3, 2.0), (7, 6.0)):
+        repeats = 1 if length == 100 else 25
+        for _ in range(repeats):
+            for step in range(length):
+                collector._metrics.record_step(
+                    reward=torch.full((_NUM_ENVS,), episode_return if step == length - 1 else 0.0),
+                    done=done if step == length - 1 else torch.zeros_like(done),
+                    reward_terms={},
+                    episode_metrics={},
+                )
+    for value in (2.0, 4.0):
+        collector._metrics.record_step(
+            reward=torch.zeros(_NUM_ENVS),
+            done=torch.zeros_like(done),
+            reward_terms={"alive": torch.tensor([value])},
+            episode_metrics={},
+        )
+    collector.env.metrics = {"error": 0.25}
+    weight_tx.publish({"actor": collector.actor}, {"obs": collector.obs_normalizer})
+
+    stats = collector.snapshot_stats()
+    assert stats.episodes == 102
+    assert stats.mean_return == 4.0
+    assert stats.mean_episode_length == 5.0
+    assert stats.reward_terms == {"alive": 3.0}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 0.25})
+    assert stats.diagnostics == {"policy_lag": 1.0}
+
+    collector.env.metrics["error"] = 0.5
+    next_stats = collector.snapshot_stats()
+    assert next_stats.episodes == stats.episodes
+    assert next_stats.mean_return == stats.mean_return
+    assert next_stats.mean_episode_length == stats.mean_episode_length
+    assert next_stats.reward_terms == {}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 0.25})
+    assert next_stats.env_metrics == CollectedMetrics(gauges={"error": 0.5})
 
 
 def test_collector_reports_env_step_substage_timing() -> None:
@@ -259,21 +319,26 @@ def test_collector_reports_env_step_substage_timing() -> None:
         Control(),
         collector_device=torch.device("cpu"),
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     collector.sync_weights()
 
     assert collector.step_once()
     stats = collector.snapshot_stats()
 
-    assert "env_step" in stats["timing_ms"]
-    assert "env_step.apply_action" in stats["timing_ms"]
-    assert "env_step.physics" in stats["timing_ms"]
-    assert stats["timing_ms"]["env_step.apply_action"] >= 0.0
-    # only the first sub-stage level is reported — a parent's total already
-    # includes its children, deeper dotted paths are dropped at the stats layer
-    assert not any(key.count(".") > 1 for key in stats["timing_ms"])
-    # sub-stage aggregation is windowed like the other timings
+    timings = {node.name: node for node in stats.timings.roots[0].children}
+    env_step = timings["env_step"]
+    substages = {node.name: node for node in env_step.children}
+    assert set(substages) == {"apply_action", "physics"}
+    assert substages["apply_action"].total_s >= 0.0
+    # Preserve nested scopes without adding their cost to the inclusive parent.
+    assert substages["physics"].children[0].name == "read"
+    assert substages["physics"].children[0].total_s >= 0.0
+    # Sub-stage aggregation is windowed like the other timings.
     assert env.perf.snapshot() == ()
+    next_stats = collector.snapshot_stats()
+    assert next_stats.timings.roots == ()
+    collector.close()
+    assert not env.perf.enabled
 
 
 def test_collector_uses_resolved_device_without_config_re_resolution() -> None:
@@ -336,7 +401,14 @@ def test_cuda_collector_uses_flat_weight_copy_and_reuses_staging() -> None:
         *(buffer.data_ptr() for buffer in collector.weights._norm_staging),
         collector._flat_params.data_ptr(),
     )
-    first = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
+
+    def check_policy_placement(module, inputs):
+        assert torch.empty(0).device == collector.device
+        assert torch.cuda.current_stream().device == collector.device
+
+    with collector.actor.net.register_forward_pre_hook(check_policy_placement):
+        first = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
+    assert torch.empty(0).device.type == "cpu"
     second = collector._infer(torch.randn(_NUM_ENVS, _OBS_DIM))
     assert first.data_ptr() == second.data_ptr() == collector._actions_host.data_ptr()
     assert pointers == (
@@ -377,20 +449,22 @@ def test_compiled_cuda_stochastic_actions_change_and_stay_in_bounds() -> None:
     assert torch.isfinite(first).all()
     assert torch.isfinite(second).all()
     assert not torch.equal(first, second)
-    low = collector._action_bias_cpu - collector._action_scale_cpu
-    high = collector._action_bias_cpu + collector._action_scale_cpu
+    low = collector._action_bias - collector._action_scale
+    high = collector._action_bias + collector._action_scale
     assert torch.all(first >= low)
     assert torch.all(first <= high)
     assert torch.all(second >= low)
     assert torch.all(second <= high)
 
 
-class _BackpressureEnv:
+class _BackpressureEnv(_CpuEnv):
     num_envs = 2
 
     def __init__(self):
+        self.perf = Perf()
         self.steps = 0
         self.outputs = None
+        self.metrics = {"error": 1.0}
 
     @property
     def env(self):
@@ -407,8 +481,7 @@ class _BackpressureEnv:
             reward=torch.tensor([1.0, 2.0]),
             terminated=torch.zeros(2, dtype=torch.bool),
             truncated=torch.tensor([False, True]),
-            final_obs=FinalObs(torch.tensor([1]), EnvObs({"policy": torch.full((1, 3), 7.0)})),
-            info={"Reward": {"alive": np.ones(2)}, "metrics": {"error": np.ones(2)}},
+            info={"Reward": {"alive": torch.ones(2)}, "metrics": {"error": 1.0}},
         )
         return self.outputs
 
@@ -435,8 +508,7 @@ def _backpressure_collector(*, capacity=16):
         ),
     )
     env, control = _BackpressureEnv(), Control()
-    store = FinalObsStorage(capacity, env.num_envs, 3, 3)
-    ring = HostTransitionRing(fastsac_transition_schema(3, 3, 1), capacity, env.num_envs, payload_store=store)
+    ring = HostTransitionRing(fastsac_transition_schema(3, 3, 1), capacity, env.num_envs)
     collector = Collector(
         env,
         cfg,
@@ -445,18 +517,18 @@ def _backpressure_collector(*, capacity=16):
         torch.ones(1),
         torch.zeros(1),
         ring,
-        None,
+        SimpleNamespace(lag=0),
         control,
         collector_device=torch.device("cpu"),
     )
-    collector.reset()
+    collector.reset(*collector.env.reset())
     actions = torch.full((2, 1), 0.25)
     calls = []
     collector._sample_actions = lambda warming: calls.append(warming) or actions
     return collector, env, ring, control, actions, calls
 
 
-def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_steps(monkeypatch):
+def test_ring_backpressure_gates_before_actions_and_resumes_without_dropped_steps(monkeypatch):
     collector, env, ring, control, _, calls = _backpressure_collector()
     original_step = env.step
 
@@ -464,7 +536,6 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
         result = original_step(actions)
         result.obs.fill_(env.steps)
         result.critic_obs.fill_(100 + env.steps)
-        result.final_obs.obs.policy.fill_(1000 + env.steps)
         return result
 
     monkeypatch.setattr(env, "step", tagged_step)
@@ -476,23 +547,29 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
         return pushes[-1]
 
     monkeypatch.setattr(ring, "push", push_once)
-    # Each result owns one terminal row. Leave fewer than num_envs rows free:
-    # even though this env would fit, the next step may truncate every env.
-    published = ring.payload_store.capacity - env.num_envs + 1
+    published = ring.capacity
     for _ in range(published):
         assert collector.step_once()
-    assert ring.size() < ring.capacity
+    assert ring.size() == ring.capacity
     assert ring.is_full()
     obs_before = collector.obs.clone()
+    stats = collector.snapshot_stats()
+    assert stats.episodes == published
+    assert stats.mean_return == 2.0
+    assert stats.mean_episode_length == 1.0
+    assert stats.reward_terms == {"alive": 1.0}
     for _ in range(3):
         assert not collector.step_once()
     assert env.steps == len(calls) == len(pushes) == published
     assert all(pushes)
-    assert control.collector_steps == collector._collect_n == collector.n_episodes == published
+    assert control.collector_steps == published
+    blocked_stats = collector.snapshot_stats()
+    assert blocked_stats.episodes == published
+    assert blocked_stats.reward_terms == {}
+    assert blocked_stats.timings.roots == ()
     torch.testing.assert_close(collector.obs, obs_before)
 
     count, fields = ring.read_span()
-    payloads = ring.read_payload_span(count)
     assert count == published
     torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(published, dtype=torch.float32))
     ring.commit_reads(1)
@@ -500,27 +577,34 @@ def test_payload_backpressure_gates_before_actions_and_resumes_without_dropped_s
     assert collector.step_once()
     assert env.steps == len(calls) == len(pushes) == published + 1
     assert all(pushes)
-    assert control.collector_steps == collector._collect_n == collector.n_episodes == published + 1
+    assert control.collector_steps == published + 1
+    resumed_stats = collector.snapshot_stats()
+    assert resumed_stats.episodes == published + 1
+    assert resumed_stats.mean_return == 2.0
+    assert resumed_stats.mean_episode_length == 1.0
+    assert resumed_stats.reward_terms == {"alive": 1.0}
     count, fields = ring.read_span()
-    assert count == published
-    torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(1, published + 1, dtype=torch.float32))
-    resumed_payloads = ring.read_payload_span(count)
-    for offset, payload in enumerate(resumed_payloads, start=2):
-        torch.testing.assert_close(payload.obs, torch.full((1, 3), float(1000 + offset)))
-    # Previously read owned snapshots survive acknowledgement and publication.
-    torch.testing.assert_close(payloads[0].obs, torch.full((1, 3), 1001.0))
+    assert count == published - 1
+    torch.testing.assert_close(fields["obs"][:, 0, 0], torch.arange(1, published, dtype=torch.float32))
+    ring.commit_reads(count)
+    count, fields = ring.read_span()
+    assert count == 1
+    assert fields["obs"][0, 0, 0] == published
+    assert fields["critic_obs"][0, 0, 0] == 100 + published
 
 
-def test_published_step_owns_transition_and_final_payload_buffers():
+def test_published_step_owns_transition_buffers():
     collector, env, ring, control, actions, calls = _backpressure_collector()
     initial_obs, initial_critic = collector.obs, collector.critic_obs
     assert collector.step_once()
     torch.testing.assert_close(collector.obs, torch.full((2, 3), 2.0))
-    torch.testing.assert_close(collector.ep_return, torch.tensor([1.0, 0.0]))
-    assert collector.recent_returns == [2.0]
-    assert collector.recent_lengths == [1.0]
-    assert env.steps == len(calls) == 1
-    assert collector.n_episodes == collector.term_count == collector._collect_n == control.collector_steps == 1
+    stats = collector.snapshot_stats()
+    assert stats.mean_return == 2.0
+    assert stats.mean_episode_length == 1.0
+    assert stats.episodes == 1
+    assert stats.reward_terms == {"alive": 1.0}
+    assert stats.env_metrics == CollectedMetrics(gauges={"error": 1.0})
+    assert env.steps == len(calls) == control.collector_steps == 1
 
     # The environment, action staging, and previous observations may all be
     # reused as soon as step_once returns: the published slot owns its data.
@@ -530,8 +614,6 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     result = env.outputs
     for tensor in (result.obs, result.critic_obs, result.reward, result.terminated, result.truncated):
         tensor.fill_(True if tensor.dtype == torch.bool else 99)
-    result.final_obs.env_ids.fill_(0)
-    result.final_obs.obs.policy.fill_(99)
     count, fields = ring.read_span()
     assert count == 1
     expected = (
@@ -544,10 +626,6 @@ def test_published_step_owns_transition_and_final_payload_buffers():
     )
     for actual, wanted in zip(fields.values(), expected):
         torch.testing.assert_close(actual[0], wanted)
-    payload = ring.read_payload_span(count)[0]
-    assert payload.env_ids.tolist() == [1]
-    torch.testing.assert_close(payload.obs, torch.full((1, 3), 7.0))
-    torch.testing.assert_close(payload.critic_obs, torch.full((1, 3), 7.0))
 
 
 def test_transition_ring_full_gates_before_actions_and_resumes():

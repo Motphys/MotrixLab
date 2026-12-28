@@ -9,15 +9,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
-from motrix_env_core.manager.kernel_data import Map
+import motrix_env_core.manager.actions as action_types
+import motrix_env_core.manager.commands as command_types
+from motrix_env_core.manager.kernel_data.data import iter_leaves, leaf_value_type
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.shared import SharedData
 
 if TYPE_CHECKING:
     from motrix_env_core.base import EnvCfg
-    from motrix_env_core.manager.actions import ActionTerm
-    from motrix_env_core.manager.commands import CommandTerm
     from motrix_env_core.sim import SimModel
 
 
@@ -25,11 +27,10 @@ if TYPE_CHECKING:
 class ManagerContext:
     """Framework-owned manager data available to every compiled term.
 
-    Terms receive this host instance directly: attribute access, ``Map``
+    Terms receive this host instance directly: attribute access, ``dict``
     string lookups, and term-state methods trace under Dynamo with guards on
     object identity. Every entry is the live host object — the actual
-    ``CommandTerm``/``ActionState`` dataclass instances, zero-copy tensor
-    views over the simulator read arena, and writable torch views over the
+    ``CommandTerm``/``ActionTerm`` dataclass instances and writable torch views over the
     per-environment metrics arrays — so kernels and host lifecycle observe one
     state. The class is deliberately not frozen: terms write flags with
     augmented assignment (``ctx.sim_reset_requested |= mask``), whose in-place
@@ -37,41 +38,85 @@ class ManagerContext:
     """
 
     env_id: torch.Tensor
-    actions: Map
-    commands: Map
-    metrics: Map
-    sim: Map
+    actions: Mapping[str, action_types.ActionTerm]
+    commands: Mapping[str, command_types.CommandTerm]
+    metrics: Mapping[str, torch.Tensor]
     dt: float
     # Writable per-lane flag: a command term sets it inside a fused kernel to
     # request simulator-state rematerialization for that lane after the
     # transition. It is not an episode reset: episode bookkeeping and
     # action-term state are untouched (see CommandTerm.advance).
     sim_reset_requested: torch.Tensor
-    # Read-only mirror of the latest transition's termination union, backing
-    # episode-boundary statistics inside reset hooks.
+    # Termination union of the transition being evaluated. The evaluate
+    # kernel writes it before reward terms run, so reward terms read the
+    # current transition. During ordinary step(), command ``update`` hooks
+    # run before termination evaluation and see the buffer cleared to False
+    # by the step lifecycle, not the previous transition's union.
+    # Reset hooks run after the full evaluate and read the final value,
+    # backing episode-boundary statistics.
     terminated: torch.Tensor
+    # Independent timeout union, published alongside terminated before rewards.
+    truncated: torch.Tensor
+    # Borrowed, read-only per-row status from the latest physics step. It is
+    # available before termination evaluation and remains valid through reset.
+    sim_failed: torch.Tensor
+    # Borrowed read-only counters, incremented together after transition evaluation.
+    # Reset hooks see the completed episode length before episode rows are cleared.
+    episode_steps: torch.Tensor
+    # Scalar int64 count for this environment instance, never reset per episode.
+    common_steps: torch.Tensor
+    max_episode_steps: int  # Zero disables the standard time_out term.
     # Stateless capability, not tensor kernel data. All consumers on a device
     # share Torch's default stream; separate contexts do not imply RNG isolation.
     rand: RandomSource
+    # Read-only mirror of the latest transition's weighted reward total,
+    # sharing storage with ``state.reward`` (one tensor from state assembly).
+    # The evaluate kernel writes it before the command ``advance`` hooks run,
+    # so a hook observes the current step's reward — per-step curriculum
+    # accumulators (return-based start sampling) fold it in place.
+    reward: torch.Tensor
+    # Planned per-lane control steps for curricula. Zero means no run budget.
+    max_common_steps: int = field(default=0, kw_only=True)
+    shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Establish the kernel leaf-type contract for every constructed context."""
+        for leaf_path, annotation, leaf_value in iter_leaves(self):
+            value_type = leaf_value_type(annotation)
+            if value_type is None:
+                raise TypeError(
+                    f"manager_context KernelData {'.'.join(leaf_path)} "
+                    "expected a tensor, an ndarray, or a numeric scalar."
+                )
+            if value_type in (np.ndarray, torch.Tensor):
+                if not isinstance(leaf_value, value_type):
+                    raise TypeError(f"manager_context field {'.'.join(leaf_path)!r} must be {value_type.__name__}.")
+            elif type(leaf_value) is not value_type:
+                raise TypeError(
+                    f"manager_context field {'.'.join(leaf_path)!r} must return "
+                    f"{value_type.__name__}, got {type(leaf_value).__name__}."
+                )
 
 
 @dataclass(frozen=True, slots=True)
 class BuildContext:
     """Explicit construction inputs and independently owned terms, without an environment.
 
-    ManagerEnv constructs terms in this order: commands (declaration order),
-    command metric materialization/validation, simulator resets, actions,
-    rewards, terminations, then observations.
+    ManagerEnv constructs terms in this order: shared data, commands, command metric
+    materialization/validation, actions, events, rewards, metrics, terminations, then
+    observations. All event factories, including reset events, see the complete
+    action and command mappings.
 
     Availability during each factory call:
 
-    * Command: ``actions`` is empty; ``commands`` contains only preceding
-      commands, whose metrics have not yet been materialized. Later commands
-      and the command currently being constructed are unavailable.
-    * Simulator reset and action: ``commands`` is complete and validated;
-      ``actions`` is empty throughout all action factories. Action construction
-      publishes the collection only after every action factory returns.
-    * Reward, termination, and observation: both collections are complete.
+    * Shared data: all mappings are empty. All later factories see the complete
+      shared mapping; no factory may replace its entries or their tensor storage.
+    * Command: ``actions`` and ``commands`` are empty. Command factories must
+      be independent; runtime hooks receive the complete command mapping later.
+    * Action: ``actions`` is empty and ``commands`` is complete. Configs declare
+      simulator inputs before model compilation; factories construct runtimes
+      afterward. Actions are published only after every runtime is bound.
+    * Event, reward, metric, termination, and observation: both collections are complete.
 
     Treat dependencies as read-only. These mappings are not a lazy resolver:
     missing entries are not constructed on access. A factory must not retain
@@ -83,16 +128,19 @@ class BuildContext:
     batch size of a later rollout. ``seed`` initializes that owner's
     construction/reset generators; numerical terms access the process-default
     Torch RNG through the explicit ``ManagerContext.rand`` capability.
+    Tensor factories follow Torch's default device unless a dependency requires
+    an explicit device; device selection belongs to the assembly caller.
     """
 
     cfg: EnvCfg
-    actions: Mapping[str, ActionTerm]
-    commands: Mapping[str, CommandTerm]
+    actions: Mapping[str, action_types.ActionTerm]
+    commands: Mapping[str, command_types.CommandTerm]
     # Compiled scene model when one exists; model-free task builds construct
     # terms without it.
     model: SimModel | None = None
     num_envs: int = field(kw_only=True)
     seed: int = field(kw_only=True)
+    shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
 
 
 __all__ = ["BuildContext", "ManagerContext"]
