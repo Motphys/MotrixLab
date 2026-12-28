@@ -70,7 +70,7 @@ def test_gru_replays_behaviour_across_resets_and_learns_from_whole_lanes(depende
     hidden = initial.clone()
     with torch.no_grad():
         for frame, done in zip(obs, dones, strict=True):
-            action, logp, hidden = learner.actor.sample_step(frame, hidden)
+            action, logp, hidden, _ = learner.actor.sample_step(frame, hidden)
             actions.append(action)
             logps.append(logp)
             hidden[done] = 0

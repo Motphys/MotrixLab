@@ -28,8 +28,8 @@ class FakeActor:
     is_recurrent = False
     memory_size = 0
 
-    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        return obs * 10, obs[:, 0] * -2
+    def sample(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return obs * 10, obs[:, 0] * -2, obs * 10
 
 
 class FakeCritic:
@@ -297,9 +297,9 @@ def test_gru_chunk_boundary_and_per_lane_reset(device: str, storage: str) -> Non
 
         def sample_step(
             self, obs: torch.Tensor, hidden: torch.Tensor
-        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             assert obs.device == hidden.device and hidden.dtype == torch.float32
-            return hidden[:, :1], -hidden[:, 1], hidden + obs
+            return hidden[:, :1], -hidden[:, 1], hidden + obs, hidden[:, :1]
 
     class StaggeredEnv(FakeEnv):
         def step(self, actions: torch.Tensor) -> ArrayEnvState:
@@ -564,3 +564,61 @@ def test_cuda_recurrent_chunks_replay_from_their_boundary_memory() -> None:
         torch.testing.assert_close(prepared.target_logp, batch["behaviour_logp"], atol=2e-3, rtol=0)
         assert all(torch.isfinite(torch.tensor(value)) for value in learner.update(batch).values())
     assert all(action.shape == (env.num_envs, 1) for action in env.actions)
+
+
+@pytest.mark.parametrize("memory", [0, 8])
+def test_mean_action_metrics_reuse_sample_and_preserve_rng(memory: int) -> None:
+    from motrix_rl_appo.networks import build_actor
+
+    cfg = AppoCfg(actor=NetworkCfg(hidden_dims=[8], gru_hidden_dim=memory), rollout_steps=3)
+    actor = build_actor(cfg.actor, 1, 1).eval()
+    outputs = []
+    for enabled in (False, True):
+        cfg.log_mean_action_metrics = enabled
+        env = FakeEnv()
+        env.reset()
+        collector = ChunkCollector(env, actor, FakeCritic(), cfg, torch.device("cpu"))
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(42)
+            chunk, _, _, metrics, _ = collector.collect()
+            first = {name: value.clone() for name, value in chunk.items()}
+            second, *_ = collector.collect()
+            outputs.append((first, second, torch.random.get_rng_state()))
+        if not enabled:
+            assert "mean_action_delta_rms" not in metrics.episodes
+            continue
+        # Both ending lanes reset each step: previous mean and delta are zero.
+        obs = first["obs"][1:].reshape(-1, 1)
+        with torch.no_grad():
+            means = actor.mean_step(obs, torch.zeros(len(obs), memory))[0] if memory else actor.mean(obs)
+        for key in ("mean_action_delta_rms", "mean_action_jerk_rms"):
+            assert metrics.episodes[key].count == len(obs)
+            assert metrics.episodes[key].total == pytest.approx(means.abs().sum().item(), abs=1e-6)
+    torch.testing.assert_close(outputs[0], outputs[1], rtol=0, atol=0)
+
+
+def test_mean_action_episode_history_survives_drain() -> None:
+    from motrix_rl_appo.mean_action_metrics import MeanActionMetrics
+
+    metrics = MeanActionMetrics(2, 1, torch.device("cpu"))
+    metrics.record(torch.tensor([[1.0], [3.0]]), torch.tensor([False, True]))
+    assert metrics.drain().episodes["mean_action_delta_rms"] == MetricSummary(3.0, 1)
+    assert not metrics.drain().episodes
+    metrics.record(torch.tensor([[4.0], [2.0]]), torch.tensor([True, True]))
+    values = metrics.drain().episodes
+    assert values["mean_action_delta_rms"] == MetricSummary(4.0, 2)
+    assert values["mean_action_jerk_rms"] == MetricSummary(3.5, 2)
+
+
+def test_mean_action_metrics_reduce_over_actions_before_time() -> None:
+    from motrix_rl_appo.mean_action_metrics import MeanActionMetrics
+
+    metrics = MeanActionMetrics(1, 2, torch.device("cpu"))
+    # Consecutive deltas [3, 4] and [0, 0] have RMS 5/sqrt(2) and 0.
+    mean = torch.tensor([[3.0, 4.0]])
+    metrics.record(mean, torch.tensor([False]))
+    metrics.record(mean, torch.tensor([True]))
+    mean.zero_()
+    result = metrics.drain().episodes
+    assert result["mean_action_delta_rms"].total == pytest.approx(2.5 / 2**0.5)
+    assert result["mean_action_jerk_rms"].total == pytest.approx(5 / 2**0.5)

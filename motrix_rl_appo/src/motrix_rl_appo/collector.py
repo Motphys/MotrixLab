@@ -16,7 +16,7 @@ import gymnasium as gym
 import torch
 
 from motrix_env_core.array.env import ArrayEnv
-from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
@@ -29,6 +29,7 @@ from motrix_rl.transport.weight_channel import weight_receiver_for
 from motrix_rl.worker import Worker, WorkerContext
 from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.execution import SamplingExecution
+from motrix_rl_appo.mean_action_metrics import MeanActionMetrics
 from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
 from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
 
@@ -128,6 +129,12 @@ class ChunkCollector:
         self._metrics = CollectorMetrics(num_envs=env.num_envs, device=self.env_device, collect_episode_deltas=True)
         spec = env.observation_spec
         self.dims = collector_metadata(env)
+        self._mean_metrics = (
+            MeanActionMetrics(env.num_envs, self.dims.action_dim, device) if cfg.log_mean_action_metrics else None
+        )
+        if self._mean_metrics is not None:
+            record = self._mean_metrics.record
+            self._record_mean = torch.compile(record, fullgraph=True) if cfg.algorithm.execution != "eager" else record
         schema = chunk_schema(
             cfg.rollout_steps,
             spec.policy.frame_space.shape[0],
@@ -207,9 +214,9 @@ class ChunkCollector:
                 self._pre_action_critic.copy_(self.state.obs.value_or_policy)
             with execution_device_context(self.device):
                 if hidden is None:
-                    actions, logp = self._sample(obs)
+                    actions, logp, mean = self._sample(obs)
                 else:
-                    actions, logp, hidden = self._actor.sample_step(obs, hidden)
+                    actions, logp, hidden, mean = self._actor.sample_step(obs, hidden)
             env_actions = actions.to(self.env_device)
             stored_actions = env_actions if chunk["actions"].device == self.env_device else actions
             chunk["actions"][:, step].copy_(stored_actions)
@@ -228,19 +235,24 @@ class ChunkCollector:
             done = state.done
             chunk["rewards"][:, step].copy_(state.reward)
             chunk["dones"][:, step].copy_(done)
-            if hidden is not None:
+            if hidden is not None or self._mean_metrics is not None:
                 # Use the owned snapshot for asynchronous H2D, not the environment's reusable done buffer.
                 mask = (
                     done
-                    if done.device == hidden.device
-                    else chunk["dones"][:, step].to(hidden.device, non_blocking=hidden.is_cuda)
+                    if done.device == self.device
+                    else chunk["dones"][:, step].to(self.device, non_blocking=self.device.type == "cuda")
                 )
-                hidden.masked_fill_(mask[:, None], 0.0)
+                if hidden is not None:
+                    hidden.masked_fill_(mask[:, None], 0.0)
+                if self._mean_metrics is not None:
+                    self._record_mean(mean, mask)
             self.state = state
         self._hidden = hidden
         self._bootstrap_timeouts(snapshots)
         chunk["last_critic_obs"].copy_(self.state.obs.value_or_policy)
         env_metrics = self._metrics.collect_env(self.state.process_metrics())
+        if self._mean_metrics is not None:
+            env_metrics = merge_collected_metrics(env_metrics, self._mean_metrics.drain())
         episodes = self._metrics.take_episodes()
         return chunk, list(episodes.returns), list(episodes.lengths), env_metrics, self._metrics.collect_reward_terms()
 

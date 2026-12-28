@@ -46,7 +46,7 @@ def batch(model: APPOLearner) -> dict[str, torch.Tensor]:
     device = model.device
     obs = torch.randn(3, 4, 3, device=device)
     with torch.no_grad():
-        actions, logp = model.actor.sample(obs)
+        actions, logp, _ = model.actor.sample(obs)
     return {
         "obs": obs,
         "critic_obs": torch.randn(3, 4, 4, device=device),
@@ -240,7 +240,7 @@ def test_separate_grad_clip_keeps_actor_step_independent_of_critic_error(monkeyp
         )
         obs = torch.randn(2, 3, 3)
         with torch.no_grad():
-            actions, logp = model.actor.sample(obs)
+            actions, logp, _ = model.actor.sample(obs)
         actor_parameters = list(model.actor.parameters())
         clip = nn.utils.clip_grad_norm_
         norms = []

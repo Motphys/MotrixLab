@@ -29,7 +29,8 @@ def test_tensor_sampling_preserves_gaussian_moments_and_detached_actions() -> No
     torch.manual_seed(23)
     actor = build_actor(NetworkCfg(hidden_dims=[8]), 3, 2)
     obs = torch.zeros(32768, 3)
-    actions, logp = actor.sample(obs)
+    actions, logp, sampled_mean = actor.sample(obs)
+    torch.testing.assert_close(sampled_mean, actor.mean(obs))
     distribution = Normal(actor.mean(obs), actor.log_std.clamp(-20, 2).exp())
     standardized = (actions - distribution.mean.detach()) / distribution.stddev.detach()
     torch.testing.assert_close(standardized.mean(0), torch.zeros(2), atol=0.025, rtol=0)
@@ -53,10 +54,10 @@ def test_compiled_sample_restores_rng_and_reads_updated_weights(device: str) -> 
     with torch.no_grad():
         sample(obs)  # Compilation/warmup is not part of the RNG round trip.
         rng = random.get_rng_state()
-        actions, logp = sample(obs)
+        actions, logp, _ = sample(obs)
         end_rng = random.get_rng_state()
         random.set_rng_state(rng)
-        restored_actions, restored_logp = sample(obs)
+        restored_actions, restored_logp, _ = sample(obs)
         torch.testing.assert_close(restored_actions, actions, rtol=0, atol=0)
         torch.testing.assert_close(restored_logp, logp, rtol=0, atol=0)
         assert torch.equal(random.get_rng_state(), end_rng)
@@ -68,7 +69,7 @@ def test_compiled_sample_restores_rng_and_reads_updated_weights(device: str) -> 
         )
         actor.mlp[-1].bias.add_(1)
         random.set_rng_state(rng)
-        updated_actions, _ = sample(obs)
+        updated_actions, _, _ = sample(obs)
         torch.testing.assert_close(updated_actions, actions + 1, rtol=1e-5, atol=1e-5)
 
 
@@ -83,22 +84,23 @@ def test_captured_sample_advances_rng_and_reads_updated_snapshot() -> None:
     with torch.no_grad():
         initial_mean = actor.mean(obs).clone()
         rng = torch.cuda.get_rng_state(device)
-        actions, logp = sample(obs)
+        actions, logp, _ = sample(obs)
         actions, logp = actions.clone(), logp.clone()
         end_rng = torch.cuda.get_rng_state(device)
         assert not torch.equal(rng, end_rng)
         torch.cuda.set_rng_state(rng, device)
-        repeated, repeated_logp = sample(obs)
+        repeated, repeated_logp, _ = sample(obs)
         torch.testing.assert_close(repeated, actions, rtol=0, atol=0)
         torch.testing.assert_close(repeated_logp, logp, rtol=0, atol=0)
         assert torch.equal(end_rng, torch.cuda.get_rng_state(device))
-        next_actions, _ = sample(obs)
+        next_actions, _, _ = sample(obs)
         assert not torch.equal(next_actions, actions)
         actor.mlp[-1].bias.add_(1)
         actor.obs_normalizer.update(torch.randn(128, 3, device=device) + 2)
         updated_mean = actor.mean(obs)
         torch.cuda.set_rng_state(rng, device)
-        updated, updated_logp = sample(obs)
+        updated, updated_logp, sampled_mean = sample(obs)
+        torch.testing.assert_close(sampled_mean, updated_mean, rtol=1e-4, atol=1e-5)
         torch.testing.assert_close(
             updated_logp,
             Normal(updated_mean, actor.log_std.clamp(-20, 2).exp()).log_prob(updated).sum(-1),
@@ -154,7 +156,8 @@ def test_observation_dependent_std_is_initialized_and_bounded(std_type: str) -> 
     torch.testing.assert_close(std, torch.full_like(mean, 0.5))
     with torch.no_grad():
         actor.mlp[-1].weight[2:, 0].fill_(1.0)
-    actions, logp = actor.sample(obs)
+    actions, logp, sampled_mean = actor.sample(obs)
+    torch.testing.assert_close(sampled_mean, actor.mean(obs))
     expected = torch.tensor([0.2, 0.5, 1.5]).view(1, 3, 1).expand_as(mean)
     torch.testing.assert_close(actor.distribution_params(obs)[1], expected)
     torch.testing.assert_close(actor(obs), mean)
@@ -165,7 +168,8 @@ def test_policy_logp_and_time_major_shapes() -> None:
     cfg = NetworkCfg(hidden_dims=[8])
     actor = build_actor(cfg, 3, 2)
     obs = torch.randn(4, 5, 3)
-    actions, logp = actor.sample(obs)
+    actions, logp, sampled_mean = actor.sample(obs)
+    torch.testing.assert_close(sampled_mean, actor.mean(obs))
     assert actions.shape == (4, 5, 2)
     assert logp.shape == (4, 5)
     torch.testing.assert_close(

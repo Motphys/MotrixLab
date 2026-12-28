@@ -112,7 +112,7 @@ def _weight_reader(pipe: Connection) -> None:
                 for key, value in module.state_dict().items():
                     torch.testing.assert_close(value.cpu(), expected[name][key])
             with torch.no_grad():
-                actions, logp = sample(obs)
+                actions, logp, _ = sample(obs)
                 reference = torch.distributions.Normal(actor.mean(obs), actor.log_std.clamp(-20, 2).exp())
                 torch.testing.assert_close(logp, reference.log_prob(actions).sum(-1), rtol=1e-4, atol=1e-4)
             # No new publication leaves the loaded snapshot/version unchanged.
