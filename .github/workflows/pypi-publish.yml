@@ -220,7 +220,7 @@ jobs:
 
   publish-rl-appo:
     name: Publish motrix-rl-appo
-    needs: publish-rl
+    needs: [publish-rl, publish-bench]
     if: github.repository == 'Motphys/MotrixLab'
     runs-on: ubuntu-latest
     environment: pypi-rl-appo
