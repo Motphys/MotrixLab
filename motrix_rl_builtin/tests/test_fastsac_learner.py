@@ -5,6 +5,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 
 def _tiny_agent_cfg(**overrides):
     """Minimal valid FastSacAgentCfg namespace for a real (tiny) CUDA agent."""
@@ -70,6 +72,59 @@ def test_terminal_critic_target_ignores_simultaneous_truncation() -> None:
     _, _, maximum, minimum = agent._critic_backward(batch)
     torch.testing.assert_close(maximum, torch.tensor(2.0))
     torch.testing.assert_close(minimum, torch.tensor(1.0))
+
+
+@pytest.mark.parametrize(
+    ("num_updates", "n_steps", "batch_size", "per_lane"),
+    [(1, 1, 5, 1), (2, 1, 13, 2), (4, 3, 18, 3)],
+)
+def test_update_preserves_replay_lane_counts_and_transition_pairs(num_updates, n_steps, batch_size, per_lane) -> None:
+    """Check total lane coverage and row alignment without prescribing the order of samples."""
+    import torch
+    from motrix_rl_builtin.fastsac.agent import FastSacAgent
+
+    cfg = _tiny_agent_cfg(
+        batch_size=batch_size, num_steps=n_steps, gamma=1.0, obs_normalization=False, amp=False, compile=False
+    )
+    agent = FastSacAgent(obs_dim=2, critic_obs_dim=3, act_dim=1, num_envs=5, cfg=cfg, device=torch.device("cpu"))
+
+    # One full n-step window per lane makes the draw deterministic. Lane 1 terminates and lane 2 times out.
+    lanes = torch.arange(agent.num_envs)
+    for t in range(n_steps + 1):
+        tag = lanes.float() + 10 * t
+        agent.rb.extend(
+            tag[:, None].repeat(1, 2),
+            (tag + 100)[:, None].repeat(1, 3),
+            (tag + 20)[:, None],
+            lanes.float() + 1,
+            ((lanes == 1) & (t == 0)).long(),
+            ((lanes == 2) & (t == 0)).long(),
+        )
+
+    batches = []
+    agent._update_main = batches.append
+    agent._update_pol = lambda b: None
+    agent.update(num_updates)
+
+    assert len(batches) == num_updates
+    counts = torch.zeros_like(lanes)
+    for batch in batches:
+        lane = batch["obs"][:, 0].long()
+        assert lane.numel() == per_lane * len(lanes)
+        counts += torch.bincount(lane, minlength=len(lanes))
+        done, timeout = lane == 1, lane == 2
+        steps = torch.where(done | timeout, 1, n_steps)
+        next_tag = lane + 10 * (steps - timeout.long())
+        torch.testing.assert_close(batch["actions"][:, 0], lane.float() + 20)
+        torch.testing.assert_close(batch["critic_obs"][:, 0], lane.float() + 100)
+        torch.testing.assert_close(batch["next_obs"][:, 0], next_tag.float())
+        torch.testing.assert_close(batch["next_critic_obs"][:, 0], next_tag.float() + 100)
+        torch.testing.assert_close(batch["effective_n_steps"], steps)
+        torch.testing.assert_close(batch["dones"], done.long())
+        torch.testing.assert_close(batch["truncations"], timeout.long())
+        torch.testing.assert_close(batch["rewards"], (lane.float() + 1) * steps)
+
+    torch.testing.assert_close(counts, torch.full_like(lanes, per_lane * num_updates))
 
 
 def test_policy_frequency_gating_spans_update_calls() -> None:
