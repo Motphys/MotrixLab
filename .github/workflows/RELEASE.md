@@ -274,7 +274,7 @@ dependency closure. Each package waits for its prerequisites.
 ```text
 build → motrix-bench
 build → motrix-env-core → motrix-deploy → motrix-rl
-motrix-rl → motrix-rl-appo
+[motrix-rl, motrix-bench] → motrix-rl-appo
 motrix-rl → motrix-rl-supermimic
 motrix-env-core → motrix-env-motrixsim-common
 [motrix-rl, motrix-env-motrixsim-common] → motrix-env-motrixsim
@@ -282,8 +282,8 @@ motrix-env-core → motrix-env-motrixsim-common
 [motrix-rl-builtin, motrix-env-motrixsim] → motrixlab
 ```
 
-`motrix-bench` can publish immediately after the build. APPO and SuperMimic
-publish after RL. Builtin waits for RL, both algorithm packages, and bench.
+`motrix-bench` can publish immediately after the build. APPO waits for both RL
+and bench. SuperMimic waits for RL. Builtin waits for RL, both algorithm packages, and bench.
 The MotrixSim backend waits for RL and the shared MotrixSim package. The Warp
 backend also uses the shared package when installed from the source workspace.
 `motrixlab` waits for builtin and the MotrixSim backend. Prerequisite job failures prevent downstream publication.
