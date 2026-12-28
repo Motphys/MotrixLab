@@ -308,7 +308,15 @@ control manager 不提供通用 `compile_writes`，也不编译 interval/reset p
 执行时调用 `apply_step(ctx, sim_states=map)`，不再逐步传递或重新绑定 buffer。
 step 事件的 dispatch 使用 `ctx.env_id` 作为全批环境索引，直接写传入的 buffer
 （K=N 恒定，无紧凑 scratch、无 scatter）；
-reset 对 step 事件不做任何事，调度本身不消耗事件随机数，dispatch 内部仍可使用 `ctx.rand`。
+reset 不触发 step 更新，调度本身不消耗事件随机数，dispatch 内部仍可使用 `ctx.rand`。
+
+需要跨步保存私有状态时，自定义 `EventCfg.__call__` 为每个事件构造独立的 frozen dataclass
+`EventRuntime`，返回 `EventTerm(runtime, mode="step", reset_mode="sim_reset", kwargs=...)`。
+`update(ctx, env_ids, ...)` 与函数式事件使用相同的 Query / Write 绑定，原地更新自有张量。
+`reset(ctx, env_ids)` 只收到全批 context 和原始行号，不绑定 step 的输入输出。
+`reset_mode` 必须显式选择一种：`episode_reset` 仅处理回合重置行；`sim_reset` 处理回合重置与
+仅仿真重置的并集。两者均在初始化时覆盖全批，按事件声明顺序进入对应重置内核，每行只重置一次。
+禁用该配置即不构造状态和钩子；多个 term 共享的状态仍使用 `SharedData`。
 
 执行点在 `apply_action` 生命周期阶段（`_post_action` hook 之前）：动作 shape 校验通过后，
 先执行到期 interval events，各自通过独立 write program 提交，再运行 Torch executor 的
