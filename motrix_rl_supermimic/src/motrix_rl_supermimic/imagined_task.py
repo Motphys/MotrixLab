@@ -35,15 +35,10 @@ from motrix_env_core.manager.observations import (
     assemble_observation_terms,
     create_observation_groups,
 )
-from motrix_env_core.manager.resolver import (
-    ManagerTermResolver,
-    ObservationTermCall,
-    TermCall,
-    TerminationTermCall,
-    resolve_observation_calls,
-)
-from motrix_env_core.manager.rewards import RewardRuntime, create_reward_terms
+from motrix_env_core.manager.resolver import ObservationTermCall, TermCall, resolve_observation_calls
 from motrix_env_core.observations import ObservationSpec
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver, TerminationTermCall
+from motrix_env_core.rl.manager.rewards import RewardRuntime, create_reward_terms
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.imagination import (
@@ -295,7 +290,7 @@ class ImaginedTask:
                 dtype=np.float32,
             )
             observation_spec = ObservationSpec(groups={name: group.observation_spec for name, group in groups.items()})
-            resolver = ManagerTermResolver(query_keys)
+            resolver = RLManagerTermResolver(query_keys)
 
             def observation(group_name: str) -> ObservationHeadCall:
                 group = groups[group_name]

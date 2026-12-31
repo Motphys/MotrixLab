@@ -11,16 +11,12 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.resolver import ManagerTermResolver
-from motrix_env_core.manager.rewards import (
-    FuncRewardCfg,
-    RewardManager,
-    RewardTerm,
-    RewardTermCfg,
-)
-from motrix_env_core.manager.terminations import (
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg, RewardManager, RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.terminations import (
     FuncTerminationCfg,
     TerminationManager,
     TerminationTerm,
@@ -38,11 +34,11 @@ def isolated_compile_cache(request: pytest.FixtureRequest) -> None:
 
 
 def _build_context() -> BuildContext:
-    return BuildContext(cfg=ManagerBasedEnvCfg(), num_envs=2, seed=17, actions={}, commands={})
+    return BuildContext(cfg=ManagerBasedRLEnvCfg(), num_envs=2, seed=17, actions={}, commands={})
 
 
 def _context() -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         rand=RandomSource(),
         env_id=torch.arange(2),
         actions={},
@@ -84,14 +80,14 @@ def test_named_and_keyword_only_params_bind_before_execution(kind: str, compiled
         manager = RewardManager({"score": cfg}, context, context.num_envs)
         term = manager.terms["score"]
         assert isinstance(term, RewardTerm)
-        call = ManagerTermResolver().resolve_reward("score", term)
+        call = RLManagerTermResolver().resolve_reward("score", term)
     else:
         cfg = FuncTerminationCfg(func=_named_params, params={"scale": 4.0, "gain": 2.0})
         assert isinstance(cfg, TerminationTermCfg)
         manager = TerminationManager({"score": cfg}, context)
         term = manager.terms["score"]
         assert isinstance(term, TerminationTerm)
-        call = ManagerTermResolver().resolve_termination("score", term)
+        call = RLManagerTermResolver().resolve_termination("score", term)
     assert term.dispatch is _named_params
     assert term.args == ()
     assert term.kwargs == {"scale": 4.0, "bias": 1.0, "gain": 2.0}
@@ -110,7 +106,7 @@ def test_params_default_is_independent_and_function_defaults_are_materialized() 
     term = second(_build_context())
     assert term.args == ()
     assert term.kwargs == {"scale": 2.0, "offset": 1.0}
-    call = ManagerTermResolver().resolve_reward("defaults", term)
+    call = RLManagerTermResolver().resolve_reward("defaults", term)
     torch.testing.assert_close(call.invoke(_context()), torch.tensor([1.0, 3.0]))
 
 
@@ -179,7 +175,7 @@ def test_existing_static_argument_kinds_are_accepted_without_name_based_injectio
         },
     )
     term = cfg(_build_context())
-    call = ManagerTermResolver().resolve_reward("static", term)
+    call = RLManagerTermResolver().resolve_reward("static", term)
     torch.testing.assert_close(call.invoke(_context()), torch.tensor([4.0, 5.0]))
 
 
@@ -191,7 +187,7 @@ def test_keyword_query_rebinds_context_and_inputs_for_both_scalar_kinds(compiled
     termination = FuncTerminationCfg(func=_query, params={"values": query})(build)
     assert reward.kwargs["values"] == query
     assert termination.kwargs["values"] == query
-    resolver = ManagerTermResolver({query: "position"})
+    resolver = RLManagerTermResolver({query: "position"})
     calls = [resolver.resolve_reward("score", reward), resolver.resolve_termination("limit", termination)]
     for call in calls:
         invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
@@ -208,7 +204,7 @@ def test_keyword_query_rebinds_context_and_inputs_for_both_scalar_kinds(compiled
 @pytest.mark.parametrize("compiled", [False, True])
 def test_native_keyword_arguments_are_bound_by_name_not_mapping_order(kind: str, compiled: bool) -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
-    resolver = ManagerTermResolver({query: "position"})
+    resolver = RLManagerTermResolver({query: "position"})
     kwargs = {"threshold": 2.0, "values": query}
     if kind == "reward":
         call = resolver.resolve_reward("score", RewardTerm(_query, kwargs=kwargs))
@@ -315,7 +311,7 @@ def test_manager_build_errors_identify_term_and_parameter(kind: str, function, p
 )
 def test_resolver_validates_function_annotations(kind: str, function, params, error_type, message: str) -> None:
     context = _build_context()
-    resolver = ManagerTermResolver()
+    resolver = RLManagerTermResolver()
     with pytest.raises(error_type, match=message):
         if kind == "reward":
             cfg = FuncRewardCfg(func=function, params=params, weight=1.0)
@@ -360,7 +356,7 @@ def test_functional_and_class_configs_mix_and_same_termination_type_can_repeat()
     assert tuple(reward.terms) == ("function", "class")
     assert tuple(termination.terms) == ("function", "another_function", "class", "another_class")
     assert set(termination.metrics) == {"first", "second"}
-    resolver = ManagerTermResolver()
+    resolver = RLManagerTermResolver()
     for name, term in reward.terms.items():
         expected = torch.tensor([1.0, 3.0]) if name == "function" else torch.tensor([0.0, 3.0])
         torch.testing.assert_close(resolver.resolve_reward(name, term).invoke(_context()), expected)
@@ -378,7 +374,7 @@ def test_functional_termination_registers_and_writes_metrics() -> None:
     )
     context = _context()
     context.metrics = manager.metrics
-    call = ManagerTermResolver().resolve_termination("limit", manager.terms["limit"])
+    call = RLManagerTermResolver().resolve_termination("limit", manager.terms["limit"])
     torch.testing.assert_close(call.invoke(context), torch.tensor([False, True]))
     torch.testing.assert_close(manager.metrics["position"], torch.tensor([[0.0], [1.0]]))
 

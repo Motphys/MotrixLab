@@ -5,7 +5,7 @@
 
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 
 
 class MeanActionMetrics:

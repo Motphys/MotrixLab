@@ -33,7 +33,7 @@ MotrixLab 需要同时应对以下挑战：
 │ Wrapper · Trainer · AgentProvider · Hydra schema │
 ├─────────────────────────────────────────────────┤
 │ 环境定义层（motrix_envs）                         │
-│ ABEnv · DirectEnv · Env Registry                 │
+│ ABEnv · DirectRLEnv · Env Registry                 │
 ├─────────────────────────────────────────────────┤
 │ 仿真后端                                         │
 │ motrixsim (NumPy)                               │
@@ -75,7 +75,7 @@ MotrixLab 需要同时应对以下挑战：
 
 ### 3.2 环境定义与 RL 框架解耦
 
-环境定义层（`motrix_envs`）和 RL 集成层（`motrix_rl`）之间通过 `ArrayEnv` 的向量化接口交互：
+环境定义层（`motrix_envs`）和 RL 集成层（`motrix_rl`）之间通过 `ArrayRLEnv` 的向量化接口交互：
 
 - `observation_spec` / `action_space`
 - `step(actions) -> ArrayEnvState`：首次调用时若尚未初始化，先自动全量重置。
@@ -84,9 +84,9 @@ MotrixLab 需要同时应对以下挑战：
 RL 框架集成层通过 Wrapper 把这些通用接口适配到具体框架：
 
 ```
-ArrayEnv (motrix_env_core)
+ArrayRLEnv (motrix_env_core)
   │
-  └── DirectEnv ─→ SkrlTorchEnvWrap   ──→ SKRL Trainer
+  └── DirectRLEnv ─→ SkrlTorchEnvWrap   ──→ SKRL Trainer
                ─→ RslrlEnvWrap ──→ RSLRL Trainer
 ```
 
@@ -116,7 +116,7 @@ def make_g1_wbt_cfg() -> WbtEnvCfg:
 
 
 @registry.env("cartpole")  # 注册实现，backend 自动推断
-class CartPoleEnv(DirectEnv): ...
+class CartPoleEnv(DirectRLEnv): ...
 
 
 # motrix_rl 侧
@@ -202,7 +202,7 @@ class Go1Rough(Go1Flat):  # 继承 flat 的基础参数
 | ---- | ------------- |
 | 仿真引擎 | `motrixsim`   |
 | 数据类型 | `np.ndarray`  |
-| 环境基类 | `DirectEnv`    |
+| 环境基类 | `DirectRLEnv`    |
 | 状态类型 | `ArrayEnvState` |
 | 执行设备 | CPU           |
 | 重置方式 | 返回新 obs       |
@@ -231,8 +231,8 @@ step(actions)
 
 Wrapper 的职责是格式转换，不包含任何环境逻辑或训练逻辑：
 
-- **DirectEnv → SKRL**：`np.ndarray` → `torch.Tensor`（通过 `torch.tensor` 拷贝）
-- **DirectEnv → RSLRL**：`np.ndarray` → `torch.Tensor`，obs 封装为 `TensorDict`
+- **DirectRLEnv → SKRL**：`np.ndarray` → `torch.Tensor`（通过 `torch.tensor` 拷贝）
+- **DirectRLEnv → RSLRL**：`np.ndarray` → `torch.Tensor`，obs 封装为 `TensorDict`
 
 Wrapper 还负责将渲染器延迟初始化封装在 `render()` 调用中。
 
@@ -273,7 +273,7 @@ motrix_envs/src/motrix_envs/
 ```
 cartpole/
 ├── cfg.py             ← @envcfg 配置
-├── cartpole.py        ← @env DirectEnv 实现
+├── cartpole.py        ← @env DirectRLEnv 实现
 ├── __init__.py        ← 触发注册
 └── cartpole.xml       ← MJCF 模型文件
 ```
@@ -296,12 +296,12 @@ mxlab train → motrix_rl.commands.train: 组合训练配置
 Hydra: 组合 task=cartpole/skrl.ppo → TrainConfig
   │
   ▼
-motrix_env_core.registry.make("cartpole"): 查找 CartPoleEnvCfg + CartPoleEnv(DirectEnv)
+motrix_env_core.registry.make("cartpole"): 查找 CartPoleEnvCfg + CartPoleEnv(DirectRLEnv)
   │                                      加载 cartpole.xml → SceneModel
   │                                      创建 SceneData(batch=[2048])
   │
   ▼
-wrap_env(): DirectEnv → SkrlTorchEnvWrap（torch.Tensor 接口）
+wrap_env(): DirectRLEnv → SkrlTorchEnvWrap（torch.Tensor 接口）
   │
   ▼
 Trainer.train(): 构建 PPO Agent + SequentialTrainer → 训练循环

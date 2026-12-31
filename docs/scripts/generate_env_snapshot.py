@@ -12,7 +12,8 @@ from pathlib import Path
 import imageio.v2 as imageio
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnv
+from motrix_env_core.manager.env import ManagerBasedEnv
+from motrix_env_core.rl.env import ArrayRLEnv
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +36,7 @@ def _validate_options(num_envs: int, width: int, height: int, warmup_seconds: fl
 
 
 def _save_snapshot(
-    env: ArrayEnv,
+    env: ArrayRLEnv | ManagerBasedEnv,
     path: Path,
     *,
     render: RenderConfig,
@@ -76,8 +77,6 @@ def generate_snapshot(
     render = RenderConfig(headless=True, record=record)
     env = registry.make(env_name, num_envs=num_envs, headless=True, record=record)
     with env.device_context():
-        if not isinstance(env, ArrayEnv):
-            raise TypeError(f"Snapshot rendering only supports ArrayEnv environments, got {type(env).__name__}")
         env.reset()
 
         return _save_snapshot(

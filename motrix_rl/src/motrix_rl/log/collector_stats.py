@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.rl.metrics import CollectedMetrics
 from motrix_rl.console.data import EpisodeWindow
 from motrix_rl.log.timing import TimingReport
 

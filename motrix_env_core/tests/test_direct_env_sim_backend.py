@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Fake-backend tests for the DirectEnv SimBackend boundary."""
+"""Fake-backend tests for the DirectRLEnv SimBackend boundary."""
 
 import subprocess
 import sys
@@ -17,8 +17,9 @@ from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.scene.actuator import ActuatorCfg, MotorActuatorCfg, RefActuatorCfg
 from motrix_env_core.config.scene.base import BodyCfg, SceneObjsCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
-from motrix_env_core.direct.env import ArrayEnvState, DirectEnv, DirectEnvCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
     DofPositionQuery,
@@ -173,11 +174,11 @@ register_sim_backend("fake-direct", lambda: _FakeBackend)
 
 
 @configclass
-class _FakeDirectCfg(DirectEnvCfg):
+class _FakeDirectCfg(DirectRLEnvCfg):
     scene: SceneCfg = SceneCfg()
 
 
-class _FakeDirectEnv(DirectEnv[_FakeDirectCfg]):
+class _FakeDirectEnv(DirectRLEnv[_FakeDirectCfg]):
     def __init__(self, cfg: _FakeDirectCfg, num_envs: int, backend: str | None = None) -> None:
         super().__init__(cfg, num_envs, backend=backend)
         self.sim_data = self.sim.compile_reads(
@@ -299,7 +300,7 @@ def test_direct_env_rejects_actuator_delay_before_backend_creation(
         )
     )
 
-    with pytest.raises(ValueError, match="ManagerEnv only"):
+    with pytest.raises(ValueError, match="ManagerBasedEnv or ManagerBasedRLEnv"):
         _FakeDirectEnv(cfg, 1, backend="fake-direct")
 
     assert _FakeBackend.last is None
@@ -362,7 +363,7 @@ def test_direct_observations_survive_the_next_step() -> None:
 def test_direct_env_compiles_empty_read_program() -> None:
     class EmptyReadEnv(_FakeDirectEnv):
         def __init__(self, cfg, num_envs, backend: str | None = None):
-            DirectEnv.__init__(self, cfg, num_envs, backend=backend)
+            DirectRLEnv.__init__(self, cfg, num_envs, backend=backend)
             self.sim_data = self.sim.compile_reads({})
 
     env = EmptyReadEnv(_FakeDirectCfg(), num_envs=2, backend="fake-direct")
@@ -398,7 +399,7 @@ def test_direct_env_renderer_delegates_to_backend() -> None:
 
 
 def test_direct_frontend_does_not_import_motrixsim() -> None:
-    code = "import sys\nimport motrix_env_core.direct.env\nsys.exit(0 if 'motrixsim' not in sys.modules else 1)\n"
+    code = "import sys\nimport motrix_env_core.rl.direct\nsys.exit(0 if 'motrixsim' not in sys.modules else 1)\n"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 

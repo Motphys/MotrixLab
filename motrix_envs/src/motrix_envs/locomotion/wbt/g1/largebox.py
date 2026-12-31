@@ -4,7 +4,7 @@
 """G1 large-box carrying tracking task."""
 
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 
 from .common import MOTION_DIR, make_g1_wbt_cfg
@@ -20,4 +20,4 @@ def make_g129dof_wbt_largebox_cfg() -> WbtEnvCfg:
     return make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "sub3_largebox_003.npz"),))
 
 
-registry.env("g1-29dof-wbt-largebox")(ManagerEnv)
+registry.env("g1-29dof-wbt-largebox")(ManagerBasedRLEnv)

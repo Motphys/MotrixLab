@@ -84,4 +84,4 @@ Wuji Hand 2 训练效率对比 · [{octicon}`zoom-in` 查看原图](https://motp
 
 ## 从任务目标到环境配置
 
-转笔时，目标随[参考轨迹](https://github.com/Motphys/wuji-mxlab/tree/main/data/pen_spin)逐帧变化。旋转方块时，灵巧手要让方块达到并保持指定朝向。对照 [Wuji 的环境实现](https://github.com/Motphys/wuji-mxlab#implementation)和[命令项教程](../../tutorial/building_envs/manager_env.md#命令项commands)，看看 `ManagerEnv` 如何表达这两种目标。
+转笔时，目标随[参考轨迹](https://github.com/Motphys/wuji-mxlab/tree/main/data/pen_spin)逐帧变化。旋转方块时，灵巧手要让方块达到并保持指定朝向。对照 [Wuji 的环境实现](https://github.com/Motphys/wuji-mxlab#implementation)和[命令项教程](../../tutorial/building_envs/manager_env.md#命令项commands)，看看 `ManagerBasedRLEnv` 如何表达这两种目标。

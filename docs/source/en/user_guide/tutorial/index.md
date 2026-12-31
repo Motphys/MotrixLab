@@ -5,7 +5,7 @@ progressively; the sidebar on the left shows the full reading structure:
 
 - **Basic Framework**: MotrixLab's layered architecture and how environments, RL
   providers, Hydra configs, and the Trainer cooperate.
-- **Building Environments**: write environments first (the DirectEnv and ManagerEnv
+- **Building Environments**: write environments first (the DirectRLEnv and ManagerBasedRLEnv
   guides), then the two cross-cutting concepts — SceneCfg (scene and simulation config)
   and SimBackend (decoupling from the simulator); start from the overview (anatomy,
   lifecycle, workflow choice).

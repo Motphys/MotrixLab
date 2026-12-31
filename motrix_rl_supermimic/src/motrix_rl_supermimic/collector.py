@@ -21,10 +21,10 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
 from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.rl.metrics import CollectedMetrics
 from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.collector_stats import CompletedEpisodes

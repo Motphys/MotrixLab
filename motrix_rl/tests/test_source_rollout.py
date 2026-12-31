@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState, ArrayRLEnv
 from motrix_rl.deploy import source_rollout
 
 
@@ -68,7 +69,7 @@ def test_source_rollout_converts_commands_and_readonly_policy_actions(monkeypatc
         assert headless
         return env
 
-    env_spec = SimpleNamespace(make=make)
+    env_spec = SimpleNamespace(make=make, env_cls=ArrayRLEnv)
 
     result = source_rollout.validate_motrixsim_source_rollout("artifact", env_spec=env_spec, steps=2, seed=0)
 

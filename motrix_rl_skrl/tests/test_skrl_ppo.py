@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from motrix_rl_skrl.ppo import SkrlPpoTrainerBase, add_runtime_config, ppo_memory_size
 
-from motrix_env_core.metrics import EpisodeMetricBatch
+from motrix_env_core.rl.metrics import EpisodeMetricBatch
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 
 
@@ -231,7 +231,8 @@ def test_skrl_torch_wrap_flattens_observations_and_restores_device():
 def test_skrl_wrap_forwards_borrowed_episode_metrics_only_on_step(backend):
     import torch
 
-    from motrix_env_core.array.env import ArrayEnvState, EnvObs
+    from motrix_env_core.observations import EnvObs
+    from motrix_env_core.rl.env import ArrayEnvState
 
     if backend == "jax":
         jnp = pytest.importorskip("jax.numpy")

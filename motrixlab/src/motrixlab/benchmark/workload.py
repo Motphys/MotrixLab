@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 from motrix_bench import PreparedCase
 
 if TYPE_CHECKING:
+    from motrix_env_core.control import ControlLoop
+
     from .env import EnvStepConfig
 
 
@@ -77,3 +79,20 @@ def close_env(env) -> None:
     close = getattr(env, "close", None)
     if close is not None:
         close()
+
+
+def prepare_control_case(loop: ControlLoop) -> PreparedCase:
+    """Measure input selection, control and simulation in the caller's device context.
+
+    The caller owns the environment. Only loop.step runs in the timed region.
+    """
+    import torch
+
+    loop.reset()
+    device = loop.env.device
+    return PreparedCase(
+        step=loop.step,
+        synchronize=partial(torch.cuda.synchronize, device) if device.type == "cuda" else None,
+        items_per_step=float(loop.env.num_envs),
+        unit="control steps",
+    )

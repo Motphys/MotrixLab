@@ -1,8 +1,8 @@
-# Writing ManagerEnv Environments
+# Writing ManagerBasedRLEnv Environments
 
-`ManagerEnv` is the manager-workflow frontend: actions, commands, resets, observations,
+`ManagerBasedRLEnv` is the manager-workflow frontend: actions, commands, resets, observations,
 rewards, and terminations are not hand-written in the environment class. Instead they are
-declared term by term in the config groups of `ManagerBasedEnvCfg`, and the manager
+declared term by term in the config groups of `ManagerBasedRLEnvCfg`, and the manager
 runtime executes them as batched torch kernels. It suits tasks with many terms
 that reuse composable mdp terms, such as locomotion and whole-body tracking.
 
@@ -13,24 +13,20 @@ define one.
 
 ## A minimal skeleton
 
-The manager workflow does not subclass `ManagerEnv`: write a `ManagerBasedEnvCfg`
-config, then register the generic environment class under the environment name:
+Define a configuration that inherits from `ManagerBasedRLEnvCfg`, then register `ManagerBasedRLEnv` under the same environment name.
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager import (
-    ManagerBasedEnvCfg,
-    ManagerEnv,
-)
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 
 # —— the config groups are declared below and omitted here for brevity ——
 
 @registry.envcfg("my-task")
 @configclass
-class MyTaskEnvCfg(ManagerBasedEnvCfg):
+class MyTaskEnvCfg(ManagerBasedRLEnvCfg):
     scene: SceneCfg = SceneCfg(file="my_model.xml")
     actions: ActionsCfg = ActionsCfg()          # at least one action term is required
     observations: ObservationsCfg = ObservationsCfg()  # the policy group is required
@@ -39,7 +35,7 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
     events: EventsCfg = EventsCfg()
 
 
-registry.env("my-task")(ManagerEnv)
+registry.env("my-task")(ManagerBasedRLEnv)
 ```
 
 After completing and registering the config groups, initialize the environment before
@@ -71,7 +67,7 @@ Declare model Inputs, live Queries, and explicit Writes in functional `params`; 
 simulator dependencies through the config's `simbinding` property, while commands use that property
 only for live Queries. Numerical terms may bind a `SimModelDeclaration` producing a Tensor or valid
 kernel-data; structural metadata stays in the build layer, as explained in “Build-time model dependencies”.
-Numerical callbacks receive `ManagerContext`, not the build-time context.
+Annotate the first argument of shared numerical callbacks with `ManagerContext`. For callbacks that read reward, termination, truncation or episode step counts, import `RLManagerContext` from `motrix_env_core.rl.manager.context` and use it for that argument.
 Its `ctx.actions` is typed as `Mapping[str, ActionTerm]`, `ctx.commands` as
 `Mapping[str, CommandTerm]`, and `ctx.metrics` as `Mapping[str, torch.Tensor]`.
 `ManagerContext` has no simulator data mapping; bind explicit Tensor arguments using Query declarations.
@@ -84,8 +80,10 @@ Import `Mapping` from `collections.abc`. The sections below cover each group and
 
 ## Lifecycle
 
-`ManagerEnv` also inherits `ArrayEnv`; the step sequence and the auto-reset / truncation
-semantics match DirectEnv. The manager frontend's public currency is uniformly torch:
+`ManagerBasedRLEnv` and `DirectRLEnv` share the step and auto-reset lifecycle of `ArrayRLEnv`.
+Direct applies the configured time limit by default. For Manager to truncate at `max_episode_seconds`,
+add `FuncTerminationCfg(func=time_out, time_out=True)` to `terminations`.
+The Manager frontend uses torch tensors.
 `step(actions)` takes floating-point action tensors; `reset(env_ids)` (including
 `sim_reset_ids`) takes integer `torch.Tensor`s, e.g. `env.reset(torch.tensor([0, 2], dtype=torch.long))`; passing a
 NumPy array raises a `TypeError`. After initialization, to reset only the simulator without
@@ -100,16 +98,16 @@ manager's host-side Python callbacks, and blue parts are the framework — the
 orchestrating stages and its own data plumbing:
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-light.svg
-:alt: ManagerEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
+:alt: ManagerBasedRLEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-dark.svg
-:alt: ManagerEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
+:alt: ManagerBasedRLEnv control step: done rows reset their episodes, then join simulator-only rows for a simulator reset before all rows receive observations.
 :class: only-dark
 ```
 
-Two differences from DirectEnv: term callbacks are not hand-written in the environment
+Two differences from DirectRLEnv: term callbacks are not hand-written in the environment
 class — they are declared in the config groups and executed as batched torch kernels by
 the manager runtime; numerical kernels are compiled and cached on first use. Changes such as dynamic reset
 batch widths can still trigger specialization; compilation is not guaranteed to stop after startup.
@@ -259,7 +257,7 @@ Each actuator declaration defines one group; RefActuatorCfg can reference severa
 Each environment samples a lag independently per group at reset, shared within the group until the next reset.
 Only ActionTerm declares and fills actuator controls; every event mode prohibits `CtrlTargetsWrite`.
 Manager advances history once after computing action requests and before physics, holding one applied target across all physics substeps.
-Raw action history, feedback, and gains are not delayed. DirectEnv rejects nonzero delay settings; direct backend writes remain immediate.
+Raw action history, feedback, and gains are not delayed. DirectRLEnv rejects nonzero delay settings; direct backend writes remain immediate.
 
 After reset, Manager reads actual actuator controls to seed the selected rows' delay history and
 resamples their lags. It does not infer position targets from joint coordinates or force motor targets
@@ -398,7 +396,7 @@ bind its inputs with `FuncRewardCfg`. Query data arrives through explicit
 `torch.Tensor` parameters; static values and model Inputs are declared in `params`.
 
 ```python
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 
 
 def base_height_reward(ctx: ManagerContext, base_pos: torch.Tensor,
@@ -436,7 +434,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.sim.selection.link import RootLinkSelector
 
 
@@ -501,7 +499,7 @@ The ball-balance example directly binds feet from the robot's raw semantic attri
 without applying `resolve_name()` before constructing the selector:
 
 ```python
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
 from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
 from motrix_envs.locomotion.ball_balance.mdp.terminations import ball_escaped_termination
 
@@ -554,7 +552,8 @@ leave difficulty unchanged.
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.shared import SharedDataCfg
 
@@ -565,7 +564,7 @@ class DifficultyCfg(SharedDataCfg):
         return torch.zeros(ctx.num_envs)
 
 
-def update_difficulty(ctx: ManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
+def update_difficulty(ctx: RLManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
     steps = ctx.episode_steps[env_ids].float()
     ctx.shared["difficulty"][env_ids] = (steps / target_steps).clamp(0.0, 1.0)
 
@@ -695,7 +694,7 @@ with fixed keys: commands neither change its structure nor write to query tensor
 
 The instance-method signature is
 `reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None`.
-All three hooks receive the same full-batch `ManagerContext` (`N` rows); reset selection
+All three hooks in an RL environment receive the same full-batch `RLManagerContext` (`N` rows); reset selection
 is passed explicitly, not stored on the context. Gather/scatter the live command state
 using `env_ids`, and gate episode-specific statistics on `episode_reset`.
 `episode_reset` is a bool `(K,)` tensor aligned with `env_ids`: `True` means an
@@ -885,7 +884,7 @@ Declare backend model facts used by numerical functions directly in functional `
 compilation. The framework collects and binds these Queries; no custom factory injection is needed. This reward uses the model's initial height as its target:
 
 ```python
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.selection.body import BodySelector
 
 
@@ -1074,9 +1073,7 @@ do not call the resolver or rely on initialization hooks or a replacement parame
 
 ## Registration and variants
 
-- **The config is registered before the environment class**; the registry validates
-  that the class inherits an `ArrayEnv` frontend base (`ManagerEnv` or `DirectEnv`),
-  so never specify a frontend type manually.
+- **Register the config before the environment class**. Use `ManagerBasedRLEnv` or `DirectRLEnv` for training. For controller validation, you can register `ManagerBasedEnv` and let the experiment loop manage task boundaries.
 - The first docstring line and the `zh_CN:` line serve as the environment's English and
   Chinese descriptions.
 - Multiple presets of one environment are derived through config factories: a variant
@@ -1105,7 +1102,7 @@ def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     return make_ball_balance_cfg(Microduck())
 
 
-registry.env("microduck-ball-balance")(ManagerEnv)
+registry.env("microduck-ball-balance")(ManagerBasedRLEnv)
 ```
 
 Once registered, preview it with `mxlab view env=<name>` and start training

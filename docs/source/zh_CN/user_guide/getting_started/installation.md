@@ -298,4 +298,4 @@ mxlab deploy --help
 
 请根据 [PyTorch 官方安装指引](https://pytorch.org/get-started/locally/)选择与硬件匹配的构建。使用 uv 时，应在自己的项目中声明相应的版本约束和索引来源，不要假定依赖包仓库内的 `tool.uv.sources` 配置会传递到你的项目。仅安装成功或 `mxlab --help` 正常，不代表 GPU runtime 已可用。
 
-安装完成后，先按[编写 DirectEnv 环境](../tutorial/building_envs/direct_env.md)创建并注册环境，再按[Task 配置与命令行参数覆盖](../tutorial/training/task_config.md)组织自己的训练配置。运行 Task 前，需安装它使用的 RL provider：默认集成包包含 FastSAC provider；使用 SKRL PPO 或 RSL-RL PPO 时，还需分别安装 `motrix-rl-skrl` 或 `motrix-rl-rslrl`。
+安装完成后，先按[编写 DirectRLEnv 环境](../tutorial/building_envs/direct_env.md)创建并注册环境，再按[Task 配置与命令行参数覆盖](../tutorial/training/task_config.md)组织自己的训练配置。运行 Task 前，需安装它使用的 RL provider：默认集成包包含 FastSAC provider；使用 SKRL PPO 或 RSL-RL PPO 时，还需分别安装 `motrix-rl-skrl` 或 `motrix-rl-rslrl`。

@@ -22,6 +22,7 @@ from motrix_deploy_tasks.tasks.go2_walk import (
     Go2WalkPreparationSettings,
     Go2WalkTaskSpec,
 )
+from motrix_env_core.config.scene.actuator import PositionActuatorCfg
 from motrix_env_core.input import (
     BoundedGamePadPlanarVelocityBinding,
     ConstantPlanarVelocityBinding,
@@ -121,6 +122,49 @@ def _task_spec() -> Go2WalkTaskSpec:
         action_lower=[-1.0] * 12,
         action_upper=[1.0] * 12,
     )
+
+
+def test_go2_simulation_uses_per_joint_artifact_settings_and_preserves_spawn_pose() -> None:
+    model = UnitreeGo2Robot(init_key_pose="lie_down")
+    stock = UnitreeGo2Robot()
+    offsets = np.arange(12, dtype=np.float32) * 0.01
+    stance = np.asarray(stock.key_pose.poses["default"], dtype=np.float32) + offsets
+    robot = replace(
+        _robot(),
+        default_joint_position=stance,
+        position_lower=stance - 0.25,
+        position_upper=stance + 0.25,
+        torque_limit=10 + offsets,
+    )
+    spec = _replace_spec(_task_spec(), kp=(15 + offsets).tolist(), kd=(1 + offsets).tolist())
+    task = Go2WalkDeployTask(spec, robot, NoOpPolicy(robot.joint_count))
+    task.configure_simulation_robot(model)
+
+    assert model.init_key_pose == "lie_down"
+    assert model.key_pose.poses["lie_down"] == stock.key_pose.poses["lie_down"]
+    assert model.key_pose.poses["default"] == stance.tolist()
+    assert stock.key_pose.poses["default"] != stance.tolist()
+    servos = {servo.joint_name: servo for servo in model.actuators.values()}
+    for i, name in enumerate(robot.joint_names):
+        servo = servos[name]
+        assert isinstance(servo, PositionActuatorCfg)
+        assert (servo.kp, servo.kv) == (spec.kp[i], spec.kd[i])
+        assert servo.ctrl_range == (robot.position_lower[i], robot.position_upper[i])
+        assert servo.force_range == (-robot.torque_limit[i], robot.torque_limit[i])
+
+
+def test_go2_simulation_rejects_incompatible_artifact_before_replacing_servos() -> None:
+    model = UnitreeGo2Robot()
+    robot = _robot()
+    for field, value in (
+        ("base_link_name", "wrong_base"),
+        ("joint_names", robot.joint_names[::-1]),
+        ("torque_limit", np.full_like(robot.torque_limit, model.servo_torque_limit + 1)),
+    ):
+        task = Go2WalkDeployTask(_task_spec(), replace(robot, **{field: value}), NoOpPolicy(robot.joint_count))
+        with pytest.raises(ValidationError, match=f"robot.{field}"):
+            task.configure_simulation_robot(model)
+    assert model == UnitreeGo2Robot()
 
 
 def test_go2_preparation_is_always_part_of_the_task_lifecycle() -> None:
@@ -669,7 +713,9 @@ def test_action_processing_applies_clip_scale_and_position_limits() -> None:
     next_observation = task.build_observation(state, next_context)
 
     np.testing.assert_allclose(command.joint_position, np.tile([0.25, 0.625], 6))
-    np.testing.assert_array_equal(next_observation[30:42], np.tile([-2.0, 0.5], 6))
+    np.testing.assert_array_equal(next_observation[30:42], raw_action)
+    task.reset(state, reset_context)
+    np.testing.assert_array_equal(task.build_observation(state, reset_context)[30:42], 0.0)
     np.testing.assert_array_equal(command.kp, 35.0)
     np.testing.assert_array_equal(command.kd, 0.5)
 

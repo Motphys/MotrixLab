@@ -2,13 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import abc
+from typing import TYPE_CHECKING
 
 import gymnasium as gym
+import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg, validate_scene_cfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.observations import ObservationSpec
+
+if TYPE_CHECKING:
+    from motrix_env_core.sim.backend import RecordConfig
 
 
 @configclass
@@ -20,21 +25,11 @@ class EnvCfg:
 
     scene: SceneCfg | None = None
     sim: SimCfg = SimCfg()
-    max_episode_seconds: float = None
     ctrl_dt: float = 0.01
     render_spacing: float = 1.0
     backend: str | None = None
     max_common_steps: int = 0
     """Planned control steps per environment, not a termination limit. Zero means unspecified."""
-
-    @property
-    def max_episode_steps(self) -> int | None:
-        """
-        return the max episode steps
-        """
-        if self.max_episode_seconds is None:
-            return None
-        return int(self.max_episode_seconds / self.ctrl_dt)
 
     @property
     def sim_substeps(self) -> int:
@@ -68,6 +63,14 @@ class EnvCfg:
         return self
 
 
+def normalize_reset_ids(env_ids: torch.Tensor, device: torch.device, label: str = "env_ids") -> torch.Tensor:
+    if not isinstance(env_ids, torch.Tensor):
+        raise TypeError(f"Pass {label} as torch.tensor([...], dtype=torch.long).")
+    if env_ids.ndim != 1 or env_ids.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
+        raise TypeError(f"{label} must be a one-dimensional tensor with an integer dtype.")
+    return env_ids.to(device=device, dtype=torch.long)
+
+
 class ABEnv(abc.ABC):
     @property
     @abc.abstractmethod
@@ -92,3 +95,21 @@ class ABEnv(abc.ABC):
     @abc.abstractmethod
     def action_space(self) -> gym.Space:
         """Action space"""
+
+
+class RegisteredEnv(ABEnv):
+    """Construction contract for frontends exposed through the environment registry."""
+
+    @classmethod
+    @abc.abstractmethod
+    def from_config(
+        cls,
+        cfg: EnvCfg,
+        num_envs: int,
+        backend: str | None,
+        seed: int | None,
+        *,
+        headless: bool = False,
+        record: "RecordConfig | None" = None,
+    ) -> "RegisteredEnv":
+        """Apply the frontend's seed semantics and construct one environment."""

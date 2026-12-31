@@ -29,7 +29,7 @@ from motrix_rl.worker import Worker, WorkerContext
 
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
+from motrix_env_core.rl.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.observations import ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_rl.log.collector_stats import CollectorStats

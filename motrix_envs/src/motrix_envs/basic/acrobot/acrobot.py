@@ -6,9 +6,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl import reward
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
@@ -16,7 +17,6 @@ from motrix_env_core.sim import (
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.site import SiteSelector
-from motrix_env_core.torch import reward
 
 from .cfg import AcrobotEnvCfg
 
@@ -29,7 +29,7 @@ _SIM_DATA_QUERIES = {
 
 
 @registry.env("acrobot")
-class AcrobotEnv(DirectEnv):
+class AcrobotEnv(DirectRLEnv):
     _cfg: AcrobotEnvCfg
 
     def __init__(

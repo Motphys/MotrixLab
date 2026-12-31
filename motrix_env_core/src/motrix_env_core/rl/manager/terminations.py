@@ -12,13 +12,14 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
+from motrix_env_core.rl.manager.context import RLManagerContext
 
 
-def time_out(ctx: ManagerContext) -> torch.Tensor:
-    """Flag the transition reaching the episode limit, before ArrayEnv increments its clock."""
+def time_out(ctx: RLManagerContext) -> torch.Tensor:
+    """Flag the transition reaching the episode limit, before ArrayRLEnv increments its clock."""
     if not ctx.max_episode_steps:
         return torch.zeros_like(ctx.episode_steps, dtype=torch.bool)
     return ctx.episode_steps >= ctx.max_episode_steps - 1

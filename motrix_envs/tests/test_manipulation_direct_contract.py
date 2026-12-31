@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Contract tests for the manipulation DirectEnv step pipeline.
+"""Contract tests for the manipulation DirectRLEnv step pipeline.
 
 Every manipulation Direct environment must follow the split:
 
@@ -20,7 +20,8 @@ import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState
 
 _MANIPULATION_ENVS = [
     "franka-lift-cube",

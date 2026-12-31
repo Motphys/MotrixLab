@@ -14,9 +14,10 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.events import root_velocity_kick
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.metrics import MetricsManager
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModel
@@ -287,7 +288,7 @@ def _build_context(num_envs: int) -> BuildContext:
 def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager, _Backend, ManagerContext]:
     backend = _Backend(num_envs)
     manager = EventManager(cfgs, _build_context(num_envs))
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(num_envs),
         actions={},
         commands={},
@@ -307,7 +308,7 @@ def _manager(cfgs: dict[str, EventCfg], num_envs: int = 4) -> tuple[EventManager
     return manager, backend, ctx
 
 
-def _mark_step(ctx: ManagerContext, env_ids: torch.Tensor) -> None:
+def _mark_step(ctx: RLManagerContext, env_ids: torch.Tensor) -> None:
     ctx.reward[env_ids] += 1.0
 
 
@@ -339,15 +340,15 @@ def test_state_only_interval_event_schedules_selected_rows_without_backend_write
 @pytest.mark.parametrize("compile_reset", [False, True])
 def test_state_only_reset_event_runs_for_compact_selected_rows(compile_reset: bool) -> None:
     from motrix_env_core.manager.reset import ResetManager
-    from motrix_env_core.manager.resolver import ManagerProgramResolver
+    from motrix_env_core.manager.resolver import ManagerProgramResolver, ManagerTermResolver
 
     manager, backend, ctx = _manager({"mark": FuncEventCfg(func=_mark_step, mode="sim_reset")})
     # The reset lifecycle still resets backend rows; it needs no event write buffers.
     backend.compile_writes = lambda writes, **kwargs: _WriteProgram(backend, writes)
     terms = manager.sim_reset_terms()
-    resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
+    resolver = ManagerProgramResolver(read_views={}, term_resolver=ManagerTermResolver())
     program = resolver.resolve_reset_program(
-        context=ctx, episode_reset_calls=(), sim_reset_terms=terms, reward_terms={}, observation_terms={}
+        context=ctx, episode_reset_calls=(), sim_reset_terms=terms, observation_terms={}
     )
     reset = ResetManager(
         terms,

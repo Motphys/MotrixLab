@@ -12,11 +12,9 @@ import torch
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import RobotCfg
-from motrix_env_core.manager import ManagerBasedEnvCfg, ManagerObservationGroupCfg
+from motrix_env_core.manager import ManagerObservationGroupCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -24,7 +22,10 @@ from motrix_env_core.mdp.observations import (
     body_joint_vel_obs,
     body_linear_velocity_obs,
 )
-from motrix_env_core.mdp.rewards import action_rate_reward, dof_limit_reward, undesired_contacts_reward
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, time_out
+from motrix_env_core.rl.mdp.rewards import action_rate_reward, dof_limit_reward, undesired_contacts_reward
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
@@ -265,7 +266,7 @@ def make_wbt_events_cfg(robot: RobotCfg) -> dict[str, FuncEventCfg]:
 
 
 @configclass
-class WbtEnvCfg(ManagerBasedEnvCfg):
+class WbtEnvCfg(ManagerBasedRLEnvCfg):
     """WBT playback behavior; task dependencies are assembled by factories."""
 
     max_episode_seconds: float = 10.0

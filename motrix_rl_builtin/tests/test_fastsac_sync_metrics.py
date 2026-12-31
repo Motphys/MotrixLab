@@ -9,7 +9,7 @@ import pytest
 from motrix_rl_builtin.fastsac.sync.metrics import metric_values
 from test_fastsac_live_metrics import _train_sync
 
-from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.rl.metrics import CollectedMetrics
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.timing import TimingReport
 

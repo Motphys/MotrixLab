@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs
-from motrix_env_core.metrics import EpisodeMetricBatch
-from motrix_env_core.observations import ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationSpec
 from motrix_env_core.renderer import RenderConfig, create_renderer
+from motrix_env_core.rl.env import ArrayRLEnv
+from motrix_env_core.rl.metrics import EpisodeMetricBatch
 from motrix_rl.device import index_cuda_device
 
 
@@ -34,7 +34,7 @@ class FastSacEnvWrap:
     Construct and step the wrapper in the simulation device scope. Owners must
     call reset before reading observation specs or constructing networks.
 
-    Wraps a Motrix environment (``ArrayEnv`` frontends) as the torch-tensor
+    Wraps a Motrix environment (``ArrayRLEnv`` frontends) as the torch-tensor
     vectorized environment consumed by FastSAC. The frontend already exposes
     torch state and consumes torch actions. The wrapper moves observations,
     rewards and done flags to the trainer device. The actor maps its tanh output to the
@@ -44,7 +44,7 @@ class FastSacEnvWrap:
     is therefore the post-reset observation for those environments.
     """
 
-    def __init__(self, env: ArrayEnv, device: torch.device, render: RenderConfig | None = None) -> None:
+    def __init__(self, env: ArrayRLEnv, device: torch.device, render: RenderConfig | None = None) -> None:
         action_space = env.action_space
         if not isinstance(action_space, gym.spaces.Box):
             raise TypeError("FastSAC supports only Box action spaces.")
@@ -59,7 +59,7 @@ class FastSacEnvWrap:
         self._renderer = create_renderer(env, render)
 
     @property
-    def env(self) -> ArrayEnv:
+    def env(self) -> ArrayRLEnv:
         return self._env
 
     @property
@@ -82,7 +82,7 @@ class FastSacEnvWrap:
         spec = self.observation_spec
         # Borrow the newest frame in the fixed time-major layout. The input
         # must remain valid through step and until replay/ring copies it;
-        # ManagerEnv's alternating observation buffers provide that lifetime.
+        # ManagerBasedRLEnv's alternating observation buffers provide that lifetime.
         policy = obs[..., -spec.policy.frame_space.shape[-1] :]
         groups = {"policy": policy}
         if spec.value is not None:

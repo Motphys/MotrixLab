@@ -212,7 +212,7 @@ root 零调用时不产生归一化日志值，面板时长无有效值；root �
 
 ### 5.2 core Perf 与设备统计
 
-`ArrayEnv` 基类拥有 `Perf`。`PerfTimingWindow` 明确借用并独占该 profiler 的报告窗口：start 清历史并 enable，snapshot
+`ArrayRLEnv` 基类拥有 `Perf`。`PerfTimingWindow` 明确借用并独占该 profiler 的报告窗口：start 清历史并 enable，snapshot
 消费 scope 树后 reset，close 恢复原 enabled 状态；这些操作要求没有活动 scope，不能让多个消费者相互 reset。
 `PerfNode` 按 `total_ns / 1e9`、`count` 及 `children` 直接转换成共享统计树，不经过 per-call 均值或字符串路径。
 provider 在真实阶段边界组合外层树。父节点是实测 inclusive time，不通过孩子求和猜测。

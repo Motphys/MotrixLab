@@ -12,14 +12,13 @@ import torch
 from motrix_rl_supermimic.collector import same_observation_group
 from motrix_rl_supermimic.collector_history import CollectorHistory
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
 )
 from motrix_env_core.manager.resolver import ObservationTermCall
-from motrix_env_core.observations import ObservationGroupSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec
 
 
 @pytest.mark.parametrize("history_length", [1, 10])

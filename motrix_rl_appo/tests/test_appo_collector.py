@@ -16,10 +16,10 @@ from motrix_rl_appo.config import AppoCfg, NetworkCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import CollectorConnection, chunk_schema, take_chunk
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec
 from motrix_env_core.perf import Perf
+from motrix_env_core.rl.env import ArrayEnvState
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
 from motrix_rl.log.timing import TimingScope
 from motrix_rl.transport.ring import HostTransitionRing
 
@@ -172,7 +172,7 @@ def test_worker_affinity_preserves_real_chunks_and_restores_before_cleanup(monke
             published.append({name: value.clone() for name, value in chunk.items()})
         return success
 
-    monkeypatch.setattr(collector_module, "ArrayEnv", FakeEnv)
+    monkeypatch.setattr(collector_module, "ArrayRLEnv", FakeEnv)
     monkeypatch.setattr(collector_module, "weight_receiver_for", lambda *args: Receiver())
     monkeypatch.setattr(ChunkCollector, "collect", tracked_collect)
     monkeypatch.setattr(collector_module, "publish_chunk", tracked_publish)
@@ -503,7 +503,7 @@ def test_worker_refreshes_a_recurrent_actor_through_its_staged_snapshot(monkeypa
         seen["collects"] += 1
         return chunk
 
-    monkeypatch.setattr(collector_module, "ArrayEnv", FakeEnv)
+    monkeypatch.setattr(collector_module, "ArrayRLEnv", FakeEnv)
     monkeypatch.setattr(collector_module, "weight_receiver_for", lambda *args: Receiver())
     monkeypatch.setattr(ChunkCollector, "collect", tracked_collect)
     worker = CollectorWorker(EnvSpec(), env.num_envs, 1, cfg, "cuda:0", stop, Startup(), Metrics())

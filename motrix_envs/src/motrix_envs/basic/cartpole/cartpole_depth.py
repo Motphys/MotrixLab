@@ -8,12 +8,12 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
 from motrix_env_core.config.scene.base import SceneSensorsCfg
 from motrix_env_core.config.scene.sensor import PinholeCameraCfg, RaycastCameraSensorCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery, RaycastCameraImageQuery
 from motrix_env_core.sim.selection.sensor import SensorSelector
 

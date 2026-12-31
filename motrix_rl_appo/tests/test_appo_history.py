@@ -12,13 +12,14 @@ from motrix_rl_appo.config import AppoCfg
 from motrix_rl_appo.history import ChunkHistory
 from motrix_rl_appo.transport import CollectorMetadata, chunk_schema, take_chunk
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
 )
 from motrix_env_core.manager.resolver import ObservationTermCall
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_rl.transport.ring import HostTransitionRing
 
 

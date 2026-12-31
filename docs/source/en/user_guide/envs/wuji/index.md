@@ -84,4 +84,4 @@ Check training time, throughput, peak GPU memory, and how each was measured.
 
 ## From task goals to environment configuration
 
-The pen’s target changes with each frame of a [reference trajectory](https://github.com/Motphys/wuji-mxlab/tree/main/data/pen_spin). The hand must turn the cube to a target orientation and hold it there. Compare [Wuji’s task implementations](https://github.com/Motphys/wuji-mxlab#implementation) with the [command terms tutorial](../../tutorial/building_envs/manager_env.md#command-terms-commands) to see how `ManagerEnv` represents these goals.
+The pen’s target changes with each frame of a [reference trajectory](https://github.com/Motphys/wuji-mxlab/tree/main/data/pen_spin). The hand must turn the cube to a target orientation and hold it there. Compare [Wuji’s task implementations](https://github.com/Motphys/wuji-mxlab#implementation) with the [command terms tutorial](../../tutorial/building_envs/manager_env.md#command-terms-commands) to see how `ManagerBasedRLEnv` represents these goals.

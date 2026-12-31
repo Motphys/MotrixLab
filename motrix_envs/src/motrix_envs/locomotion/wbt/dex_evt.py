@@ -10,8 +10,8 @@ from motrix_robots.dex_evt import DexEvt
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import FlatTerrainCfg, SystemCameraCfg
-from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.mdp.action import JointPositionActionCfg
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg, make_wbt_env_cfg
 
 _MOTION_DIR = Path(__file__).parent / "assets" / "motion" / "dex_evt"
@@ -65,4 +65,4 @@ def make_dex_evt_wbt_dance_cfg() -> WbtEnvCfg:
     return make_dex_evt_wbt_cfg(motion_files=(str(_MOTION_DIR / "dance1_easy.npz"),))
 
 
-registry.env("dex-evt-wbt-dance")(ManagerEnv)
+registry.env("dex-evt-wbt-dance")(ManagerBasedRLEnv)

@@ -98,7 +98,7 @@ def test_generate_snapshot_initializes_registered_env(monkeypatch, tmp_path):
             self.initialized = True
 
     env = FakeArrayEnv()
-    monkeypatch.setattr(generate_env_snapshot, "ArrayEnv", FakeArrayEnv)
+    monkeypatch.setattr(generate_env_snapshot, "ArrayRLEnv", FakeArrayEnv)
     make_calls = []
     snapshot_calls = []
 
@@ -147,7 +147,7 @@ def test_generate_snapshot_requires_force_to_overwrite_existing_image(monkeypatc
             pass
 
     env = FakeArrayEnv()
-    monkeypatch.setattr(generate_env_snapshot, "ArrayEnv", FakeArrayEnv)
+    monkeypatch.setattr(generate_env_snapshot, "ArrayRLEnv", FakeArrayEnv)
     monkeypatch.setattr(generate_env_snapshot.registry, "make", lambda *args, **kwargs: env)
     monkeypatch.setattr(generate_env_snapshot, "_save_snapshot", lambda candidate, output, **kwargs: output)
 

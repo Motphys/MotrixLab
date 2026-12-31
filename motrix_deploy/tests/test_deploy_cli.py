@@ -15,6 +15,7 @@ from task_specs import TestDeployTask as FixtureDeployTask
 from motrix_deploy import cli
 from motrix_deploy.config import DeployRunConfig, HardwareRuntimeCfg, SimRuntimeCfg
 from motrix_deploy.runtime.hardware import HardwareRuntime
+from motrix_env_core.config.scene import MjcfFileCfg, RobotCfg, SceneCfg, SceneObjsCfg
 
 
 def test_cli_dispatches_artifact_command_from_task_config(monkeypatch):
@@ -56,6 +57,9 @@ def test_cli_configures_task_before_runtime_creation(monkeypatch, cli_artifact, 
             self.execution_settings = settings
             configured_tasks.append(self)
 
+        def configure_simulation_robot(self, robot: RobotCfg) -> None:
+            robot.init_key_pose = "custom"
+
     monkeypatch.setattr(
         "motrix_deploy.task.metadata.entry_points",
         lambda *, group: [SimpleNamespace(name=cli_artifact.manifest.task.name, load=lambda: ConfigurableTask)],
@@ -66,12 +70,15 @@ def test_cli_configures_task_before_runtime_creation(monkeypatch, cli_artifact, 
     def create_runtime(*args):
         assert len(configured_tasks) == 1
         assert configured_tasks[0].execution_settings == settings
+        assert model.init_key_pose == ("custom" if kind == "simulation" else "default")
         assert robot.events == []
         return runtime
 
     monkeypatch.setattr(cli, "create_hardware_runtime", create_runtime)
     monkeypatch.setattr(cli, "create_simulation_runtime", create_runtime)
-    monkeypatch.setattr(SimRuntimeCfg, "build_runtime_config", lambda self: object())
+    model = RobotCfg(model=MjcfFileCfg(file="unused.xml"), base_link_name="base")
+    scene = SceneCfg(objs=SceneObjsCfg(robot=model))
+    monkeypatch.setattr("motrix_deploy.config.assemble_deploy_scene", lambda env_id, robot_id: scene)
     config = DeployRunConfig(
         artifact="unused.deploy", runtime=_runtime_config(kind), duration_s=0.02, task_settings=settings
     )

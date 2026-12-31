@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import torch
 
-from motrix_env_core.array.env import ArrayEnvState
+from motrix_env_core.rl.env import ArrayEnvState
 
 
 @dataclass(frozen=True, slots=True)

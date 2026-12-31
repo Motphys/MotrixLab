@@ -19,8 +19,8 @@ from queue import Empty
 import numpy as np
 import torch
 
-from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import create_renderer
+from motrix_env_core.rl.env import ArrayRLEnv
 from motrix_env_core.sim.device import execution_device_context
 from motrix_rl import checkpoints, runs
 from motrix_rl.console.boot import BootWorker
@@ -398,8 +398,8 @@ class AppoTrainer(TrainerBase):
             record=context.render.record if context.render else None,
         )
         with env.device_context():
-            if not isinstance(env, ArrayEnv):
-                raise TypeError("APPO requires a Torch ArrayEnv frontend")
+            if not isinstance(env, ArrayRLEnv):
+                raise TypeError("APPO requires a Torch ArrayRLEnv frontend")
             state = env.reset()
             device = self._device(env.device)
             dims = collector_metadata(env)

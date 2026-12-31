@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch
 from motrix_rl.log.collector_stats import CompletedEpisodes, EpisodeStats, EpisodeStatsTracker
 from motrix_rl.log.metric_buffer import MetricBuffer
 from motrix_rl.log.tensor_window import TensorMetricWindow

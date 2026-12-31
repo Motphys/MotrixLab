@@ -33,9 +33,11 @@ def demo_framework(monkeypatch):
 
     monkeypatch.setattr(frameworks, "_frameworks", {})
     monkeypatch.setattr("motrix_rl.plugins.load_plugins", lambda: None)
-    monkeypatch.setattr(env_registry, "contains", lambda env_name: env_name == "demo-env")
+    from motrix_env_core.rl.env import ArrayRLEnv
+
+    monkeypatch.setattr(env_registry, "env_class", lambda env_name: ArrayRLEnv)
     monkeypatch.setattr(env_registry, "make_env_config", lambda name: EnvCfg(backend="demo-sim"))
-    monkeypatch.setattr(env_registry, "get_sim_backend_type", lambda name: DemoBackend)
+    monkeypatch.setattr("motrix_env_core.sim.registry.get_sim_backend_type", lambda name: DemoBackend)
     monkeypatch.setattr(utils, "get_device_supports", lambda: utils.DeviceSupports(torch=True))
     monkeypatch.delenv("MOTRIX_METRICS_URL", raising=False)
     monkeypatch.delenv("MOTRIX_METRICS_JSONL", raising=False)
@@ -192,3 +194,12 @@ class _RunnerProvider(frameworks.AgentProvider[DemoCfg]):
     ) -> frameworks.TrainerBase:
         self.trainer = _RunnerTrainer(context)
         return self.trainer
+
+
+def test_train_rejects_task_before_creating_a_run(monkeypatch, tmp_path):
+    from motrix_env_core.manager.env import ManagerBasedEnv
+
+    monkeypatch.setattr(env_registry, "env_class", lambda name: ManagerBasedEnv)
+    with pytest.raises(TypeError, match="demo-env.*non-RL"):
+        runner.create_training_handle(_train_request(tmp_path))
+    assert not list(tmp_path.iterdir())

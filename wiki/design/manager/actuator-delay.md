@@ -6,7 +6,7 @@ Actuator delay execution belongs to Manager control processing, not to SimBacken
 `ActuatorCfg.delay_min_lag/delay_max_lag` declare reset-fixed control lag on physical actuator groups; Manager consumes these settings without backend delay behavior.
 `ActuatorControlManager` owns requested/applied controls and routes Action control requests through a
 single control history. The delay algorithm knows only actuator columns and control values: no joint,
-position/motor classification, transmission, or gear mapping. DirectEnv rejects nonzero delay configurations; direct backend writes are immediate.
+position/motor classification, transmission, or gear mapping. DirectRLEnv rejects nonzero delay configurations; direct backend writes are immediate.
 
 ## Configuration
 

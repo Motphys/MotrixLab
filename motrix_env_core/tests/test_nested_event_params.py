@@ -13,7 +13,6 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import (
@@ -22,6 +21,8 @@ from motrix_env_core.manager.resolver import (
     ResolvedSimReset,
     SimResetTermCall,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.metrics import MetricsManager
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.read import LinkLinearVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -45,7 +46,7 @@ class _Program(WriteProgram):
 
 
 def _context() -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         env_id=torch.arange(4),
         actions={},
         commands={},

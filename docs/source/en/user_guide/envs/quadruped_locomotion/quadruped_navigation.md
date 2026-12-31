@@ -5,7 +5,7 @@
 The generic quadruped navigation task drives a quadruped robot toward a randomly sampled target
 position and heading on flat ground. It is implemented once as a Manager-API task family
 (`QuadrupedNavigationEnvCfg`) and registered per robot; the environment implementation is the shared
-`ManagerEnv`, and each preset only supplies the robot model and its action scale.
+`ManagerBasedRLEnv`, and each preset only supplies the robot model and its action scale.
 
 | Env ID | Robot | Action scale | Episode limit |
 | ------ | ----- | ------------ | ------------- |

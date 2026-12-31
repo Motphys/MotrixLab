@@ -14,6 +14,7 @@ from motrix_env_core.manager.kernel_data import (
     leaf_value_type,
     validate_kernel_data,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,13 +239,12 @@ def test_kernel_data_validation_compiles_with_forward_annotations() -> None:
 
 
 def test_manager_context_construction_compiles_and_preserves_live_tensors() -> None:
-    from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
 
     rand = RandomSource()
 
     def evaluate(tensor: torch.Tensor) -> torch.Tensor:
-        ctx = ManagerContext(
+        ctx = RLManagerContext(
             env_id=torch.arange(tensor.shape[0]),
             actions={},
             commands={},
@@ -273,7 +273,6 @@ def test_manager_context_construction_compiles_and_preserves_live_tensors() -> N
 
 @pytest.mark.parametrize("field,value", [("dt", "invalid"), ("reward", [0.0]), ("metrics", {"bad": "invalid"})])
 def test_manager_context_rejects_invalid_leaves_at_construction(field: str, value) -> None:
-    from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
 
     fields = dict(
@@ -294,4 +293,4 @@ def test_manager_context_rejects_invalid_leaves_at_construction(field: str, valu
     )
     fields[field] = value
     with pytest.raises(TypeError, match="manager_context|KernelData"):
-        ManagerContext(**fields)
+        RLManagerContext(**fields)

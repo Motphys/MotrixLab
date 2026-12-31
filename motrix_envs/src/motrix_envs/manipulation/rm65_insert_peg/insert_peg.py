@@ -6,9 +6,9 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     DofPositionQuery,
 )
@@ -68,7 +68,7 @@ def _rotate_vector(quats: torch.Tensor, vector: torch.Tensor) -> torch.Tensor:
 
 @registry.env("rm65_insert_peg")
 @registry.env("peg-insert")
-class PegInsertEnv(DirectEnv):
+class PegInsertEnv(DirectRLEnv):
     _cfg: PegInsertEnvCfg
 
     def __init__(

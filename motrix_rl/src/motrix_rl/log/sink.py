@@ -6,7 +6,7 @@
 from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
-from motrix_env_core.metrics import MetricSummary
+from motrix_env_core.rl.metrics import MetricSummary
 from motrix_rl.log.timing import TimingReport
 
 

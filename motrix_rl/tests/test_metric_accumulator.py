@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from motrix_env_core.metrics import MetricSummary
+from motrix_env_core.rl.metrics import MetricSummary
 from motrix_rl.log.accumulator import MetricAccumulator
 
 

@@ -8,7 +8,7 @@ selection; ``make_navigation_cfg`` assembles all task parameters. The navigation
 command term owns the target sampling, derived navigation state, and the
 desired-velocity goal vector; reward, observation, termination, and reset
 terms consume that state through ``ctx.commands`` or self-declared queries.
-No environment subclass is needed — presets register ``ManagerEnv`` directly.
+No environment subclass is needed — presets register ``ManagerBasedRLEnv`` directly.
 """
 
 import math
@@ -22,14 +22,9 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.config.scene.base import BodyCfg
 from motrix_env_core.config.scene.mjcf import MjcfFileCfg
-from motrix_env_core.manager import (
-    ManagerBasedEnvCfg,
-    ManagerObservationGroupCfg,
-)
+from motrix_env_core.manager import ManagerObservationGroupCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -40,14 +35,17 @@ from motrix_env_core.mdp.observations import (
     body_projected_gravity_obs,
     command_obs,
 )
-from motrix_env_core.mdp.rewards import (
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, time_out
+from motrix_env_core.rl.mdp.rewards import (
     action_rate_reward,
     ang_vel_xy_reward,
     lin_vel_z_reward,
     tracking_ang_vel_z_reward,
     tracking_lin_vel_xy_reward,
 )
-from motrix_env_core.mdp.terminations import colliding_termination
+from motrix_env_core.rl.mdp.terminations import colliding_termination
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
     GeomPairCollidingQuery,
@@ -287,7 +285,7 @@ def make_navigation_cfg(
 
 
 @configclass
-class QuadrupedNavigationEnvCfg(ManagerBasedEnvCfg):
+class QuadrupedNavigationEnvCfg(ManagerBasedRLEnvCfg):
     """Robot-agnostic navigation configuration assembled by ``make_navigation_cfg``.
 
     The navigation command owns target sampling; functional terms consume its

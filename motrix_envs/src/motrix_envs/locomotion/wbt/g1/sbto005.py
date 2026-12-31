@@ -10,12 +10,12 @@ import torch
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.events import FuncEventCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg, JointPositionActionTerm
 from motrix_env_core.mdp.randomization import randomize_link_inertia
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.selection.geom import GeomSelector
@@ -221,4 +221,4 @@ def make_sbto005_mass_com_cfg() -> Sbto005MassComEnvCfg:
     return cfg
 
 
-registry.env("g1-29dof-wbt-sbto005")(ManagerEnv)
+registry.env("g1-29dof-wbt-sbto005")(ManagerBasedRLEnv)

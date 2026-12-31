@@ -246,7 +246,7 @@ Generate videos and posters with the dedicated `docs/scripts/` tools instead of 
 # Doc video -> docs/source/_static/videos/<env-id>.mp4 (4x4 grid of 16 envs, 30 fps, 10 s)
 python docs/scripts/generate_video.py <env-id> --force
 
-# Poster -> docs/source/_static/images/poster/<env-id>.jpg (headless snapshot, DirectEnv and ManagerEnv)
+# Poster -> docs/source/_static/images/poster/<env-id>.jpg (headless snapshot, DirectRLEnv and ManagerBasedRLEnv)
 python docs/scripts/generate_env_snapshot.py --env <env-id> --force
 ```
 

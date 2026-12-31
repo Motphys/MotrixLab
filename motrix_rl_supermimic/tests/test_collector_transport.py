@@ -26,8 +26,8 @@ from motrix_rl_supermimic.transitions import Transitions
 from motrix_rl_supermimic.transport import CollectorWeights, EncoderPublication
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch
+from motrix_env_core.rl.env import ArrayEnvState
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
 from motrix_rl.transport.inference_bundle import InferenceBundleSpec, ModuleSection, NormalizerSection
 from motrix_rl.transport.ring import HostTransitionRing
@@ -188,15 +188,16 @@ def test_policy_bundle_and_transition_snapshots(
         # Extra environment/default-stream draws cannot perturb exploration.
         torch.rand(37)
         result = original_reset()
-        manager._metrics_manager.metrics["norm_return"] = torch.tensor(0.75)
-        manager._metrics_manager.metrics["not_ready"] = torch.tensor(float("nan"))
-        manager._metrics_manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
-        manager._metrics_manager.metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
-        manager._metrics_manager.metrics["triggered"] = torch.tensor([True, False])
-        manager._metrics_manager.metrics["train/diagnostic"] = torch.tensor(2.5)
+        manager._runtime._metrics_manager.metrics["norm_return"] = torch.tensor(0.75)
+        manager._runtime._metrics_manager.metrics["not_ready"] = torch.tensor(float("nan"))
+        manager._runtime._metrics_manager.metrics["per_lane"] = torch.tensor([1.0, 3.0])
+        manager._runtime._metrics_manager.metrics["per_component"] = torch.tensor([[1, 3], [5, 7]])
+        manager._runtime._metrics_manager.metrics["triggered"] = torch.tensor([True, False])
+        manager._runtime._metrics_manager.metrics["train/diagnostic"] = torch.tensor(2.5)
         expected_states.append(
             _flat_state(
-                env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])
+                env._runtime.read_view(POSITION),
+                env._runtime.read_view(VELOCITY),
             )
         )
         return result
@@ -245,7 +246,7 @@ def test_policy_bundle_and_transition_snapshots(
         assert sampling_active == (bool(actions) and not stop.is_set())
         actions.append(action.clone())
         result = original_step(action)
-        result.metrics.update(manager._metrics_manager.metrics)
+        result.metrics.update(manager._runtime._metrics_manager.metrics)
         result = result.replace(
             episode_metrics={
                 "pending": EpisodeMetricBatch(torch.tensor([float(len(actions)), 0.0]), torch.tensor([1, 0]))

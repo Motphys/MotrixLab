@@ -105,7 +105,7 @@ sensor declarations. It assumes default names and order; otherwise update all co
 
 ```python
 from motrix_env_core import registry
-from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedWalkCfg, QuadrupedSceneCfg
 
 
@@ -140,11 +140,11 @@ and body-height rewards.
 
 ## 5. Register the shared environment implementation
 
-Bind each environment ID to `ManagerEnv` in the same module:
+Bind each environment ID to `ManagerBasedRLEnv` in the same module:
 
 ```python
-registry.env("<robot>-walk-flat")(ManagerEnv)
-registry.env("<robot>-walk-rough")(ManagerEnv)
+registry.env("<robot>-walk-flat")(ManagerBasedRLEnv)
+registry.env("<robot>-walk-rough")(ManagerBasedRLEnv)
 ```
 
 Include the new module in the built-in registration loading path.

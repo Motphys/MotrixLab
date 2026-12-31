@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.observations import (
+    EnvObs,
     ObservationGroupSpec,
     ObservationSpec,
     append_observation,
@@ -64,8 +64,8 @@ def test_named_groups_and_semantic_conveniences_share_storage() -> None:
 
 
 @pytest.mark.parametrize("constructor", [ObservationSpec, EnvObs])
-def test_named_observations_require_policy(constructor: type[ObservationSpec] | type[EnvObs]) -> None:
-    with pytest.raises(ValueError, match="'policy'"):
+def test_named_observations_require_at_least_one_group(constructor: type[ObservationSpec] | type[EnvObs]) -> None:
+    with pytest.raises(ValueError, match="at least one"):
         constructor({})
 
 

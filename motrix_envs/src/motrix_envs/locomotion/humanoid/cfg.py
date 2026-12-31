@@ -24,14 +24,9 @@ from motrix_env_core.config.scene import (
     ProceduralHFieldAssetCfg,
     SystemCameraCfg,
 )
-from motrix_env_core.manager import (
-    ManagerBasedEnvCfg,
-    ManagerObservationGroupCfg,
-)
+from motrix_env_core.manager import ManagerObservationGroupCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import (
     actions_obs,
@@ -43,12 +38,11 @@ from motrix_env_core.mdp.observations import (
     command_obs,
 )
 from motrix_env_core.mdp.randomization import randomize_parameter, randomize_parameter_offset
-from motrix_env_core.mdp.rewards import (
-    alive_reward,
-    tracking_ang_vel_z_reward,
-    tracking_lin_vel_xy_reward,
-)
-from motrix_env_core.mdp.terminations import colliding_termination
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, time_out
+from motrix_env_core.rl.mdp.rewards import alive_reward, tracking_ang_vel_z_reward, tracking_lin_vel_xy_reward
+from motrix_env_core.rl.mdp.terminations import colliding_termination
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
@@ -209,7 +203,7 @@ def make_walk_events_cfg(
 
 
 @configclass(kw_only=True)
-class HumanoidVelocityTrackingManagerEnvCfg(ManagerBasedEnvCfg):
+class HumanoidVelocityTrackingManagerEnvCfg(ManagerBasedRLEnvCfg):
     """Complete manager configuration assembled by ``make_humanoid_walk_cfg``."""
 
     scene: HumanoidWalkSceneCfg

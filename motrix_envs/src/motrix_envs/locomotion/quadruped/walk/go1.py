@@ -10,10 +10,10 @@ from motrix_robots.unitree import UnitreeGo1Robot
 from motrix_env_core import registry
 from motrix_env_core.config.scene import ActuatorForceSensorCfg, FlatTerrainCfg, HFieldTerrainCfg, KeyPoseCfg
 from motrix_env_core.config.scene.actuator import PositionActuatorCfg
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.events import FuncEventCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
-from motrix_env_core.mdp.terminations import colliding_termination
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
+from motrix_env_core.rl.mdp.terminations import colliding_termination
 from motrix_env_core.sim.selection.geom import GeomPairSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.config.scene import StandardSceneObjsCfg
@@ -110,5 +110,5 @@ def make_go1_walk_rough_cfg() -> QuadrupedWalkCfg:
     return cfg
 
 
-registry.env("go1-walk-flat")(ManagerEnv)
-registry.env("go1-walk-rough")(ManagerEnv)
+registry.env("go1-walk-flat")(ManagerBasedRLEnv)
+registry.env("go1-walk-rough")(ManagerBasedRLEnv)

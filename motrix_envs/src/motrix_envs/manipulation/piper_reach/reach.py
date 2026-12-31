@@ -9,10 +9,10 @@ import torch
 from motrix_robots.piper import ARM_JOINTS
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math.interpolation import distance_action_scale
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim.backend import RecordConfig
 from motrix_env_core.sim.model import LinkMassQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -26,7 +26,7 @@ _JOINTS = (*ARM_JOINTS, "joint7", "joint8")
 
 
 @registry.env("piper-reach")
-class PiperReach(DirectEnv[PiperReachCfg]):
+class PiperReach(DirectRLEnv[PiperReachCfg]):
     """Six-joint Piper reaching with residual position commands."""
 
     def __init__(

@@ -2,7 +2,7 @@
      aria-labelledby="title description">
   <title id="title">EnvCore backend-neutral target architecture</title>
   <desc id="description">
-    Target architecture centered on env_core: DirectEnv and ManagerEnv share one lifecycle, use a selectable
+    Target architecture centered on env_core: DirectRLEnv and ManagerBasedRLEnv share one lifecycle, use a selectable
     array runtime, and connect to simulator adapters through backend-neutral ports.
   </desc>
 
@@ -72,7 +72,7 @@
   <path d="M 365 376 V 448" class="runtime-arrow"/>
   <path d="M 1045 376 V 448" class="runtime-arrow"/>
 
-  <!-- DirectEnv path -->
+  <!-- DirectRLEnv path -->
   <rect x="95" y="450" width="540" height="282" rx="20" fill="#eff6ff" stroke="#93c5fd"/>
   <rect x="118" y="471" width="204" height="28" rx="14" fill="#dbeafe"/>
   <text x="220" y="490" text-anchor="middle" class="section-label" fill="#2563eb">DIRECTENV[ARRAYT]</text>
@@ -80,7 +80,7 @@
 
   <g filter="url(#shadow)">
     <rect x="125" y="520" width="480" height="75" rx="14" fill="#ffffff" stroke="#60a5fa"/>
-    <text x="365" y="548" text-anchor="middle" class="node-title">DirectEnv Runtime[ArrayT]</text>
+    <text x="365" y="548" text-anchor="middle" class="node-title">DirectRLEnv Runtime[ArrayT]</text>
     <text x="365" y="573" text-anchor="middle" class="node-copy">task hooks + step execution</text>
   </g>
 
@@ -93,7 +93,7 @@
     <text x="150" y="671" class="node-copy">apply · observe · reward · terminate</text>
   </g>
 
-  <!-- ManagerEnv + replaceable compiler path -->
+  <!-- ManagerBasedRLEnv + replaceable compiler path -->
   <rect x="665" y="450" width="830" height="282" rx="20" fill="#f5f3ff" stroke="#c4b5fd"/>
   <rect x="688" y="471" width="246" height="28" rx="14" fill="#ede9fe"/>
   <text x="811" y="490" text-anchor="middle" class="section-label" fill="#7c3aed">MANAGERENV[ARRAYT]</text>
@@ -142,7 +142,7 @@
 
   <g filter="url(#shadow)">
     <rect x="715" y="637" width="730" height="64" rx="14" fill="#ffffff" stroke="#a78bfa"/>
-    <text x="1080" y="663" text-anchor="middle" class="node-title">ManagerEnv</text>
+    <text x="1080" y="663" text-anchor="middle" class="node-title">ManagerBasedRLEnv</text>
     <text x="1080" y="686" text-anchor="middle" class="node-copy">read · evaluate · observe · reset</text>
   </g>
 

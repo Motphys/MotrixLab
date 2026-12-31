@@ -16,9 +16,9 @@ from motrix_deploy.runtime import ControlContext
 from motrix_deploy_tasks.tasks.g1_wbt import G1WbtTaskSpec
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkPolicyProcessor, Go2WalkTaskSpec
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.input import PlanarVelocityCommand
-from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.rl.env import ArrayEnvState
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim import ReadProgram
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.site import SiteSelector
@@ -68,7 +68,7 @@ def test_go2_training_and_deployment_task_golden_probe(env_name: str) -> None:
     command_lower, command_upper = velocity.lower, velocity.upper
     velocity.lower = velocity.upper = (0.5, 0.0, 0.0)
     velocity.standing_probability = 0.0
-    env = ManagerEnv(cfg, num_envs=1, headless=True)
+    env = ManagerBasedRLEnv(cfg, num_envs=1, headless=True)
     env_state = env.reset()
     probe = _make_env_probe(env)
     robot_state = _robot_state_from_env(env_state, probe)
@@ -102,10 +102,15 @@ def test_go2_training_and_deployment_task_golden_probe(env_name: str) -> None:
         rtol=1e-6,
     )
     raw_action = np.linspace(-0.2, 0.2, 12, dtype=np.float32)
+    # History must agree even when the servo target saturates.
+    raw_action[-1] = profile.task.action_upper[-1] + 0.1
     command = task.process_action(raw_action)
     stepped = env.step(torch.from_numpy(raw_action[None, :]))
     probe.execute()
-    np.testing.assert_allclose(command.joint_position, probe["actuator_ctrls"][0], atol=1e-6, rtol=1e-6)
+    requested = probe["actuator_ctrls"][0]
+    np.testing.assert_allclose(command.joint_position[:-1], requested[:-1], atol=1e-6, rtol=1e-6)
+    assert requested[-1] > profile.robot.position_upper[-1]
+    assert command.joint_position[-1] == pytest.approx(profile.robot.position_upper[-1])
     next_state = _robot_state_from_env(stepped, probe)
     next_context = ControlContext(
         step=1,
@@ -128,7 +133,7 @@ def test_go2_gait_phase_matches_training_across_standing_and_restart(env_name: s
     profile = build_deployment_profile(env_name)
     cfg = registry.make_env_config(env_name, mode="play")
     cfg.event_cfgs()["reset_state"].params["spawn_xy_range"] = 0.0
-    env = ManagerEnv(cfg, num_envs=1, headless=True)
+    env = ManagerBasedRLEnv(cfg, num_envs=1, headless=True)
     env.reset()
     probe = _make_env_probe(env)
     task = Go2WalkPolicyProcessor(profile.task, profile.robot)
@@ -184,7 +189,7 @@ def test_g1_profile_uses_config_not_environment_and_embeds_named_motion(monkeypa
     assert profile.control.period_s == cfg.ctrl_dt
 
 
-def _make_env_probe(env: ManagerEnv) -> ReadProgram:
+def _make_env_probe(env: ManagerBasedRLEnv) -> ReadProgram:
     """Read canonical robot state and applied controls through public queries."""
 
     from motrix_env_core.sim import ActuatorCtrlQuery, SiteQuaternionQuery

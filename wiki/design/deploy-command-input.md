@@ -285,7 +285,7 @@ Go2 速度使用 held-state `is_pressing()`；需要单次触发的操作可以�
 ### 5.3 训练侧 Manager command 边界
 
 四足训练使用 `motrix_envs.locomotion.quadruped.walk.mdp.command` 的 `CommandCfg` 与 `CommandTerm`，
-经 `command_cfgs()["velocity"]` 组装到标准 ManagerEnv。配置在构建期创建完整 runtime；term 持有整批 Torch
+经 `command_cfgs()["velocity"]` 组装到标准 ManagerBasedRLEnv。配置在构建期创建完整 runtime；term 持有整批 Torch
 command、standing、重采样时钟与步态状态，不持有 input device 或 `PlanarVelocityCommand`。
 
 采样使用 `ctx.rand`，按 uniform、hard-case 覆盖、standing 覆盖的顺序生成速度。reset 只写选中行，

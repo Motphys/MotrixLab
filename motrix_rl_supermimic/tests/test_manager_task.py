@@ -23,8 +23,8 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
-from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
-from motrix_env_core.manager.terminations import TerminationTerm, TerminationTermCfg
+from motrix_env_core.rl.manager.rewards import RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.terminations import TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.model import ActuatorControlRangeQuery, SimModelDeclaration
 from motrix_env_core.sim.read import DofPositionQuery, JointPositionQuery, SimDataQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector

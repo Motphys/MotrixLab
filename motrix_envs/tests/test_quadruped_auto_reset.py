@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 
 pytestmark = pytest.mark.integration
 
@@ -33,7 +33,7 @@ def test_auto_reset_clears_only_expired_action_histories(
             terms = {"linear_velocity": linear, **terms} if value_linvel_first else {**terms, "linear_velocity": linear}
         groups[name] = replace(group, terms=terms)
     cfg.observations = groups
-    env = ManagerEnv(cfg, num_envs=3)
+    env = ManagerBasedRLEnv(cfg, num_envs=3)
     env.reset()
     env.state.episode_steps.copy_(torch.tensor([1, 0, 1]))
     actions = torch.stack([torch.full(env.action_space.shape, value) for value in (0.1, 0.2, 0.3)])

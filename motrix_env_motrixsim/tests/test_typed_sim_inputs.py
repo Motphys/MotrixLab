@@ -10,9 +10,9 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.observations import ObservationTermCfg, ObsTerm
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.read import JointPositionQuery, JointVelocityQuery
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
@@ -76,32 +76,32 @@ def test_g1_manager_joint_queries_share_live_views_across_lifecycle() -> None:
             params={"position": equivalent_position, "velocity": equivalent_velocity},
         ),
     }
-    env = ManagerEnv(cfg, num_envs=3, backend="motrixsim", headless=True)
-    position_key = env._term_query_keys[position_query]
-    velocity_key = env._term_query_keys[velocity_query]
-    position = env._sim_reads[position_key]
-    velocity = env._sim_reads[velocity_key]
+    env = ManagerBasedRLEnv(cfg, num_envs=3, backend="motrixsim", headless=True)
+    position_key = env._runtime._term_query_keys[position_query]
+    velocity_key = env._runtime._term_query_keys[velocity_query]
+    position = env._runtime._sim_reads[position_key]
+    velocity = env._runtime._sim_reads[velocity_key]
     assert isinstance(position, torch.Tensor)
     assert isinstance(velocity, torch.Tensor)
     assert position.shape == velocity.shape == (3, len(names))
     # Distinct declarations retain diagnostics while sharing the physical read.
-    equivalent_position_key = env._term_query_keys[equivalent_position]
-    equivalent_velocity_key = env._term_query_keys[equivalent_velocity]
-    assert position is env._sim_reads[equivalent_position_key]
-    assert velocity is env._sim_reads[equivalent_velocity_key]
-    assert env._sim_reads.query(position_key) is position_query
-    assert env._sim_reads.query(velocity_key) is velocity_query
-    assert env._sim_reads.query(equivalent_position_key) is equivalent_position
-    assert env._sim_reads.query(equivalent_velocity_key) is equivalent_velocity
+    equivalent_position_key = env._runtime._term_query_keys[equivalent_position]
+    equivalent_velocity_key = env._runtime._term_query_keys[equivalent_velocity]
+    assert position is env._runtime._sim_reads[equivalent_position_key]
+    assert velocity is env._runtime._sim_reads[equivalent_velocity_key]
+    assert env._runtime._sim_reads.query(position_key) is position_query
+    assert env._runtime._sim_reads.query(velocity_key) is velocity_query
+    assert env._runtime._sim_reads.query(equivalent_position_key) is equivalent_position
+    assert env._runtime._sim_reads.query(equivalent_velocity_key) is equivalent_velocity
     # Direct backend callers use the same selection lowering without a supplied model.
     reference = env.sim.compile_reads({"position": position_query, "velocity": velocity_query})
 
     def assert_current_views() -> None:
         # Refresh only the independent reference program. A missing Manager
-        # lifecycle refresh must not be hidden by refreshing env._sim_reads here.
+        # lifecycle refresh must not be hidden by refreshing env._runtime._sim_reads here.
         reference.execute()
-        assert env._sim_reads[env._term_query_keys[position_query]] is position
-        assert env._sim_reads[env._term_query_keys[velocity_query]] is velocity
+        assert env._runtime.read_view(position_query) is position
+        assert env._runtime.read_view(velocity_query) is velocity
         torch.testing.assert_close(position, reference["position"], rtol=0, atol=0)
         torch.testing.assert_close(velocity, reference["velocity"], rtol=0, atol=0)
         assert bool(torch.isfinite(position).all())

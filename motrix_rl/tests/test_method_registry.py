@@ -296,7 +296,7 @@ def test_provider_budget_counts_batched_control_steps(monkeypatch, tmp_path, lan
 
     from motrix_env_core import registry
     from motrix_env_core.config.scene import SceneCfg
-    from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+    from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 
     class BudgetProvider(_UnitProvider):
         def total_env_steps(self, config: _UnitCfg, num_envs: int) -> int:
@@ -308,10 +308,10 @@ def test_provider_budget_counts_batched_control_steps(monkeypatch, tmp_path, lan
     monkeypatch.setattr(registry, "_discover_envs", lambda: None)
 
     @registry.envcfg("budget-demo")
-    def budget_demo() -> ManagerBasedEnvCfg:
-        return ManagerBasedEnvCfg(scene=SceneCfg())
+    def budget_demo() -> ManagerBasedRLEnvCfg:
+        return ManagerBasedRLEnvCfg(scene=SceneCfg())
 
-    registry.env("budget-demo")(ManagerEnv)
+    registry.env("budget-demo")(ManagerBasedRLEnv)
     _register_unit_provider(BudgetProvider("skrl", "torch", "unit"))
     run = runs.create_run_context(
         env_name="budget-demo",

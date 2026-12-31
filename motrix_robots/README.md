@@ -31,7 +31,7 @@ from motrix_env_core.registry import make_robot_config
 robot = make_robot_config("go2")
 ```
 
-The IDs are `anymal_c`, `g1-29dof`, `go1`, `go2`, `k1`, `dex-evt`, and `microduck`.
+The IDs are `anymal_c`, `g1-29dof`, `go1`, `go2`, `k1`, `dex-evt`, `piper`, and `microduck`.
 
 ## Programmatic actuator overrides
 

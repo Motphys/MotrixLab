@@ -11,17 +11,16 @@ from copy import copy
 
 import torch
 
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionTermLayout
-from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves
-from motrix_env_core.manager.resolver import ManagerTermResolver
-from motrix_env_core.manager.terminations import TerminationTermCfg
 from motrix_env_core.observations import ObservationGroupSpec
 from motrix_env_core.renderer import RecordConfig
+from motrix_env_core.rl.env import ArrayEnvState
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.terminations import TerminationTermCfg
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.config import AgentCfg
 from motrix_rl_supermimic.imagination import ImaginationCfg
@@ -34,7 +33,7 @@ from motrix_rl_supermimic.world_state import StateTermCfg, WorldStateManager
 
 
 @configclass
-class SuperMimicEnvCfg(ManagerBasedEnvCfg):
+class SuperMimicEnvCfg(ManagerBasedRLEnvCfg):
     """Manager task declarations with a simulator-free analytic execution path.
 
     The first version supports the existing +1 reference-frame progression;
@@ -164,7 +163,7 @@ class TransitionCapture:
         self._world_state.capture(self._recorder.s1, sim_states=self._sim_states)
 
 
-class SuperMimicEnv(ManagerEnv):
+class SuperMimicEnv(ManagerBasedRLEnv):
     """Manager environment owning transition capture and dispatch to task terms."""
 
     def __init__(
@@ -192,13 +191,11 @@ class SuperMimicEnv(ManagerEnv):
         self._reset_frames: list[tuple[torch.Tensor, Raw]] | None = None
         self._transition_capture: TransitionCapture | None = None
 
-    def _build_managers(self, cfg: SuperMimicEnvCfg) -> None:
-        super()._build_managers(cfg)
-        build = self._build_context()
+    def _build_extension(self, build: BuildContext) -> tuple[SimDataQuery, ...]:
+        cfg = self.cfg
         self._world_state = WorldStateManager({name: term(build) for name, term in cfg.world_model_state.items()})
         self._world_context = WorldContext({name: term(build) for name, term in cfg.world_model_context.items()})
 
-    def _additional_simulator_inputs(self) -> tuple[SimDataQuery, ...]:
         queries = tuple(
             leaf
             for term in self.world_state.terms.values()
@@ -225,16 +222,14 @@ class SuperMimicEnv(ManagerEnv):
         if perception is not None:
             for field in self._sensor_fields:
                 # Flattened term-major histories can look like one wide frame in the group spec.
-                terms = self._observation_manager.groups[field.name].terms
+                terms = self.observation_groups[field.name].terms
                 size = math.prod(self.observation_spec[field.name].frame_space.shape)
                 if size != field.per_env_numel or any(term.history_length > 1 for term in terms):
                     raise ValueError(
                         f"Perception observation {field.name!r} requires one frame of shape {field.per_env_shape}"
                     )
         goal = self.observation_spec["goal"]
-        if len(goal.space.shape) != 1 or any(
-            term.history_length > 1 for term in self._observation_manager.groups["goal"].terms
-        ):
+        if len(goal.space.shape) != 1 or any(term.history_length > 1 for term in self.observation_groups["goal"].terms):
             raise ValueError("MBRL goal observation must be flat without temporal history")
         self._recorder = TransitionRecorder.create(
             self.num_envs,
@@ -243,22 +238,22 @@ class SuperMimicEnv(ManagerEnv):
             context_dim=self.world_context.size,
             action_dim=self.action_space.shape[0],
         )
-        self.world_state.resolve_capture(ManagerTermResolver(self._term_query_keys, self._resolved_sim_model_params))
+        self.world_state.resolve_capture(self._runtime.term_resolver)
         self._frames = {}
         self._next_frames = {}
         self._reset_frames = None
         if perception is not None:
-            self._sensor_views = {q: self._sim_reads.view(self._term_query_keys[q]) for q in perception.queries}
+            self._sensor_views = {q: self._runtime.read_view(q) for q in perception.queries}
             self._frames = {
                 f.name: torch.empty((self.num_envs, *f.per_env_shape), device=self.device, dtype=f.dtype)
                 for f in self._sensor_fields
             }
             self._next_frames = {k: torch.empty_like(x) for k, x in self._frames.items()}
         self._transition_capture = TransitionCapture(
-            self._compiled_manager_program.context,
-            self._compiled_manager_program.sim_states,
+            self._runtime.program.context,
+            self._runtime.program.sim_states,
             {
-                query: self._sim_reads.view(self._term_query_keys[query])
+                query: self._runtime.read_view(query)
                 for term in self.world_context.terms.values()
                 for query in term.sim_queries.values()
             },
@@ -266,7 +261,7 @@ class SuperMimicEnv(ManagerEnv):
             self.world_context,
             self._recorder,
             self._reference_command,
-            self._action_manager.layout,
+            self.manager_layout.actions,
         )
 
     def _pre_action(self, actions: torch.Tensor, state: ArrayEnvState) -> None:

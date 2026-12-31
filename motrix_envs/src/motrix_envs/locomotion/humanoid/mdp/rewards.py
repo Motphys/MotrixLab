@@ -10,8 +10,8 @@ import torch
 from motrix_env_core.manager import (
     ManagerContext,
 )
-from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.math.quaternion import rotate_inverse_components
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.model import InitialJointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector

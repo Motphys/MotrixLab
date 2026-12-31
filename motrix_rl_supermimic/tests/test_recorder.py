@@ -7,7 +7,8 @@ import pytest
 import torch
 from motrix_rl_supermimic.recorder import TransitionRecorder
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.integration)])

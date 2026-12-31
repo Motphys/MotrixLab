@@ -2,11 +2,11 @@
 
 ## 摘要
 
-本文定义 ManagerEnv 的 group 级 observation history：常规 step 只返回 stacked obs。静态描述和固定布局允许 provider 从尾部提取实际单帧，不新增环境单帧读取方法。环境负责观测定义、真实轨迹的历史推进和 episode 边界；RL 层决定存储与采样方式。FastSAC 按实际尾帧传输和存储、在 replay 采样时重建窗口；SuperMimic 保留物理 transition，并在 learner 重建 observation。两者共享 core 的历史描述，不要求其他 provider 改变传输或 replay。
+本文定义 ManagerBasedRLEnv 的 group 级 observation history：常规 step 只返回 stacked obs。静态描述和固定布局允许 provider 从尾部提取实际单帧，不新增环境单帧读取方法。环境负责观测定义、真实轨迹的历史推进和 episode 边界；RL 层决定存储与采样方式。FastSAC 按实际尾帧传输和存储、在 replay 采样时重建窗口；SuperMimic 保留物理 transition，并在 learner 重建 observation。两者共享 core 的历史描述，不要求其他 provider 改变传输或 replay。
 
 本文定义 core 的 history 契约。`policy` 必须存在，`value` 可选，任务可声明其他命名 group；各组独立配置整帧 history，统一采用旧到新的时间顺序和 time-major flatten。provider 显式选择消费的组，不由 core 推断网络输入。
 
-本文限定架构、接口与行为不变量，具体实施计划单独维护。基础生命周期见 [Manager Runtime](./runtime.md)，回合边界见 [ArrayEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。本文针对当前 Torch 张量前端；相关旧文档中遗留的 NumPy 描述不作为本文接口依据。
+本文限定架构、接口与行为不变量，具体实施计划单独维护。基础生命周期见 [Manager Runtime](./runtime.md)，回合边界见 [ArrayRLEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。本文针对当前 Torch 张量前端；相关旧文档中遗留的 NumPy 描述不作为本文接口依据。
 
 ## 1. 目标与非目标
 
@@ -84,7 +84,7 @@ env.observation_spec: ObservationSpec
 
 `spec.groups[name]`（或 `spec[name]`）描述任意命名组；`spec.policy`、`spec.value` 与 `spec.value_or_policy` 是策略/价值组的便捷视图。布局和首帧 repeat-fill 为此接口的固定契约，不再增加只存在一种取值的配置选项。`spec.policy.space` 与可选 `spec.value.space` 描述最终 obs，不能仍声明单帧 D。单帧 space 从 spec 获取，不让 provider 通过模型维度反推 H。
 
-`observation_spec` 是非可选的环境唯一观测描述。DirectEnv 显式构造 H=1 的命名组 spec；ManagerEnv 根据 group 配置提供实际 H。环境不再另设 observation_space、policy_observation_space、value_observation_space、has_value_observation，也不保留 ObsSpace 包装。消费者统一使用 spec.policy.space、spec.value_or_policy.space、spec.value is not None；ArrayEnv 根据 spec 分配结果。只有第三方 RL adapter 按第三方协议提供 observation_space，并从 spec 派生。自定义历史环境须显式提供正确 spec，不从最终维度猜 H。
+`observation_spec` 是非可选的环境唯一观测描述。DirectRLEnv 显式构造 H=1 的命名组 spec；ManagerBasedRLEnv 根据 group 配置提供实际 H。环境不再另设 observation_space、policy_observation_space、value_observation_space、has_value_observation，也不保留 ObsSpace 包装。消费者统一使用 spec.policy.space、spec.value_or_policy.space、spec.value is not None；ArrayRLEnv 根据 spec 分配结果。只有第三方 RL adapter 按第三方协议提供 observation_space，并从 spec 派生。自定义历史环境须显式提供正确 spec，不从最终维度猜 H。
 
 ## 4. 常规结果、单帧读取与所有权
 
@@ -106,7 +106,7 @@ value_frame = result.obs.value_or_policy[..., -spec.value_or_policy.frame_space.
 
 切片不重新计算、不重新抽噪、不推进 history。H=1 时整个 observation 就是单帧。
 
-这一能力依赖固定布局，以及环境不在 stack 后执行混合整个窗口的不可逆变换。provider running normalization 属于模型路径，原始单帧在其之前提取。DirectEnv 的显式 spec 将整个单帧 observation 描述为 H=1，provider 不另设无 spec fallback，也不能猜测隐含 history。Manager 内部单帧 buffer 仅为实现细节，不向 provider 暴露。
+这一能力依赖固定布局，以及环境不在 stack 后执行混合整个窗口的不可逆变换。provider running normalization 属于模型路径，原始单帧在其之前提取。DirectRLEnv 的显式 spec 将整个单帧 observation 描述为 H=1，provider 不另设无 spec fallback，也不能猜测隐含 history。Manager 内部单帧 buffer 仅为实现细节，不向 provider 暴露。
 
 ### 4.3 借用窗口的生命周期
 
@@ -145,7 +145,7 @@ core 提供无 simulator 依赖的窗口组装张量操作，以及 Manager 的�
 
 `seed` 复用首次采样结果发布首帧；`begin_step` 切换写入槽，`reset` 标记回合行，`commit` 在有待发布帧时执行一次全批发布。reward/terminated 由环境以 `EvaluationOutputs` 传给 evaluate kernel，与 observation buffer 完全分离。
 
-ManagerEnv 负责这些入口的调用时机，不再持有第二份 spec、buffer、history 或 reset mask。group term 的解析与编译仍由既有 resolver/executor 执行，不另建数值调度器；内部 buffer 容器不扩展成通用框架。
+ManagerBasedRLEnv 负责这些入口的调用时机，不再持有第二份 spec、buffer、history 或 reset mask。group term 的解析与编译仍由既有 resolver/executor 执行，不另建数值调度器；内部 buffer 容器不扩展成通用框架。
 
 RL 负责 trajectory 顺序、存储与采样，不由 core 实现通用 replay。只有 FastSAC/SuperMimic 接入时确认复用的轨迹窗口采样逻辑才进入 RL 公共层；不预先添加通用 provider registry 或兼容抽象。
 
@@ -230,6 +230,6 @@ core 契约以低成本张量/假后端测试验证，provider 的传输与采�
 
 ## 10. 支持与验证边界
 
-core、DirectEnv 静态描述、FastSAC 单帧传输/replay、SuperMimic 真实执行与 imagined/replay 以本文为契约。导出/部署的完整历史预处理协议仍需独立评估；SuperMimic 不宣称已支持 ONNX/deploy。
+core、DirectRLEnv 静态描述、FastSAC 单帧传输/replay、SuperMimic 真实执行与 imagined/replay 以本文为契约。导出/部署的完整历史预处理协议仍需独立评估；SuperMimic 不宣称已支持 ONNX/deploy。
 
 真实 GPU 训练性能、GPU 异步 stream、多 learner DDP 与完整部署需要专门运行验收；低成本行为测试不替代这些运行证据。

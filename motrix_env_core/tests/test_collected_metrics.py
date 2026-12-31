@@ -5,7 +5,7 @@
 
 import pickle
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary, merge_collected_metrics
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary, merge_collected_metrics
 
 
 def test_merge_preserves_names_latest_gauges_and_episode_weighting() -> None:

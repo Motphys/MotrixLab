@@ -12,13 +12,13 @@ import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.base import ABEnv
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import MjcfFileCfg, RobotCfg, SceneCfg
-from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
+from motrix_env_core.rl.env import ArrayEnvState
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 from motrix_env_core.sim import ModelQuery
 from motrix_env_core.sim.backend import RecordConfig, RenderConfig, SimBackend, SimBackendCapabilities
 from motrix_env_core.sim.entity_map import SceneEntityMap
@@ -132,7 +132,7 @@ def test_importing_framework_does_not_import_builtin_environments():
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("base_class", [DirectEnv, ManagerEnv])
+@pytest.mark.parametrize("base_class", [DirectRLEnv, ManagerBasedRLEnv])
 def test_environment_registration_requires_supported_base_class(base_class, monkeypatch) -> None:
     class CustomEnvironment(base_class):
         pass
@@ -145,7 +145,7 @@ def test_environment_registration_requires_supported_base_class(base_class, monk
     class UnknownEnv(ABEnv):
         pass
 
-    with pytest.raises(TypeError, match="must inherit DirectEnv or ManagerEnv"):
+    with pytest.raises(TypeError, match="must inherit DirectRLEnv or ManagerBasedRLEnv"):
         registry.register_env("scratch-env", UnknownEnv)
 
 
@@ -155,18 +155,18 @@ def test_environment_metadata_requires_a_registered_class() -> None:
     with pytest.raises(ValueError, match="has no registered environment class"):
         registry._env_cls_or_raise("test-env", meta)
 
-    meta = registry.EnvMeta(env_cfg_cls=registry.EnvCfg, env_cfg_factory=registry.EnvCfg, env_cls=DirectEnv)
-    assert registry._env_cls_or_raise("test-env", meta) is DirectEnv
+    meta = registry.EnvMeta(env_cfg_cls=registry.EnvCfg, env_cfg_factory=registry.EnvCfg, env_cls=DirectRLEnv)
+    assert registry._env_cls_or_raise("test-env", meta) is DirectRLEnv
 
 
 def test_manager_seed_is_passed_to_manager_environment():
     captured = {}
 
-    class FakeManagerEnv(ManagerEnv):
+    class FakeManagerEnv(ManagerBasedRLEnv):
         def __init__(self, cfg, num_envs=1, backend=None, seed=None):
             captured["seed"] = seed
 
-    cfg = ManagerBasedEnvCfg()
+    cfg = ManagerBasedRLEnvCfg()
     registry._construct_env(FakeManagerEnv, cfg, 1, "fake-registry", 17)
 
     assert captured["seed"] == 17
@@ -179,8 +179,8 @@ def test_manager_seed_is_passed_to_manager_environment():
 def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless, workflow):
     """Explicit runtime settings apply after play variants, even when they return fresh configs."""
     env_name = "core-test-render-env"
-    cfg_base = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
-    env_base = DirectEnv if workflow == "direct" else ManagerEnv
+    cfg_base = DirectRLEnvCfg if workflow == "direct" else ManagerBasedRLEnvCfg
+    env_base = DirectRLEnv if workflow == "direct" else ManagerBasedRLEnv
 
     @registry.envcfg(env_name)
     @configclass
@@ -233,7 +233,7 @@ def test_runtime_output_settings_survive_play_variants(use_spec, mode, headless,
 def test_render_config_reaches_backend_construction(workflow, headless, record, monkeypatch):
     from motrix_env_core.sim import registry as sim_registry
 
-    class DirectRenderEnv(DirectEnv):
+    class DirectRenderEnv(DirectRLEnv):
         observation_spec = property(lambda self: None)
         action_space = property(lambda self: None)
 
@@ -249,7 +249,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
     class BackendConstructionReached(Exception):
         pass
 
-    cfg_type = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
+    cfg_type = DirectRLEnvCfg if workflow == "direct" else ManagerBasedRLEnvCfg
     cfg = cfg_type(scene=SceneCfg())
 
     class RenderBackend(_FakeRegistryBackend):
@@ -262,7 +262,7 @@ def test_render_config_reaches_backend_construction(workflow, headless, record, 
     factory = RenderBackend
 
     monkeypatch.setattr(sim_registry, "get_sim_backend_type", lambda name: factory)
-    env_type = DirectRenderEnv if workflow == "direct" else ManagerEnv
+    env_type = DirectRenderEnv if workflow == "direct" else ManagerBasedRLEnv
     with pytest.raises(BackendConstructionReached):
         env_type(cfg, backend="render-test", headless=headless, record=record)
 
@@ -286,8 +286,8 @@ def test_environment_creation_rejects_compile_only_backends(workflow, headless, 
 
     monkeypatch.setitem(sim_registry._sim_backends, "compile-only", lambda: CompileOnlyBackend)
     env_name = "core-test-compile-only-env"
-    cfg_type = DirectEnvCfg if workflow == "direct" else ManagerBasedEnvCfg
-    env_base = DirectEnv if workflow == "direct" else ManagerEnv
+    cfg_type = DirectRLEnvCfg if workflow == "direct" else ManagerBasedRLEnvCfg
+    env_base = DirectRLEnv if workflow == "direct" else ManagerBasedRLEnv
 
     @registry.envcfg(env_name)
     @configclass
@@ -308,7 +308,9 @@ def test_environment_creation_rejects_compile_only_backends(workflow, headless, 
         def _reset_idx(self, env_ids: torch.Tensor) -> None:
             pass
 
-    with pytest.raises(ValueError, match="Backend 'compile-only'.*cannot create a DirectEnv or ManagerEnv") as exc_info:
+    with pytest.raises(
+        ValueError, match="Backend 'compile-only'.*cannot create a DirectRLEnv or ManagerBasedRLEnv"
+    ) as exc_info:
         if use_spec:
             registry.resolve(env_name, sim="compile-only").make(headless=headless)
         else:
@@ -321,7 +323,7 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
 
     @registry.envcfg(env_name)
     @configclass
-    class CustomEnvCfg(DirectEnvCfg):
+    class CustomEnvCfg(DirectRLEnvCfg):
         """Custom environment used by the registry test.
 
         zh_CN: Registry 测试使用的自定义环境。
@@ -330,7 +332,7 @@ def test_custom_environment_can_be_registered_and_created_without_builtins():
         scene: SceneCfg = SceneCfg()
 
     @registry.env(env_name)
-    class CustomEnv(DirectEnv[CustomEnvCfg]):
+    class CustomEnv(DirectRLEnv[CustomEnvCfg]):
         def __init__(self, cfg, num_envs=1, backend=None):
             self.constructor_tensor = torch.empty(1)
             super().__init__(cfg, num_envs, backend)
@@ -408,13 +410,13 @@ def test_direct_env_resolves_sim_backend_through_registry():
 
     @registry.envcfg(env_name)
     @configclass
-    class DirectSimCfg(DirectEnvCfg):
+    class DirectSimCfg(DirectRLEnvCfg):
         """Direct env used by the registry sim test."""
 
         scene: SceneCfg = SceneCfg()
 
     @registry.env(env_name)
-    class DirectSimEnv(DirectEnv[DirectSimCfg]):
+    class DirectSimEnv(DirectRLEnv[DirectSimCfg]):
         @property
         def observation_spec(self) -> ObservationSpec:
             return ObservationSpec(
@@ -456,11 +458,11 @@ class _EnvEntryPoint:
 
 
 @configclass
-class _PluginEnvCfg(DirectEnvCfg):
+class _PluginEnvCfg(DirectRLEnvCfg):
     scene: SceneCfg = SceneCfg()
 
 
-class _PluginEnv(DirectEnv[_PluginEnvCfg]):
+class _PluginEnv(DirectRLEnv[_PluginEnvCfg]):
     pass
 
 

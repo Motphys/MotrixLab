@@ -27,8 +27,8 @@ Write from the macro picture down to details, and let the directory tree express
   it. In a page, the big-picture section precedes config tables and contract details.
 
 One figure, one question: an overview figure draws only the shared skeleton (for example the
-`ArrayEnv` step pipeline with framework-owned stages). Workflow-specific annotations — which stages a
-`DirectEnv` hook fills, which stages manager kernels drive — belong in that workflow's own page, not in
+`ArrayRLEnv` step pipeline with framework-owned stages). Workflow-specific annotations — which stages a
+`DirectRLEnv` hook fills, which stages manager kernels drive — belong in that workflow's own page, not in
 the shared overview.
 
 ## 2. Page-internal order

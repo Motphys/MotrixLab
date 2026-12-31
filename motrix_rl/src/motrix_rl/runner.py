@@ -12,6 +12,7 @@ from motrix_env_core import registry
 from motrix_env_core.renderer import RenderConfig
 from motrix_rl import backend_runtime, checkpoints, frameworks, runs, utils
 from motrix_rl.config import TaskConfig, TrainConfig
+from motrix_rl.contracts import require_rl_env
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.method import RlMethod
 from motrix_rl.result import TrainResult
@@ -41,6 +42,7 @@ def create_training_handle(request: TrainRequest) -> frameworks.TrainerHandle:
     startup_started = time.perf_counter()
     config = request.config
     task = config.task
+    require_rl_env(task.env, registry.env_class(task.env))
     method = RlMethod(rllib=task.rllib, algo=task.algo)
     logger.info("Training startup: resolving train backend for %s/%s", method.rllib, method.algo)
     step_started = time.perf_counter()
@@ -130,6 +132,7 @@ def create_run_handle(
 ) -> frameworks.TrainerHandle:
     """Restore a typed trainer from an existing metadata-backed run."""
     metadata = run.metadata
+    require_rl_env(metadata.env_name, registry.env_class(metadata.env_name))
     provider = frameworks.get_agent_provider(metadata.rllib, metadata.algo, metadata.train_backend)
     if provider is None:
         raise ValueError(

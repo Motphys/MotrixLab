@@ -7,10 +7,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math.quaternion import rotate_inverse
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
@@ -48,7 +48,7 @@ def _sim_data_queries(cfg: Go1WalkDirectStairsEnvCfg):
 
 
 @registry.env("go1-stairs-terrain-walk")
-class Go1WalkStairsTask(DirectEnv):
+class Go1WalkStairsTask(DirectRLEnv):
     def __init__(
         self,
         cfg: Go1WalkDirectStairsEnvCfg,

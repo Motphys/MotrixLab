@@ -41,4 +41,4 @@ How does the gripper lift the ball and hold it steady at the target?
 
 ## From walking to environment design
 
-How can the same biped learn to stand, walk, and run? Compare the [Walker configurations](https://github.com/Motphys/dm_control_suite_mxlab/blob/main/src/dmcontrol_mxlab/tasks/walker/cfg.py) to see how target speed, observations, and rewards change across tasks. To apply these ideas to your own environment, see [Writing ManagerEnv Environments](../../tutorial/building_envs/manager_env.md).
+How can the same biped learn to stand, walk, and run? Compare the [Walker configurations](https://github.com/Motphys/dm_control_suite_mxlab/blob/main/src/dmcontrol_mxlab/tasks/walker/cfg.py) to see how target speed, observations, and rewards change across tasks. To apply these ideas to your own environment, see [Writing ManagerBasedRLEnv Environments](../../tutorial/building_envs/manager_env.md).

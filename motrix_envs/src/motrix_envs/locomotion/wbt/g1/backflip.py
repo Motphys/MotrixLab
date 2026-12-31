@@ -4,8 +4,8 @@
 """G1 backflip tracking task."""
 
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 from motrix_envs.locomotion.wbt.g1.common import (
@@ -61,4 +61,4 @@ def make_g129dof_wbt_backflip_cfg() -> WbtEnvCfg:
     return cfg
 
 
-registry.env("g1-wbt-backflip")(ManagerEnv)
+registry.env("g1-wbt-backflip")(ManagerBasedRLEnv)

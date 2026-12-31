@@ -26,6 +26,7 @@ from motrix_deploy_mujoco import (
     xyzw_to_wxyz,
 )
 from motrix_env_core.config.scene import FlatTerrainCfg, SceneCfg, SystemCameraCfg
+from motrix_env_core.config.scene.actuator import PositionActuatorCfg
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_mujoco.compiler import MuJoCoSceneCompiler
 
@@ -102,10 +103,7 @@ def _spec(joint_names: tuple[str, ...] = JOINT_NAMES) -> RobotSpec:
     return RobotSpec(
         base_link_name="base",
         joint_names=joint_names,
-        default_joint_position=np.array(
-            [0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 1.0, -1.5, 0.0, 1.0, -1.5],
-            dtype=np.float32,
-        ),
+        default_joint_position=np.asarray(UnitreeGo2Robot().key_pose.poses["default"], dtype=np.float32),
         position_lower=np.tile(np.array([-0.9472, -1.4, -2.6227], dtype=np.float32), 4),
         position_upper=np.tile(np.array([0.9472, 2.5, -0.84776], dtype=np.float32), 4),
         torque_limit=np.full(12, 24.0, dtype=np.float32),
@@ -427,6 +425,18 @@ def test_sensor_bindings_resolve_robot_names_and_are_cached(monkeypatch: pytest.
     np.testing.assert_allclose(backend.data.xpos[backend.robot._base_body_id], backend.model.qpos0[:3])
     np.testing.assert_allclose(state.base_angular_velocity, [0.4, -0.5, 0.6], atol=1e-6)
     backend.close()
+
+
+@pytest.mark.integration
+def test_reject_servo_targets_outside_physical_joint_limits() -> None:
+    config = _config()
+    robot = config.scene.objs.robot
+    robot.actuators = {
+        name: PositionActuatorCfg(joint_name=name, kp=10, ctrl_range=(-10, 10), force_range=(-10, 10))
+        for name in robot.key_pose.joint_names
+    }
+    with pytest.raises(ValidationError, match="physical joint range"):
+        MujocoRuntime(config)
 
 
 @pytest.mark.integration

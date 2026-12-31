@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="660" viewBox="0 0 1280 660" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Closed-loop control in MotrixLab</title>
+  <desc id="desc">ControlLoop selects observation groups for a controller, passes its actions to ManagerBasedEnv and returns all groups to the application. The Go2 application compares the saved target with measured velocity and resets the loop after a fall.</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, 'Segoe UI', Arial, sans-serif; fill: #142c41; font-size: 20px; }
+      .title { font-size: 36px; font-weight: 700; }
+      .head { font-size: 26px; font-weight: 700; }
+      .label { font-size: 19px; font-weight: 600; }
+      .sub { font-size: 18px; fill: #455d71; }
+      .green { fill: #006c61; }
+      .blue { fill: #2059ad; }
+      .amber { fill: #914508; }
+      path.flow { fill: none; stroke-width: 3; stroke-linejoin: round; }
+    </style>
+    <marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#008274"/></marker>
+    <marker id="navy" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#2964bc"/></marker>
+  </defs>
+  <rect width="1280" height="660" fill="#fff"/>
+  <text x="40" y="62" class="title">Closed-loop control in MotrixLab</text>
+  <text x="40" y="101" class="sub">Go2 walking example · Call loop.reset() for the first observation, then loop.step() once per control cycle.</text>
+  <rect x="40" y="142" width="774" height="377" rx="20" fill="#f6f9fc" stroke="#b4c6d5" stroke-width="2"/>
+  <text x="68" y="187" class="head">ControlLoop.step()</text>
+  <path class="flow" d="M628 302V248H218V302" stroke="#008274" marker-end="url(#teal)"/>
+  <text x="423" y="232" text-anchor="middle" class="label green">Selected groups for the next action</text>
+  <rect x="68" y="302" width="300" height="182" rx="14" fill="#e5f6ef" stroke="#008274" stroke-width="2"/>
+  <text x="90" y="343" class="head green">EnvController</text>
+  <text x="90" y="382">Read the policy group</text>
+  <text x="90" y="421" class="label green">PolicyController</text>
+  <text x="90" y="452" class="sub">Run ONNX inference</text>
+  <path class="flow" d="M368 395H470" stroke="#008274" marker-end="url(#teal)"/>
+  <text x="419" y="376" text-anchor="middle" class="label green">Actions</text>
+  <rect x="470" y="302" width="316" height="182" rx="14" fill="#eaf2ff" stroke="#2964bc" stroke-width="2"/>
+  <text x="492" y="343" class="head blue">ManagerBasedEnv</text>
+  <text x="492" y="382">Apply actions</text>
+  <text x="492" y="417">Advance physics</text>
+  <text x="492" y="452">Collect observations</text>
+  <path class="flow" d="M786 395H934" stroke="#2964bc" marker-end="url(#navy)"/>
+  <text x="866" y="373" text-anchor="middle" class="label blue">EnvObs</text>
+  <text x="866" y="428" text-anchor="middle" class="sub">All groups</text>
+  <rect x="934" y="142" width="306" height="377" rx="20" fill="#fff5e8" stroke="#c87827" stroke-width="2"/>
+  <text x="959" y="187" class="head amber">Go2 application</text>
+  <text x="959" y="244" class="label amber">Before the step</text>
+  <text x="959" y="278">Copy the current target</text>
+  <text x="959" y="334" class="label amber">After the step</text>
+  <text x="959" y="368">Read velocity from truth</text>
+  <text x="959" y="401">Report tracking error</text>
+  <text x="959" y="446" class="label amber">On a fall</text>
+  <text x="959" y="480">Call loop.reset()</text>
+  <path d="M40 565H1240" stroke="#c5d2de" stroke-width="2"/>
+  <text x="40" y="611" class="label">Closed-loop benchmark</text>
+  <text x="305" y="611" class="sub">Time input selection, controller inference and the environment step. Compute metrics outside the timed call.</text>
+</svg>

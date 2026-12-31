@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standalone numerical terms bind caller-owned batches without a ManagerEnv."""
+"""Standalone numerical terms bind caller-owned batches without a ManagerBasedRLEnv."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,15 +12,17 @@ import torch
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.observations import ObsTerm
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.resolver import CommandUpdateHook, ManagerTermResolver
-from motrix_env_core.manager.rewards import RewardTerm
-from motrix_env_core.manager.terminations import TerminationTerm
+from motrix_env_core.manager.resolver import CommandUpdateHook
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import RewardTerm
+from motrix_env_core.rl.manager.terminations import TerminationTerm
 from motrix_env_core.sim.read import JointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
 
 
 def _context(count: int) -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         rand=RandomSource(),
         env_id=torch.arange(count),
         actions=dict({}),
@@ -38,7 +40,7 @@ def _context(count: int) -> ManagerContext:
     )
 
 
-def _reward(ctx: ManagerContext, position: torch.Tensor, scale: float) -> torch.Tensor:
+def _reward(ctx: RLManagerContext, position: torch.Tensor, scale: float) -> torch.Tensor:
     return position.square().sum(dim=-1) * scale + ctx.reward
 
 
@@ -53,7 +55,7 @@ def _soft_termination(ctx: ManagerContext, position: torch.Tensor) -> torch.Tens
 @pytest.mark.parametrize("compiled", [False, True])
 def test_resolved_terms_rebind_query_inputs_and_observation_batch_to_each_context(compiled: bool) -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
-    resolver = ManagerTermResolver({query: "position"})
+    resolver = RLManagerTermResolver({query: "position"})
     reward = resolver.resolve_reward("energy", RewardTerm(_reward, query, 3.0))
     observation = resolver.resolve_observation("policy", "position", ObsTerm(_observation, query))
     invoke_reward = torch.compile(reward.invoke, backend="eager", fullgraph=True) if compiled else reward.invoke
@@ -91,7 +93,7 @@ def test_resolved_function_uses_explicit_inputs_without_context_or_resolution_ti
         return inputs["position"] * scale + offset
 
     offset = torch.tensor([[0.5]])
-    call = ManagerTermResolver({query: "position"}).resolve_function(
+    call = RLManagerTermResolver({query: "position"}).resolve_function(
         numerical, ({"position": query}, offset), {"scale": 2.0}
     )
     assert calls == []
@@ -106,7 +108,7 @@ def test_resolved_function_uses_explicit_inputs_without_context_or_resolution_ti
 
 def test_standalone_soft_termination_preserves_probabilities_and_gradients() -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
-    call = ManagerTermResolver({query: "position"}).resolve_termination(
+    call = RLManagerTermResolver({query: "position"}).resolve_termination(
         "failure", TerminationTerm(_soft_termination, query)
     )
     position = torch.tensor([[0.0], [0.0]], requires_grad=True)
@@ -120,7 +122,7 @@ def test_standalone_soft_termination_preserves_probabilities_and_gradients() -> 
 def test_term_resolver_rejects_an_undeclared_query() -> None:
     query = JointPositionQuery(selection=JointSelector(names=("joint",)))
     with pytest.raises(ValueError, match="no declared input binding"):
-        ManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, query, 3.0))
+        RLManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, query, 3.0))
 
 
 def test_term_resolver_rejects_missing_context_annotation() -> None:
@@ -128,7 +130,7 @@ def test_term_resolver_rejects_missing_context_annotation() -> None:
         return torch.ones(1)
 
     with pytest.raises(TypeError, match="annotate its first parameter as ManagerContext"):
-        ManagerTermResolver().resolve_termination("failure", TerminationTerm(untyped))
+        RLManagerTermResolver().resolve_termination("failure", TerminationTerm(untyped))
 
 
 def test_term_resolver_rejects_wrong_observation_output_annotation() -> None:
@@ -136,12 +138,12 @@ def test_term_resolver_rejects_wrong_observation_output_annotation() -> None:
         pass
 
     with pytest.raises(TypeError, match="return"):
-        ManagerTermResolver().resolve_observation("policy", "position", ObsTerm(wrong_output))
+        RLManagerTermResolver().resolve_observation("policy", "position", ObsTerm(wrong_output))
 
 
 def test_term_resolver_rejects_missing_dispatch_argument() -> None:
     with pytest.raises(TypeError, match="positional args"):
-        ManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, 3.0))
+        RLManagerTermResolver().resolve_reward("energy", RewardTerm(_reward, 3.0))
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -151,7 +153,7 @@ def test_command_update_reads_each_receivers_bound_sim(compiled: bool) -> None:
         command: torch.Tensor
         sim: dict[str, torch.Tensor]
 
-        def update(self, ctx: ManagerContext) -> None:
+        def update(self, ctx: RLManagerContext) -> None:
             self.command.copy_(self.sim["position"] + ctx.reward[:, None])
 
     hook = CommandUpdateHook("target", Receiver.update)
@@ -180,7 +182,7 @@ def test_prebuilt_kernel_data_follows_term_device_without_mutating_input() -> No
     source = torch.ones(3)
     weights = Weights({"scale": source})
     with torch.device("meta"):
-        call = ManagerTermResolver().resolve_function(weighted, (source, weights))
+        call = RLManagerTermResolver().resolve_function(weighted, (source, weights))
         assert call.invoke().device.type == "meta"
     assert weights.values["scale"] is source
     assert weights.bias.device.type == "cpu"

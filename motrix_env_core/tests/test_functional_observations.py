@@ -13,13 +13,10 @@ from test_manager_env import _CounterCommandCfg, _ManagerEnvCfg, _TestActionCfg
 from test_manager_sim_backend import _FakeManagerCfg
 from test_observation_postprocessing import _SourceCfg
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import build_action
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerEnv
-from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.observations import FuncObservationCfg, ObsTerm
 from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
 from motrix_env_core.mdp.observations import (
@@ -31,6 +28,9 @@ from motrix_env_core.mdp.observations import (
     body_projected_gravity_obs,
     command_obs,
 )
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.executor import TorchRLManagerExecutor
 from motrix_env_core.sim.read import BodyJointPositionQuery, JointPositionQuery, SimDataQuery
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -57,8 +57,10 @@ def _affine(ctx: ManagerContext, /, gain: float = 2.0, *, bias: float = 1.0) -> 
     return (ctx.env_id[:, None] * gain + bias).to(torch.float32)
 
 
-def _make_env(terms: dict, *, num_envs: int = 2) -> ManagerEnv:
-    env = ManagerEnv(_ManagerEnvCfg(observations={"policy": terms}, rewards={}, terminations={}), num_envs=num_envs)
+def _make_env(terms: dict, *, num_envs: int = 2) -> ManagerBasedRLEnv:
+    env = ManagerBasedRLEnv(
+        _ManagerEnvCfg(observations={"policy": terms}, rewards={}, terminations={}), num_envs=num_envs
+    )
     env.physics_step = lambda: None
     env.reset()
     return env
@@ -111,11 +113,11 @@ def test_environment_collects_queries_from_functional_keyword_params(cheap_compi
         rewards={},
         terminations={},
     )
-    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    env = ManagerBasedRLEnv(cfg, num_envs=2, backend="fake-manager")
     env.reset()
     torch.testing.assert_close(env.state.obs.policy, env.sim.dof_pos * 2.0)
     env.sim.dof_pos.add_(0.25)
-    env._refresh_sim_reads()
+    env._runtime._refresh_sim_reads()
     env.step(torch.zeros(2, 1))
     torch.testing.assert_close(env.state.obs.policy, env.sim.dof_pos * 2.0)
 
@@ -320,7 +322,7 @@ def test_initial_frame_uses_reset_inputs_and_reuses_program_on_reinitialize(chea
         rewards={},
         terminations={},
     )
-    env = ManagerEnv(cfg, num_envs=2, backend="fake-manager")
+    env = ManagerBasedRLEnv(cfg, num_envs=2, backend="fake-manager")
     assert env.sim.reset_calls == []
     assert torch.equal(torch.get_rng_state(), rng)
     with pytest.raises(RuntimeError, match="reset"):
@@ -337,12 +339,12 @@ def test_initial_frame_uses_reset_inputs_and_reuses_program_on_reinitialize(chea
         torch.testing.assert_close(state.obs.policy, expected.repeat(1, 3))
         torch.testing.assert_close(state.episode_steps, torch.zeros(2, dtype=torch.long))
         if index == 0:
-            program = env._compiled_manager_program
-            buffers = env._kernel_buffers
+            program = env._runtime.program
+            buffers = env._runtime._kernel_buffers
             spec = env.observation_spec
         else:
-            assert env._compiled_manager_program is program
-            assert env._kernel_buffers is buffers
+            assert env._runtime.program is program
+            assert env._runtime._kernel_buffers is buffers
             assert env.observation_spec is spec
     assert torch.equal(torch.get_rng_state(), expected_rng)
 
@@ -413,12 +415,12 @@ def test_real_inductor_mixed_group_alias_and_inplace_updates_compile_once(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=backend, fullgraph=True, dynamic=False)
     )
-    runtime = TorchManagerExecutor(
-        env._compiled_manager_program,
-        reward_weights=env._torch_executor.reward_weights,
-        action_manager=env._action_manager,
-        event_manager=env._event_manager,
-        observation_manager=env._observation_manager,
+    runtime = TorchRLManagerExecutor(
+        env._runtime.program,
+        reward_weights=env._runtime._torch_executor.reward_weights,
+        action_manager=env._runtime._action_manager,
+        event_manager=env._runtime._event_manager,
+        observation_manager=env._runtime._observation_manager,
     )
     output = EnvObs({"policy": torch.empty(2, 4)})
     for shift in (0.0, 0.2, -0.5, 0.7):

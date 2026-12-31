@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="772" height="194" viewBox="0 0 772 194" font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
-  <text x="386.0" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="#ffffff">One control step of ArrayEnv</text>
+  <text x="386.0" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="#ffffff">One control step of ArrayRLEnv</text>
   <rect x="22" y="44" width="216" height="38" rx="8" fill="#1d2a40" stroke="#5b93e0" stroke-width="1.4"/>
   <text x="130.0" y="67.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#ffffff">apply_action</text>
   <line x1="241" y1="63.0" x2="271" y2="63.0" stroke="#8a939e" stroke-width="1.6"/>

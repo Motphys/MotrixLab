@@ -9,13 +9,16 @@ import torch
 
 from motrix_env_core import registry
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.manager.env import ManagerBasedEnv
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.randomization import randomize_parameter, randomize_parameter_offset
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_env_core.sim.terrain import HeightFieldGrid
+from motrix_envs.locomotion.quadruped.walk.go2 import make_go2_control_cfg, make_go2_walk_flat_cfg
 from motrix_envs.locomotion.quadruped.walk.mdp import events, rewards
 from motrix_envs.locomotion.quadruped.walk.mdp.command import FootState, QuadrupedWalkCommand, bootstrap_foot_history
 
@@ -35,7 +38,7 @@ def walk_context() -> tuple[ManagerContext, QuadrupedWalkCommand, FootState]:
             "joint_velocity": torch.zeros_like(feet.last_joint_vel),
         }
     )
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(4),
         actions={},
         commands={"velocity": velocity},
@@ -418,7 +421,7 @@ def test_push_overwrites_xy_and_clears_vertical_velocity(walk_context) -> None:
     torch.testing.assert_close(output[..., 2], torch.zeros(2, 1))
 
 
-def _native_dynamics(env: ManagerEnv) -> tuple[np.ndarray, ...]:
+def _native_dynamics(env: ManagerBasedRLEnv) -> tuple[np.ndarray, ...]:
     # Effective overrides have no backend-neutral read API. Read the engine only
     # at this integration boundary; do not infer them from nominal model facts.
     model, data = env.sim._model, env.sim._data
@@ -430,6 +433,26 @@ def _native_dynamics(env: ManagerEnv) -> tuple[np.ndarray, ...]:
         np.asarray(base.get_mass_override(data)).reshape(-1).copy(),
         np.asarray(base.get_center_of_mass_override(data)).reshape(env.num_envs, 3).copy(),
     )
+
+
+@pytest.mark.integration
+def test_go2_control_matches_policy_playback_with_external_commands() -> None:
+    cfg = make_go2_walk_flat_cfg().for_play()
+    cfg.commands["velocity"].velocity.standing_probability = 1.0
+    playback = ManagerBasedRLEnv(cfg)
+    control = ManagerBasedEnv(make_go2_control_cfg())
+    obs = control.reset()
+    torch.testing.assert_close(obs.policy, playback.reset().obs.policy)
+    torch.testing.assert_close(obs["target"], torch.zeros_like(obs["target"]))
+
+    action = torch.linspace(-0.1, 0.1, control.action_space.shape[0]).unsqueeze(0)
+    target = torch.tensor([[0.4, -0.1, 0.2]])
+    for env in (playback, control):
+        env.command_terms["velocity"].command.copy_(target)
+    for _ in range(3):
+        obs = control.step(action)
+        torch.testing.assert_close(obs["target"], target)
+        torch.testing.assert_close(obs.policy, playback.step(action).obs.policy)
 
 
 @pytest.mark.integration
@@ -464,7 +487,7 @@ def test_walk_presets_roll_out_finite_manager_transitions(env_name: str) -> None
     params = dict(env.cfg.events["reset_state"].params)
     cfg = registry.make_env_config(env_name).for_play()
     cfg.events["reset_state"].params["spawn_xy_range"] = 0.0
-    reset_env = ManagerEnv(cfg, num_envs=2)
+    reset_env = ManagerBasedRLEnv(cfg, num_envs=2)
     reset_env.reset()
     probe = reset_env.sim.compile_reads({"position": RootLinkSelector().position})
     probe.execute()
@@ -487,7 +510,7 @@ def test_go1_action_and_joint_observations_share_native_order(terrain: str) -> N
     )
     joints = JointSelector(names=joint_names)
     cfg.events["reset_state"].params["spawn_xy_range"] = 0.0
-    env = ManagerEnv(cfg, num_envs=1)
+    env = ManagerBasedRLEnv(cfg, num_envs=1)
     env.reset()
     writes = env.sim.compile_writes({"q": joints.write.position, "dq": joints.write.velocity})
     q = torch.tensor([[0.01, 0.81, -1.81, 0.02, 0.82, -1.82, 0.03, 0.83, -1.83, 0.04, 0.84, -1.84]])

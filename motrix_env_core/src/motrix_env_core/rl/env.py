@@ -6,45 +6,40 @@ import dataclasses
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 import gymnasium as gym
 import torch
 
-from motrix_env_core.base import ABEnv, EnvCfg
-from motrix_env_core.metrics import EpisodeMetricBatch
-from motrix_env_core.observations import ObservationSpec
+from motrix_env_core.base import ABEnv, EnvCfg, normalize_reset_ids
+from motrix_env_core.config import configclass
+from motrix_env_core.observations import EnvObs, ObservationSpec
 from motrix_env_core.perf import Perf, perf_root
+from motrix_env_core.rl.metrics import EpisodeMetricBatch
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
 from motrix_env_core.sim.device import execution_device_context
 
+
+@configclass(kw_only=True)
+class EpisodeCfg:
+    """Episode limits shared by direct and manager RL configurations."""
+
+    if TYPE_CHECKING:
+        ctrl_dt: float
+
+    max_episode_seconds: float | None = None
+
+    @property
+    def max_episode_steps(self) -> int | None:
+        """
+        return the max episode steps
+        """
+        if self.max_episode_seconds is None:
+            return None
+        return int(self.max_episode_seconds / self.ctrl_dt)
+
+
 EnvCfgType = TypeVar("EnvCfgType", bound=EnvCfg)
-
-
-@dataclass
-class EnvObs:
-    """Named observations in the public torch state contract; policy is required."""
-
-    groups: dict[str, torch.Tensor]
-
-    def __post_init__(self) -> None:
-        if "policy" not in self.groups:
-            raise ValueError("EnvObs requires a 'policy' observation group.")
-
-    def __getitem__(self, name: str) -> torch.Tensor:
-        return self.groups[name]
-
-    @property
-    def policy(self) -> torch.Tensor:
-        return self.groups["policy"]
-
-    @property
-    def value(self) -> torch.Tensor | None:
-        return self.groups.get("value")
-
-    @property
-    def value_or_policy(self) -> torch.Tensor:
-        return self.policy if self.value is None else self.value
 
 
 @dataclass(frozen=True)
@@ -116,6 +111,8 @@ class ArrayEnvState:
         Callers guarantee tensor types: task- and framework-produced values
         are torch tensors by the frontend contract.
         """
+        if "policy" not in self.obs.groups:
+            raise ValueError("RL environments require a 'policy' observation group.")
         num_envs = self.obs.policy.shape[0]
         for observation in self.obs.groups.values():
             assert observation.shape[0] == num_envs, observation.shape
@@ -136,10 +133,10 @@ def _as_obs(obs: EnvObs | torch.Tensor) -> EnvObs:
     return EnvObs({"policy": obs})
 
 
-class ArrayEnv(ABEnv, Generic[EnvCfgType]):
+class ArrayRLEnv(ABEnv, Generic[EnvCfgType]):
     """Simulator-agnostic environment lifecycle with a torch-only public state.
 
-    ``ArrayEnv`` owns the step / auto-reset / truncation lifecycle shared by
+    ``ArrayRLEnv`` owns the step / auto-reset / truncation lifecycle shared by
     torch-frontend environments. It is deliberately free of simulator-state
     concepts: subclasses address simulator rows themselves inside the reset
     hooks, so the frontend only ever speaks in environment indices.
@@ -297,11 +294,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         if not self.is_initialized:
             raise RuntimeError("Call reset() without row IDs before resetting selected environments.")
 
-        if not isinstance(env_ids, torch.Tensor):
-            raise TypeError(f"Pass {label} as torch.tensor([...], dtype=torch.long).")
-        if env_ids.ndim != 1 or env_ids.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
-            raise TypeError(f"{label} must be a one-dimensional tensor with an integer dtype.")
-        return env_ids.to(device=self.device, dtype=torch.long)
+        return normalize_reset_ids(env_ids, self.device, label)
 
     def _finish_selected_reset(self, env_ids: torch.Tensor) -> ArrayEnvState:
         if env_ids.numel():
@@ -404,7 +397,7 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         ``_pre_compute_observation`` (select endpoint buffers) ->
         ``compute_observation`` (whole-batch endpoint publication).
 
-        Buffer lifetime (DirectEnv and ManagerEnv):
+        Buffer lifetime (DirectRLEnv and ManagerBasedRLEnv):
             The returned state is a frozen projection, not an owned snapshot.
             Its tensors and diagnostic dictionaries belong to the environment;
             callers must treat them as read-only. Freezing the state prevents
@@ -463,4 +456,4 @@ class ArrayEnv(ABEnv, Generic[EnvCfgType]):
         return self.state
 
 
-__all__ = ["ArrayEnv", "ArrayEnvState", "EnvCfgType", "EnvObs"]
+__all__ = ["ArrayRLEnv", "ArrayEnvState", "EnvCfgType", "EpisodeCfg"]

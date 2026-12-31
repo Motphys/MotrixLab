@@ -9,20 +9,19 @@ from typing import cast
 
 import gymnasium as gym
 import hydra
-import motrixsim as mtx
 import torch
 from hydra.core.config_store import ConfigStore
-from motrixsim.render import RenderApp, RenderClosedError, RenderSettings
 from omegaconf import DictConfig, OmegaConf
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.config import SimCfg, configclass
 from motrix_env_core.config.scene.base import RobotCfg, SceneCfg, SceneObjsCfg, SceneVisualCfg, SystemCameraCfg
 from motrix_env_core.config.scene.geometry import FlatTerrainCfg
 from motrix_env_core.config.scene.light import LightCfg
+from motrix_env_core.manager.env import ManagerBasedEnv
 from motrix_env_core.renderer import RenderConfig, create_renderer
-from motrix_env_motrixsim.compiler import build_scene_model
+from motrix_env_core.rl.env import ArrayRLEnv
+from motrix_env_core.sim.app import SimApp
 
 DEFAULT_ENV_NAME = "cartpole"
 ROBOT_VIEW_FPS = 60
@@ -39,7 +38,7 @@ class ViewConfig:
     sim_device: str | None = None
 
 
-def _run_env(env: ArrayEnv) -> None:
+def _run_env(env: ArrayRLEnv | ManagerBasedEnv) -> None:
     action_space = env.action_space
     if not isinstance(action_space, gym.spaces.Box):
         raise NotImplementedError("Only Box action space is supported")
@@ -92,36 +91,8 @@ def _make_robot_scene(robot_cfg: RobotCfg) -> SceneCfg:
 
 
 def _run_robot_motrixsim(scene: SceneCfg) -> None:
-    camera = scene.system_camera
-    model = build_scene_model(scene)
-    data = mtx.SceneData(model, batch=[1])
-    data.reset(model)
-    model.forward_kinematic(data)
-
-    settings = RenderSettings.performance()
-    settings.enable_shadow = True
-    renderer = RenderApp()
-    try:
-        renderer.launch(
-            model,
-            batch=1,
-            render_offset=[[0.0, 0.0, 0.0]],
-            render_settings=settings,
-        )
-        renderer.system_camera.set_view(
-            camera.lookat,
-            camera.distance,
-            camera.elevation,
-            camera.azimuth,
-        )
-        renderer.system_camera.active = True
-        while not renderer.is_closed:
-            renderer.sync(data=data)
-            time.sleep(1.0 / ROBOT_VIEW_FPS)
-    except RenderClosedError:
-        pass
-    finally:
-        renderer.__exit__(None, None, None)
+    with SimApp(scene, backend="motrixsim", render=RenderConfig()) as app:
+        app.run(substeps=0, fps=ROBOT_VIEW_FPS)
 
 
 def _run_robot_mujoco(scene: SceneCfg) -> None:
@@ -191,7 +162,7 @@ def run(cfg: ViewConfig) -> None:
         # (e.g. navigation heading arrows) and deterministic evaluation setup.
         env = registry.make(env_name, sim=cfg.sim, sim_device=cfg.sim_device, num_envs=cfg.num_envs, mode="play")
         with env.device_context():
-            if not isinstance(env, ArrayEnv):
+            if not isinstance(env, (ArrayRLEnv, ManagerBasedEnv)):
                 raise TypeError(f"Unsupported environment type '{type(env).__name__}'.")
             _run_env(env)
     except ModuleNotFoundError as exc:

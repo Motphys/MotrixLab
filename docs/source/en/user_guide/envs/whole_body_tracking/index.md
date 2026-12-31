@@ -1,6 +1,6 @@
 # Whole-Body Tracking Environments
 
-`ManagerEnv` is MotrixLab's generic whole-body tracking (WBT) environment for humanoid robots. A policy follows a
+Humanoid whole-body tracking (WBT) tasks use `WbtEnvCfg` and run in `ManagerBasedRLEnv`. A policy follows a
 frame-by-frame reference motion under physics simulation while the task compares the global reference-body pose, relative
 poses of multiple body parts, body velocities, and joint feasibility. The `RobotCfg` and its assets own the robot model and
 physical limits; `WbtEnvCfg` selects the motion, tracked bodies, control scaling, rewards, and termination conditions. The

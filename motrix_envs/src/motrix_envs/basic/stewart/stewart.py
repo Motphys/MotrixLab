@@ -7,9 +7,9 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -142,7 +142,7 @@ def _quat_to_rotvec(quat: torch.Tensor) -> torch.Tensor:
 @registry.env("stewart")
 @registry.env("stewart-static")
 @registry.env("stewart-disturb-xy")
-class StewartEnv(DirectEnv):
+class StewartEnv(DirectRLEnv):
     _cfg: StewartBaseEnvCfg
 
     def __init__(

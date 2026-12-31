@@ -4,7 +4,7 @@
 """G1 dance tracking task."""
 
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 
 from .common import MOTION_DIR, make_g1_wbt_cfg
@@ -25,4 +25,4 @@ def make_g129dof_wbt_dance_cfg() -> WbtEnvCfg:
     return make_g1_wbt_cfg(motion_files=(str(MOTION_DIR / "dance"),))
 
 
-registry.env("g1-wbt-dance")(ManagerEnv)
+registry.env("g1-wbt-dance")(ManagerBasedRLEnv)

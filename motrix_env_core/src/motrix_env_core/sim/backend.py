@@ -101,8 +101,8 @@ class SimRenderer(abc.ABC):
         """Whether the viewer was closed or renderer resources were released."""
 
     @abc.abstractmethod
-    def render(self) -> None:
-        """Present one frame from the current simulator state (sync + viewer input)."""
+    def render(self) -> bool:
+        """Present one frame and return False when the viewer has closed."""
 
     @abc.abstractmethod
     def capture(self) -> torch.Tensor:

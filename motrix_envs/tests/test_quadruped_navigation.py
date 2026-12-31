@@ -10,7 +10,7 @@ import torch
 from motrix_robots.quadruped import QuadrupedRobotCfg
 
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.selection.link import RootLinkSelector
 from motrix_envs.locomotion.quadruped.navigation.cfg import QuadrupedNavigationEnvCfg
 
@@ -40,7 +40,7 @@ def test_navigation_presets_use_shared_manager_env(env_name, action_dim):
     env = registry.make(env_name, num_envs=2)
     env.reset()
 
-    assert type(env) is ManagerEnv
+    assert type(env) is ManagerBasedRLEnv
     assert isinstance(env.cfg, QuadrupedNavigationEnvCfg)
     assert isinstance(env.cfg.scene.objs.robot, QuadrupedRobotCfg)
     assert env.action_space.shape == (action_dim,)
@@ -51,7 +51,6 @@ def test_navigation_presets_use_shared_manager_env(env_name, action_dim):
 
 @pytest.mark.parametrize("signal", ["position", "velocity"])
 def test_go2_joint_observation_matches_simulated_state(signal: str) -> None:
-    from motrix_env_core.manager.resolver import ManagerTermResolver
     from motrix_env_core.sim import BodyJointPositionQuery, BodyJointVelocityQuery
     from motrix_env_core.sim.selection.body import BodySelector
 
@@ -69,11 +68,11 @@ def test_go2_joint_observation_matches_simulated_state(signal: str) -> None:
     reference.execute()
     expected = reference["joint"]
     if signal == "position":
-        defaults = cfg.params["defaults"].resolve(env._model, context="test")
+        defaults = cfg.params["defaults"].resolve(env._runtime._model, context="test")
         expected = expected - defaults.to(expected.dtype)
-    resolver = ManagerTermResolver(env._term_query_keys, sim_model_params=env._resolved_sim_model_params)
-    call = resolver.resolve_observation("policy", "joint", cfg(env._build_context()))
-    observed = call.invoke(env._torch_executor.ctx, sim_states=env._sim_reads)
+    resolver = env._runtime.term_resolver
+    call = resolver.resolve_observation("policy", "joint", cfg(env._runtime._build_context()))
+    observed = call.invoke(env._runtime._torch_executor.ctx, sim_states=env._runtime._sim_reads)
     torch.testing.assert_close(observed, expected, rtol=0, atol=0)
 
 
@@ -90,7 +89,7 @@ def test_navigation_reset_samples_target_relative_to_spawn():
     yaws = navigation.target[:, 2]
     assert bool((yaws >= -math.pi).all()) and bool((yaws <= math.pi).all())
     # The reset term places each base at its lane's sampled spawn position.
-    base_xy = env._sim_reads[env._term_query_keys[RootLinkSelector(entity="robot").position]][:, :2]
+    base_xy = env._runtime.read_view(RootLinkSelector(entity="robot").position)[:, :2]
     assert torch.allclose(base_xy, navigation.spawn_xy, atol=1e-4)
 
 
@@ -119,7 +118,7 @@ def test_navigation_sim_only_reset_preserves_episode_progress(episode_ids: list[
     assert navigation.arrival[1] == 0.0
     assert navigation.approach[1] == 0.0
     assert torch.allclose(
-        env._sim_reads[env._term_query_keys[RootLinkSelector(entity="robot").position]][1, :2],
+        env._runtime.read_view(RootLinkSelector(entity="robot").position)[1, :2],
         navigation.spawn_xy[1],
         atol=1e-4,
     )
@@ -154,13 +153,13 @@ def test_navigation_heading_arrows_follow_robot_each_step():
     env.reset()
     env.reset(torch.arange(2))
     # The step event runs pre-physics against the previous read snapshot.
-    root_before = env._sim_reads[env._term_query_keys[RootLinkSelector(entity="robot").position]].clone()
+    root_before = env._runtime.read_view(RootLinkSelector(entity="robot").position).clone()
     navigation = env.command_terms["navigation"]
 
     env.step(torch.zeros((2, 12)))
 
     buffers = {
-        f"params['writes'][{name!r}]": env._prephysics_writes.buffer(
+        f"params['writes'][{name!r}]": env._runtime._prephysics_writes.buffer(
             f"events['heading_arrows'].params['writes'][{name!r}]"
         )
         for name in ("robot_pos", "desired_pos", "robot_rot", "desired_rot")
@@ -200,7 +199,7 @@ def test_navigation_heading_arrows_align_when_reached():
     env.step(torch.zeros((2, 12)))
 
     buffers = {
-        f"params['writes'][{name!r}]": env._prephysics_writes.buffer(
+        f"params['writes'][{name!r}]": env._runtime._prephysics_writes.buffer(
             f"events['heading_arrows'].params['writes'][{name!r}]"
         )
         for name in ("robot_pos", "desired_pos", "robot_rot", "desired_rot")
@@ -225,5 +224,5 @@ def test_navigation_heading_arrows_are_play_only():
     assert play_cfg.events["robot_state"] is not env.cfg.events["robot_state"]
     assert play_cfg.commands["navigation"] is not env.cfg.commands["navigation"]
     assert set(env.cfg.event_cfgs()) == {"robot_state"}
-    event = play_cfg.events["heading_arrows"](env._build_context())
+    event = play_cfg.events["heading_arrows"](env._runtime._build_context())
     assert event.kwargs["base_lin_vel"] == RootLinkSelector(entity="robot").linear_velocity

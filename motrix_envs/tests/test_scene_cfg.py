@@ -11,7 +11,6 @@ import pytest
 import torch
 from omegaconf import MISSING, OmegaConf
 
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import (
@@ -54,8 +53,9 @@ from motrix_env_core.config.scene import (
     grid_terrain,
     validate_scene_cfg,
 )
-from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_motrixsim.compiler import build_scene_model, build_scene_world
 from motrix_envs.config.scene import StandardSceneAssetsCfg, StandardSceneCfg, StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid.dex_evt import make_dex_evt_walk_flat_cfg, make_dex_evt_walk_rough_cfg
@@ -1154,11 +1154,11 @@ def test_scene_objects_share_base_contract():
 
 
 @dataclass
-class SceneBackedCartPoleCfg(DirectEnvCfg):
+class SceneBackedCartPoleCfg(DirectRLEnvCfg):
     scene: SceneCfg | None = field(default_factory=lambda: SceneCfg(file=_CARTPOLE_XML))
 
 
-class SceneBackedCartPoleEnv(DirectEnv[SceneBackedCartPoleCfg]):
+class SceneBackedCartPoleEnv(DirectRLEnv[SceneBackedCartPoleCfg]):
     def __init__(self, cfg: SceneBackedCartPoleCfg):
         super().__init__(cfg)
         self.model = self.sim.compile_model(())

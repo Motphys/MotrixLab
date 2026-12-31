@@ -31,7 +31,7 @@ class CommandTerm(abc.ABC):
     All three hooks are instance methods dispatched by the executor against
     the live term (the compiled graphs guard on its identity). Inside
     ``reset``, explicit ``env_ids`` selects this pass's rows and the aligned
-    ``episode_reset`` marks episode resets among them;
+    ``episode_reset`` marks full task restarts among them. In an RL environment,
     ``ctx.terminated`` mirrors the latest transition's termination union —
     episode-boundary statistics (adaptive sampling, curricula) are expressed
     as gathered tensor math and published through ``metric()`` fields,

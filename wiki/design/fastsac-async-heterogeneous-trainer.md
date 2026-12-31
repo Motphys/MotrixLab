@@ -24,7 +24,7 @@
 ```
                      进程 A: Collector                              进程 B: Learner (GPU)
     ┌──────────────────────────────────────────┐      ┌──────────────────────────────────────────┐
-    │  DirectEnv (numpy 物理仿真, num_envs)        │      │  FastSacAgent（复用同步版，不驱动 env）      │
+    │  DirectRLEnv (numpy 物理仿真, num_envs)        │      │  FastSacAgent（复用同步版，不驱动 env）      │
     │  Actor 副本 (CPU/CUDA 推理, eval) ◄ weights │      │   ├ actor / qnet / qnet_target             │
     │  obs_normalizer 副本 (同 actor, 只读)        │      │   ├ optimizers                             │
     │                                            │      │   ├ SimpleReplayBuffer (GPU) ◄── ingest    │
@@ -46,7 +46,7 @@
 
 **进程角色**
 
-- **Collector（进程 A）**：拥有唯一的 CPU `DirectEnv` 与一个**推理专用**的 `Actor` + `obs_normalizer` 副本（CUDA 默认，也可显式选择 CPU；两者均 `eval`）。只做前向、`env.step`、把 transition 批推入共享环、读权重快照、维护 episode 记账。不持有 optimizer、qnet、replay buffer。
+- **Collector（进程 A）**：拥有唯一的 CPU `DirectRLEnv` 与一个**推理专用**的 `Actor` + `obs_normalizer` 副本（CUDA 默认，也可显式选择 CPU；两者均 `eval`）。只做前向、`env.step`、把 transition 批推入共享环、读权重快照、维护 episode 记账。不持有 optimizer、qnet、replay buffer。
 - **Learner（进程 B，GPU）**：就是现有的 `FastSacAgent`，但**不驱动 env**。它从共享环把 transition 灌进自己的 GPU replay buffer，照常调用 `agent.update(n)`；周期性把 actor 权重 + normalizer 快照发布到共享内存；并独占日志与 checkpoint。
 
 **为什么 transition 走「共享环 + learner 端 ingest」，而不是两进程直接共享 GPU replay buffer？**
@@ -212,7 +212,7 @@ producer lifetime 和 compiled collector 固定参数地址，不能只把 H2D �
 
 - 用 `torch.multiprocessing.get_context("spawn")`——**必须 spawn 而非 fork**（CUDA + fork 不安全）。
 - 共享内存原语在父进程（`Trainer`）分配并 `share_memory_()`，作为参数传给两个子进程，spawn 下靠 reduction 传句柄。
-- `DirectEnv` 持有 motrixsim 原生句柄、**不可 pickle**：子进程**不接收 env 对象**，而是接收 `env_name + num_envs + seed`，在进程内用 `env_registry.make(...)` 自建（与同步版构造一致）。learner 同理自建 agent。父进程只用一次「1 env」的探针构建读出 obs/critic/act 维度，随即丢弃。
+- `DirectRLEnv` 持有 motrixsim 原生句柄、**不可 pickle**：子进程**不接收 env 对象**，而是接收 `env_name + num_envs + seed`，在进程内用 `env_registry.make(...)` 自建（与同步版构造一致）。learner 同理自建 agent。父进程只用一次「1 env」的探针构建读出 obs/critic/act 维度，随即丢弃。
 - 当前仅支持 Motrix `np` 仿真后端（collector 环境天然是 CPU 负载）；learner device 由 `FastSacCfg.device` 或 CUDA 可用性决定，collector inference device 由 `trainer.async_options.collector_inference_device` 独立决定且默认为 CUDA。CUDA 不可用时直接失败，不回退到 CPU；CPU-only 运行需显式配置 `collector_inference_device=cpu`。
 
 ### 6.2 日志归属

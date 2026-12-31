@@ -15,9 +15,9 @@ from multiprocessing.synchronize import Event
 import gymnasium as gym
 import torch
 
-from motrix_env_core.array.env import ArrayEnv
-from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.rl.env import ArrayRLEnv
+from motrix_env_core.rl.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_env_core.sim.device import execution_device_context
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.perf_timing import timing_scope_from_perf
@@ -34,7 +34,7 @@ from motrix_rl_appo.networks import Actor, Critic, build_actor, build_critic
 from motrix_rl_appo.transport import CollectorConnection, CollectorMetadata, GpuRingConnection, chunk_schema
 
 
-def collector_metadata(env: ArrayEnv) -> CollectorMetadata:
+def collector_metadata(env: ArrayRLEnv) -> CollectorMetadata:
     """Resolve network dimensions, rejecting unsupported non-vector observations."""
     spec = env.observation_spec
     if len(spec.policy.space.shape) != 1 or len(spec.value_or_policy.space.shape) != 1:
@@ -96,7 +96,7 @@ class CollectorReport:
     timings: TimingReport = TimingReport()
 
 
-def env_perf_timings(env: ArrayEnv) -> tuple[TimingScope, ...]:
+def env_perf_timings(env: ArrayRLEnv) -> tuple[TimingScope, ...]:
     """Preserve environment scope totals and call counts for the collection window."""
     return tuple(timing_scope_from_perf(root) for root in env.perf.snapshot())
 
@@ -106,7 +106,7 @@ class ChunkCollector:
 
     def __init__(
         self,
-        env: ArrayEnv,
+        env: ArrayRLEnv,
         actor: Actor,
         critic: Critic,
         cfg: AppoCfg,
@@ -276,8 +276,8 @@ class CollectorWorker(Worker):
             resources.callback(self.startup.close)
             env = self.env_spec.make(num_envs=self.num_envs, seed=self.seed)
             resources.enter_context(env.device_context())
-            if not isinstance(env, ArrayEnv):
-                raise TypeError("APPO requires a Torch ArrayEnv frontend")
+            if not isinstance(env, ArrayRLEnv):
+                raise TypeError("APPO requires a Torch ArrayRLEnv frontend")
             if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
                 raise TypeError("APPO requires a vector Box action space")
             env.reset()

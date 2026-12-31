@@ -2,18 +2,20 @@
 
 ## 摘要
 
-`ManagerEnv` 是基于 `ArrayEnv` 的 Torch 张量前端，使用配置声明 action、command、observation、reward、termination 和 reset，
+`ManagerBasedRLEnv` 是基于 `ArrayRLEnv` 的 Torch 张量前端，使用配置声明 action、command、observation、reward、termination 和 reset，
 数值执行由通用 Torch 执行器按整批张量调度（见 [Torch 执行器设计](./torch-executor.md)）。它保持现有环境公共契约：action、
 observation 和 episode 状态使用 torch 张量，仿真通过 backend-neutral 的 `SimBackend` 访问。
 
+通用验证任务使用 `ManagerBasedEnv`，与 RL 前端共享 `ManagerRuntime`。两种上下文、控制器接口及重置规则见[环境分层](../environment-layers.md)。
+
 本文集中说明 Manager 的运行时边界、构造与生命周期、term ownership，以及执行和性能约束。任务配置接口见
-[编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)，仿真后端边界见
+[编写 ManagerBasedRLEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)，仿真后端边界见
 [SimBackend](./sim-backend.md)。
 
 ## 1. 运行时边界
 
 ```text
-ArrayEnv lifecycle
+ArrayRLEnv lifecycle
   ├── action terms（kernel-data，prephysics 中执行 process）
   ├── SimBackend.step / read program（backend）
   ├── ManagerKernels（Torch executor，整批张量调度）
@@ -21,10 +23,10 @@ ArrayEnv lifecycle
   └── partial reset（host + backend + reset kernel）
 ```
 
-`ManagerEnv` 与 Direct 环境共享 `ArrayEnv` 生命周期，不是新的数据 backend：
+`ManagerBasedRLEnv` 与 Direct 环境共享 `ArrayRLEnv` 生命周期，不是新的数据 backend：
 
-- `ManagerEnv` 继承 `ArrayEnv`，registry 将其归类为 Torch 张量前端；
-- `DirectEnv` 和 `ManagerEnv` 都通过 registry 的 `sim` 参数选择 `SimBackend`；未指定时使用注册的默认 backend。
+- `ManagerBasedRLEnv` 继承 `ArrayRLEnv`，registry 将其归类为 Torch 张量前端；
+- `DirectRLEnv` 和 `ManagerBasedRLEnv` 都通过 registry 的 `sim` 参数选择 `SimBackend`；未指定时使用注册的默认 backend。
 - `motrix_env_core` 的 Manager 代码不得 import 具体 simulator 类型；
 - MotrixSim 对象、backend handle、Python 容器和 `info` 字典停留在 host 边界；
 - term dispatch 只接收固定的 `ManagerContext` 视图和 flat tensor/scalar leaves（整批张量）。
@@ -50,10 +52,10 @@ Manager 不是完整的 `step()` 替代品，也不编译物理推进。物理�
 兼容语义不因配置形式改变；涉及行为修复时使用独立的回归断言说明预期。
 
 
-构造阶段由 `ManagerBasedEnvCfg` 完成：
+`ManagerBasedEnvCfg` 声明通用任务。训练时使用其子类 `ManagerBasedRLEnvCfg`，由 `RLManagerRuntime` 在通用构建流程中装配回合相关项。
 
 ```text
-ManagerBasedEnvCfg
+ManagerBasedEnvCfg / ManagerBasedRLEnvCfg
   -> normalize manager groups
   -> create concrete terms
   -> canonicalize kernel-data dataclass terms
@@ -78,7 +80,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 - `ManagerBasedEnvCfg.shared` 是按名称组织的 `SharedDataCfg` 配置，默认空。配置使用 `@configclass`；同一个映射可以混用两种工厂返回值：单个 `torch.Tensor`，或继承 `SharedData` 的任务自定义 frozen dataclass。具体工厂标注实际返回类型。`SharedData` 只标记结构化数据边界，没有 `update`、`advance` 或 `reset` 方法。运行时字段遵守现有 kernel-data 契约，不保存宿主、后端、配置对象或随机数生成器。
 - 单个量直接用 `ctx.shared["encoder_bias"]`，相关字段按组用 `ctx.shared["physics"].kp`。名称固定对应一种返回类型，不自动包装、解包或展平。构建边界先检查条目类型：Tensor 直接作为叶子，结构化条目按现有 kernel-data 规则递归校验；不放宽通用校验器对根对象的限制。裸字典、列表、标量不作为共享条目的顶层返回值。
-- `ManagerEnv` 在模型编译后、Command 构建前，按配置名各构建一次。所有共享工厂看到的 `shared`、`commands`、`actions` 均为空；只使用显式配置和构建参数（如 `num_envs`、`seed`），不读取 `ctx.model`、不解析 Selector、不依赖其他共享项。整个集合校验成功后再交给消费者；错误定位到 `shared.<name>.<field>`。不同环境实例不得复用可变存储。
+- `ManagerBasedRLEnv` 在模型编译后、Command 构建前，按配置名各构建一次。所有共享工厂看到的 `shared`、`commands`、`actions` 均为空；只使用显式配置和构建参数（如 `num_envs`、`seed`），不读取 `ctx.model`、不解析 Selector、不依赖其他共享项。整个集合校验成功后再交给消费者；错误定位到 `shared.<name>.<field>`。不同环境实例不得复用可变存储。
 - `BuildContext.shared` 和 `ManagerContext.shared` 均为 `Mapping[str, torch.Tensor | SharedData]`，默认空。先完成 kernel-data 校验和必要的规范化，再发布同一批对象；后续绑定不能替换已借出的 Tensor。工厂可以按具体类型检查依赖并仅保存需要的 Tensor，数值回调按固定名称读取。映射不提供动态注册、懒加载或按名称隐式构造。
 
 **存储与写入**
@@ -106,7 +108,7 @@ Manager group 的顺序是行为契约的一部分：action slice、observation 
 
 首次显式初始化必须调用无参数的 `env.reset()`；若直接调用 `step()`，框架先自动全量重置。随后 `env.reset(env_ids, sim_reset_ids=...)` 返回全批 `ArrayEnvState`，仅为回合重置行清零 `episode_steps` 并发布首帧，保留 `common_steps`，其余行追加一次观测但不推进物理或回合时钟。仅重置仿真时须显式传空的 `env_ids` 张量，不发布新观测。
 
-`observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `env.reset()` 返回后构建网络、normalizer 与 replay。FastSAC/SKRL wrapper 的构造不初始化环境；其 `reset()` 调用 `env.reset()`，owner 在读取规格前显式 reset，不缓存或特殊消费首帧状态。APPO collector 则只消费 worker 已初始化的环境。ArrayEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
+`observation_spec`、`observation_groups` 和公开 `state` 仅在初始化完成后可读；提前访问明确报错，不自动初始化，也不返回空规格。算法和 adapter 在 `env.reset()` 返回后构建网络、normalizer 与 replay。FastSAC/SKRL wrapper 的构造不初始化环境；其 `reset()` 调用 `env.reset()`，owner 在读取规格前显式 reset，不缓存或特殊消费首帧状态。APPO collector 则只消费 worker 已初始化的环境。ArrayRLEnv 在 reset 后、获取 state 前提供 `_finalize_initial_state()` 阶段，Manager 在其中建立首次观测布局，子类可在基类完成后绑定依赖该布局的组件；构造函数不提前调用子类生命周期钩子。
 
 观测构建分为四步：`assemble_observation_terms()` 创建原始 `ObsTerm`；
 `resolve_observation_calls()` 使用 Query 路由与 `sim_model_params` 解析参数，得到 `ObservationTermCall`，不执行 dispatch；
@@ -135,7 +137,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 4. read program 刷新 simulator snapshot；
 5. Torch 执行器按 `post_physics 事件 → command.update → termination → 所有 RewardRuntime.update → reward 求值 → metrics.compute → command.advance` 调度；
    reward 可读本转移的 `ctx.terminated` 和 `ctx.truncated`，各数值项接收整批输入；
-6. `ArrayEnv` 将引擎错误并入 `terminated`，更新回合步数，再处理 done/sim-only reset；
+6. `ArrayRLEnv` 将引擎错误并入 `terminated`，更新回合步数，再处理 done/sim-only reset；
 7. 切换观测 buffer，求值并发布一次整批观测；结束行发布新回合首帧。`state.metrics` 是常驻活视图（kernel 原地写），跨步持有走 `process_metrics()` 归约快照。
 
 ### 有状态观测
@@ -150,7 +152,7 @@ program resolver 根据条目生成布局并复用 `entry.call`，不重复解�
 
 `MetricsManager` owns the shared export mapping and name-conflict checks for term-owned metrics, independent metric outputs, and reserved termination display names. The environment creates the container before command construction, calls `register()` / `reserve()` during manager assembly, then `build_terms()` once actions and commands are available. Registration borrows existing tensor storage; it does not copy or take over the producing term's runtime state. The environment only coordinates construction and lifecycle calls, without maintaining a second metric namespace.
 
-`ManagerBasedEnvCfg.metrics` declares independent diagnostics with `FuncMetricCfg(func=..., params=..., reduce=...)`. Each function returns one `(N,)` Tensor and reads the same bound simulator snapshot and borrowed action/command state as the other numerical terms. Model and runtime query dependencies use the existing resolver; metrics do not receive an environment or advance another term. Sampling runs once per control transition after rewards and before command advancement, so target-related metrics still refer to the target evaluated by that transition. No extra simulator refresh or physics-substep callback is introduced.
+`ManagerBasedRLEnvCfg.metrics` declares independent diagnostics with `FuncMetricCfg(func=..., params=..., reduce=...)`. Each function returns one `(N,)` Tensor and reads the same bound simulator snapshot and borrowed action/command state as the other numerical terms. Model and runtime query dependencies use the existing resolver; metrics do not receive an environment or advance another term. Sampling runs once per control transition after rewards and before command advancement, so target-related metrics still refer to the target evaluated by that transition. No extra simulator refresh or physics-substep callback is introduced.
 
 `reduce` selects an episode's `mean`, `sum`, `last`, or `max`; values are not multiplied by reward weights or `dt`. The framework owns the latest-step values and per-lane accumulators. `MetricsManager.reset(env_ids)` runs on real episode resets before command state is reset: it summarizes lanes with at least one sample and clears only those lanes. Initialization and zero-step resets do not count as episodes. Explicit early episode resets summarize the sampled partial episode; simulator-only resets leave episode statistics untouched. There is no separate publication flag or second sampling pass.
 
@@ -362,7 +364,7 @@ reset 只处理指定的原始 `env_ids`：
 - backend reset program 只写目标 rows；
 - read program 只刷新目标 rows；
 - reset 路径按原始 environment id gather lane 状态，不把 reset batch row 当作环境 id；
-- `ArrayEnv` 负责 episode steps 和 auto-reset。
+- `ArrayRLEnv` 负责 episode steps 和 auto-reset。
 
 ### 终止与截断
 
@@ -370,16 +372,16 @@ reset 只处理指定的原始 `env_ids`：
 将 `time_out=True` 的条件按行取并集写入 `ctx.truncated`。两个信号独立，同一行可以同时触发；
 任一信号触发都会结束回合。`state.metrics` 按配置名保留每个条件本步的原始掩码。
 
-Manager 任务需要步数上限时，从 `motrix_env_core.manager.terminations` 导入 `FuncTerminationCfg` 和 `time_out`，
+Manager 任务需要步数上限时，从 `motrix_env_core.rl.manager.terminations` 导入 `FuncTerminationCfg` 和 `time_out`，
 在 `terminations` 中显式声明 `"time_out": FuncTerminationCfg(func=time_out, time_out=True)`。
 仅设置 `max_episode_seconds` 不会自动截断。`ctx.max_episode_steps` 在构建时由配置换算，0 表示无上限；
 求值时 `ctx.episode_steps` 是本次转移前已完成的步数，因此达到上限的当步就会截断。
-参考轨迹结束等条件可另设 `time_out=True` 的独立项。`ArrayEnv` 只负责回合计数和重置，不强制步数上限。
+参考轨迹结束等条件可另设 `time_out=True` 的独立项。`ArrayRLEnv` 只负责回合计数和重置，不强制步数上限。
 
-`ArrayEnv.has_truncation` 只查询环境是否可能产生截断，不参与存储或传输规划。基类默认返回 `False`，
-`DirectEnv` 检查步数上限，
-`ManagerEnv` 检查已构建的 term 是否包含 `time_out=True`；自定义截断来源的环境应同步覆写该属性。
-仅 `state.truncated & ~state.terminated` 的行允许截断补值，见 [ArrayEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。
+`ArrayRLEnv.has_truncation` 只查询环境是否可能产生截断，不参与存储或传输规划。基类默认返回 `False`，
+`DirectRLEnv` 检查步数上限，
+`ManagerBasedRLEnv` 检查已构建的 term 是否包含 `time_out=True`；自定义截断来源的环境应同步覆写该属性。
+仅 `state.truncated & ~state.terminated` 的行允许截断补值，见 [ArrayRLEnv 回合边界与截断补值](../array-env-episode-boundaries.md)。
 
 ### Command reset（单一 `reset` kernel hook）
 
@@ -390,7 +392,7 @@ reset kernel 对 episode-reset lanes 与 mid-episode sim-reset lanes 的并集�
 - `episode_reset: torch.Tensor`：与 `env_ids` 对齐的 bool `(K,)`，True 表示回合级重置（含初始化与显式重开），
   False 表示仅 sim reset、当前回合继续；它不等于 `terminated`，也不必然表示上一回合已经结束。
 
-`ManagerContext` 始终保持全批 N 行，不承载 reset 选择字段；`ctx.terminated` 是
+`RLManagerContext` 始终保持全批 N 行，不承载 reset 选择字段；`ctx.terminated` 是
 本 transition 的全批 termination 并集：evaluate kernel 中，
 终止并集在 reward 求值前写回，reward term 因此读到本转移的终止；
 command update hooks 先于 terminations 执行；普通 `step()` 在进入这些 hook 前
@@ -471,12 +473,19 @@ class ActionTerm(ABC):
 
 class ManagerContext:
     env_id: torch.Tensor
-    episode_steps: torch.Tensor
     common_steps: torch.Tensor
     shared: Mapping[str, torch.Tensor | SharedData]
     actions: Mapping[str, ActionTerm]
     commands: Mapping[str, CommandTerm]
     metrics: Mapping[str, torch.Tensor]
+
+
+class RLManagerContext(ManagerContext):
+    episode_steps: torch.Tensor
+    max_episode_steps: int
+    terminated: torch.Tensor
+    truncated: torch.Tensor
+    reward: torch.Tensor
 
 
 class ObsTerm:
@@ -561,12 +570,12 @@ per-step 统计折叠（如 WBT 的失败计数 EMA）由 term 自行内联进 `
 `ctx.actions[name]` 与 `env.action_terms[name]` 指向同一个 `ActionTerm`。数值消费者可以读取项上的加工结果和原始动作历史，不调用其他项的生命周期方法。`ActionManager` 与 SuperMimic 的无仿真器任务构建共用 `build_action`，由框架按动作维度和 `history_length` 分配并绑定 `ActionHistory`，工厂不传入历史。历史中的 `action_queue` 为 `(N, H, A)`，`action_ptr` 为所有环境行共享的游标。
 
 - `ActionManager.process_actions(ctx, actions)` 在物理推进前每控制步推进一次该项的游标并记录原始动作，再调用 `term.process(ctx, actions)`。此时 `self.current()` 已是本步原始动作，但不能假设其他动作项已完成本步处理。
-- `ctx` 是回调期间借用的实时 `ManagerContext`，不保存在动作项中。`ctx.episode_steps` 和 `ctx.common_steps` 分别表示各行当前回合和整个环境实例此前已完成的控制步数，不含本步。
+- `ctx` 是回调期间借用的实时 `ManagerContext`，不保存在动作项中。读取回合字段的动作项应标注 `RLManagerContext`。`ctx.episode_steps` 和 `ctx.common_steps` 分别表示各行当前回合和整个环境实例此前已完成的控制步数，不含本步。
 - 借用的策略动作切片和历史只读。每个输出必须在 `simbinding` 中声明 `SimWrite`，回调原地填写 `self.sim[key]` 并返回 `None`，不从返回值或路由推断输出。Query 读取最近刷新快照，不隐式刷新。
 - `H = ActionCfg.history_length` 包含当前帧，必须为不小于 2 的整数，默认 2。`history(offset)` 按控制步回看，整数偏移满足 `0 <= offset < H`；0 和 1 分别对应 `current()` 和 `previous()`。未填满的有效历史槽返回零。
 - 回合重置时，`ActionManager.reset()` 先清空选中行的历史，再调用可选的 `term.reset(env_ids)` 重置加工状态；共享游标和其他行不变。仅重置仿真时不重置动作项或原始历史。
 
-执行器目标延迟独立于原始策略动作历史，通过 `ActuatorCfg.delay_min_lag/delay_max_lag` 声明。Manager 的 control 组件路由动作项的控制请求，所有 Event mode 禁止 `CtrlTargetsWrite`。`ResetManager` 执行原生 reset write program 后，`controls.reset(ids)` 读取实际原生 controls 回填内部 requested/applied/history 并采样 lag，不从关节姿态推导、不再次提交。Action 不提供特殊的 reset-controls 接口，DirectEnv 不接入。详见[执行器命令延迟](./actuator-delay.md)。
+执行器目标延迟独立于原始策略动作历史，通过 `ActuatorCfg.delay_min_lag/delay_max_lag` 声明。Manager 的 control 组件路由动作项的控制请求，所有 Event mode 禁止 `CtrlTargetsWrite`。`ResetManager` 执行原生 reset write program 后，`controls.reset(ids)` 读取实际原生 controls 回填内部 requested/applied/history 并采样 lag，不从关节姿态推导、不再次提交。Action 不提供特殊的 reset-controls 接口，DirectRLEnv 不接入。详见[执行器命令延迟](./actuator-delay.md)。
 
 内置 `JointPositionActionCfg` 在构建时从 `model` 读取名义控制范围和按配置声明的默认姿态、增益与力范围，计算 `action_offsets`、`action_scales` 和动作空间。`JointPositionActionTerm.process` 将 `actions * action_scales + action_offsets` 按执行器名义控制范围裁剪，原地写入 `self.sim["ctrl"]`。关节限位由需要它们的 reward/reset 自行声明。具体声明和公式见[构建期实体选择与 Sim Query](./typed-sim-inputs.md)。
 
@@ -575,7 +584,7 @@ Observation terms use the host-side ``ObsTerm(dispatch, *args, kwargs=...)`` for
 ### 有状态奖励
 
 无状态奖励使用 `FuncRewardCfg`。需要跨步记忆时，自定义 `RewardTermCfg` 构造
-`motrix_env_core.manager.rewards.RewardRuntime` 的具体实例，返回 `RewardTerm(runtime, *args, kwargs={...})`。
+`motrix_env_core.rl.manager.rewards.RewardRuntime` 的具体实例，返回 `RewardTerm(runtime, *args, kwargs={...})`。
 `term.dispatch` 就是该实例；其私有状态遵守 kernel-data 契约，不发布到 `ManagerContext`。
 
 - `update` 在 `ctx` 后按函数式奖励的规则显式声明带类型的参数。框架只向 `update` 传入绑定后的参数树，每控制步全批调用一次，原地推进状态。

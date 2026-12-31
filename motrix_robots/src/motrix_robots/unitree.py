@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from pathlib import Path
+from xml.etree import ElementTree
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import KeyPoseCfg, MjcfFileCfg
@@ -184,3 +185,12 @@ class UnitreeGo2Robot(QuadrupedRobotCfg):
             ],
         },
     )
+
+    @property
+    def servo_torque_limit(self) -> float:
+        """Symmetric torque available from every servo in the Go2 source model."""
+        servo = ElementTree.parse(self.model.file).find("./default/default[@class='go2']/position")
+        if servo is None:
+            raise ValueError("Missing Go2 position servo defaults")
+        lower, upper = map(float, servo.attrib["forcerange"].split())
+        return min(-lower, upper)

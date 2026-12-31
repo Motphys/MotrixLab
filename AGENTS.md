@@ -119,10 +119,10 @@ README 或教程；插件与任务 package 的 README 不重复这些内容，�
 
 ### 环境配置与注册规范
 
-- 环境配置使用 `@configclass`，并继承与运行时一致的配置基类：直接工作流继承 `DirectEnvCfg`，Manager 工作流继承 `ManagerBasedEnvCfg`；其他公共配置基类不得重复继承 `EnvCfg`。
+- 环境配置使用 `@configclass`，并继承与运行时一致的配置基类：直接工作流继承 `DirectRLEnvCfg`，Manager RL 工作流继承 `ManagerBasedRLEnvCfg`，非 RL Manager 工作流继承 `ManagerBasedEnvCfg`；其他公共配置基类不得重复继承 `EnvCfg`。
 - 环境配置通过 `@registry.envcfg("name")` 注册。注册对象可以是配置类，也可以是返回具体 `EnvCfg` 子类的零参数 factory；factory 必须提供返回类型标注。
 - 配置注册必须先于环境类注册。环境类通过 `@registry.env("name")` 或等价的 `registry.env("name")(EnvClass)` 注册。
-- 环境类必须继承受支持的运行时基类：直接工作流使用 `DirectEnv`，Manager 工作流使用 `ManagerEnv`（均为 torch 张量前端）。registry 根据类继承关系推断前端类型，不要手动指定 backend 类型。
+- 环境类必须继承受支持的运行时基类：RL 工作流使用 `DirectRLEnv` 或 `ManagerBasedRLEnv`，非 RL 验证和闭环控制使用 `ManagerBasedEnv`（均为 torch 张量前端）。registry 根据类继承关系推断前端类型，不要手动指定 backend 类型。
 - Simulator backend 是配置级别的字符串选择：`EnvCfg.backend` 使用 registry 中的 backend 名称；`None` 使用默认 backend。Direct/Manager 环境通过 `self.sim` 使用 backend-neutral `SimBackend` 接口，不得让具体 simulator 类型跨越 core 边界。
 
 ### RL 任务配置规范
@@ -138,7 +138,7 @@ README 或教程；插件与任务 package 的 README 不重复这些内容，�
 - 环境以 `observation_spec` 作为唯一观测描述，与 `action_space` 一起作为 property 定义；不重复提供环境侧 `observation_space`，第三方 RL adapter 所需的同名属性从 spec 派生。
 - 常量（初始位置、空间定义、query 名称等）在 `__init__` 或配置构造阶段预计算，不在 step 循环中重复创建。
 - NumPy/Array 环境中使用向量化操作，禁止 Python for 循环遍历 environment 维度；遍历固定数量的关节、脚或 term 配置可以使用普通循环。
-- reset、step、auto-reset、truncation 和 termination 的语义必须遵循 `ArrayEnv`/`DirectEnv` 的生命周期，不要在子类中重复实现前端生命周期管理。
+- RL 的 reset、step、auto-reset、truncation 和 termination 语义必须遵循 `ArrayRLEnv`/`DirectRLEnv` 的生命周期，不要在子类中重复实现前端生命周期管理。
 
 ### 测试规范
 

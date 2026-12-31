@@ -11,8 +11,8 @@ from motrix_deploy.profile import DeploymentProfile
 from motrix_deploy_tasks.tasks.go2_walk import Go2WalkTaskSpec
 from motrix_env_core import registry
 from motrix_env_core.manager.observations import FuncObservationCfg, ManagerObservationGroupCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
 from motrix_env_core.mdp.observations import actions_obs, body_joint_pos_rel_obs, body_joint_vel_obs
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
 from motrix_env_core.sim.read import BodyJointPositionQuery, BodyJointVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector

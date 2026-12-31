@@ -3,6 +3,11 @@ defaults:
   - /runtime: sim
   - _self_
 
+# Uneven ground increases the load on individual legs during stand-up.
+task_settings:
+  preparation:
+    kp: 80.0
+
 runtime:
   backend: mujoco
   sensor_bindings:

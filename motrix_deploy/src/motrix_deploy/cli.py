@@ -42,7 +42,9 @@ def run(cfg: DeployRunConfig) -> int:
     simulation = isinstance(cfg.runtime, SimRuntimeCfg)
     spawn_pose = cfg.runtime.robot_init_key_pose if simulation else None
     if simulation:
-        runtime = create_simulation_runtime(cfg.runtime.backend, cfg.runtime.build_runtime_config())
+        config = cfg.runtime.build_runtime_config()
+        task.configure_simulation_robot(config.scene.objs.robot)
+        runtime = create_simulation_runtime(cfg.runtime.backend, config)
     else:
         runtime = create_hardware_runtime(
             cfg.runtime,

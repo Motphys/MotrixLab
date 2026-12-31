@@ -1,6 +1,6 @@
 # SimBackend：与仿真器解耦
 
-`DirectEnv` 与 `ManagerEnv` 的所有仿真交互都通过 backend 中立的 `SimBackend` 接口完成
+`DirectRLEnv` 与 `ManagerBasedRLEnv` 的所有仿真交互都通过 backend 中立的 `SimBackend` 接口完成
 （即环境持有的 `self.sim`）。具体仿真器类型不会跨越 core 边界——同一份环境代码可以运行在
 任何实现了该接口的后端上。
 
@@ -14,10 +14,10 @@
 - `compile_writes({name: SimWrite})`：由 backend 编译的写入程序。控制目标用 `CtrlTargetsWrite`；
   重置写入（初始位姿等）传入 `reset=True`。写入时先填 `buffer(name)`，再 `execute(env_ids)`。
 
-两类工作流的分工：`DirectEnv` 在自己的构造函数中编译这些程序
-（见[编写 DirectEnv 环境](direct_env.md)的最小示例）；`ManagerEnv` 则由 term 参数与
+两类工作流的分工：`DirectRLEnv` 在自己的构造函数中编译这些程序
+（见[编写 DirectRLEnv 环境](direct_env.md)的最小示例）；`ManagerBasedRLEnv` 则由 term 参数与
 Action / Command 配置 `simbinding` 中的消费者声明自动生成，用户通常无需直接操作
-（见[编写 ManagerEnv 环境](manager_env.md)的查询一节）。
+（见[编写 ManagerBasedRLEnv 环境](manager_env.md)的查询一节）。
 
 compiler hooks 为 backend 私有接口；消费者使用上述三个 backend 方法，不访问 compiler properties。
 已声明的模型结果通过 `query.resolve(model, context="task setup")` 读取；此方法只查找已编译值。
@@ -26,7 +26,7 @@ compiler hooks 为 backend 私有接口；消费者使用上述三个 backend �
 所有带目标的实时 Query 与所有 Write 都必须提供 `selection`，不提供原始目标参数或隐式目标默认值。
 按需使用 entity-local Selector、显式精确 engine Selector，或以 `ActuatorSelector(entity=None)`
 声明全场控制目标。全场 `Dof*Query()` 不带 selection。各目标类型的 Selector 见
-[编写 ManagerEnv 环境](manager_env.md)的查询一节。
+[编写 ManagerBasedRLEnv 环境](manager_env.md)的查询一节。
 
 Selector 只将名称解析为 engine 目标：单 link 返回字符串，集合返回有序 tuple，即使仅有一项也
 保留集合语义。body 根统一使用 `BodySelector(entity="robot")` 或
@@ -43,7 +43,7 @@ Write hook 接收具体目标而不是整个 Write 对象，各写入声明保�
 这些仿真程序与 Manager 的 `torch.compile` 数值 kernel 不同。常规观测发布包含后处理与
 历史组装；reset kernel 包含紧凑输出准备和 scatter。原生仿真 I/O 与动态 host 行选择仍在图外。
 执行器目标延迟由 Manager 持有并执行编译张量处理，原生控制提交与物理推进仍在其图外；
-直接 backend 控制写入仍立即生效，DirectEnv 不支持非零延迟配置。
+直接 backend 控制写入仍立即生效，DirectRLEnv 不支持非零延迟配置。
 这些边界不表示整个 `env.step()` 是单个编译图，也不能据此推断性能提升。
 
 ## backend 的选择与注册

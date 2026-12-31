@@ -7,7 +7,7 @@ from motrix_robots.anymal import AnymalC
 from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_envs.locomotion.quadruped.navigation.cfg import (
     QuadrupedNavigationEnvCfg,
@@ -43,6 +43,6 @@ def make_go2_navigation_flat_cfg() -> QuadrupedNavigationEnvCfg:
 
 __all__ = ["make_anymalc_navigation_flat_cfg", "make_go2_navigation_flat_cfg"]
 
-# Registration side effects: pair each config factory with the shared ManagerEnv class.
-registry.env("anymalc-navigation-flat")(ManagerEnv)
-registry.env("go2-navigation-flat")(ManagerEnv)
+# Registration side effects: pair each config factory with the shared ManagerBasedRLEnv class.
+registry.env("anymalc-navigation-flat")(ManagerBasedRLEnv)
+registry.env("go2-navigation-flat")(ManagerBasedRLEnv)

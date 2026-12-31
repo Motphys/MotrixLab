@@ -12,7 +12,7 @@ import pytest
 import torch
 from motrix_rl_builtin.fastsac.async_impl import worker
 
-from motrix_env_core.metrics import EpisodeMetricBatch, MetricSummary
+from motrix_env_core.rl.metrics import EpisodeMetricBatch, MetricSummary
 from motrix_rl.cpu_scheduling import CpuPlacement, CpuSchedulingSession
 from motrix_rl.log.collector_metrics import CollectorMetrics
 from motrix_rl.log.collector_stats import CollectorStats

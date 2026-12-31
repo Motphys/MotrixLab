@@ -3,7 +3,7 @@
 
 """Backend-neutral direct-workflow frontend environment.
 
-``DirectEnv`` consumes the SimBackend boundary (see
+``DirectRLEnv`` consumes the SimBackend boundary (see
 ``wiki/design/direct-env-sim-backend.md``): the backend is exposed as
 ``self.sim`` and concrete environments compile their own model/read programs
 and write programs against it. No concrete simulator type crosses this module.
@@ -16,11 +16,11 @@ from typing import TypeVar, final
 
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs
-from motrix_env_core.array.env import ArrayEnvState as ArrayEnvState
-from motrix_env_core.base import EnvCfg
+from motrix_env_core.base import EnvCfg, RegisteredEnv
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene.base import BodyCfg
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState, ArrayRLEnv, EpisodeCfg
 from motrix_env_core.sim.backend import (
     RecordConfig,
     RenderConfig,
@@ -30,17 +30,17 @@ from motrix_env_core.sim.backend import (
 
 
 @configclass
-class DirectEnvCfg(EnvCfg):
+class DirectRLEnvCfg(EnvCfg, EpisodeCfg):
     """Base configuration for direct-workflow environments."""
 
     # Seed for tasks that own a reset random-number generator. None requests a random seed.
     seed: int | None = None
 
 
-DirectEnvCfgType = TypeVar("DirectEnvCfgType", bound=DirectEnvCfg)
+DirectRLEnvCfgType = TypeVar("DirectRLEnvCfgType", bound=DirectRLEnvCfg)
 
 
-class DirectEnv(ArrayEnv[DirectEnvCfgType]):
+class DirectRLEnv(ArrayRLEnv[DirectRLEnvCfgType], RegisteredEnv):
     """Direct-workflow frontend that exposes only the simulator backend.
 
     Concrete environments own their model/data query declarations and compile
@@ -54,9 +54,27 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
     cached inputs without drawing randomness or mutating any other state.
     """
 
+    @classmethod
+    def from_config(
+        cls,
+        cfg: EnvCfg,
+        num_envs: int,
+        backend: str | None,
+        seed: int | None,
+        *,
+        headless: bool = False,
+        record: RecordConfig | None = None,
+    ) -> RegisteredEnv:
+        output = {"headless": headless, "record": record} if headless or record is not None else {}
+        if not isinstance(cfg, DirectRLEnvCfg):
+            raise TypeError("DirectRLEnv requires DirectRLEnvCfg")
+        if seed is not None:
+            cfg.seed = seed
+        return cls(cfg, num_envs=num_envs, backend=backend, **output)
+
     def __init__(
         self,
-        cfg: DirectEnvCfgType,
+        cfg: DirectRLEnvCfgType,
         num_envs: int = 1,
         backend: str | None = None,
         *,
@@ -71,7 +89,8 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
                 for actuator_name, actuator in obj.actuators.items():
                     if actuator.delay_max_lag > 0:
                         raise ValueError(
-                            f"Actuator delay for {entity_name!r}/{actuator_name!r} is supported by ManagerEnv only."
+                            f"Actuator delay for {entity_name!r}/{actuator_name!r} requires "
+                            "ManagerBasedEnv or ManagerBasedRLEnv."
                         )
 
         factory = resolve_env_backend(backend if backend is not None else cfg.backend)
@@ -112,7 +131,10 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         """Reset simulator and task state while the previous episode lengths are still readable."""
 
     def _init_owned_state(self) -> None:
-        self._obs_buffers = (self._zeros_obs(self.observation_spec), self._zeros_obs(self.observation_spec))
+        spec = self.observation_spec
+        if "policy" not in spec.groups:
+            raise ValueError("DirectRLEnv requires a 'policy' observation group.")
+        self._obs_buffers = (self._zeros_obs(spec), self._zeros_obs(spec))
         self._obs_index = 0
         self._obs = self._obs_buffers[self._obs_index]
         self._reward.zero_()
@@ -181,4 +203,4 @@ class DirectEnv(ArrayEnv[DirectEnvCfgType]):
         self.sim.step(self._cfg.sim_substeps, result=self.engine_error_codes)
 
 
-__all__ = ["DirectEnv", "DirectEnvCfg"]
+__all__ = ["DirectRLEnv", "DirectRLEnvCfg"]

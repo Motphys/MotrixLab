@@ -6,14 +6,14 @@ import os
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/bounce_ball_ctrl.xml"
 
 
 @registry.envcfg("bounce_ball")
 @configclass
-class BounceBallEnvCfg(DirectEnvCfg):
+class BounceBallEnvCfg(DirectRLEnvCfg):
     """Control a paddle to keep bouncing a table-tennis ball.
 
     zh_CN: 控制球拍连续颠起乒乓球。

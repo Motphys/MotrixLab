@@ -14,11 +14,11 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionManager, ActionTerm
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.manager.resolver import ManagerTermResolver, infer_observation_size
-from motrix_env_core.manager.terminations import TerminationManager, TerminationTerm, TerminationTermCfg
 from motrix_env_core.mdp.observations import actions_obs, command_obs
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.terminations import TerminationManager, TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.model import SimModel
 
@@ -58,7 +58,7 @@ class Goal(CommandTerm):
 
 
 def test_action_and_command_terms_build_observation_widths_without_environment() -> None:
-    cfg = ManagerBasedEnvCfg()
+    cfg = ManagerBasedRLEnvCfg()
     ctx = BuildContext(
         cfg=cfg,
         num_envs=1,
@@ -81,7 +81,7 @@ def test_action_and_command_terms_build_observation_widths_without_environment()
 
 
 def test_compiled_context_reads_live_processed_and_raw_actions() -> None:
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), num_envs=2, seed=17, actions={}, commands={})
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), num_envs=2, seed=17, actions={}, commands={})
     manager = ActionManager({"residual": ResidualCfg(actuators=None)}, ctx, SceneEntityMap(), {"residual": {}})
     runtime = replace(_context(), actions=manager.terms)
 
@@ -104,7 +104,7 @@ def test_compiled_context_reads_live_processed_and_raw_actions() -> None:
 
 def test_explicit_model_is_borrowed() -> None:
     ctx = BuildContext(
-        cfg=ManagerBasedEnvCfg(),
+        cfg=ManagerBasedRLEnvCfg(),
         num_envs=1,
         seed=17,
         actions=dict({}),
@@ -123,7 +123,7 @@ def test_explicit_model_is_borrowed() -> None:
 
 
 def test_termination_manager_builds_from_explicit_context_without_environment() -> None:
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), num_envs=3, seed=17, actions={}, commands={})
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), num_envs=3, seed=17, actions={}, commands={})
 
     def terminate(context: ManagerContext) -> torch.Tensor:
         return context.env_id == 0

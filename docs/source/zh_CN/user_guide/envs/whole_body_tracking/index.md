@@ -1,6 +1,6 @@
 # 全身动作跟踪环境
 
-`ManagerEnv` 是 MotrixLab 面向人形机器人的通用全身动作跟踪（Whole-Body Tracking，WBT）环境。策略在物理仿真中
+人形机器人的全身动作跟踪（Whole-Body Tracking，WBT）任务通过 `WbtEnvCfg` 配置，在 `ManagerBasedRLEnv` 中运行。策略在物理仿真中
 逐帧跟踪一段参考动作，任务同时约束参考身体的全局位姿、多个身体部位的相对位姿、身体速度和关节可行性。
 机器人模型与物理限制由 `RobotCfg` 及其资产提供；`WbtEnvCfg` 选择 motion、跟踪身体、控制缩放、奖励和终止条件。
 同一套环境实现因此可以支持不同机器人和不同动作片段。

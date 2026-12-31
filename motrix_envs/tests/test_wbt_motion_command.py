@@ -19,8 +19,9 @@ import motrix_envs.locomotion.wbt.mdp.command as command_module
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import KeyPoseCfg, ModelFileCfg, RobotCfg, SceneCfg, SceneObjsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import SimModel
 from motrix_envs.locomotion.wbt.mdp.command import WbtMotionCommand, WbtMotionCommandCfg
@@ -98,7 +99,7 @@ def _ctx(
     reward: torch.Tensor | None = None,
 ) -> ManagerContext:
     num_envs = state.shape[0]
-    return ManagerContext(
+    return RLManagerContext(
         env_id=torch.arange(num_envs, dtype=torch.int64),
         actions={},
         commands={},
@@ -147,7 +148,7 @@ class _MotionSceneObjsCfg(SceneObjsCfg):
 
 def _motion_factory_context() -> BuildContext:
     return BuildContext(
-        cfg=ManagerBasedEnvCfg(scene=SceneCfg(objs=_MotionSceneObjsCfg())),
+        cfg=ManagerBasedRLEnvCfg(scene=SceneCfg(objs=_MotionSceneObjsCfg())),
         actions={},
         commands={},
         num_envs=2,

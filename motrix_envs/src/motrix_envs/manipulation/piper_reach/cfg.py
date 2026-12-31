@@ -9,7 +9,7 @@ from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.config.sim import SimCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 
 def _training_scene() -> SceneCfg:
@@ -20,7 +20,7 @@ def _training_scene() -> SceneCfg:
 
 @registry.envcfg("piper-reach")
 @configclass
-class PiperReachCfg(DirectEnvCfg):
+class PiperReachCfg(DirectRLEnvCfg):
     """Six-axis Piper reaches and holds a random 3-D target.
 
     zh_CN: 控制六轴 Piper 机械臂到达随机三维目标位置并保持。

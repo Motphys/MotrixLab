@@ -11,7 +11,7 @@ from motrix_robots.dex_evt import DexEvt
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import FlatTerrainCfg, HFieldTerrainCfg
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid import cfg as humanoid_cfg
 from motrix_envs.locomotion.humanoid.cfg import (
@@ -115,5 +115,5 @@ def make_dex_evt_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     )
 
 
-registry.env("dex-evt-walk-flat")(ManagerEnv)
-registry.env("dex-evt-walk-rough")(ManagerEnv)
+registry.env("dex-evt-walk-flat")(ManagerBasedRLEnv)
+registry.env("dex-evt-walk-rough")(ManagerBasedRLEnv)

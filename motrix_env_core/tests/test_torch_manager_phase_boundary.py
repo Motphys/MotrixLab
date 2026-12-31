@@ -14,17 +14,16 @@ from motrix_env_core.manager.actions import ActionManager
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventManager
-from motrix_env_core.manager.executor import TorchManagerExecutor
-from motrix_env_core.manager.kernel import EvaluationOutputs
 from motrix_env_core.manager.observations import ObservationManager
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.resolver import (
-    CommandAdvanceHook,
-    CommandUpdateHook,
-    ManagerLayout,
-    ResolvedManagerProgram,
+from motrix_env_core.manager.resolver import CommandAdvanceHook, CommandUpdateHook, TermCall
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.executor import TorchRLManagerExecutor
+from motrix_env_core.rl.manager.kernel import EvaluationOutputs
+from motrix_env_core.rl.manager.resolver import (
+    ResolvedRLManagerProgram,
+    RLManagerLayout,
     ScalarTermLayout,
-    TermCall,
     TerminationTermCall,
 )
 
@@ -39,7 +38,7 @@ class _FrameCommand(CommandTerm):
             ctx.metrics["quaternion"].copy_(self.command[:, :4].square().sum(dim=1))
             ctx.metrics["scalar"].copy_(self.command[:, 4])
 
-    def advance(self, ctx: ManagerContext) -> None:
+    def advance(self, ctx: RLManagerContext) -> None:
         ctx.metrics["advance_reward"].copy_(ctx.reward)
         # Alternate between orthogonal unit quaternions and opposite scalar signs.
         self.command[:, :4].copy_(self.command[:, [1, 0, 3, 2]])
@@ -58,7 +57,7 @@ def _scalar_reward(ctx: ManagerContext) -> torch.Tensor:
     return ctx.commands["frame"].command[:, 4]
 
 
-def _termination_reward(ctx: ManagerContext) -> torch.Tensor:
+def _termination_reward(ctx: RLManagerContext) -> torch.Tensor:
     return ctx.terminated.to(torch.float32)
 
 
@@ -82,7 +81,7 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
     outputs = EvaluationOutputs(
         reward=torch.zeros(3), terminated=torch.zeros(3, dtype=torch.bool), truncated=torch.zeros(3, dtype=torch.bool)
     )
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(3),
         actions={},
         commands={"frame": command},
@@ -102,9 +101,9 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         rand=RandomSource(),
         reward=outputs.reward,
     )
-    program = ResolvedManagerProgram(
+    program = ResolvedRLManagerProgram(
         sim_states={},
-        layout=ManagerLayout(
+        layout=RLManagerLayout(
             sim_states=(),
             actions=(),
             observations={},
@@ -129,7 +128,7 @@ def test_evaluate_reads_current_frame_before_advance(compile: bool, diagnostics:
         command_advances=(CommandAdvanceHook("frame", _FrameCommand.advance),),
         observations={},
     )
-    runtime = TorchManagerExecutor(
+    runtime = TorchRLManagerExecutor(
         program,
         reward_weights=torch.tensor([2.0, 0.5, 3.0]),
         action_manager=Mock(spec=ActionManager),

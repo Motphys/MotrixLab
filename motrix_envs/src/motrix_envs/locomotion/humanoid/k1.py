@@ -15,7 +15,7 @@ from motrix_robots.booster import (
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import HFieldTerrainCfg
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.humanoid import cfg as humanoid_cfg
 from motrix_envs.locomotion.humanoid.cfg import (
@@ -109,5 +109,5 @@ def make_k1_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     )
 
 
-registry.env("k1-walk-flat")(ManagerEnv)
-registry.env("k1-walk-rough")(ManagerEnv)
+registry.env("k1-walk-flat")(ManagerBasedRLEnv)
+registry.env("k1-walk-rough")(ManagerBasedRLEnv)

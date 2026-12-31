@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from motrix_env_core.metrics import MetricSummary
+from motrix_env_core.rl.metrics import MetricSummary
 from motrix_rl.console.data import EpisodeWindow, RateTracker
 from motrix_rl.log.sink import MetricsSink
 from motrix_rl.log.system_metrics import system_scalars

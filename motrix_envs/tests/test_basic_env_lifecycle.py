@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import EnvObs
+from motrix_env_core.observations import EnvObs
 
 
 @pytest.mark.parametrize("num_envs", [1, 2])

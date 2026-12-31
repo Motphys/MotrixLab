@@ -9,7 +9,9 @@
 ### 核心设计
 
 - [Manager Runtime 设计](./runtime.md)
-  ManagerEnv 的运行时边界、配置到 term 的构造链路、step/reset 生命周期、[有状态奖励](./runtime.md#有状态奖励)等 term 协议和执行/性能约束。
+  ManagerBasedRLEnv 的运行时边界、配置到 term 的构造链路、step/reset 生命周期、[有状态奖励](./runtime.md#有状态奖励)等 term 协议和执行/性能约束。
+- [环境分层](../environment-layers.md)
+  非 RL 任务与 RL 环境如何共享 Manager 执行阶段，以及两者的上下文和重置语义。
 
 ### Simulator 集成
 

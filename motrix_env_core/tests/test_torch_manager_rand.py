@@ -9,10 +9,11 @@ import torch
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.mdp.observations import add_uniform_noise
+from motrix_env_core.rl.manager.context import RLManagerContext
 
 
 def _context() -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         env_id=torch.arange(4),
         actions=dict({}),
         commands=dict({}),

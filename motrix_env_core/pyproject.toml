@@ -37,7 +37,7 @@ classifiers = [
 # dependencies because ``motrix_env_core.base`` (on the bare package import
 # path) types observation/action spaces with it, and it is a small
 # pure-Python distribution. torch backs the public frontend state contract
-# (ArrayEnv/DirectEnv/ManagerEnv tensors); GPU-specific wheel indexes stay in
+# (ArrayRLEnv/DirectRLEnv/ManagerBasedRLEnv tensors); GPU-specific wheel indexes stay in
 # the training-side packages. array-api-compat is used by the shared
 # NumPy/Torch math helpers and the manager env namespace and is likewise small.
 dependencies = [

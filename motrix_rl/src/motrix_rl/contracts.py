@@ -20,11 +20,21 @@ if TYPE_CHECKING:
 
     import torch
 
+    from motrix_env_core.base import ABEnv
     from motrix_env_core.registry import EnvBuildSpec
     from motrix_env_core.renderer import RenderConfig
     from motrix_rl.worker import Worker, WorkerHandle, WorkerPlacement, WorkerRuntime
 
 CfgT = TypeVar("CfgT")
+
+
+def require_rl_env(name: str, env_cls: type[ABEnv]) -> None:
+    """Check lifecycle support before creating a run or spawning workers."""
+    from motrix_env_core.rl.env import ArrayRLEnv
+
+    if not issubclass(env_cls, ArrayRLEnv):
+        raise TypeError(f"Expected ArrayRLEnv for {name!r}, got non-RL task {env_cls.__name__}.")
+
 
 _FAILURE_REASON_LIMIT = 2048
 
@@ -92,6 +102,7 @@ class TrainerContext(Generic[CfgT]):
         from motrix_env_core.registry import resolve
 
         spec = resolve(self.env_name, sim=self.sim, sim_device=self.sim_device)
+        require_rl_env(self.env_name, spec.env_cls)
         if self.max_common_steps:
             spec.env_cfg.max_common_steps = self.max_common_steps
         return spec
