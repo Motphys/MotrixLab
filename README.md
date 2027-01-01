@@ -25,6 +25,7 @@ _Microduck locomotion policies trained with MotrixLab, rendered in MotrixRender 
 - [Key Features](#key-features)
 - [Quick Start](#-quick-start)
 - [Task Environments](#-task-environments)
+- [Projects Built with MotrixLab](#-projects-built-with-motrixlab)
 - [Built-in Robot Models](#-built-in-robot-models)
 - [What's Inside](#-whats-inside)
 - [Contributing](#-contributing)
@@ -142,7 +143,7 @@ https://github.com/user-attachments/assets/4bcf3122-f135-44cb-a966-d2d8e84479da
 
 ## 🌍 Task Environments
 
-MotrixLab ships 50+ built-in simulation environments spanning basic control, quadruped and humanoid locomotion, whole-body motion tracking, and manipulation. The main categories:
+MotrixLab includes simulation environments for basic control, quadruped and humanoid locomotion, whole-body motion tracking, and manipulation.
 
 | Preview | Category | Example environments |
 | --- | --- | --- |
@@ -154,7 +155,16 @@ MotrixLab ships 50+ built-in simulation environments spanning basic control, qua
 mxlab view env=go2-walk-rough
 ```
 
-See the [full environment gallery](https://motrixlab.readthedocs.io/en/latest/user_guide/envs/index.html) for all registered environments and their supported training algorithms.
+See the [environment overview](https://motrixlab.readthedocs.io/en/latest/user_guide/envs/index.html) for the full list of built-in environments and supported training algorithms.
+
+## 🧩 Projects Built with MotrixLab
+
+Each project maintains its own environments and training configurations. Follow the setup instructions in the linked repository to run its tasks.
+
+| Repository | Example tasks | Demos and results |
+| --- | --- | --- |
+| [DM Control for MotrixLab](https://github.com/Motphys/dm_control_suite_mxlab) | DeepMind Control Suite tasks such as bipedal walking, quadruped fetch, and moving a ball with a robotic arm | [Policy replays and learning curves](https://motphys.github.io/dm_control_suite_mxlab/?lang=en) |
+| [Wuji MXLab](https://github.com/Motphys/wuji-mxlab) | Multi-axis pen spinning and in-hand cube reorientation with Wuji Hand 2 in simulation | [Policy replays and evaluation results](https://motphys.github.io/wuji-mxlab/) |
 
 ## 🤖 Built-in Robot Models
 

@@ -4,6 +4,8 @@
 
 """MotrixSim backend: scene compilation, SimCfg plumbing, and reset behavior."""
 
+from pathlib import Path
+
 import motrixsim as mtx
 import numpy as np
 import pytest
@@ -11,8 +13,6 @@ import torch
 
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import SceneCfg, SceneCompiler
-from motrix_env_core.config.scene.base import BodyCfg, SceneObjsCfg
-from motrix_env_core.config.scene.mjcf import MjcfFileCfg
 from motrix_env_core.sim import (
     ActuatorCtrlQuery,
     ActuatorDampingQuery,
@@ -169,7 +169,7 @@ def test_initial_queries_bake_configured_snapshot():
 def test_dof_position_limits_follow_global_dof_position_order():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     query = DofPositionLimitsQuery()
     model = backend.compile_model([query])
@@ -187,20 +187,18 @@ def test_dof_position_limits_follow_global_dof_position_order():
         np.testing.assert_array_equal(upper[position_slice], limits[:, 1])
 
 
-def test_finger_zero_depth_contact_steps_without_solver_failure() -> None:
-    from motrix_env_core import registry
-
-    cfg = registry.make_env_config("dm-finger-turn-easy")
-    model = MotrixSimSceneCompiler().compile(cfg.scene, cfg.sim)
+def test_zero_depth_contact_steps_without_solver_failure() -> None:
+    scene = SceneCfg(file=Path(__file__).with_name("zero_depth_contact.xml"))
+    model = MotrixSimSceneCompiler().compile(scene, SimCfg(dt=0.01))
     data = mtx.SceneData(model, batch=[1])
-    # This captured state reaches a zero-depth contact on the second substep.
-    qpos = np.array([[0.29978949, -0.8047815, 0.09507811, 0.27580708, 0, 0.2943909, 0, 0, 0, 1]], dtype=np.float32)
-    qvel = np.array([[4.423561, 1.3571916, 1.3083084e-5, 0, 0, 0, 0, 0, 0]], dtype=np.float32)
+    # The three moving joints from the captured state in #194 reach zero-depth contact on substep two.
+    qpos = np.array([[0.29978949, -0.8047815, 0.09507811]], dtype=np.float32)
+    qvel = np.array([[4.423561, 1.3571916, 1.3083084e-5]], dtype=np.float32)
     data.reset(model, qpos, qvel)
     data.actuator_ctrls = np.array([[0.9125488, -0.9831114]], dtype=np.float32)
     status = np.empty(1, dtype=np.int32)
 
-    model.step_n(data, cfg.sim_substeps, result=status)
+    model.step_n(data, 2, result=status)
 
     assert status[0] == 0
     assert np.isfinite(data.dof_pos).all()
@@ -210,15 +208,15 @@ def test_finger_zero_depth_contact_steps_without_solver_failure() -> None:
 def test_geom_specs_include_only_declared_names_in_order():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-turn-easy", mode="play")
+    cfg = registry.make_env_config("acrobot", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    query = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("target_geom", "cap1")))
+    query = GeomSpecsQuery(selection=GeomSelector(entity=None, names=("lower_arm", "upper_arm")))
     model = backend.compile_model([query])
     specs = query.resolve(model, context="geometry")
 
-    assert tuple(specs) == ("target_geom", "cap1")
-    assert len(specs["target_geom"].local_pose) == 7
-    assert specs["cap1"].size
+    assert tuple(specs) == ("lower_arm", "upper_arm")
+    assert len(specs["lower_arm"].local_pose) == 7
+    assert specs["upper_arm"].size
 
     with pytest.raises(KeyError, match="Unknown geom 'missing'"):
         backend.compile_model([GeomSpecsQuery(selection=GeomSelector(entity=None, names=("missing",)))])
@@ -308,7 +306,7 @@ def test_named_joint_reset_follows_declared_order_and_partial_selection():
 def test_full_dof_reset_preserves_unsorted_environment_id_values():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("cartpole", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 3)
     reset = backend.compile_writes(
         {
@@ -363,7 +361,7 @@ def test_body_dof_reset_matches_body_query_layout():
 def test_reset_compilation_rejects_conflicting_targets():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("cartpole", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     with pytest.raises(ValueError, match="conflict"):
         backend.compile_writes(
@@ -378,8 +376,8 @@ def test_reset_compilation_rejects_conflicting_targets():
 def test_body_state_reset_is_visible_to_link_queries():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
-    body = "torso"
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
+    body = cfg.scene.objs.robot.resolved_base_link_name
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     reset = backend.compile_writes(
         {
@@ -429,12 +427,12 @@ def test_named_joint_queries_reject_unknown_joints():
         backend.compile_reads(
             {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("drawer_top_joint",)))}
         )
-    # File-only finger bodies do not implicitly acquire a robot entity.
-    finger_cfg = registry.make_env_config("dm-finger-spin", mode="play")
-    finger = MotrixSimBackend(finger_cfg.scene, finger_cfg.sim, 1)
+    # Loading a scene file alone does not create a robot entity.
+    cartpole = registry.make_env_config("cartpole", mode="play")
+    file_backend = MotrixSimBackend(cartpole.scene, cartpole.sim, 1)
     with pytest.raises(ValueError, match="unknown entity 'robot'"):
-        finger.compile_reads(
-            {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("proximal",)))}
+        file_backend.compile_reads(
+            {"joint_pos": JointPositionQuery(selection=JointSelector(entity="robot", names=("hinge",)))}
         )
 
 
@@ -488,8 +486,8 @@ def test_ctrl_targets_write_routes_named_actuators_through_native_plan():
 def test_partial_env_ids_leave_other_rows_untouched_with_native_writes():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
-    body = "torso"
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
+    body = cfg.scene.objs.robot.resolved_base_link_name
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     program = backend.compile_writes(
         {
@@ -532,10 +530,9 @@ def test_ctrl_targets_reject_duplicated_actuators_with_stable_message():
 def test_mixed_dof_and_native_writes_execute_in_one_program():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-humanoid-walk", mode="play")
-    body = "torso"
-    scene = SceneCfg(objs=SceneObjsCfg(robot=BodyCfg(model=MjcfFileCfg(file=cfg.scene.file), base_link_name=body)))
-    backend = MotrixSimBackend(scene, cfg.sim, 2)
+    cfg = registry.make_env_config("go2-walk-flat", mode="play")
+    body = cfg.scene.objs.robot.resolved_base_link_name
+    backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     program = backend.compile_writes(
         {
             "joint_position": JointPositionWrite(selection=JointSelector("robot")),
@@ -563,7 +560,7 @@ def test_mixed_dof_and_native_writes_execute_in_one_program():
 def test_read_views_alias_arena_and_stay_conventionally_read_only():
     from motrix_env_core import registry
 
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("cartpole", mode="play")
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 2)
     program = backend.compile_reads({"all_pos": DofPositionQuery()})
     program.execute()

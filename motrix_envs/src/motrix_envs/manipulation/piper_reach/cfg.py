@@ -21,7 +21,10 @@ def _training_scene() -> SceneCfg:
 @registry.envcfg("piper-reach")
 @configclass
 class PiperReachCfg(DirectEnvCfg):
-    """Six-axis Piper reaches and holds a random 3-D target."""
+    """Six-axis Piper reaches and holds a random 3-D target.
+
+    zh_CN: 控制六轴 Piper 机械臂到达随机三维目标位置并保持。
+    """
 
     scene: SceneCfg = _training_scene()
     sim: SimCfg = SimCfg(dt=0.01)

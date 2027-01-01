@@ -30,6 +30,7 @@ tutorial/advanced/index
 envs/basic/index
 envs/ball_balance
 envs/dm_control/index
+envs/wuji/index
 envs/whole_body_tracking/index
 envs/humanoid_velocity_tracking
 envs/quadruped_velocity_tracking
