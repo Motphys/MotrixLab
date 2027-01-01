@@ -270,6 +270,7 @@ def test_model_and_partial_io_contracts(sim_device):
         {
             "position": JointPositionQuery(selection=JointSelector(entity=None, names=joints)),
             "alias": JointPositionQuery(selection=JointSelector(entity=None, names=joints)),
+            "shoulder": JointPositionQuery(selection=JointSelector(entity=None, names=("shoulder",))),
             "links": LinkPositionQuery(selection=LinkSelector(entity=None, names=("lower_arm", "upper_arm"))),
         }
     )
@@ -288,6 +289,7 @@ def test_model_and_partial_io_contracts(sim_device):
     read.execute(ids)
     expected[ids] = compact
     torch.testing.assert_close(read["position"], expected)
+    torch.testing.assert_close(read["shoulder"], expected[:, 1:2])
     torch.testing.assert_close(read["links"][1:3], links_before[1:3])
     assert not torch.equal(read["links"][ids], links_before[ids])
 
