@@ -49,7 +49,7 @@ sim-gpu = ["motrix-env-motrixsim-warp==0.6.0; (sys_platform == 'linux' and platf
 dev = [
     "commitizen>=4,<5",
     "dprint-py>=0.57.0.0",
-    "mypy>=1.15,<2",
+    "mypy>=1.15,<3",
     "pytest>=8.3.3,<8.4.0",
     "pytest-cov",
 ]
