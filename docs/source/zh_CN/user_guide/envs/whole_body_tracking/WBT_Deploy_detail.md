@@ -505,7 +505,7 @@ mxlab deploy task=g1-walk-flat/hardware \
 
 ## 参考文档
 
-- [MotrixLab训练教程](../../tutorial/basic_frame.md)
-- [Motrix Deploy高级指南](../../tutorial/advanced/motrix_deploy.md)
+- [MotrixLab 基础框架](../../tutorial/basic_frame.md)
+- [Go2 平地行走：从训练到真机部署](../../tutorial/advanced/motrix_deploy.md)
 - [WBT任务添加指南](./adding_wbt_task.md)
-- [Unitree Deploy README](../../../../../../motrix_deploy_unitree/README.md)
+- [Unitree Deploy README](https://github.com/Motphys/MotrixLab/blob/main/motrix_deploy_unitree/README.md)

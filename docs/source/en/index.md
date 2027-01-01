@@ -64,7 +64,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/franka_lift_cube.mp4
-:poster: _static/images/poster/franka_lift_cube.jpg
+:poster: _static/images/poster/franka-lift-cube.jpg
 :nocontrols:
 :autoplay:
 :playsinline:
@@ -78,7 +78,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/franka_open_cabinet.mp4
-:poster: _static/images/poster/franka_open_cabinet.jpg
+:poster: _static/images/poster/franka-open-cabinet.jpg
 :nocontrols:
 :autoplay:
 :playsinline:
@@ -92,7 +92,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/anymal_c.mp4
-:poster: _static/images/poster/anymal_c.jpg
+:poster: _static/images/poster/anymalc-walk-flat.jpg
 :nocontrols:
 :autoplay:
 :playsinline:

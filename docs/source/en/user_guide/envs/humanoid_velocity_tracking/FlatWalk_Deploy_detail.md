@@ -389,7 +389,7 @@ mxlab deploy \
 
 ## Reference Documentation
 
-- [MotrixLab Training Tutorial](../../../tutorial/basic_frame.md)
-- [Motrix Deploy Advanced Guide](../../../tutorial/advanced/motrix_deploy.md)
-- [Unitree Deploy README](../../../../../../motrix_deploy_unitree/README.md)
+- [MotrixLab Basic Framework](../../tutorial/basic_frame.md)
+- [Go2 Flat-Terrain Walking: From Training to Physical Deployment](../../tutorial/advanced/motrix_deploy.md)
+- [Unitree Deploy README](https://github.com/Motphys/MotrixLab/blob/main/motrix_deploy_unitree/README.md)
 - [WBT Deploy Guide](../whole_body_tracking/WBT_Deploy_detail.md)

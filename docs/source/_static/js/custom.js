@@ -151,6 +151,9 @@ function setupWujiComparison() {
         }
         link.setAttribute("aria-haspopup", "dialog");
         link.addEventListener("click", function (event) {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+                return;
+            }
             event.preventDefault();
             viewport.classList.remove("fit");
             toggle.textContent = labels.fit;
