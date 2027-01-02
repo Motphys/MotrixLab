@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Native world owner: scene compilation, lifecycle and physics advancement."""

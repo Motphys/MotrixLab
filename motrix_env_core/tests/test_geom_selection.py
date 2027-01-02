@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Geom ownership and Cartesian collision targets resolve during compilation."""

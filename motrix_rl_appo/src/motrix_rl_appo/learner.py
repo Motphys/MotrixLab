@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Fixed-chunk multi-epoch APPO optimization with a frozen target snapshot."""

@@ -10,7 +10,7 @@ Runs the repository's configured checks when a pull request is opened, updated, 
 When new commits are pushed to the same pull request, GitHub cancels the older in-progress run.
 
 The workflow checks out the full Git history, sets up uv, and runs prek 0.5.2. The hooks configured in
-`.pre-commit-config.yaml` maintain Apache 2.0 license headers with Copywrite, lint and format Python with Ruff, and format
+`.pre-commit-config.yaml` maintain fixed 2025 Motphys copyright and Apache 2.0 headers, lint and format Python with Ruff, and format
 supported documentation and configuration files with the `dprint-py` development dependency through uv. It needs only read
 access to repository contents and uses no repository secrets.
 

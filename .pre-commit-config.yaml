@@ -1,13 +1,13 @@
 repos:
-  - repo: https://github.com/hashicorp/copywrite
-    rev: v0.25.3
-    hooks:
-      - id: add-headers
-        priority: 50
-      - id: add-license
-        priority: 50
   - repo: local
     hooks:
+      - id: copyright-headers
+        name: Maintain fixed Motphys copyright and Apache-2.0 headers
+        entry: python scripts/copyright_headers.py
+        language: python
+        files: '(^|/)(Dockerfile|CMakeLists\.txt)$|\.(pyi?|sh|ps1|c|cc|cpp|h|hpp|css|js|xml)$|^(motrix\w*/)?LICENSE$'
+        exclude: "^(runs|docs/build)/"
+        priority: 50
       - id: dprint
         name: Format supported files with dprint
         entry: dprint fmt

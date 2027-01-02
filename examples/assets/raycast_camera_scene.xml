@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright Motphys Technology Co., Ltd. 2025, 2026
+<!-- Copyright Motphys Technology Co., Ltd. 2025
      SPDX-License-Identifier: Apache-2.0 -->
 <mujoco>
   <option gravity="0 0 -9.81"/>

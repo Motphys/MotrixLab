@@ -1,4 +1,5 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
+# SPDX-License-Identifier: Apache-2.0
 
 """Multi-collector topology unit tests: control aggregation, env sharding,
 strict-UTD accounting across sharded slots, stats aggregation and NUMA

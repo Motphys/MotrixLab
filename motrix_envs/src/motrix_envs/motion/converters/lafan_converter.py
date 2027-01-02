@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Convert LAFAN1_Retargeting_Dataset G1 CSV motions to MotrixLab motion NPZ v1.

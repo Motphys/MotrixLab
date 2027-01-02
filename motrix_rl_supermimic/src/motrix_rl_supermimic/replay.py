@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from SuperMimic (supermimic_vibed), Copyright (c) 2026 ETH Zurich,
 # Chong Zhang. MIT License.
