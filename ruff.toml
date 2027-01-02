@@ -16,6 +16,8 @@ ignore = ["E111", "E114", "E117", "E741"]
 
 [lint.isort]
 known-first-party = [
+    "motrix_control",
+    "motrix_control_motrixsim",
     "motrix_deploy",
     "motrix_deploy_mujoco",
     "motrix_deploy_unitree",

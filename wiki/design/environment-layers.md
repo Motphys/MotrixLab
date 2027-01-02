@@ -39,6 +39,8 @@ classDiagram
 
 ### 控制器接入
 
+机械臂规划和轨迹跟踪的组合方式见[机械臂运动规划与传统控制](./motion-control.md)。
+
 ![ControlLoop 把选定观测组交给控制器，并把完整观测返回给调用方](./environment-control.svg)
 
 `motrix_env_core.control.ControlLoop` 负责组织一次重置或控制步。`control_groups` 只决定控制器可见的观测组。`loop.reset()` 和 `loop.step()` 都把全批、全部组的 `EnvObs` 返回给调用方。

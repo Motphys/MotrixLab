@@ -1,0 +1,146 @@
+<mujoco model="Piper transfer station">
+  <compiler texturedir="../../motrix_envs/src/motrix_envs/manipulation/franka_open_cabinet/xmls/assets"/>
+  <default>
+    <!-- Only the tabletop and divider participate in contact. -->
+    <default class="trim">
+      <geom type="box" contype="0" conaffinity="0"/>
+    </default>
+  </default>
+  <visual>
+    <quality shadowsize="2048" pointshadowsize="2048"/>
+  </visual>
+  <asset>
+    <texture name="grain" type="2d" colorspace="sRGB" file="wood_table_worn_alb_1k.png"/>
+    <texture name="pores" type="2d" colorspace="linear" file="wood_table_worn_nor_gl_1k.png"/>
+    <texture name="finish" type="2d" colorspace="linear" file="wood_table_worn_arm_1k.png"/>
+    <material name="walnut" rgba="0.72 0.685 0.65 1" texrepeat="1 1.6" roughness="0.86">
+      <layer texture="grain" role="rgb"/>
+      <layer texture="pores" role="normal"/>
+      <layer texture="finish" role="orm"/>
+    </material>
+    <material name="deck" rgba="0.58 0.61 0.63 1" metallic="0.42" roughness="0.45"/>
+    <material name="graphite" rgba="0.165 0.18 0.205 1" metallic="0.3" roughness="0.48"/>
+    <material name="rim" rgba="0.48 0.60 0.7 1" metallic="0.5" roughness="0.4"/>
+    <material name="pickup" rgba="0.095 0.47 0.85 1" roughness="0.55"/>
+    <material name="drop" rgba="0.08 0.64 0.42 1" roughness="0.55"/>
+    <material name="hazard" rgba="0.95 0.64 0.04 1" roughness="0.48"/>
+    <material name="rubber" rgba="0.10 0.105 0.11 1" roughness="0.85"/>
+    <material name="steel" rgba="0.68 0.7 0.72 1" metallic="0.52" roughness="0.39"/>
+    <material name="indicator" rgba="0.12 0.98 0.64 1" roughness="0.28"/>
+    <material name="panel" rgba="0.38 0.43 0.49 1" roughness="0.75"/>
+  </asset>
+  <worldbody>
+    <light name="bench_light" type="spot" pos="0.57 -0.57 1.25" dir="-0.37 0.57 -1.2" diffuse="1 0.94 0.875"
+           cutoff="49" intensity="7800" range="3" bulbradius="0.09" castshadow="true"/>
+    <light name="side_light" type="spot" pos="0.86 0.5 0.54" dir="-0.92 -0.15 -0.51" diffuse="0.82 0.92 1"
+           cutoff="56" intensity="2200" range="2.5" bulbradius="0.12" castshadow="false"/>
+    <!-- Hardwood bench, backsplash and slotted tool rail. -->
+    <geom class="trim" pos="0.27 0 -0.13" size="0.66 2.4 0.025" material="walnut"/>
+    <replicate count="2" offset="0 1.94 0">
+      <replicate count="2" offset="1.1 0 0">
+        <geom class="trim" pos="-0.28 -0.97 -0.5275" size="0.04 0.04 0.3725" material="graphite"/>
+      </replicate>
+    </replicate>
+    <geom class="trim" pos="0 0 -0.91" size="6 6 0.01" rgba="0.40 0.43 0.45 1"/>
+    <geom class="trim" pos="-0.40 0 0.3" size="0.01 3 1.2" material="panel"/>
+    <geom class="trim" pos="-0.38 0 -0.087" size="0.01 3 0.018" material="graphite"/>
+    <geom class="trim" pos="-0.378 0 0.13" size="0.012 3 0.032" material="rim"/>
+    <replicate count="2" offset="0 0 0.029">
+      <geom class="trim" pos="-0.365 0 0.115" size="0.001 3 0.004" material="graphite"/>
+    </replicate>
+    <replicate count="6" offset="0 0.5 0">
+      <geom class="trim" pos="-0.389 -1.2 0.34" size="0.001 0.0009 0.44" material="graphite"/>
+    </replicate>
+
+    <!-- Bench controller, rubber feet and a power lead behind the mounting plate. -->
+    <replicate count="2" offset="0.16 0 0">
+      <geom class="trim" pos="-0.22 0.698 -0.098" size="0.015 0.118 0.007" material="rubber"/>
+    </replicate>
+    <geom class="trim" pos="-0.14 0.698 -0.025" size="0.115 0.15 0.066" material="panel"/>
+    <geom class="trim" pos="-0.023 0.698 -0.025" size="0.004 0.149 0.063" material="graphite"/>
+    <replicate count="12" offset="0 0.009 0">
+      <geom class="trim" pos="-0.14 0.6 0.041" size="0.06 0.002 0.0004" material="rubber"/>
+    </replicate>
+    <geom class="trim" pos="-0.018 0.65 -0.025" size="0.003 0.052 0.026" material="rubber"/>
+    <replicate count="3" offset="0 0.022 0">
+      <geom class="trim" type="cylinder" pos="-0.014 0.625 -0.025" size="0.004 0.002"
+            quat="0.707107 0 0.707107 0" material="indicator"/>
+    </replicate>
+    <geom class="trim" type="cylinder" pos="-0.012 0.785 -0.025" size="0.026 0.01"
+          quat="0.707107 0 0.707107 0" material="steel"/>
+    <geom class="trim" type="capsule" fromto="-0.255 0.62 -0.06 -0.31 0.62 -0.06" size="0.006" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.31 0.62 -0.06 -0.35 0.56 -0.097" size="0.006" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.35 0.56 -0.097 -0.35 0.015 -0.097" size="0.006" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.35 0.015 -0.097 -0.32 -0.015 -0.097" size="0.006" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.32 -0.015 -0.097 -0.08 -0.015 -0.097" size="0.006" material="rubber"/>
+
+    <!-- A separate switch box, outside the arm's work area. -->
+    <geom class="trim" pos="0.29 -0.49 -0.099" size="0.066 0.059 0.006" material="rubber"/>
+    <geom class="trim" pos="0.29 -0.49 -0.065" size="0.066 0.059 0.028" material="hazard"/>
+    <geom class="trim" pos="0.29 -0.49 -0.038" size="0.067 0.06 0.004" material="graphite"/>
+    <geom class="trim" type="cylinder" pos="0.29 -0.49 -0.033" size="0.044 0.002" material="hazard"/>
+    <geom class="trim" type="cylinder" pos="0.29 -0.49 -0.023" size="0.022 0.009" material="rubber"/>
+    <geom class="trim" type="cylinder" pos="0.29 -0.49 -0.005" size="0.031 0.011" rgba="0.72 0.035 0.025 1"/>
+    <replicate count="2" offset="0.108 0 0">
+      <replicate count="2" offset="0 0.096 0">
+        <geom class="trim" type="cylinder" pos="0.236 -0.538 -0.034" size="0.0035 0.0015" material="steel"/>
+      </replicate>
+    </replicate>
+    <geom class="trim" type="capsule" fromto="0.225 -0.49 -0.07 0.185 -0.49 -0.07" size="0.01" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="0.185 -0.49 -0.07 0.104 -0.49 -0.098" size="0.005" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="0.104 -0.49 -0.098 -0.08 -0.49 -0.098" size="0.005" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.08 -0.49 -0.098 -0.16 -0.50 -0.098" size="0.005" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.16 -0.50 -0.098 -0.22 -0.52 -0.098" size="0.005" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.22 -0.52 -0.098 -0.27 -0.55 -0.098" size="0.005" material="rubber"/>
+    <geom class="trim" type="capsule" fromto="-0.27 -0.55 -0.098 -0.39 -0.65 -0.098" size="0.005" material="rubber"/>
+
+    <!-- Aluminum fixture plate with mounting holes on a 50 mm pitch. -->
+    <geom class="trim" pos="0.21 0 -0.071" size="0.30 0.32 0.034" material="graphite"/>
+    <geom class="trim" pos="0.21 0 -0.035" size="0.326 0.346 0.004" material="rim"/>
+    <geom name="table" type="box" pos="0.21 0 -0.016" size="0.325 0.345 0.016" material="deck"/>
+    <replicate count="13" offset="0.05 0 0">
+      <replicate count="12" offset="0 0.05 0">
+        <geom class="trim" type="cylinder" pos="-0.09 -0.275 0" size="0.0035 0.0001" material="graphite"/>
+      </replicate>
+    </replicate>
+    <geom class="trim" type="cylinder" pos="0 0 0" size="0.083 0.002" material="steel"/>
+    <geom class="trim" type="cylinder" pos="0 0 0" size="0.079 0.003" material="graphite"/>
+    <replicate count="2" offset="0.10 0 0">
+      <replicate count="2" offset="0 0.10 0">
+        <geom class="trim" type="cylinder" pos="-0.05 -0.05 0.004" size="0.006 0.003" material="steel"/>
+      </replicate>
+    </replicate>
+
+    <!-- Side rails and fasteners along the two edges of the workbench. -->
+    <replicate count="2" offset="0 0.628 0">
+      <geom class="trim" pos="0.21 -0.314 0" size="0.303 0.007 0.0006" material="graphite"/>
+      <geom class="trim" pos="0.21 -0.314 0" size="0.264 0.001 0.001" material="rim"/>
+      <replicate count="2" offset="0.572 0 0">
+        <geom class="trim" type="cylinder" pos="-0.076 -0.314 0" size="0.005 0.0015" material="rim"/>
+        <geom class="trim" type="cylinder" pos="-0.076 -0.314 0" size="0.0025 0.002" material="graphite"/>
+      </replicate>
+    </replicate>
+
+    <!-- Concentric markings stay flush with the support surface. -->
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.062 0.0005" material="pickup"/>
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.057 0.001" material="graphite"/>
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.028 0.0013" material="pickup"/>
+    <geom class="trim" type="cylinder" pos="0.345 0.155 0" size="0.062 0.0005" material="drop"/>
+    <geom class="trim" type="cylinder" pos="0.345 0.155 0" size="0.057 0.001" material="graphite"/>
+    <geom name="target" class="trim" type="cylinder" pos="0.345 0.155 0" size="0.028 0.0013" material="drop"/>
+
+    <!-- Retaining brackets at each end of the barrier. -->
+    <replicate count="2" offset="0.194 0 0">
+      <geom class="trim" pos="0.248 0 0.003" size="0.018 0.035 0.003" material="steel"/>
+      <replicate count="2" offset="0 0.05 0">
+        <geom class="trim" type="cylinder" pos="0.248 -0.025 0.007" size="0.005 0.003" material="graphite"/>
+      </replicate>
+    </replicate>
+    <geom name="divider" type="box" pos="0.345 0 0.055" size="0.115 0.015 0.055" material="graphite"/>
+    <geom class="trim" pos="0.345 0 0.105" size="0.1152 0.0152 0.0052" material="hazard"/>
+    <geom class="trim" pos="0.345 0 0.005" size="0.1152 0.0152 0.005" material="rim"/>
+    <replicate count="7" offset="0.03 0 0">
+      <geom class="trim" pos="0.255 0 0.1103" size="0.006 0.014 0.0002" quat="0.965926 0 0 0.258819" material="graphite"/>
+    </replicate>
+  </worldbody>
+</mujoco>

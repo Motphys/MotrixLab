@@ -12,6 +12,8 @@
   定义单一设备模型（前端跟随后端设备）、统一后端工厂 `get_sim_backend_type(name)` 与 `EnvCfg.backend`、面向 GPU SoA 的零拷贝读视图与 `world_mask` 原生掩码写入/复位执行模型，以及 RL 单进程共置和异步 FastSAC 拓扑的设备对齐契约。
 - [项目整体架构设计](./architecture.md)
   系统总体分层、核心原则（Model/Data/State 分离、环境与 RL 框架解耦、注册表驱动、配置层次继承）、仿真后端抽象、RL 框架集成方式和数据流总览。
+- [机械臂运动规划与传统控制](./motion-control.md)
+  定义控制器、规划器与轨迹跟踪的组合方式，以及原生场景访问和持物碰撞边界。
 - [纯仿真、任务环境与 RL 环境分层](./environment-layers.md)
   定义 SimApp、任务与 RL 环境的边界，说明 EnvController 接入、仿真验证、闭环 Bench、共享执行逻辑和局部重置。
 - [Manager 设计](./manager/index.md)
