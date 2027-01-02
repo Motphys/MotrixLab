@@ -1,0 +1,13 @@
+[build-system]
+requires = ["uv_build>=0.11.23,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "motrix-control"
+version = "0.6.0"
+description = "Simulator-independent motion planning contracts and joint trajectory tracking."
+authors = [{ name = "Motphys", email = "developers@motphys.com" }]
+requires-python = ">=3.10,<3.14"
+readme = "README.md"
+license = "Apache-2.0"
+dependencies = ["torch>=2.12,<3"]

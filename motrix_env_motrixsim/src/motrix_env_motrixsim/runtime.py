@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import TypeVar
 
 import motrixsim as mtx
 import numpy as np
@@ -29,6 +30,8 @@ from motrix_env_motrixsim_common.model import MotrixSimModelCompiler, build_scen
 from motrix_env_motrixsim_common.renderer import MotrixSimRenderer
 from motrix_env_motrixsim_common.rows import checked_host_rows
 
+_Result = TypeVar("_Result")
+
 
 class MotrixSimBackend(SimBackend):
     """MotrixSim backend: scene compilation at construction plus live behavior."""
@@ -48,6 +51,16 @@ class MotrixSimBackend(SimBackend):
     @property
     def entity_map(self) -> SceneEntityMap:
         return self._entity_map
+
+    def query_single_world(self, query: Callable[[mtx.SceneModel, mtx.SceneData], _Result]) -> _Result:
+        """Run a synchronous native query between steps of a single-world CPU simulation.
+
+        Native adapters may build model-bound solvers here. Borrow both arguments
+        read-only for the call. Never retain state views or advance the simulation.
+        """
+        if self._data.shape != (1,):
+            raise ValueError("Single-world queries require num_envs=1")
+        return query(self._model, self._data[0])
 
     def _compile_model(self, queries: Iterable[ModelQuery]) -> SimModel:
         return self._model_compiler.compile(self._scene, queries)

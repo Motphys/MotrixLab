@@ -1,0 +1,19 @@
+[build-system]
+requires = ["uv_build>=0.11.23,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "motrix-control-motrixsim"
+version = "0.6.0"
+description = "Motion planning on a live MotrixSim CPU scene."
+authors = [{ name = "Motphys", email = "developers@motphys.com" }]
+requires-python = ">=3.10,<3.14"
+readme = "README.md"
+license = "Apache-2.0"
+dependencies = [
+    "motrix-control==0.6.0",
+    "motrix-env-motrixsim==0.6.0",
+    "motrixsim===1.1.1",
+    "numpy>=1.26",
+    "torch>=2.12,<3",
+]

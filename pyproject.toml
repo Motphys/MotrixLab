@@ -54,6 +54,7 @@ dev = [
     "pytest-cov",
 ]
 test = [
+    "motrix-control-motrixsim==0.6.0",
     { include-group = "dev" },
     "hydra-core>=1.3,<1.4",
     # Keep the existing 3.10 hardware test environment; 3.11 tests omit Unitree.
@@ -62,6 +63,8 @@ test = [
 
 [tool.uv.workspace]
 members = [
+    "motrix_control",
+    "motrix_control_motrixsim",
     "motrixlab",
     "motrix_robots",
     "motrix_deploy",
@@ -100,6 +103,8 @@ name = "pypi"
 url = "https://pypi.org/simple"
 
 [tool.uv.sources]
+motrix-control = { workspace = true }
+motrix-control-motrixsim = { workspace = true }
 motrixlab = { workspace = true }
 motrix-robots = { workspace = true }
 motrix-env-core = { workspace = true }
