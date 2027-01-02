@@ -5,10 +5,19 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import torch
-from motrix_robots.franka import PANDA_ASSET_DIR, FrankaPanda
+from motrix_robots.piper import ARM_JOINTS, PiperArm
 
 from motrix_env_core.config import configclass
-from motrix_env_core.config.scene import BodyCfg, KeyPoseCfg, MjcfFileCfg, SceneCfg, SceneObjsCfg
+from motrix_env_core.config.scene import (
+    BodyCfg,
+    KeyPoseCfg,
+    LightCfg,
+    MjcfFileCfg,
+    SceneCfg,
+    SceneObjsCfg,
+    SceneVisualCfg,
+    SystemCameraCfg,
+)
 from motrix_env_core.config.sim import SimCfg
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
@@ -21,13 +30,19 @@ from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
 
 HERE = Path(__file__).parent
-ARM = tuple(f"joint{i}" for i in range(1, 8))
-HOME = (-0.34556, 0.1101, 0.0, -2.26081, 0.0, 2.37091, 0.43984)
+FINGERS = ("joint7", "joint8")
+OPEN = 0.034
+TOOL_Z = 0.121
+HOME = (-0.422246, 1.70, -1.55, 0.0, 1.13, 0.0)
 
 
 @configclass(kw_only=True)
 class PickPlaceObjects(SceneObjsCfg):
     ball: BodyCfg
+    key: LightCfg = LightCfg(direction=(-0.6, 0.55, -1), color=(1.0, 0.94, 0.86), illuminance=4900)
+    fill: LightCfg = LightCfg(
+        direction=(0.7, -0.5, -0.6), color=(0.56, 0.78, 1.0), illuminance=1650, cast_shadows=False
+    )
 
 
 def _reset_robot(
@@ -61,28 +76,28 @@ def _placement(
 
 
 def make_cfg() -> ManagerBasedEnvCfg:
-    robot = FrankaPanda(
-        model=MjcfFileCfg(file=PANDA_ASSET_DIR / "panda_lift.xml"),
+    robot = PiperArm(
+        translation=(0, 0, -0.17),  # Align the workbench mount with the tabletop.
         key_pose=KeyPoseCfg(
-            joint_names=[*ARM, "finger_joint1", "finger_joint2"],
-            poses={"default": [*HOME, 0.04, 0.04]},
+            joint_names=[*ARM_JOINTS, *FINGERS],
+            poses={"default": [*HOME, OPEN, -OPEN]},
         ),
     )
-    ball = BodyCfg(model=MjcfFileCfg(file=HERE / "ball.xml"), base_link_name="ball", translation=(0.5, -0.18, 0.025))
+    ball = BodyCfg(model=MjcfFileCfg(file=HERE / "ball.xml"), base_link_name="ball", translation=(0.345, -0.155, 0.025))
     joints = JointSelector(names=tuple(robot.key_pose.joint_names))
-    hand = LinkSelector(names="hand")
+    hand = LinkSelector(names="link6")
     sphere = RootLinkSelector("ball")
     wall = GeomSelector(entity=None, names="divider")
-    pads = GeomSelector(names=("left_finger_pad", "right_finger_pad", "hand_capsule"))
+    gripper = GeomSelector(names=("link6_geom", "gripper_base_geom", "link7_geom", "link8_geom"))
     ball_geom = GeomSelector(entity="ball", names="sphere")
     signals = {
-        "joints": JointSelector(names=ARM).position,
+        "joints": JointSelector(names=ARM_JOINTS).position,
         "hand": hand.position,
         "hand_quat": hand.quaternion,
         "ball": sphere.position,
         "ball_quat": sphere.quaternion,
         "ball_wall": GeomCartesianSelector(ball_geom, wall).colliding,
-        "hand_wall": GeomCartesianSelector(pads, wall).colliding,
+        "hand_wall": GeomCartesianSelector(gripper, wall).colliding,
     }
     observations: dict[str, ManagerObservationGroupCfg | dict[str, ObservationTermCfg | None] | None] = {
         name: {name: FuncObservationCfg(func=_vector, params={"value": signal})} for name, signal in signals.items()
@@ -101,7 +116,17 @@ def make_cfg() -> ManagerBasedEnvCfg:
         )
     }
     return ManagerBasedEnvCfg(
-        scene=SceneCfg(file=HERE / "scene.xml", objs=PickPlaceObjects(robot=robot, ball=ball)),
+        scene=SceneCfg(
+            file=HERE / "scene.xml",
+            objs=PickPlaceObjects(robot=robot, ball=ball),
+            visual=SceneVisualCfg(
+                ambient_light_brightness=430,
+                head_light_luminous_power=180,
+                ambient_light_color=(0.45, 0.56, 0.75),
+                tone_mapping="aces",
+            ),
+            system_camera=SystemCameraCfg(lookat=(0.245, 0, 0.09), distance=1.14, elevation=-32, azimuth=160),
+        ),
         sim=SimCfg(dt=0.002),
         ctrl_dt=0.01,
         events={
@@ -113,12 +138,12 @@ def make_cfg() -> ManagerBasedEnvCfg:
         },
         actions={
             "arm": JointPositionActionCfg(
-                actuators=ActuatorSelector(names=tuple(f"actuator{i}" for i in range(1, 8))),
+                actuators=ActuatorSelector(names=ARM_JOINTS),
                 use_default_offset=False,
                 action_scale=1.0,
             ),
             "gripper": JointPositionActionCfg(
-                actuators=ActuatorSelector(names=("actuator8",)),
+                actuators=ActuatorSelector(names=FINGERS),
                 use_default_offset=False,
                 action_scale=1.0,
             ),

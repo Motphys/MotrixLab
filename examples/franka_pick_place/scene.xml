@@ -1,8 +1,0 @@
-<mujoco model="Transfer over a divider">
-  <worldbody>
-    <geom name="table" type="box" pos="0.35 0 -0.025" size="0.48 0.4 0.025" rgba="0.48 0.52 0.55 1"/>
-    <geom name="divider" type="box" pos="0.5 0 0.055" size="0.15 0.015 0.055" rgba="0.12 0.31 0.53 1"/>
-    <geom name="target" type="cylinder" pos="0.5 0.18 0" size="0.045 0.0005"
-          contype="0" conaffinity="0" rgba="0.12 0.79 0.44 1"/>
-  </worldbody>
-</mujoco>

@@ -1,9 +1,12 @@
 <mujoco model="Ball">
+  <asset>
+    <material name="tangerine" rgba="1 0.34 0.05 1" roughness="0.32"/>
+  </asset>
   <worldbody>
     <body name="ball">
       <freejoint/>
       <geom name="sphere" type="sphere" size="0.025" mass="0.04" condim="6"
-            friction="1.4 0.005 0.002" rgba="1 0.36 0.05 1"/>
+            friction="1.4 0.005 0.002" material="tangerine"/>
     </body>
   </worldbody>
 </mujoco>

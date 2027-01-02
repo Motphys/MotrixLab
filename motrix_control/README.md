@@ -5,4 +5,4 @@ A planner implements `motrix_control.planning.MotionPlanner` and can own its own
 The library imports no simulator. Install from the workspace with `uv pip install -e ./motrix_control`
 in an environment with the desired Torch build.
 
-See the [Panda example](../examples/franka_pick_place/) and [control design](../wiki/design/motion-control.md).
+See the [Piper example](../examples/piper_pick_place/) and [control design](../wiki/design/motion-control.md).

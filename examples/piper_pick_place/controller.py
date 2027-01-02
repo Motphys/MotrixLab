@@ -1,13 +1,13 @@
 # Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
-"""Single Panda transfer. Only the motion between the two low poses needs a detour."""
+"""Single Piper transfer. Only the motion between the two low poses needs a detour."""
 
 from dataclasses import dataclass
 
 import torch
 
-from examples.franka_pick_place.env_cfg import HOME
+from examples.piper_pick_place.env_cfg import HOME, OPEN, TOOL_Z
 from motrix_control.planning import JointGoal, MotionPlanner, Payload, PlanRequest
 from motrix_control.trajectory import CubicSegment, JointPositionTracker
 from motrix_env_core.math.quaternion import inverse, mul, rotate_inverse
@@ -18,7 +18,7 @@ from motrix_env_core.observations import EnvObs
 class Move:
     name: str
     goal: torch.Tensor
-    gripper: float
+    gripper: torch.Tensor
     duration: float | None
 
 
@@ -28,16 +28,17 @@ class PickPlaceController:
     def __init__(self, ctrl_dt: float, planner: MotionPlanner | None = None) -> None:
         self.planner = planner
         self.tracker = JointPositionTracker(ctrl_dt)
-        # Downward-facing Panda keyframes at heights 210, 65 and 26 mm.
         high = torch.tensor(HOME)
-        low = torch.tensor([-0.34556, 0.42350, 0, -2.27765, 0, 2.70115, 0.43984])
-        grasp = torch.tensor([-0.34556, 0.52373, 0, -2.25346, 0, 2.77719, 0.43984])
-        # Rotate around the base while preserving the tool orientation.
-        turn = torch.tensor([0.69112, 0, 0, 0, 0, 0, 0.69112])
+        # Vertical approach and pinch, with the ball centered 121 mm beyond link6.
+        low = torch.tensor([HOME[0], 1.999483, -1.450705, 0, 1.109273, 0])
+        grasp = torch.tensor([HOME[0], 2.058218, -1.377057, 0, 0.976890, 0])
+        turn = torch.tensor([-2 * HOME[0], 0, 0, 0, 0, 0])
         # Approximate gravity torque divided by position gains near the grasp pose.
-        self.bias = torch.tensor([0, -0.036, 0.0005, 0.020, 0.0008, 0.00763, 0])
-        self.tool = torch.tensor([0.0, 0.0, 0.103])
-        opened, closed = 0.04, 0.018
+        self.bias = torch.tensor([0, -0.0036, -0.0017, 0, 0, 0])
+        self.tool = torch.tensor([0.0, 0.0, TOOL_Z])
+        # Piper uses opposite signs for the two finger slides.
+        opened = torch.tensor([OPEN, -OPEN])
+        closed = torch.tensor([0.024, -0.024])
         self.moves = [
             Move("approach", low, opened, 0.8),
             Move("descend", grasp, opened, 0.5),
@@ -109,4 +110,4 @@ class PickPlaceController:
                 raise RuntimeError("Lost the ball during transfer")
 
         position = self.tracker.step() + self.bias
-        return torch.cat((position, position.new_tensor([move.gripper]))).unsqueeze(0)
+        return torch.cat((position, move.gripper)).unsqueeze(0)

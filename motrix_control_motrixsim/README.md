@@ -5,4 +5,4 @@ Planning uses the full simulation state, including object poses outside the cont
 The caller owns the environment and must serialize planning with simulation steps.
 
 Install the development workspace with `sh install.sh --all` and run the
-[Panda example](../examples/franka_pick_place/). See the [control design](../wiki/design/motion-control.md).
+[Piper example](../examples/piper_pick_place/). See the [control design](../wiki/design/motion-control.md).

@@ -38,19 +38,19 @@
                 <body name="link6" pos="8.8259e-05 -0.091 0" quat="0.707105 0.707108 0 0">
                   <inertial pos="-0.000182345 7.94104e-05 0.0316214" quat="0.999977 6.30554e-05 0.00678017 0.000789386" mass="0.456991" diaginertia="0.000938039 0.000723068 0.000395388" />
                   <joint name="joint6" pos="0 0 0" axis="0 0 1" limited="true" range="-2.0944 2.0944" damping="5" />
-                  <geom type="mesh" rgba="0.898039 0.917647 0.929412 1" mesh="link6" />
-                  <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="gripper_base" />
+                  <geom type="mesh" name="link6_geom" rgba="0.898039 0.917647 0.929412 1" mesh="link6" />
+                  <geom type="mesh" name="gripper_base_geom" rgba="0.792157 0.819608 0.933333 1" mesh="gripper_base" />
                   <site name="ee_site" pos="0 0 0.1358" size="0.01" rgba="0 1 0 1" />
                   <camera name="d435i" pos="0 0 0.105" quat="0.7071068 0 0.7071068 0" fovy="69" />
                   <body name="link7" pos="0 0 0.1358" quat="0.707105 0.707108 0 0">
                     <inertial pos="0.000651232 -0.049193 0.00972259" quat="0.477798 0.572974 -0.518028 0.418398" mass="0.025" diaginertia="7.74531e-05 7.36783e-05 5.0886e-06" />
                     <joint name="joint7" pos="0 0 0" axis="0 0 1" type="slide" limited="true" range="0 0.035" damping="100" />
-                    <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="link7" />
+                    <geom type="mesh" name="link7_geom" rgba="0.792157 0.819608 0.933333 1" mesh="link7" />
                   </body>
                   <body name="link8" pos="0 0 0.1358" quat="-2.59734e-06 -2.59735e-06 -0.707108 -0.707105">
                     <inertial pos="0.000651232 -0.049193 0.00972259" quat="0.477798 0.572974 -0.518028 0.418398" mass="0.025" diaginertia="7.74531e-05 7.36783e-05 5.0886e-06" />
                     <joint name="joint8" pos="0 0 0" axis="0 0 -1" type="slide" limited="true" range="-0.035 0" damping="100" />
-                    <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="link8" />
+                    <geom type="mesh" name="link8_geom" rgba="0.792157 0.819608 0.933333 1" mesh="link8" />
                   </body>
                 </body>
               </body>
@@ -60,6 +60,10 @@
       </body>
     </body>
   </worldbody>
+  <contact>
+    <!-- The fixed mount and first rotary joint overlap at the bearing. -->
+    <exclude body1="piper_mount" body2="link1" />
+  </contact>
   <actuator>
     <position name="joint1" ctrllimited="true" ctrlrange="-2.618 2.168" joint="joint1" kp="10000" user="1" forcelimited="false" forcerange="-100 100" />
     <position name="joint2" ctrllimited="true" ctrlrange="0 3.14" joint="joint2" kp="2000" user="1" forcelimited="false" forcerange="-100 100" />

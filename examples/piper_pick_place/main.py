@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run with python -m examples.franka_pick_place.main from the repository root."""
+"""Run with python -m examples.piper_pick_place.main from the repository root."""
 
 import argparse
 import time
@@ -9,8 +9,8 @@ from contextlib import ExitStack
 
 import torch
 
-from examples.franka_pick_place.controller import PickPlaceController
-from examples.franka_pick_place.env_cfg import make_cfg
+from examples.piper_pick_place.controller import PickPlaceController
+from examples.piper_pick_place.env_cfg import TOOL_Z, make_cfg
 from motrix_env_core.control import ControlLoop
 from motrix_env_core.manager.env import ManagerBasedEnv
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
@@ -66,11 +66,11 @@ def main() -> None:
             planner = MotrixSimMotionPlanner(
                 backend,
                 robot="robot",
-                end_link="hand",
-                gripper_links=("left_finger", "right_finger", "hand"),
-                tool_offset=(0, 0, 0.103, 0, 0, 0, 1),
+                end_link="link6",
+                gripper_links=("link7", "link8", "link6"),
+                tool_offset=(0, 0, TOOL_Z, 0, 0, 0, 1),
                 # Deterministic search for this scene, with clearance for tracking error.
-                seed=87,
+                seed=42,
                 max_velocity=0.75,
             )
         controller = PickPlaceController(env.cfg.ctrl_dt, planner)

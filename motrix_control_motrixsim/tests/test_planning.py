@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
-from motrix_robots.franka import FrankaPanda
+from motrix_robots.piper import ARM_JOINTS, PiperArm
 from motrixsim import planner as sdk
 
 from motrix_control.planning import JointGoal, Payload, PlanRequest, PoseGoal
@@ -21,20 +21,20 @@ pytestmark = pytest.mark.integration
 
 
 def test_planner_rejects_ambiguous_world() -> None:
-    backend = MotrixSimBackend(SceneCfg(objs=SceneObjsCfg(robot=FrankaPanda())), SimCfg(), 2)
+    backend = MotrixSimBackend(SceneCfg(objs=SceneObjsCfg(robot=PiperArm())), SimCfg(), 2)
     with pytest.raises(ValueError, match="num_envs=1"):
-        MotrixSimMotionPlanner(backend, robot="robot", end_link="hand")
+        MotrixSimMotionPlanner(backend, robot="robot", end_link="link6")
 
 
 def test_failed_payload_request_does_not_leak_into_next_plan() -> None:
-    from examples.franka_pick_place.env_cfg import make_cfg
+    from examples.piper_pick_place.env_cfg import make_cfg
 
     cfg = make_cfg()
-    cfg.scene.objs.robot.prefix = "panda_"
+    cfg.scene.objs.robot.prefix = "arm_"
     cfg.scene.objs.ball.prefix = "object_"
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
     with patch.object(sdk, "MotionPlanner") as factory:
-        planner = MotrixSimMotionPlanner(backend, robot="robot", end_link="hand", gripper_links=("left_finger",))
+        planner = MotrixSimMotionPlanner(backend, robot="robot", end_link="link6", gripper_links=("link7",))
     native = factory.return_value
     native.plan.side_effect = [
         RuntimeError("interrupted"),
@@ -42,9 +42,9 @@ def test_failed_payload_request_does_not_leak_into_next_plan() -> None:
     ]
     payload = Payload("ball", (0.0, 0.0, 0.1), (0.0, 0.0, 0.0, 1.0))
     with pytest.raises(RuntimeError, match="interrupted"):
-        planner.plan(PlanRequest(JointGoal((0.0,) * 7), payload))
+        planner.plan(PlanRequest(JointGoal((0.0,) * len(ARM_JOINTS)), payload))
     _, body, mount, ignored, offset = native.attach_body.call_args.args
-    assert (body, mount, ignored) == ("object_ball", "panda_hand", ("panda_left_finger",))
+    assert (body, mount, ignored) == ("object_ball", "arm_link6", ("arm_link7",))
     assert offset == pytest.approx((*payload.position, *payload.orientation))
     native.detach_body.assert_called_once()
     result = planner.plan(PlanRequest(PoseGoal((0.3, 0.1, 0.2), (1.0, 0.0, 0.0, 0.0))))
@@ -53,18 +53,21 @@ def test_failed_payload_request_does_not_leak_into_next_plan() -> None:
 
 
 def test_native_plans_start_at_current_joints_without_moving_the_robot() -> None:
-    from examples.franka_pick_place.env_cfg import ARM, HOME, make_cfg
+    from examples.piper_pick_place.env_cfg import FINGERS, HOME, OPEN, make_cfg
 
     cfg = make_cfg()
     backend = MotrixSimBackend(cfg.scene, cfg.sim, 1)
-    planner = MotrixSimMotionPlanner(backend, robot="robot", end_link="hand")
-    joints = JointSelector(names=ARM)
-    reset = backend.compile_writes({"arm": joints.write.position}, reset=True)
+    planner = MotrixSimMotionPlanner(backend, robot="robot", end_link="link6")
+    joints = JointSelector(names=ARM_JOINTS)
+    reset = backend.compile_writes(
+        {"arm": joints.write.position, "fingers": JointSelector(names=FINGERS).write.position}, reset=True
+    )
     read = backend.compile_reads({"arm": joints.position})
     for displacement in (0.1, -0.1):
         start = torch.tensor(HOME)
         start[0] += displacement
         reset.buffer("arm").copy_(start)
+        reset.buffer("fingers").copy_(torch.tensor([OPEN, -OPEN]))
         reset.execute()
         result = planner.plan(PlanRequest(JointGoal(HOME)))
         trajectory = result.trajectory

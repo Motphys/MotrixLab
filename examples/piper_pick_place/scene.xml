@@ -1,0 +1,49 @@
+<mujoco model="Piper transfer station">
+  <default>
+    <default class="trim">
+      <geom type="box" contype="0" conaffinity="0"/>
+    </default>
+  </default>
+  <asset>
+    <material name="deck" rgba="0.31 0.38 0.45 1" roughness="0.72"/>
+    <material name="graphite" rgba="0.09 0.14 0.21 1" metallic="0.3" roughness="0.48"/>
+    <material name="rim" rgba="0.48 0.60 0.7 1" metallic="0.5" roughness="0.4"/>
+    <material name="pickup" rgba="0.22 0.71 1 1" roughness="0.55"/>
+    <material name="drop" rgba="0.10 0.96 0.69 1" roughness="0.55"/>
+    <material name="hazard" rgba="1 0.70 0.15 1" roughness="0.48"/>
+  </asset>
+  <worldbody>
+    <!-- Only the tabletop and divider participate in contact. -->
+    <geom class="trim" pos="0 0 -0.11" size="5 5 0.005" rgba="0.135 0.175 0.225 1"/>
+    <geom class="trim" pos="0.21 0 -0.071" size="0.30 0.32 0.034" material="graphite"/>
+    <geom class="trim" pos="0.21 0 -0.035" size="0.326 0.346 0.004" material="rim"/>
+    <geom name="table" type="box" pos="0.21 0 -0.016" size="0.325 0.345 0.016" material="deck"/>
+    <geom class="trim" type="cylinder" pos="0 0 0" size="0.083 0.001" material="rim"/>
+    <geom class="trim" type="cylinder" pos="0 0 0" size="0.079 0.002" material="graphite"/>
+
+    <!-- Side rails and fasteners along the two edges of the workbench. -->
+    <replicate count="2" offset="0 0.628 0">
+      <geom class="trim" pos="0.21 -0.314 0" size="0.303 0.007 0.0006" material="graphite"/>
+      <geom class="trim" pos="0.21 -0.314 0" size="0.264 0.001 0.001" material="rim"/>
+      <replicate count="2" offset="0.572 0 0">
+        <geom class="trim" type="cylinder" pos="-0.076 -0.314 0" size="0.005 0.0015" material="rim"/>
+        <geom class="trim" type="cylinder" pos="-0.076 -0.314 0" size="0.0025 0.002" material="graphite"/>
+      </replicate>
+    </replicate>
+
+    <!-- Concentric markings stay flush with the support surface. -->
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.072 0.0005" material="pickup"/>
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.065 0.0010" material="graphite"/>
+    <geom class="trim" type="cylinder" pos="0.345 -0.155 0" size="0.037 0.0015" material="pickup"/>
+    <geom class="trim" type="cylinder" pos="0.345 0.155 0" size="0.072 0.0005" material="drop"/>
+    <geom class="trim" type="cylinder" pos="0.345 0.155 0" size="0.065 0.0010" material="graphite"/>
+    <geom name="target" class="trim" type="cylinder" pos="0.345 0.155 0" size="0.037 0.0015" material="drop"/>
+
+    <geom name="divider" type="box" pos="0.345 0 0.055" size="0.115 0.015 0.055" material="graphite"/>
+    <geom class="trim" pos="0.345 0 0.105" size="0.1152 0.0152 0.0052" material="hazard"/>
+    <geom class="trim" pos="0.345 0 0.005" size="0.1152 0.0152 0.005" material="rim"/>
+    <replicate count="7" offset="0.03 0 0">
+      <geom class="trim" pos="0.255 0 0.1103" size="0.006 0.014 0.0002" quat="0.965926 0 0 0.258819" material="graphite"/>
+    </replicate>
+  </worldbody>
+</mujoco>
