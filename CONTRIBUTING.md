@@ -214,7 +214,13 @@ prek install
 prek run --all-files
 ```
 
-The hooks run Copywrite, Ruff, and dprint. For individual checks, use:
+The `copyright-headers` hook keeps Motphys source headers and project license
+notices at the fixed year `2025`. Use `Copyright Motphys Technology Co., Ltd. 2025`
+and `SPDX-License-Identifier: Apache-2.0` in source comments. Preserve third-party
+attributions and licenses. Run `prek run copyright-headers --all-files` to check
+the notices. The hook also adds missing headers to new source files.
+
+For individual code checks, use:
 
 ```bash
 ruff check .
