@@ -1,6 +1,6 @@
 <mujoco model="Ball">
   <asset>
-    <material name="tangerine" rgba="1 0.34 0.05 1" roughness="0.32"/>
+    <material name="tangerine" rgba="1 0.34 0.05 1" roughness="0.44"/>
   </asset>
   <worldbody>
     <body name="ball">

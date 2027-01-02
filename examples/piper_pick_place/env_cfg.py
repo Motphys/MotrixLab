@@ -39,9 +39,8 @@ HOME = (-0.422246, 1.70, -1.55, 0.0, 1.13, 0.0)
 @configclass(kw_only=True)
 class PickPlaceObjects(SceneObjsCfg):
     ball: BodyCfg
-    key: LightCfg = LightCfg(direction=(-0.6, 0.55, -1), color=(1.0, 0.94, 0.86), illuminance=4900)
     fill: LightCfg = LightCfg(
-        direction=(0.7, -0.5, -0.6), color=(0.56, 0.78, 1.0), illuminance=1650, cast_shadows=False
+        direction=(0.4, -0.6, -0.65), color=(0.75, 0.86, 1.0), illuminance=1500, cast_shadows=False
     )
 
 
@@ -120,12 +119,12 @@ def make_cfg() -> ManagerBasedEnvCfg:
             file=HERE / "scene.xml",
             objs=PickPlaceObjects(robot=robot, ball=ball),
             visual=SceneVisualCfg(
-                ambient_light_brightness=430,
+                ambient_light_brightness=460,
                 head_light_luminous_power=180,
-                ambient_light_color=(0.45, 0.56, 0.75),
+                ambient_light_color=(0.59, 0.62, 0.67),
                 tone_mapping="aces",
             ),
-            system_camera=SystemCameraCfg(lookat=(0.245, 0, 0.09), distance=1.14, elevation=-32, azimuth=160),
+            system_camera=SystemCameraCfg(lookat=(0.245, 0, 0.09), distance=1.17, elevation=-32, azimuth=160),
         ),
         sim=SimCfg(dt=0.002),
         ctrl_dt=0.01,

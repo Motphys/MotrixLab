@@ -14,6 +14,10 @@ at the blue marker, clears the striped divider, and releases the ball at the gre
 The two finger slides use opposite signed position targets for the same opening.
 No training or policy file is needed.
 
+The scene reuses the repository's [wood textures](../../motrix_envs/src/motrix_envs/manipulation/franka_open_cabinet/xmls/assets/)
+from Git LFS. The mounting plate and divider provide the static contact surfaces.
+The cables, control box and red push button are visual details only. The button has no control function.
+
 The default route uses fixed joint keyframes. The second command uses MotrixSim 1.1.1 to plan
 the transfer between two low poses. The controller measures the ball pose relative to the hand
 after lift. The adapter attaches the ball only for the duration of the planning query.
