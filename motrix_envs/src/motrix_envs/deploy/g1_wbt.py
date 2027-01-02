@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Compile G1 WBT config and one motion clip without constructing an environment."""

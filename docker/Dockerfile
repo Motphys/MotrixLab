@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7-labs
 
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 # Build from the repository root so the workspace manifests and Git LFS assets
 # are part of the context:

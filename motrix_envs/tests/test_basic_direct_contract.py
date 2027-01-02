@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2027
+# Copyright Motphys Technology Co., Ltd. 2025
 # SPDX-License-Identifier: Apache-2.0
 
 """Contract tests for the basic DirectRLEnv step pipeline.
