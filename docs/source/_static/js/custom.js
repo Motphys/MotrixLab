@@ -1,5 +1,5 @@
 /**
- * Copyright Motphys Technology Co., Ltd. 2025, 2026
+ * Copyright Motphys Technology Co., Ltd. 2025, 2027
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -109,6 +109,60 @@ function setupWbtVideoDialog() {
     dialog.addEventListener("close", restoreInlineVideo);
 }
 
+function setupWujiComparison() {
+    const figure = document.querySelector(".wuji-results figure");
+    if (!figure || typeof HTMLDialogElement === "undefined" || !HTMLDialogElement.prototype.showModal) {
+        return;
+    }
+
+    const image = figure.querySelector("img");
+    const labels = document.documentElement.lang.startsWith("zh")
+        ? { close: "关闭大图", fit: "查看全图", zoom: "放大细节" }
+        : { close: "Close image", fit: "Fit to window", zoom: "Zoom in" };
+    const dialog = document.createElement("dialog");
+    dialog.id = "wuji-comparison";
+    dialog.className = "training-curve-dialog";
+    dialog.setAttribute("aria-label", image.alt);
+
+    const closeButton = document.createElement("button");
+    closeButton.className = "training-curve-dialog-close";
+    closeButton.type = "button";
+    closeButton.dataset.trainingCurveClose = "";
+    closeButton.setAttribute("aria-label", labels.close);
+    closeButton.textContent = "×";
+
+    const viewport = document.createElement("div");
+    viewport.append(image.cloneNode());
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "wuji-fit";
+    toggle.textContent = labels.fit;
+    toggle.addEventListener("click", function () {
+        const fit = viewport.classList.toggle("fit");
+        toggle.textContent = fit ? labels.zoom : labels.fit;
+    });
+    dialog.append(closeButton, toggle, viewport);
+    document.body.append(dialog);
+
+    // Keep the figure and caption links usable without JavaScript.
+    figure.querySelectorAll("a").forEach(function (link) {
+        if (link.href !== image.src) {
+            return;
+        }
+        link.setAttribute("aria-haspopup", "dialog");
+        link.addEventListener("click", function (event) {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+                return;
+            }
+            event.preventDefault();
+            viewport.classList.remove("fit");
+            toggle.textContent = labels.fit;
+            dialog.showModal();
+            viewport.scrollTo(0, 0);
+        });
+    });
+}
+
 function setupTrainingCurveDialogs() {
     document.querySelectorAll("[data-wbt-curve-dialog], [data-training-curve-dialog]").forEach(function (trigger) {
         const dialogId = trigger.dataset.trainingCurveDialog || trigger.dataset.wbtCurveDialog;
@@ -140,5 +194,6 @@ document.addEventListener("DOMContentLoaded", function () {
         document.querySelectorAll("video").forEach(openVideoControls);
     }
     setupWbtVideoDialog();
+    setupWujiComparison();
     setupTrainingCurveDialogs();
 });

@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
 """Warp read, write, device and reset contracts."""
@@ -239,11 +239,11 @@ def test_warp_reads_and_writes_compose_in_caller_graph(selected):
 def test_model_and_partial_io_contracts(sim_device):
     if sim_device == "cpu":
         pytest.importorskip("motrix_env_motrixsim")
-    cfg = registry.make_env_config("dm-finger-spin", mode="play")
+    cfg = registry.make_env_config("acrobot", mode="play")
     device = torch.device(sim_device)
     with torch.device(device):
         backend = get_sim_backend_type("motrixsim" if device.type == "cpu" else "motrixsim-warp")(cfg.scene, cfg.sim, 4)
-    joints = ("hinge", "proximal")
+    joints = ("elbow", "shoulder")
     limits = DofPositionLimitsQuery()
     with torch.device("meta"):
         model = backend.compile_model((limits,))
@@ -270,7 +270,8 @@ def test_model_and_partial_io_contracts(sim_device):
         {
             "position": JointPositionQuery(selection=JointSelector(entity=None, names=joints)),
             "alias": JointPositionQuery(selection=JointSelector(entity=None, names=joints)),
-            "links": LinkPositionQuery(selection=LinkSelector(entity=None, names=("distal", "proximal"))),
+            "shoulder": JointPositionQuery(selection=JointSelector(entity=None, names=("shoulder",))),
+            "links": LinkPositionQuery(selection=LinkSelector(entity=None, names=("lower_arm", "upper_arm"))),
         }
     )
     read.execute()
@@ -288,6 +289,7 @@ def test_model_and_partial_io_contracts(sim_device):
     read.execute(ids)
     expected[ids] = compact
     torch.testing.assert_close(read["position"], expected)
+    torch.testing.assert_close(read["shoulder"], expected[:, 1:2])
     torch.testing.assert_close(read["links"][1:3], links_before[1:3])
     assert not torch.equal(read["links"][ids], links_before[ids])
 
@@ -308,13 +310,13 @@ def test_model_and_partial_io_contracts(sim_device):
         program.execute(torch.tensor([0, 0]))
     with pytest.raises(ValueError, match="duplicate"):
         backend.compile_reads(
-            {"position": JointPositionQuery(selection=JointSelector(entity=None, names=("hinge", "hinge")))}
+            {"position": JointPositionQuery(selection=JointSelector(entity=None, names=("elbow", "elbow")))}
         )
     with pytest.raises(ValueError, match="conflict"):
         backend.compile_writes(
             {
                 "a": JointPositionWrite(JointSelector(entity=None, names=joints)),
-                "b": JointPositionWrite(JointSelector(entity=None, names=("hinge",))),
+                "b": JointPositionWrite(JointSelector(entity=None, names=("elbow",))),
             }
         )
     with pytest.raises(ValueError, match="empty"):

@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
 """
@@ -16,13 +16,6 @@ from pathlib import Path
 # List of all available demo environments
 ALL_DEMOS = [
     "cartpole",
-    "dm-cheetah",
-    "dm-hopper-stand",
-    "dm-hopper-hop",
-    "dm-reacher",
-    "dm-stander",
-    "dm-walker",
-    "dm-runner",
     "bounce_ball",
     "go1-walk-flat",
     "go1-walk-rough",

@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
 """Contract tests for the basic DirectEnv step pipeline.
@@ -26,21 +26,9 @@ from motrix_env_core.array.env import ArrayEnvState, EnvObs
 _BASIC_ENVS = [
     "cartpole",
     "pendulum",
-    "point_mass",
     "acrobot",
     "bounce_ball",
-    "dm-cheetah",
-    "dm-hopper-stand",
-    "dm-humanoid-stand",
-    "dm-finger-spin",
-    "dm-finger-turn-easy",
-    "dm-lqr-2-1",
-    "dm-reacher",
-    "dm-manipulator-bring-ball",
     "stewart",
-    "dm-walker",
-    "dm-quadruped-walk",
-    "dm-quadruped-fetch",
 ]
 
 
@@ -79,20 +67,10 @@ def test_basic_env_step_and_auto_reset(env_name: str) -> None:
     num_envs = 2
     env = registry.make(env_name, num_envs=num_envs)
     rng = np.random.default_rng(0)
-    state = None
     # Enough steps that mid-episode auto-resets (partial rows) are exercised.
     for _ in range(5):
         state = env.step(_random_actions(env, rng))
         _assert_finite_state(state, num_envs, env.observation_spec.policy.space.shape)
-
-    assert state is not None
-    if env_name == "dm-manipulator-bring-ball":
-        assert env.sim_data["grasp_pos"].shape == (num_envs, 1, 3)
-        assert env.sim_data["grasp_quat"].shape == (num_envs, 1, 4)
-    elif env_name == "dm-quadruped-fetch":
-        assert env.sim_data["ball_geom_pos"].shape == (num_envs, 1, 3)
-    # All rows may legitimately terminate together; the contract is the finite
-    # post-step state and the observation refresh, not a particular termination pattern.
 
 
 @pytest.mark.parametrize("env_name", _BASIC_ENVS)
@@ -156,41 +134,6 @@ def test_compute_observation_reads_cache_without_executing(env_name: str) -> Non
     for key, value in reward_terms_before.items():
         assert key in observed.reward_terms
         torch.testing.assert_close(observed.reward_terms[key], value, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("env_name", ["dm-finger-spin", "dm-finger-turn-easy", "dm-manipulator-bring-ball"])
-def test_joint_observations_preserve_declared_named_order(env_name: str) -> None:
-    """Named reset channels and observations agree despite different tree orders."""
-    from motrix_env_core.sim.selection.joint import JointSelector
-    from motrix_env_core.sim.write import JointPositionWrite, JointVelocityWrite
-
-    env = registry.make(env_name, num_envs=2, headless=True)
-    env.reset()
-    if env_name == "dm-manipulator-bring-ball":
-        names = ("arm_root", "arm_shoulder", "arm_elbow", "arm_wrist", "finger", "fingertip", "thumb", "thumbtip")
-    else:
-        names = ("proximal", "distal", "hinge")
-    positions = torch.linspace(-0.2, 0.2, len(names)).expand(2, -1)
-    velocities = torch.linspace(0.3, 0.9, len(names)).expand(2, -1)
-    writes = env.sim.compile_writes(
-        {
-            "pos": JointPositionWrite(selection=JointSelector(entity=None, names=names)),
-            "vel": JointVelocityWrite(selection=JointSelector(entity=None, names=names)),
-        }
-    )
-    writes.buffer("pos").copy_(positions)
-    writes.buffer("vel").copy_(velocities)
-    writes.execute()
-    env.sim_data.execute()
-    env.compute_observation(env.state)
-    obs = env.state.obs.policy
-    if env_name == "dm-manipulator-bring-ball":
-        expected_pos = torch.stack((positions.sin(), positions.cos()), dim=-1).flatten(1)
-        torch.testing.assert_close(obs[:, :16], expected_pos)
-        torch.testing.assert_close(obs[:, 16:24], velocities)
-    else:
-        torch.testing.assert_close(obs[:, :2], positions[:, :2])
-        torch.testing.assert_close(obs[:, 4:7], velocities)
 
 
 @pytest.mark.parametrize("env_name", ["franka-open-cabinet", "rm65-open-cabinet"])

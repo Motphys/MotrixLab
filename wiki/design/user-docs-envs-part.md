@@ -24,7 +24,7 @@
 
 - 新增 `Envs` 一级导航、栏目首页和主题页；
 - 自动生成包含全部已注册 Env ID、描述和当前支持训练算法的 overview 表格；
-- 对现有 24 个 `demo/*.md` 页面建立完整主题归属；
+- 对现有 `demo/*.md` 页面建立完整主题归属；
 - 定义统一的环境页面内容模板；
 - 更新入门文档中指向“训练示例”的入口；
 - 中文和英文目录保持相同结构；
@@ -87,17 +87,9 @@ docs/source/<language>/user_guide/
 │   │   ├── pendulum.md
 │   │   └── stewart.md
 │   ├── dm_control/
-│   │   ├── index.md
-│   │   ├── dm_cheetah.md
-│   │   ├── dm_finger.md
-│   │   ├── dm_hopper.md
-│   │   ├── dm_humanoid.md
-│   │   ├── dm_lqr.md
-│   │   ├── dm_point_mass.md
-│   │   ├── dm_quadruped.md
-│   │   ├── dm_reacher.md
-│   │   ├── dm_walker.md
-│   │   └── bring_ball.md
+│   │   └── index.md
+│   ├── wuji/
+│   │   └── index.md
 │   ├── whole_body_tracking/
 │   │   ├── index.md
 │   │   ├── overview.md
@@ -133,7 +125,6 @@ docs/source/<language>/user_guide/
 环境按用户理解的任务主题组织，而不是严格照搬 `motrix_envs` 的 Python package：
 
 - `basic`：小型控制、平衡和系统稳定化任务，适合作为入门或算法验证环境；
-- `dm_control`：移植自 DeepMind Control Suite 的环境，便于按同一 benchmark 家族查找；
 - `whole_body_tracking`：由参考 motion 驱动的全身动作跟踪环境，包括 G1、Dex-EVT 和 K1 变体；
 - `humanoid_locomotion`：人形机器人的速度跟踪、平地移动和复杂地形移动环境；
 - `quadruped_locomotion`：四足机器人的速度跟踪、导航、粗糙地形和台阶环境；
@@ -141,20 +132,19 @@ docs/source/<language>/user_guide/
 
 每个 Env ID 有且只有一个主主题。跨主题的 Robot 复用和相近任务通过普通链接表达，不在多个 `toctree` 中重复收录同一个详情页面。WBT 的主主题由任务目标决定，因此 `g1-wbt-dance` 属于 Whole Body Tracking，而不是 Humanoid Locomotion。
 
-DeepMind Control Suite 的 Humanoid 和 Quadruped 仍归入 `dm_control`。它们用于 benchmark 兼容与算法验证，不与 G1、Dex-EVT、K1、Go1、Go2、ANYmal 等机器人任务混在 Humanoid/Quadruped Locomotion 主题中。
+环境概览为独立项目提供介绍页，展示代表性任务并链接到项目仓库。具体任务、安装说明和训练结果由 [DM Control for MotrixLab](https://github.com/Motphys/dm_control_suite_mxlab) 和 [Wuji MXLab](https://github.com/Motphys/wuji-mxlab) 等项目各自维护。
 
 ### 3.4 现有页面归类
 
 | 主题 | 现有页面或新增内容 |
 | --- | --- |
 | Basic | `acrobot`、`cartpole`、`pendulum`、`stewart` |
-| DM Control | `dm_walker`、`dm_cheetah`、`dm_hopper`、`dm_reacher`、`dm_lqr`、`dm_finger`、`dm_humanoid`、`dm_quadruped`、`dm_point_mass`、`bring_ball` |
 | Whole Body Tracking | 将现有 `tutorial/whole_body_tracking/` 整体迁入该主题，覆盖内置 G1、Dex-EVT、K1 任务、motion 格式和新增 WBT Task 流程 |
 | Humanoid Locomotion | `locomotion_unitree_g1`；后续补充 Dex-EVT、K1 环境页 |
 | Quadruped Locomotion | `locomotion_unitree_go1`、`locomotion_unitree_go1_rough_terrain`、`anymal_c`；后续补充 Go2 环境页 |
 | Manipulation | `bounce_ball`、`franka_lift_cube`、`franka_open_cabinet`、`rm65_open_cabinet`、`rm65_insert_peg`、`shadow_hand_repose` |
 
-`bring_ball` 归入 DM Control，因为用户首先需要识别其 benchmark 家族；`shadow_hand_repose` 归入 Manipulation，不为单个页面单独建立 Dexterous 主题。未来同类环境数量增加后，可以在不改变页面语义的前提下拆出新主题。
+`shadow_hand_repose` 归入 Manipulation，不为单个页面单独建立 Dexterous 主题。未来同类环境数量增加后，可以在不改变页面语义的前提下拆出新主题。
 
 三个机器人任务主题对应的主要 Env ID 为：
 
@@ -166,11 +156,11 @@ DeepMind Control Suite 的 Humanoid 和 Quadruped 仍归入 `dm_control`。它�
 
 ## 4. Envs 栏目首页
 
-`envs/index.md` 不是 24 个链接的简单列表，应承担环境发现入口的职责，包含以下内容：
+`envs/index.md` 是环境发现入口，包含以下内容：
 
 1. Environment、Robot 和 Training Task 的简短区别；
 2. 使用 `uv run --no-sync mxlab view env=<env-id>` 预览环境的统一方式；
-3. 六个环境主题的卡片入口；
+3. 各环境主题的卡片入口；
 4. 自动生成的 Env overview 表格；
 5. 指向环境开发教程、Robot 列表和训练教程的交叉链接。
 
@@ -184,7 +174,7 @@ overview 表格保留三个稳定字段：
 | Description | 对该 ID 所代表任务或变体的一句话描述 |
 | Training Algorithms | 该 Env 当前存在 Hydra Task 配方的 `rllib.algo` 集合 |
 
-表格按 Env ID 字典序排列，每个注册 ID 独占一行。多个 Env ID 可以共用同一个环境详情页，但 description 必须说明变体差异，例如 walk、run、rough terrain 或 WBT motion。表格枚举 registry 中全部公共内置 Env ID，不以现有 24 个详情页是否完整为过滤条件。
+表格按 Env ID 字典序排列，每个注册 ID 独占一行。多个 Env ID 可以共用同一个环境详情页，但 description 必须说明变体差异，例如平地、粗糙地形或不同 WBT motion。表格枚举 registry 中全部公共内置 Env ID，不以现有详情页是否完整为过滤条件。
 
 `Training Algorithms` 使用 Task 选项中的 `rllib.algo` 形式，例如 `skrl.ppo`、`rslrl.ppo` 和 `motrix.fastsac`。同一算法的 backend-specific Task，例如 `skrl.ppo.jax` 与 `skrl.ppo.torch`，在 overview 中合并为一个 `skrl.ppo`；overview 展示算法支持，不展开训练后端或同步/异步执行拓扑。一个 Env 没有任何 Task 配方时显示 `—`，不能因为某个 framework 全局注册了算法就声称该 Env 已支持训练。
 
@@ -288,13 +278,13 @@ Robot、训练教程、专题工作流或相近环境
 
 页面以环境语义为主体。训练命令用于验证环境可运行，但算法原理、超参数解释、checkpoint 管理和训练结果分析仍由训练教程负责。
 
-同一页面对应多个 Env ID 时，在“环境信息”中逐项列出各变体及差异。例如 `dm_quadruped` 页面可以同时描述 walk、run、escape 和 fetch，但不能只写一个模糊的总称。
+同一页面对应多个 Env ID 时，在“环境信息”中逐项列出各变体及差异。例如，Stewart 页面分别说明静态平衡和带平面扰动的变体。
 
 ## 7. 导航与链接规则
 
 ### 7.1 Toctree
 
-`user_guide/index.md` 使用带 `环境 / Environments` caption 的独立 `toctree`，直接收录环境概览和六个主题首页。`envs/index.md` 使用普通 Markdown 链接指向六个主题，不再建立第二层 `toctree`；各主题首页继续收录具体环境页面：
+`user_guide/index.md` 使用带 `环境 / Environments` caption 的独立 `toctree`，直接收录环境概览和各主题首页。`envs/index.md` 使用普通 Markdown 链接指向各主题，不再建立第二层 `toctree`；各主题首页继续收录具体环境页面：
 
 ```text
 user_guide/index
@@ -302,6 +292,7 @@ user_guide/index
     ├── envs/index（环境概览 / Environment Overview）
     ├── envs/basic/index
     ├── envs/dm_control/index
+    ├── envs/wuji/index
     ├── envs/whole_body_tracking/index
     ├── envs/humanoid_locomotion/index
     ├── envs/quadruped_locomotion/index
@@ -324,7 +315,7 @@ Robot 页面继续作为独立参考。环境页面只链接其使用的 Robot�
 
 ### 8.1 阶段 A：先整理目录与导航
 
-新增 `envs/index.md` 和六个主题首页，把现有 24 个 `demo/*.md` 页面移动到目标 `envs/<topic>/` 目录，并把现有 `tutorial/whole_body_tracking/` 整体迁到 `envs/whole_body_tracking/`。同步中英文 `toctree`、文档链接和 `literalinclude` 相对路径，同时从 `user_guide/index.md` 移除平铺的“训练示例”列表和 Tutorials 下的 WBT 入口。
+新增 `envs/index.md` 和各主题首页，把现有 `demo/*.md` 页面移动到目标 `envs/<topic>/` 目录，并把现有 `tutorial/whole_body_tracking/` 整体迁到 `envs/whole_body_tracking/`。同步中英文 `toctree`、文档链接和 `literalinclude` 相对路径，同时从 `user_guide/index.md` 移除平铺的“训练示例”列表和 Tutorials 下的 WBT 入口。
 
 该阶段只整理目录，不实现 overview 生成器。`envs/index.md` 预留生成区块 marker，后续脚本直接填充。
 
@@ -341,7 +332,7 @@ Robot 页面继续作为独立参考。环境页面只链接其使用的 Robot�
 3. G1 平地行走，验证 Humanoid Locomotion 页面；
 4. Go1 复杂地形，验证 Quadruped Locomotion 页面；
 5. Franka Lift Cube，验证 Manipulation 页面；
-6. DM Quadruped，验证一个页面包含多个 Env ID 的情况；
+6. Stewart，验证一个页面包含多个 Env ID 的情况；
 7. 其余页面按主题批量迁移。
 
 本阶段不要求所有页面拥有完全相同篇幅，但环境信息、Env ID、Observation、Action、Reward、Reset/Termination 和运行入口必须可定位。
@@ -350,7 +341,7 @@ Robot 页面继续作为独立参考。环境页面只链接其使用的 Robot�
 
 目录迁移会把页面 URL 从 `/user_guide/demo/<name>.html` 改为 `/user_guide/envs/<topic>/<name>.html`。对外发布该目录结构前，应为旧 URL 建立到新页面的显式重定向，并验证：
 
-- 24 个旧页面 URL 都有唯一目标；
+- 旧页面 URL 都有唯一目标；
 - 中文和英文构建使用相同的路径映射；
 - 重定向目标参与内部链接检查；
 - 不保留重复的旧正文页面。
@@ -398,9 +389,9 @@ Robot 页面继续作为独立参考。环境页面只链接其使用的 Robot�
 
 1. 用户指南侧栏在 Tutorials 之后显示独立的“环境 / Environments”入口；
 2. Whole Body Tracking、Humanoid Locomotion、Quadruped Locomotion 分别作为独立主题出现；
-3. 24 个现有环境页面全部且仅归入一个主主题；
+3. 现有环境页面全部且仅归入一个主主题；
 4. 用户从 `envs/index.md` 最多两次点击可到达任一环境页面；
-5. 根 `user_guide/index.md` 不再平铺 24 个页面；
+5. 根 `user_guide/index.md` 不再平铺所有页面；
 6. 首页 overview 表格由生成器产生，包含 Env ID、Description 和 Training Algorithms 三列，并覆盖 registry 中全部公共内置 Env ID；
 7. 每个 Env ID 的注册 provider docstring 都包含英文和中文 description；
 8. 环境、Robot 和 Training Task 的概念边界在首页明确说明；

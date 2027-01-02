@@ -25,6 +25,7 @@ _使用 MotrixLab 训练的 microduck 行走策略，由 MotrixRender 实时渲�
 - [主要特性](#主要特性)
 - [快速开始](#-快速开始)
 - [任务环境](#-任务环境)
+- [基于 MotrixLab 的项目](#-基于-motrixlab-的项目)
 - [内置机器人模型](#-内置机器人模型)
 - [项目组成](#-项目组成)
 - [参与贡献](#-参与贡献)
@@ -142,7 +143,7 @@ https://github.com/user-attachments/assets/4bcf3122-f135-44cb-a966-d2d8e84479da
 
 ## 🌍 任务环境
 
-MotrixLab 内置 50+ 个仿真环境，覆盖基础控制、四足、人形、全身动作跟踪、操作等类别。主要类别如下：
+MotrixLab 的内置仿真环境涵盖基础控制、四足与人形机器人运动、全身动作跟踪和物体操作。
 
 | 预览图 | 类别 | 示例环境 |
 | --- | --- | --- |
@@ -154,7 +155,16 @@ MotrixLab 内置 50+ 个仿真环境，覆盖基础控制、四足、人形、�
 mxlab view env=go2-walk-rough
 ```
 
-完整环境列表与各环境支持的训练算法见[环境总览](https://motrixlab.readthedocs.io/zh-cn/latest/user_guide/envs/index.html)。
+完整的内置环境列表与各环境支持的训练算法见[环境概览](https://motrixlab.readthedocs.io/zh-cn/latest/user_guide/envs/index.html)。
+
+## 🧩 基于 MotrixLab 的项目
+
+以下项目在独立仓库中维护环境和训练配置。运行任务前，请按对应仓库的说明安装依赖。
+
+| 项目仓库 | 代表任务 | 演示与结果 |
+| --- | --- | --- |
+| [DM Control for MotrixLab](https://github.com/Motphys/dm_control_suite_mxlab) | DeepMind Control Suite 中的双足行走、四足取物、机械臂搬球等任务 | [策略回放与训练曲线](https://motphys.github.io/dm_control_suite_mxlab/?lang=zh) |
+| [Wuji MXLab](https://github.com/Motphys/wuji-mxlab) | 在仿真中用 Wuji Hand 2 灵巧手完成多轴转笔和掌中方块旋转 | [策略回放与评估结果](https://motphys.github.io/wuji-mxlab/) |
 
 ## 🤖 内置机器人模型
 

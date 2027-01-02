@@ -1,0 +1,31 @@
+<mujoco model="zero_depth_contact">
+  <option timestep="0.01" iterations="200">
+    <flag gravity="disable"/>
+  </option>
+  <default>
+    <geom solimp="0.0001 0.9 0.01" solref=".02 1"/>
+    <joint axis="0 -1 0"/>
+  </default>
+  <worldbody>
+    <body pos="-.2 0 .4">
+      <joint name="proximal" damping="2.5" limited="true" range="-110 110" ref="-90"/>
+      <geom type="cylinder" fromto="0 -.033 0 0 .033 0" size=".034"/>
+      <geom type="capsule" size=".03" fromto="0 0 0 0 0 -.17"/>
+      <body pos="0 0 -.18">
+        <joint name="distal" damping="2.5" limited="true" range="-110 110"/>
+        <geom type="capsule" size=".028" fromto="0 0 0 0 0 -.16" contype="0" conaffinity="0"/>
+        <geom type="capsule" size=".03" fromto="0 0 -.13 0 0 -.161"/>
+      </body>
+    </body>
+    <body pos=".2 0 .4">
+      <joint frictionloss=".1" damping=".5"/>
+      <geom type="capsule" size=".04 .09" pos=".02 0 0"/>
+      <geom type="capsule" size=".04 .09" pos="-.02 0 0"/>
+      <geom type="cylinder" fromto="0 -.045 0 0 .045 0" size=".02"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor joint="proximal" gear="30"/>
+    <motor joint="distal" gear="15"/>
+  </actuator>
+</mujoco>

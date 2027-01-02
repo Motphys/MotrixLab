@@ -64,7 +64,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/franka_lift_cube.mp4
-:poster: _static/images/poster/franka_lift_cube.jpg
+:poster: _static/images/poster/franka-lift-cube.jpg
 :nocontrols:
 :autoplay:
 :playsinline:
@@ -78,7 +78,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/franka_open_cabinet.mp4
-:poster: _static/images/poster/franka_open_cabinet.jpg
+:poster: _static/images/poster/franka-open-cabinet.jpg
 :nocontrols:
 :autoplay:
 :playsinline:
@@ -92,49 +92,7 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 :::{grid-item-card}
 
 ```{video} _static/videos/anymal_c.mp4
-:poster: _static/images/poster/anymal_c.jpg
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-
-:::{grid-item-card}
-
-```{video} _static/videos/dm_walker.mp4
-:poster: _static/images/poster/dm_walker.jpg
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-
-:::{grid-item-card}
-
-```{video} _static/videos/dm_cheetah.mp4
-:poster: _static/images/poster/dm_cheetah.jpg
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-
-:::{grid-item-card}
-
-```{video} _static/videos/dm_hopper.mp4
-:poster: _static/images/poster/dm_hopper.jpg
+:poster: _static/images/poster/anymalc-walk-flat.jpg
 :nocontrols:
 :autoplay:
 :playsinline:
@@ -161,48 +119,8 @@ MotrixLab is a general-purpose machine learning architecture designed for robot 
 
 :::{grid-item-card}
 
-```{video} _static/videos/dm_humanoid_run.mp4
-:poster: _static/images/poster/dm_humanoid_run.jpg
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-
-:::{grid-item-card}
-
 ```{video} _static/videos/bounce_ball.mp4
 :poster: _static/images/poster/bounce_ball.jpg
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-:::{grid-item-card}
-
-```{video} _static/videos/dm_quadruped_fetch.mp4
-:poster: _static/images/poster/dm_quadruped_fetch.png
-:nocontrols:
-:autoplay:
-:playsinline:
-:muted:
-:loop:
-:width: 100%
-```
-
-:::
-:::{grid-item-card}
-
-```{video} _static/videos/dm_quadruped_run.mp4
-:poster: _static/images/poster/dm_quadruped_run.png
 :nocontrols:
 :autoplay:
 :playsinline:

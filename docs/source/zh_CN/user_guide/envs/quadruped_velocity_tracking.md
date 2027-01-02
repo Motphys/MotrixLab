@@ -76,7 +76,7 @@ MotrixLab 已为下列机器人提供平地和程序化粗糙高度场配置。�
 :::{div} task-table
 | Env ID | 机器人 | 地形 | 已提供的训练配置 | 训练曲线 |
 | --- | --- | --- | --- | --- |
-| `go1-walk-flat` | Unitree Go1 | 平地 | `rslrl.ppo`、`skrl.ppo` | — |
+| `go1-walk-flat` | Unitree Go1 | 平地 | `motrix.appo`、`rslrl.ppo`、`skrl.ppo` | — |
 | `go1-walk-rough` | Unitree Go1 | 程序化粗糙高度场 | `rslrl.ppo`、`skrl.ppo` | <button type="button" class="training-curve-thumbnail" data-training-curve-dialog="go1-walk-rough-curve" aria-label="放大 Unitree Go1 粗糙地形训练曲线"><img src="../../_static/images/performance/go1-walk-rough.svg" alt="Unitree Go1 粗糙地形 RSL-RL PPO 训练曲线" width="180"></button> |
 | `go2-walk-flat` | Unitree Go2 | 平地 | `motrix.fastsac`、`rslrl.ppo`、`skrl.ppo` | — |
 | `go2-walk-rough` | Unitree Go2 | 程序化粗糙高度场 | `motrix.fastsac`、`rslrl.ppo`、`skrl.ppo` | <button type="button" class="training-curve-thumbnail" data-training-curve-dialog="go2-walk-rough-curve" aria-label="放大 Unitree Go2 粗糙地形训练曲线"><img src="../../_static/images/performance/go2-walk-rough.svg" alt="Unitree Go2 粗糙地形 RSL-RL PPO 训练曲线" width="180"></button> |

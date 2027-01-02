@@ -12,8 +12,9 @@ from motrix_env_core import registry
 env = registry.make("cartpole", num_envs=1)
 ```
 
-The package includes the `basic`, `locomotion`, and `manipulation` environment families. Environment names used by
-training and playback commands remain unchanged.
+The package includes the `basic`, `locomotion`, and `manipulation` environment families.
+For DM Control Suite tasks, including `point_mass`, follow the setup instructions in
+[DM Control for MotrixLab](https://github.com/Motphys/dm_control_suite_mxlab#quick-start).
 
 Install the `deploy` extra to use the built-in deployment profile compilers with `mxlab export-deploy`:
 
@@ -46,9 +47,6 @@ Projects that only need the environment framework should install `motrix-env-cor
 ```python
 from motrix_env_core import EnvCfg, SceneCfg, configclass, registry
 ```
-
-Framework imports move to `motrix_env_core` or the `motrix_envs.core` facade. Concrete
-environment paths under `motrix_envs.basic`, `motrix_envs.locomotion`, and `motrix_envs.manipulation` remain stable.
 
 ## Registration
 

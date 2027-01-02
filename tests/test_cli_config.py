@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
 from pathlib import Path
@@ -50,14 +50,14 @@ def test_train_scalar_overrides():
     cfg = _compose(
         "train",
         [
-            "task=dm-walker/rslrl.ppo",
+            "task=cartpole/rslrl.ppo",
             "num_envs=4096",
             "seed=123",
             "logging.interval=20",
             "checkpoint.interval=50",
         ],
     )
-    assert cfg.task.env == "dm-walker"
+    assert cfg.task.env == "cartpole"
     assert cfg.task.rllib == "rslrl"
     assert cfg.task.algo == "ppo"
     assert cfg.num_envs == 4096

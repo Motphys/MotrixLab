@@ -308,7 +308,7 @@ mxlab deploy task=g1-wbt-dance/hardware \
 
 ## Reference Documentation
 
-- [MotrixLab Training Tutorial](../../../tutorial/basic_frame.md)
-- [Motrix Deploy Advanced Guide](../../../tutorial/advanced/motrix_deploy.md)
+- [MotrixLab Basic Framework](../../tutorial/basic_frame.md)
+- [Go2 Flat-Terrain Walking: From Training to Physical Deployment](../../tutorial/advanced/motrix_deploy.md)
 - [WBT Task Addition Guide](./adding_wbt_task.md)
-- [Unitree Deploy README](../../../../../../motrix_deploy_unitree/README.md)
+- [Unitree Deploy README](https://github.com/Motphys/MotrixLab/blob/main/motrix_deploy_unitree/README.md)

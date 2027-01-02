@@ -1,4 +1,4 @@
-# Copyright Motphys Technology Co., Ltd. 2025, 2026
+# Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
@@ -11,7 +11,7 @@ from motrix_env_core.array.env import EnvObs
 @pytest.mark.parametrize("num_envs", [1, 2])
 @pytest.mark.parametrize(
     "env_name",
-    ["point_mass", "stewart-static", "stewart", "stewart-disturb-xy", "franka-open-cabinet"],
+    ["stewart-static", "stewart", "stewart-disturb-xy", "franka-open-cabinet"],
 )
 def test_basic_environment_step_preserves_observation_contract(env_name: str, num_envs: int) -> None:
     env = registry.make(env_name, num_envs=num_envs)
