@@ -1,15 +1,15 @@
-# 编写 DirectEnv 环境
+# 编写 DirectRLEnv 环境
 
-`DirectEnv` 是 MotrixLab 的直接工作流前端：环境实现直接持有仿真后端接口 `SimBackend`（通过 `self.sim` 访问），
+`DirectRLEnv` 是 MotrixLab 的直接工作流前端：环境实现直接持有仿真后端接口 `SimBackend`（通过 `self.sim` 访问），
 在固定的生命周期钩子中实现动作施加、奖励、终止与观测。它适合任务逻辑高度定制、
 不需要 reward/observation/termination 逐项声明式组合的环境。
 
-本页先给出一个完整的最小示例建立整体印象，再逐层展开背后的概念；何时选择 DirectEnv
+本页先给出一个完整的最小示例建立整体印象，再逐层展开背后的概念；何时选择 DirectRLEnv
 而不是 Manager 工作流，见[环境构建总览](index.md)。
 ## 最小示例
 
 以内置 `cartpole` 环境为例（完整源码见 `motrix_envs/src/motrix_envs/basic/cartpole/`）。
-一个 DirectEnv 环境由**配置类**和**环境类**两部分组成，分别注册后即可训练和预览：
+一个 DirectRLEnv 环境由**配置类**和**环境类**两部分组成，分别注册后即可训练和预览：
 
 ```python
 import os
@@ -19,10 +19,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -39,7 +39,7 @@ _SIM_DATA_QUERIES = {
 
 @registry.envcfg("cartpole")
 @configclass
-class CartPoleEnvCfg(DirectEnvCfg):
+class CartPoleEnvCfg(DirectRLEnvCfg):
     """Move a cart to keep an inverted pendulum upright.
 
     zh_CN: 移动小车以保持倒立摆直立。
@@ -51,7 +51,7 @@ class CartPoleEnvCfg(DirectEnvCfg):
 
 
 @registry.env("cartpole")
-class CartPoleEnv(DirectEnv):
+class CartPoleEnv(DirectRLEnv):
     def __init__(self, cfg: CartPoleEnvCfg, num_envs=1, backend: str | None = None):
         super().__init__(cfg, num_envs, backend=backend)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
@@ -97,7 +97,6 @@ class CartPoleEnv(DirectEnv):
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState):
         self._ctrl_writes.buffer("ctrl").copy_(actions)
         self._ctrl_writes.execute()
-        return state
 
     def compute_transition(self, state: ArrayEnvState):
         self.sim_data.execute()
@@ -105,19 +104,18 @@ class CartPoleEnv(DirectEnv):
         cart_pos, angle = dof_pos[:, 0], dof_pos[:, 1]
         state.reward[:] = 1.0
         state.terminated[:] = angle.isnan() | (angle.abs() > 0.2) | (cart_pos < -0.8) | (cart_pos > 0.8)
-        return state
 
     def compute_observation(self, state: ArrayEnvState):
         obs = torch.cat([self.sim_data["dof_pos"], self.sim_data["dof_vel"]], dim=-1)
-        return state.replace(obs=obs)
+        state.obs.policy.copy_(obs)
 ```
 
 注册完成后，`mxlab view env=cartpole` 可以预览，按
 [Task 配置](../training/task_config.md)创建训练 Task 即可开始训练。
 
-从示例可以读出 DirectEnv 的三个核心要素：
+从示例可以读出 DirectRLEnv 的三个核心要素：
 
-1. **配置**继承 `DirectEnvCfg`，声明场景与任务参数；
+1. **配置**继承 `DirectRLEnvCfg`，声明场景与任务参数；
 2. **环境类**在构造函数中对 `self.sim` 编译查询与读写程序——这层边界见
    [SimBackend：与仿真器解耦](sim_backend.md)；
 3. **任务逻辑**写在 `_reset_idx` / `apply_action` / `compute_transition` / `compute_observation`
@@ -127,17 +125,17 @@ class CartPoleEnv(DirectEnv):
 
 ## 生命周期
 
-`DirectEnv` 继承 `ArrayEnv`，step / auto-reset / truncation 生命周期由基类管理，
+`DirectRLEnv` 继承 `ArrayRLEnv`，step / auto-reset / truncation 生命周期由基类管理，
 子类不要重复实现。`step(actions)` 的固定时序为，橙色标注的四个阶段
 就是 Direct 工作流需要填充的位置：
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-light.svg
-:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
+:alt: DirectRLEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-dark.svg
-:alt: DirectEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
+:alt: DirectRLEnv 单个控制步流水线：apply_action（hook）→ physics_step → compute_transition（hook）→ 截断判定 → auto-reset（_reset_idx(env_ids)）→ compute_observation（hook）
 :class: only-dark
 ```
 
@@ -164,7 +162,7 @@ class CartPoleEnv(DirectEnv):
 语义约定：
 
 - `terminated` 表示任务失败等回合终止条件；`truncated` 表示达到 `max_episode_steps`
-  的时间截断。两者由 `ArrayEnv` 合成 `done` 并触发 auto-reset。
+  的时间截断。两者由 `ArrayRLEnv` 合成 `done` 并触发 auto-reset。
   对于自动重置的行，`step()` 返回的 `state.obs` 是新回合的初始观测，不是上一回合的终点观测。
 - 动作、观测、奖励、终止标志与 reset 索引均使用 `torch.Tensor`；环境维度必须使用 Torch 批量张量操作，
   只有遍历固定数量的关节、脚或 term 时才允许普通循环。示例中的 NumPy 仅用于声明 Gym space 的 dtype 与无穷边界，
@@ -175,7 +173,7 @@ class CartPoleEnv(DirectEnv):
 
 ## 配置
 
-`DirectEnvCfg` 继承 `EnvCfg`，配置写成 `class MyEnvCfg(..., DirectEnvCfg)`。
+`DirectRLEnvCfg` 继承 `EnvCfg`，配置写成 `class MyEnvCfg(..., DirectRLEnvCfg)`。
 `EnvCfg` 提供以下公共字段：
 
 | 字段                  | 含义                                                                 |
@@ -194,7 +192,7 @@ class CartPoleEnv(DirectEnv):
 
 ## 环境注册
 
-DirectEnv 和 ManagerEnv 使用相同的注册机制：先用一致的 Env ID 注册配置与环境，
+DirectRLEnv 和 ManagerBasedRLEnv 使用相同的注册机制：先用一致的 Env ID 注册配置与环境，
 再发布注册回调，让已安装的应用能够发现它们。
 
 ### 注册配置与环境
@@ -203,7 +201,7 @@ DirectEnv 和 ManagerEnv 使用相同的注册机制：先用一致的 Env ID �
   `@registry.envcfg("name")` 注册，否则报错。
 - 配置注册对象可以是配置类，也可以是带返回类型标注的零参数 factory
   （适合返回经过定制的配置实例）。
-- registry 根据环境类的继承关系识别 Direct/Manager 工作流；`DirectEnv` 与 `ManagerEnv` 都使用 Torch 张量前端，
+- registry 根据环境类的继承关系识别 Direct/Manager 工作流；`DirectRLEnv` 与 `ManagerBasedRLEnv` 都使用 Torch 张量前端，
   不要手动指定前端类型。仿真后端通过 `sim` 选择，与前端张量类型无关。
 - 配置 docstring 的首行与 `zh_CN:` 行分别作为环境的英文、中文描述，
   展示在环境概览中。

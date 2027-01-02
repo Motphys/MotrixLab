@@ -5,7 +5,7 @@
 
 from collections.abc import Mapping
 
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
 
 
 def env_metric_values(metrics: CollectedMetrics, *, gauge_prefix: str = "") -> dict[str, float | MetricSummary]:

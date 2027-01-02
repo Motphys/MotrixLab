@@ -7,7 +7,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/peg_insert_scene_rm65.xml"
 
@@ -91,7 +91,7 @@ class PegInitConfig:
 @registry.envcfg("rm65_insert_peg")
 @registry.envcfg("peg-insert")
 @configclass
-class PegInsertEnvCfg(DirectEnvCfg):
+class PegInsertEnvCfg(DirectRLEnvCfg):
     """Control RM65 to grasp, align, and insert a peg into a socket.
 
     zh_CN: 控制 RM65 抓取插销、对准插座并完成插入。

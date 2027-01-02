@@ -5,7 +5,7 @@ import pytest
 from motrix_rl_appo.collector import CollectorReport
 from motrix_rl_appo.metrics import StageTimings, metric_values, timing_report
 
-from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.rl.metrics import CollectedMetrics
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.metric_buffer import env_metric_values

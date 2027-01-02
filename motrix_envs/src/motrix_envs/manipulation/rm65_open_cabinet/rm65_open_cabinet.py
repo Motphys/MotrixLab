@@ -6,10 +6,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim.model import BodyJointNamesQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.body import BodySelector
@@ -65,7 +65,7 @@ def _quat_similarity(q_current: torch.Tensor, q_target: torch.Tensor) -> torch.T
 
 
 @registry.env("rm65-open-cabinet")
-class RM65OpenCabinetEnv(DirectEnv):
+class RM65OpenCabinetEnv(DirectRLEnv):
     _cfg: RM65OpenCabinetEnvCfg
 
     def __init__(

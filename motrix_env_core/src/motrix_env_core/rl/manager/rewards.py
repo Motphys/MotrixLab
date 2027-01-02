@@ -17,6 +17,7 @@ from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
+from motrix_env_core.rl.manager.context import RLManagerContext
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def _validate_runtime(name: str, runtime: RewardRuntime) -> None:
     for hook, expected in ((runtime.compute, (ManagerContext,)), (runtime.reset, (ManagerContext, torch.Tensor))):
         params = tuple(inspect.signature(hook).parameters.values())
         hints = get_type_hints(hook, include_extras=True)
-        if tuple(hints.get(p.name) for p in params) != expected or any(
+        if tuple(hints.get(p.name) for p in params) not in (expected, (RLManagerContext, *expected[1:])) or any(
             p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for p in params
         ):
             raise TypeError(f"{context} {hook.__name__} must take annotated positional parameters {expected}.")

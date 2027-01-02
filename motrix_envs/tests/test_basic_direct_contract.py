@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2027
 # SPDX-License-Identifier: Apache-2.0
 
-"""Contract tests for the basic DirectEnv step pipeline.
+"""Contract tests for the basic DirectRLEnv step pipeline.
 
 Every basic Direct environment must follow the split:
 
@@ -20,9 +20,10 @@ import pytest
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState
 
-# One registered name per basic DirectEnv family.
+# One registered name per basic DirectRLEnv family.
 _BASIC_ENVS = [
     "cartpole",
     "pendulum",

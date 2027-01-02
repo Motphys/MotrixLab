@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""VecEnv wrapper for adapting ArrayEnv environments to RSLRL's VecEnv interface.
+"""VecEnv wrapper for adapting ArrayRLEnv environments to RSLRL's VecEnv interface.
 
 The environment exposes torch state and consumes torch actions; the adapter
 only moves tensors onto the training device as it converts between the
@@ -12,12 +12,13 @@ import torch
 from rsl_rl.env.vec_env import VecEnv
 from tensordict import TensorDict
 
-from motrix_env_core.array.env import ArrayEnv, EnvObs
+from motrix_env_core.observations import EnvObs
 from motrix_env_core.renderer import RenderConfig, create_renderer
+from motrix_env_core.rl.env import ArrayRLEnv
 
 
 class RslrlEnvWrap(VecEnv):
-    """Adapter class that wraps ArrayEnv environments to RSLRL's VecEnv interface.
+    """Adapter class that wraps ArrayRLEnv environments to RSLRL's VecEnv interface.
 
     RSLRL expects a VecEnv interface with specific methods for stepping,
     resetting, and accessing observations. This adapter converts between the
@@ -25,7 +26,7 @@ class RslrlEnvWrap(VecEnv):
     onto the training device.
     """
 
-    def __init__(self, env: ArrayEnv, device: torch.device, render: RenderConfig | None = None):
+    def __init__(self, env: ArrayRLEnv, device: torch.device, render: RenderConfig | None = None):
         """Initialize the VecEnv adapter.
 
         Args:

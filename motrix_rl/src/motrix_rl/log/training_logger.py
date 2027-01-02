@@ -17,7 +17,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from motrix_env_core.metrics import MetricSummary
+from motrix_env_core.rl.metrics import MetricSummary
 from motrix_rl.log.accumulator import MetricAccumulator, Reduction
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.schedule import IterationLogSchedule

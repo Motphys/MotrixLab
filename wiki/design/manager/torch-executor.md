@@ -2,7 +2,7 @@
 
 ## 摘要
 
-本文定义 `ManagerEnv` 的数值执行器：通用 Torch 批量执行器
+本文定义 `ManagerBasedRLEnv` 的数值执行器：通用 Torch 批量执行器
 （`motrix_env_core.manager.executor.TorchManagerExecutor`）。resolver
 （`motrix_env_core.manager.resolver.ManagerProgramResolver`）把 manager 配置
 解析为 read plan / layout / ManagerContext / typed term calls 等执行元数据，Torch 执行器
@@ -33,7 +33,7 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
 仅包含 step 求值和观测调用，不重复解析或保存 reset hooks/calls。
 
 
-- `ManagerEnv` 组装常驻 `ManagerContext`，持有状态与 manager 的生命周期；context 的 action、command、metric
+- `ManagerBasedRLEnv` 组装常驻 `ManagerContext`，持有状态与 manager 的生命周期；context 的 action、command、metric
   映射构建后 key 固定，数值调用只读条目或原地更新 Tensor。`ManagerContext.__post_init__` 在构造边界一次性校验 leaves。
 - `ManagerProgramResolver` 借用显式传入的 read views、Query 路由与模型值绑定；build/reset 解析接收
   context、terms、配置和 action layout，不持有环境。它构造 `ManagerLayout` 与 typed call records，
@@ -41,7 +41,7 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
   与全部奖励的 `rewards` 分开保存，均使用 `TermCall`。`TerminationTermCall` 只额外记录 `time_out`。
 - `TorchManagerExecutor` 消费 program、权重及 ActionManager、EventManager、ObservationManager，不持有环境；执行 term 调度，所有写入落回
   host 持有的 Torch 张量缓冲（reward terms/masks/obs/command state/metrics），
-  `ManagerEnv` 的公共 API 与状态面保持不变。
+  `ManagerBasedRLEnv` 的公共 API 与状态面保持不变。
 
 ## 执行器行为
 
@@ -55,9 +55,9 @@ interval 写入不隐式 refresh，action/step 的 Query 仍读取最近一次 r
 - RNG：term 使用 `ctx.rand.uniform(shape)` / `ctx.rand.uniform_like(tensor)`。
   `RandomSource()` 无构造参数、不持有 generator，分别直接封装 `torch.rand` 与
   `torch.rand_like`，消费相应设备的默认 Torch 随机流；不提供实例或用途隔离。
-  训练入口负责根 seed，ManagerEnv 构造不调用 `torch.manual_seed`。
+  训练入口负责根 seed，ManagerBasedRLEnv 构造不调用 `torch.manual_seed`。
 - 随机算子编译：没有 `@torch.compiler.disable` 边界。Torch 2.7 数值实验已验证
-  该入口可由 `fullgraph=True` trace，但不据此承诺整个 ManagerEnv fullgraph 编译成功，
+  该入口可由 `fullgraph=True` trace，但不据此承诺整个 ManagerBasedRLEnv fullgraph 编译成功，
   也不把微基准当作整环境吞吐或 CUDA graph capture 兼容性的证明。
 - 常驻 context：prephysics/evaluate/observe/reset 共用 `ManagerContext`，observe 不替换随机流。
   simulator-backed tensor 视图由 read program 原地重写 arena 保持有效，term 实例

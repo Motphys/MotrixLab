@@ -10,7 +10,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import MjcfFileCfg, SceneCfg, SceneObjsCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/xmls/mjx_scene.xml"
 
@@ -59,7 +59,7 @@ class Asset:
 
 @registry.envcfg("franka-lift-cube")
 @configclass
-class FrankaLiftCubeEnvCfg(DirectEnvCfg):
+class FrankaLiftCubeEnvCfg(DirectRLEnvCfg):
     """Control a Franka arm to grasp and lift a cube.
 
     zh_CN: 控制 Franka 机械臂抓取并抬升立方体。

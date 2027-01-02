@@ -102,15 +102,15 @@ def test_actor_loss_uses_supplied_goal_sequence() -> None:
 
 def test_actor_loss_uses_configured_reward_term_and_preserves_action_gradients() -> None:
     from motrix_env_core.manager.context import ManagerContext
-    from motrix_env_core.manager.resolver import ManagerTermResolver
-    from motrix_env_core.manager.rewards import RewardTerm
+    from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+    from motrix_env_core.rl.manager.rewards import RewardTerm
 
     pi, models, task, cfg, _ = actor_inputs("cpu")
 
     def reward(ctx: ManagerContext) -> torch.Tensor:
         return ctx.actions["velocity"].current().sum(-1) + 3
 
-    task.heads.reward_call = ManagerTermResolver().resolve_reward("configured", RewardTerm(reward))
+    task.heads.reward_call = RLManagerTermResolver().resolve_reward("configured", RewardTerm(reward))
     module = ActorLoss(pi, models, task, cfg)
     state = torch.zeros(3, task.world_state.size)
     frame = torch.zeros(3, dtype=torch.long)

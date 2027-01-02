@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 import torch.utils.tensorboard
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.training_logger import TrainingLogger

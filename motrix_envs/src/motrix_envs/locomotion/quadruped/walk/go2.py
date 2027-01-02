@@ -1,25 +1,26 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Go2 walking presets override complete shared Manager configurations."""
+"""Go2 flat-ground control and walking training configurations."""
 
 from copy import deepcopy
 
 from motrix_robots.unitree import UnitreeGo2Robot
 
 from motrix_env_core import registry
-from motrix_env_core.config.scene import FlatTerrainCfg, HFieldTerrainCfg, KeyPoseCfg
+from motrix_env_core.config.scene import FlatTerrainCfg, HFieldTerrainCfg, KeyPoseCfg, SystemCameraCfg
 from motrix_env_core.config.scene.actuator import PositionActuatorCfg
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.events import FuncEventCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg
-from motrix_env_core.mdp.terminations import colliding_termination
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
+from motrix_env_core.rl.mdp.terminations import colliding_termination
 from motrix_env_core.sim.selection.geom import GeomPairSelector
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.config.scene import StandardSceneObjsCfg
 from motrix_envs.locomotion.quadruped.walk.cfg import (
     QuadrupedSceneCfg,
     QuadrupedWalkCfg,
+    QuadrupedWalkControlCfg,
     QuadrupedWalkTerrainSceneAssetsCfg,
 )
 from motrix_envs.locomotion.quadruped.walk.mdp.events import randomize_walk_base_mass
@@ -49,19 +50,31 @@ def _flat_robot() -> UnitreeGo2Robot:
     return robot
 
 
+def _flat_scene() -> QuadrupedSceneCfg:
+    return QuadrupedSceneCfg(
+        objs=StandardSceneObjsCfg(
+            floor=FlatTerrainCfg(material="mat_ground", friction=(0.6, 0.005, 0.0001)), robot=_flat_robot()
+        ),
+    )
+
+
+def make_go2_control_cfg() -> QuadrupedWalkControlCfg:
+    """Start standing on flat ground and hold each external velocity command until changed."""
+    cfg = QuadrupedWalkControlCfg(scene=_flat_scene())
+    velocity = cfg.commands["velocity"].velocity
+    velocity.standing_probability = 1.0
+    velocity.resampling_seconds_range = None
+    cfg.scene.system_camera = SystemCameraCfg(lookat=(0.0, 0.0, 0.3), distance=2.0, elevation=-21, azimuth=135)
+    return cfg
+
+
 @registry.envcfg("go2-walk-flat")
 def make_go2_walk_flat_cfg() -> QuadrupedWalkCfg:
     """Track walking commands with Unitree Go2 on flat ground.
 
     zh_CN: 控制 Unitree Go2 在平地上跟踪行走指令。
     """
-    cfg = QuadrupedWalkCfg(
-        scene=QuadrupedSceneCfg(
-            objs=StandardSceneObjsCfg(
-                floor=FlatTerrainCfg(material="mat_ground", friction=(0.6, 0.005, 0.0001)), robot=_flat_robot()
-            ),
-        )
-    )
+    cfg = QuadrupedWalkCfg(scene=_flat_scene())
     # Keep reset poses near the walking stance while retaining per-joint variation.
     cfg.events["reset_state"].params["joint_pos_scale_range"] = (0.8, 1.2)
     base = LinkSelector(names="base")
@@ -103,5 +116,5 @@ def make_go2_walk_rough_cfg() -> QuadrupedWalkCfg:
     return cfg
 
 
-registry.env("go2-walk-flat")(ManagerEnv)
-registry.env("go2-walk-rough")(ManagerEnv)
+registry.env("go2-walk-flat")(ManagerBasedRLEnv)
+registry.env("go2-walk-rough")(ManagerBasedRLEnv)

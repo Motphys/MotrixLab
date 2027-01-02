@@ -11,13 +11,13 @@ MotrixSim Warp 后端通过 `motrixsim-gpu` 在 NVIDIA CUDA 设备上执行物�
 ### 1.1 单一设备不变量（Single-Device Invariant）
 
 - 后端按名称注册。训练侧根据 collector topology 放置环境，在构造与 rollout 的生命周期入口建立局部设备上下文。
-- `ArrayEnv`（含 `DirectEnv` 与 `ManagerEnv`）通过 `self.device` 暴露配置的 `torch.device`。环境生命周期张量、Manager 上下文与持久状态、动作输入、观测输出以及物理后端数据均驻留在同一 `self.device` 上，不拆分独立的“物理设备 vs 前端张量设备”双轴。
+- `ArrayRLEnv`（含 `DirectRLEnv` 与 `ManagerBasedRLEnv`）通过 `self.device` 暴露配置的 `torch.device`。环境生命周期张量、Manager 上下文与持久状态、动作输入、观测输出以及物理后端数据均驻留在同一 `self.device` 上，不拆分独立的“物理设备 vs 前端张量设备”双轴。
 - `registry.make(..., sim=..., sim_device=...)` 与 `registry.resolve(..., sim=..., sim_device=...).make()` 在解析出的 Torch 设备上下文中执行完整的环境构造函数。直接使用环境类时，可用 `EnvBuildSpec(MyEnv, cfg, sim=...).make()` 进入相同的构造入口。[环境注册入口](../../motrix_env_core/src/motrix_env_core/registry.py)
 - 使用 `registry.make(...)` 或 `spec.make(...)` 创建环境。调用方用 `with env.device_context():` 覆盖初始化、仿真交互和渲染器关闭。异步 collector 持有整个采集阶段的设备上下文，同进程交替仿真与学习的 trainer 或 adapter 在仿真执行段进入该作用域。
 
 ### 1.2 统一后端配置与工厂派发
 
-- `EnvCfg` 基类统一定义 `backend: str | None = None`。`DirectEnv` 与 `ManagerEnv` 优先使用显式名称，其次使用 `cfg.backend`。两者都省略时使用注册的默认后端。
+- `EnvCfg` 基类统一定义 `backend: str | None = None`。`DirectRLEnv` 与 `ManagerBasedRLEnv` 优先使用显式名称，其次使用 `cfg.backend`。两者都省略时使用注册的默认后端。
 - `motrix_env_core.sim.registry` 提供单点后端类解析入口：
 
 ```python
@@ -33,7 +33,7 @@ def get_sim_backend_type(name: str) -> type[SimBackend]: ...
 
 Warp 包的 `runtime.py` 管理场景、流和物理步，并为每次读写编译建立设备和物理流作用域。`compiler.py` 构建 GPU 模型，`sim_data.py` 和 `write_compiler.py` 分别将声明绑定为独立的设备读写程序。CPU 和 Warp 复用 `motrix_env_motrixsim_common` 的主机侧场景、模型解析和渲染实现。
 
-任务与前端层保持统一的声明式接口（`SimDataQuery`、`ModelQuery`、`SimWrite`、`EventTerm(mode="sim_reset")` 及 `DirectEnv` 生命周期钩子），底层物理后端按设备内存形态采用各自的原生执行模型：
+任务与前端层保持统一的声明式接口（`SimDataQuery`、`ModelQuery`、`SimWrite`、`EventTerm(mode="sim_reset")` 及 `DirectRLEnv` 生命周期钩子），底层物理后端按设备内存形态采用各自的原生执行模型：
 
 | 维度 | CPU 后端（`MotrixSimBackend`） | Warp 后端（`MotrixSimWarpBackend`） |
 | :--- | :--- | :--- |

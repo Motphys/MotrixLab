@@ -1,6 +1,6 @@
 # Environments
 
-A MotrixLab Environment is a simulation task created through the Env Registry. It owns the scene, observations, actions, rewards, termination, and reset behavior. Environments are separate from reusable Robot models and from Training Tasks that select training algorithms and parameters.
+A MotrixLab Environment is a simulation task created through the Env Registry. It owns the scene, observations, actions and reset behavior. RL environments also provide rewards, termination and truncation signals. Environments are separate from reusable Robot models and from Training Tasks that select training algorithms and parameters.
 
 Preview an environment without starting training:
 

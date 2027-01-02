@@ -14,7 +14,7 @@ from motrix_rl_builtin.fastsac.async_impl.learner import Learner
 from motrix_rl_builtin.fastsac.async_impl.stats import aggregate_collector_stats
 from motrix_rl_builtin.fastsac.async_impl.transport import Control, HostTransitionRing, fastsac_transition_schema
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.metric_buffer import env_metric_values
 from motrix_rl.log.timing import TimingReport, TimingScope

@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING
 import motrixsim as mtx
 import numpy as np
 import torch
-from motrixsim.render import RenderApp, RenderSettings
+from motrixsim.render import RenderApp, RenderClosedError, RenderSettings
 
 from motrix_env_core.config.scene import SystemCameraCfg
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
+from motrix_env_motrixsim_common.keyboard import MotrixSimKeyboard
 
 if TYPE_CHECKING:
     from motrixsim import gpu
@@ -53,6 +54,8 @@ class MotrixSimRenderer(SimRenderer):
             system_camera.elevation,
             system_camera.azimuth,
         )
+        self._camera = system_camera
+        self.keyboard = None if self._headless else MotrixSimKeyboard(self._render.input)
         self._sync_render_data = True
         self._render.system_camera.active = True
 
@@ -60,17 +63,28 @@ class MotrixSimRenderer(SimRenderer):
     def is_closed(self) -> bool:
         return self._closed or self._render.is_closed
 
-    def render(self) -> None:
+    def set_camera_target(self, lookat: Sequence[float]) -> None:
+        """Center the configured orbit view on a world-space point."""
+        camera = self._camera
+        self._render.system_camera.set_view(lookat, camera.distance, camera.elevation, camera.azimuth)
+
+    def render(self) -> bool:
+        if self.is_closed:
+            return False
         if self._headless:
             self._render.sync(data=self._data_source())
-            return
-        if self._sync_render_data:
-            self._render.sync(data=self._data_source())
-        else:
-            self._render.sync(data=None)
+            return True
+        try:
+            self._render.sync(data=self._data_source() if self._sync_render_data else None)
+        except RenderClosedError:
+            self.close()
+            return False
+        if self.is_closed:
+            return False
         if self._render.input.is_key_just_pressed("space"):
             self._sync_render_data = not self._sync_render_data
             self._render.system_camera.active = self._sync_render_data
+        return True
 
     def capture(self) -> torch.Tensor:
         if not self._headless:
@@ -92,6 +106,8 @@ class MotrixSimRenderer(SimRenderer):
         if self._closed:
             return
         self._closed = True
+        if self.keyboard is not None:
+            self.keyboard.bind(None)
         self._render.__exit__(None, None, None)
 
 

@@ -235,3 +235,20 @@ def test_invalid_measurement_options_fail_before_runtime(benchmark, monkeypatch,
     with pytest.raises(SystemExit) as error:
         benchmark.main()
     assert error.value.code == 2
+
+
+def test_control_case_times_steps_and_synchronizes_the_simulation_device(monkeypatch):
+    from motrixlab.benchmark.workload import prepare_control_case
+
+    from motrix_bench import BenchmarkConfig, run_case
+
+    sync = Mock()
+    monkeypatch.setattr(torch.cuda, "synchronize", sync)
+    env = SimpleNamespace(device=torch.device("cuda:1"), num_envs=8)
+    loop = SimpleNamespace(env=env, step=Mock(), reset=Mock())
+    case = prepare_control_case(loop)
+    assert not loop.step.called
+    result = run_case(case, BenchmarkConfig(steps=2, warmup=1), benchmark="control.step")
+    assert result.items_per_step == env.num_envs
+    assert loop.step.call_count == 3
+    assert [args[0] for args, _ in sync.call_args_list] == [env.device] * 3

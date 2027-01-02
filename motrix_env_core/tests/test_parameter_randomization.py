@@ -9,10 +9,10 @@ import torch
 
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.resolver import ManagerTermResolver, TermCall
+from motrix_env_core.manager.runtime import _collect_model_queries
 from motrix_env_core.math.rotation import quat_to_mat
 from motrix_env_core.mdp.randomization import (
     randomize_contact_impedance,
@@ -20,6 +20,8 @@ from motrix_env_core.mdp.randomization import (
     randomize_parameter,
     randomize_parameter_offset,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import LinkCenterOfMassQuery, LinkMassQuery, ModelQuery, SimModel, SimModelDeclaration
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -67,7 +69,7 @@ def _inertia_config(name: str) -> FuncEventCfg:
 
 
 def _runtime() -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         env_id=torch.arange(5),
         actions={},
         commands={},
@@ -297,7 +299,7 @@ def test_randomization_dispatch_traces_as_full_graph() -> None:
 
 def test_inertia_event_declares_nominal_query_before_compilation() -> None:
     config = _inertia_config("torso")
-    env_cfg = ManagerBasedEnvCfg(events={"inertia": config})
+    env_cfg = ManagerBasedRLEnvCfg(events={"inertia": config})
     query = config.params["nominal"]
     assert _collect_model_queries(env_cfg, {}) == (query,)
 

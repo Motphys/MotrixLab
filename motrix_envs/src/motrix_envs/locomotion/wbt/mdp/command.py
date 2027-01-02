@@ -17,6 +17,7 @@ from motrix_env_core.manager import (
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.math.quaternion import align_targets
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_env_core.sim.selection.link import LinkSelector
 from motrix_envs.motion import MotionLibrary, WbtMotionClip
@@ -116,7 +117,7 @@ class WbtMotionCommand(CommandTerm):
         self.target_body_position_relative.copy_(target_position)
         self.target_body_orientation_relative.copy_(target_quat)
 
-    def advance(self: "WbtMotionCommand", ctx: ManagerContext) -> None:
+    def advance(self: "WbtMotionCommand", ctx: RLManagerContext) -> None:
         """Advance every lane one frame."""
         # Per-transition curriculum fold first, so every branch below runs it.
         self.sampler.fold_step(ctx)
@@ -146,7 +147,7 @@ class WbtMotionCommand(CommandTerm):
         steps.copy_(torch.where(ended[:, None], sampled[:, None], advanced))
         ctx.sim_reset_requested |= ended[:, None]
 
-    def reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
+    def reset(self, ctx: RLManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None:
         """Fold curriculum statistics, then resample start frames for reset lanes.
 
         Compact semantics: ``env_ids`` are this pass's reset rows (K).

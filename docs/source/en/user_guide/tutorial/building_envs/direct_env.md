@@ -1,18 +1,18 @@
-# Writing DirectEnv Environments
+# Writing DirectRLEnv Environments
 
-`DirectEnv` is MotrixLab's direct-workflow frontend: the environment implementation holds
+`DirectRLEnv` is MotrixLab's direct-workflow frontend: the environment implementation holds
 the backend-neutral simulator interface `SimBackend` directly (accessed as `self.sim`)
 and implements action application, rewards, termination, and observations inside fixed
 lifecycle hooks. It suits tasks with highly custom logic that do not need declarative
 per-term composition of rewards, observations, and terminations.
 
 This page starts with a complete minimal example to build the overall picture, then
-unfolds the concepts behind it; for when to choose DirectEnv over the manager workflow,
+unfolds the concepts behind it; for when to choose DirectRLEnv over the manager workflow,
 see the [Building Environments Overview](index.md).
 ## A minimal example
 
 The built-in `cartpole` environment (full source under
-`motrix_envs/src/motrix_envs/basic/cartpole/`) shows the pattern. A DirectEnv environment
+`motrix_envs/src/motrix_envs/basic/cartpole/`) shows the pattern. A DirectRLEnv environment
 consists of a **config class** and an **environment class**, each registered separately:
 
 ```python
@@ -23,10 +23,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
 from motrix_env_core.sim import DofPositionQuery, DofVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -43,7 +43,7 @@ _SIM_DATA_QUERIES = {
 
 @registry.envcfg("cartpole")
 @configclass
-class CartPoleEnvCfg(DirectEnvCfg):
+class CartPoleEnvCfg(DirectRLEnvCfg):
     """Move a cart to keep an inverted pendulum upright.
 
     zh_CN: 移动小车以保持倒立摆直立。
@@ -55,7 +55,7 @@ class CartPoleEnvCfg(DirectEnvCfg):
 
 
 @registry.env("cartpole")
-class CartPoleEnv(DirectEnv):
+class CartPoleEnv(DirectRLEnv):
     def __init__(self, cfg: CartPoleEnvCfg, num_envs=1, backend: str | None = None):
         super().__init__(cfg, num_envs, backend=backend)
         self.sim_data = self.sim.compile_reads(_SIM_DATA_QUERIES)
@@ -101,7 +101,6 @@ class CartPoleEnv(DirectEnv):
     def apply_action(self, actions: torch.Tensor, state: ArrayEnvState):
         self._ctrl_writes.buffer("ctrl").copy_(actions)
         self._ctrl_writes.execute()
-        return state
 
     def compute_transition(self, state: ArrayEnvState):
         self.sim_data.execute()
@@ -109,20 +108,19 @@ class CartPoleEnv(DirectEnv):
         cart_pos, angle = dof_pos[:, 0], dof_pos[:, 1]
         state.reward[:] = 1.0
         state.terminated[:] = angle.isnan() | (angle.abs() > 0.2) | (cart_pos < -0.8) | (cart_pos > 0.8)
-        return state
 
     def compute_observation(self, state: ArrayEnvState):
         obs = torch.cat([self.sim_data["dof_pos"], self.sim_data["dof_vel"]], dim=-1)
-        return state.replace(obs=obs)
+        state.obs.policy.copy_(obs)
 ```
 
 Once registered, preview it with `mxlab view env=cartpole` and start
 training by creating a Task as described in
 [Task Configuration](../training/task_config.md).
 
-Three core elements of DirectEnv are visible in the example:
+Three core elements of DirectRLEnv are visible in the example:
 
-1. The **config** inherits `DirectEnvCfg` and declares the scene and task parameters;
+1. The **config** inherits `DirectRLEnvCfg` and declares the scene and task parameters;
 2. The **environment class** compiles queries and read/write programs against `self.sim`
    in its constructor — see [SimBackend: Decoupling from the Simulator](sim_backend.md);
 3. The **task logic** lives in the four lifecycle hooks `_reset_idx` / `apply_action` /
@@ -133,18 +131,18 @@ the config and the SimBackend programs.
 
 ## Lifecycle
 
-`DirectEnv` inherits `ArrayEnv`: the step / auto-reset / truncation lifecycle is owned by
+`DirectRLEnv` inherits `ArrayRLEnv`: the step / auto-reset / truncation lifecycle is owned by
 the base class and must not be re-implemented in subclasses. In the `step(actions)`
 sequence below, the four orange-highlighted stages are exactly what a direct workflow
 fills in:
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-light.svg
-:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
+:alt: DirectRLEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/direct-env-lifecycle-dark.svg
-:alt: DirectEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
+:alt: DirectRLEnv single control step pipeline: apply_action (hook), physics_step, compute_transition (hook), truncation check, auto-reset (_reset_idx(env_ids)), compute_observation (hook)
 :class: only-dark
 ```
 
@@ -174,7 +172,7 @@ other rows.
 Semantics:
 
 - `terminated` marks episode-ending conditions such as task failure; `truncated` marks
-  the time limit at `max_episode_steps`. `ArrayEnv` combines both into `done` and
+  the time limit at `max_episode_steps`. `ArrayRLEnv` combines both into `done` and
   triggers auto-reset. For rows that reset automatically, `step()` returns the new episode's
   initial observation in `state.obs`, not the previous episode's final observation.
 - Actions, observations, rewards, termination flags, and reset indices all use `torch.Tensor`.
@@ -187,8 +185,8 @@ Semantics:
 
 ## Configuration
 
-`DirectEnvCfg` inherits `EnvCfg`; direct-workflow configs are written as
-`class MyEnvCfg(..., DirectEnvCfg)`. `EnvCfg` provides these common fields:
+`DirectRLEnvCfg` inherits `EnvCfg`; direct-workflow configs are written as
+`class MyEnvCfg(..., DirectRLEnvCfg)`. `EnvCfg` provides these common fields:
 
 | Field                 | Meaning                                                              |
 | --------------------- | -------------------------------------------------------------------- |
@@ -206,7 +204,7 @@ simulation parameters are covered in [Setting Up the Physics Scene](scene.md).
 
 ## Environment registration
 
-DirectEnv and ManagerEnv use the same registration mechanism. Register the config and environment
+DirectRLEnv and ManagerBasedRLEnv use the same registration mechanism. Register the config and environment
 under matching Env IDs, then publish a callback so installed applications can discover them.
 
 ### Register configs and environments
@@ -215,8 +213,8 @@ under matching Env IDs, then publish a callback so installed applications can di
   requires a config with the same name registered via `@registry.envcfg("name")`.
 - The config registration target may be a config class or a zero-argument factory with
   a return type annotation (useful for returning customized config instances).
-- The registry identifies the Direct/Manager workflow from the class hierarchy. Both `DirectEnv`
-  and `ManagerEnv` use the Torch tensor frontend; never specify the frontend type manually.
+- The registry identifies the Direct/Manager workflow from the class hierarchy. Both `DirectRLEnv`
+  and `ManagerBasedRLEnv` use the Torch tensor frontend; never specify the frontend type manually.
   Select the simulator with `sim`, independently of the frontend tensor type.
 - The first docstring line and the `zh_CN:` line of the config serve as the
   environment's English and Chinese descriptions shown in the environment overview.

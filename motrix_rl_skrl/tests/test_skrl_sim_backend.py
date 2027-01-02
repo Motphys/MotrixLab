@@ -11,10 +11,10 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
-from motrix_env_core.direct.env import DirectEnv
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec
 from motrix_env_core.renderer import RecordConfig, RenderConfig
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 
 _TRAINERS = ["skrl.torch", "skrl.jax"]
 
@@ -42,8 +42,8 @@ def _make_env(history_length: int = 1, value_dim: int | None = None, *, device: 
         )
         observations["value"] = torch.zeros((_NUM_ENVS, value_dim * history_length), dtype=torch.float32, device=device)
     observation_spec = ObservationSpec(groups)
-    env = Mock(spec=DirectEnv)
-    env.device_context.side_effect = lambda: DirectEnv.device_context(env)
+    env = Mock(spec=DirectRLEnv)
+    env.device_context.side_effect = lambda: DirectRLEnv.device_context(env)
     env.device = torch.device(device)
     state = ArrayEnvState(
         obs=EnvObs(observations),

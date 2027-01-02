@@ -1,6 +1,6 @@
 # Generic Quadruped Velocity-Tracking Environment
 
-`QuadrupedWalkCfg` declares MotrixLab's generic quadruped velocity-tracking task for standard `ManagerEnv`.
+`QuadrupedWalkCfg` declares MotrixLab's generic quadruped velocity-tracking task for standard `ManagerBasedRLEnv`.
 The shared task provides body-frame `[vx, vy, yaw_rate]` commands, a diagonal-trot reference, action and observation construction,
 rewards, termination, and reset. The implementation is independent of a concrete robot model. Default command declarations
 use 12 joints; other counts require explicit command-state dimensions, selectors, and model-specific reward declarations,
@@ -73,7 +73,7 @@ quadruped_velocity_tracking/go2_flat_sim2real
 ## Built-in robots
 
 MotrixLab provides flat-ground and procedural rough-height-field configs for the following robots. Every environment ID
-registers the same `ManagerEnv`, but selects its own complete configuration. Click a training-curve thumbnail to
+registers the same `ManagerBasedRLEnv`, but selects its own complete configuration. Click a training-curve thumbnail to
 open the full-size SVG.
 
 :::{div} task-table

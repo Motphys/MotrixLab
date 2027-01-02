@@ -52,20 +52,50 @@ def test_interactive_renderer_launches_with_system_camera(monkeypatch):
     assert view_args[0] == [1.0, 2.0, 3.0]
     assert view_args[1:] == (6.0, -10.0, 180.0)
 
+    renderer.set_camera_target((3.0, 4.0, 0.3))
+    render_app.system_camera.set_view.assert_called_with((3.0, 4.0, 0.3), 6.0, -10.0, 180.0)
     assert renderer.is_closed is False
-    renderer.render()
+    assert renderer.render() is True
     render_app.sync.assert_called_once_with(data=data)
+    keyboard = renderer.keyboard
+    assert keyboard is not None
+    render_app.input.is_key_pressed.side_effect = lambda key: key == "w"
+    keyboard.poll()
+    assert keyboard.is_pressing("w") and not keyboard.is_pressing("s")
+
     render_app.is_closed = True
     assert renderer.is_closed is True
+    assert renderer.render() is False
     renderer.close()
     render_app.is_closed = False
     assert renderer.is_closed is True
     renderer.close()
     assert render_app.__exit__.call_count == 1
+    with pytest.raises(RuntimeError, match="Open the MotrixSim viewer"):
+        keyboard.poll()
+
+
+def test_interactive_renderer_signals_playback_stop_when_closed_during_sync() -> None:
+    render_app = MagicMock(is_closed=False)
+    render_app.sync.side_effect = motrixsim_renderer.RenderClosedError("closed")
+    renderer = motrixsim_renderer.MotrixSimRenderer(
+        object(),
+        object,
+        RenderConfig(),
+        num_envs=1,
+        render_spacing=1.0,
+        system_camera=_system_camera(),
+        render_app=render_app,
+    )
+
+    assert renderer.render() is False
+    assert renderer.is_closed
+    assert renderer.render() is False
+    render_app.sync.assert_called_once()
 
 
 def test_interactive_renderer_space_key_toggles_data_sync(monkeypatch):
-    render_app = MagicMock()
+    render_app = MagicMock(is_closed=False)
     render_app.input.is_key_just_pressed.return_value = True
     monkeypatch.setattr(motrixsim_renderer, "RenderApp", lambda headless=False: render_app)
     data = object()
@@ -122,7 +152,7 @@ def test_compiler_configures_camera_target_and_optional_record_resolution(monkey
 def test_backend_headless_target_preserves_live_simulation(monkeypatch):
     # Use the real MSD/model API without starting a GPU render service. Camera
     # output must be configured before build, without changing the live model.
-    render_app = MagicMock()
+    render_app = MagicMock(is_closed=False)
     monkeypatch.setattr(motrixsim_renderer, "RenderApp", lambda headless=False: render_app)
     config = RenderConfig(headless=True, record=RecordConfig(width=128, height=64))
     backend = MotrixSimBackend(SceneCfg(), SimCfg(), 1, render=config)
@@ -133,6 +163,7 @@ def test_backend_headless_target_preserves_live_simulation(monkeypatch):
         num_envs=1,
         render_spacing=1.0,
     )
+    assert renderer.keyboard is None
     render_model = render_app.launch.call_args.args[0]
     assert render_model is live_model
     assert backend._model is live_model
@@ -144,7 +175,7 @@ def test_backend_headless_target_preserves_live_simulation(monkeypatch):
 
 
 def test_headless_renderer_captures(monkeypatch):
-    render_app = MagicMock()
+    render_app = MagicMock(is_closed=False)
     monkeypatch.setattr(motrixsim_renderer, "RenderApp", MagicMock(return_value=render_app))
     image = MagicMock()
     image.pixels = np.full((4, 6, 4), 255, dtype=np.uint8)

@@ -1,6 +1,6 @@
 # 通用四足速度跟踪环境
 
-`QuadrupedWalkCfg` 声明 MotrixLab 的通用四足速度跟踪任务，并使用标准 `ManagerEnv` 运行。任务将机体坐标系下的
+`QuadrupedWalkCfg` 声明 MotrixLab 的通用四足速度跟踪任务，并使用标准 `ManagerBasedRLEnv` 运行。任务将机体坐标系下的
 `[vx, vy, yaw_rate]` 命令、四脚对角小跑参考、动作与观察构造、奖励、终止和 reset 统一为一套共享任务，
 不绑定具体机器人模型。默认命令声明使用 12 个关节；其他关节数量须显式调整命令状态维度、selector 和模型相关奖励声明，
 具体要求见[新增机器人任务](quadruped_velocity_tracking/adding_robot.md)。接入时提供 `QuadrupedRobotCfg`、任务所需传感器
@@ -71,7 +71,7 @@ quadruped_velocity_tracking/go2_flat_sim2real
 ## 内置机器人
 
 MotrixLab 已为下列机器人提供平地和程序化粗糙高度场配置。所有 Env ID 都注册到同一个
-`ManagerEnv`，但分别选择一份完整配置。点击训练曲线缩略图可查看 SVG 大图。
+`ManagerBasedRLEnv`，但分别选择一份完整配置。点击训练曲线缩略图可查看 SVG 大图。
 
 :::{div} task-table
 | Env ID | 机器人 | 地形 | 已提供的训练配置 | 训练曲线 |

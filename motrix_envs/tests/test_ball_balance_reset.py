@@ -15,8 +15,6 @@ import torch
 from motrix_robots.microduck import Microduck
 
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.reset import ResetManager, SimResetTerm
 from motrix_env_core.manager.resolver import (
@@ -26,6 +24,9 @@ from motrix_env_core.manager.resolver import (
     SimResetTermCall,
     WriteArg,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.metrics import MetricsManager
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import JointPositionLimitsQuery, SimModel
@@ -52,7 +53,7 @@ def _training_seed() -> None:
 
 
 def _ctx() -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         rand=RandomSource(),
         env_id=torch.arange(_NUM_ENVS, dtype=torch.int64),
         actions={},
@@ -184,7 +185,7 @@ def test_dof_reset_binds_reference_and_limits_in_selected_order() -> None:
             JointPositionLimitsQuery(selection=joints): torch.tensor([[-0.8, 0.6], [-0.7, 0.8]]),
         },
     )
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, model=model, num_envs=_NUM_ENVS, seed=_SEED)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, model=model, num_envs=_NUM_ENVS, seed=_SEED)
     term = cfg(ctx)
     assert term.kwargs["writes"] == {
         "position": joints.write.position,

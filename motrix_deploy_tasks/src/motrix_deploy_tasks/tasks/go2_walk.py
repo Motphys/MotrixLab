@@ -21,6 +21,8 @@ from motrix_deploy.runtime.context import ControlContext
 from motrix_deploy.runtime.control import PolicyController
 from motrix_deploy.runtime.lifecycle import ControllerStep
 from motrix_deploy.task import DeployTask
+from motrix_env_core.config.scene.actuator import PositionActuatorCfg
+from motrix_env_core.config.scene.base import RobotCfg
 from motrix_env_core.input import (
     BoundedGamePadPlanarVelocityBinding,
     CommandBinding,
@@ -230,10 +232,11 @@ class Go2WalkPolicyProcessor(PolicyProcessor[PlanarVelocityCommand]):
 
     def process_action(self, action: FloatArray) -> JointServoCommand:
         raw = float32_array(action, path="action.raw", shape=(self.robot.joint_count,))
-        executed = np.clip(raw, self._action_lower, self._action_upper).astype(np.float32)
-        target = self.robot.default_joint_position + self._action_scale * executed
+        # Match the training observation even when the servo target saturates.
+        np.copyto(self._previous_action, raw)
+        clipped = np.clip(raw, self._action_lower, self._action_upper)
+        target = self.robot.default_joint_position + self._action_scale * clipped
         target = np.clip(target, self.robot.position_lower, self.robot.position_upper).astype(np.float32)
-        self._previous_action = executed
         zeros = np.zeros(self.robot.joint_count, dtype=np.float32)
         return JointServoCommand(
             joint_position=target,
@@ -361,6 +364,30 @@ class Go2WalkDeployTask(DeployTask[PlanarVelocityCommand]):
         self._policy_start_requested = False
         self._preparation_ready = False
         self._zeros = np.zeros(robot.joint_count, dtype=np.float32)
+
+    def configure_simulation_robot(self, robot: RobotCfg) -> None:
+        """Rebuild the exported servos without changing the scene's spawn pose."""
+        if not isinstance(robot, UnitreeGo2Robot):
+            raise ValidationError("runtime.robot_id", "a Unitree Go2", type(robot).__name__)
+        if self.robot.base_link_name != robot.base_link_name:
+            raise ValidationError("robot.base_link_name", robot.base_link_name, self.robot.base_link_name)
+        if self.robot.joint_names != tuple(robot.key_pose.joint_names):
+            raise ValidationError("robot.joint_names", str(robot.key_pose.joint_names), self.robot.joint_names)
+        torque_limit = robot.servo_torque_limit
+        if np.any(self.robot.torque_limit > torque_limit):
+            raise ValidationError("robot.torque_limit", f"at most {torque_limit} Nm", self.robot.torque_limit.tolist())
+
+        robot.key_pose.poses["default"] = self.robot.default_joint_position.tolist()
+        robot.actuators = {
+            name.removesuffix("_joint"): PositionActuatorCfg(
+                joint_name=name,
+                kp=self.spec.kp[i],
+                kv=self.spec.kd[i],
+                ctrl_range=(float(self.robot.position_lower[i]), float(self.robot.position_upper[i])),
+                force_range=(-float(self.robot.torque_limit[i]), float(self.robot.torque_limit[i])),
+            )
+            for i, name in enumerate(self.robot.joint_names)
+        }
 
     def prepare(
         self,

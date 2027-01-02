@@ -10,7 +10,7 @@ import pytest
 import torch
 from motrix_rl_skrl.diagnostics import SkrlDiagnostics
 
-from motrix_env_core.metrics import EpisodeMetricBatch
+from motrix_env_core.rl.metrics import EpisodeMetricBatch
 
 
 def test_reward_batches_keep_historical_weighting_and_ongoing_totals_across_writes() -> None:

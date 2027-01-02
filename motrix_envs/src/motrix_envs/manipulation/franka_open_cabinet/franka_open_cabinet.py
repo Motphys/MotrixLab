@@ -6,9 +6,9 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     BodyJointPositionQuery,
     BodyJointVelocityQuery,
@@ -53,7 +53,7 @@ def _quat_similarity(q_current: torch.Tensor, q_target: torch.Tensor) -> torch.T
 
 
 @registry.env("franka-open-cabinet")
-class FrankaOpenCabinetEnv(DirectEnv):
+class FrankaOpenCabinetEnv(DirectRLEnv):
     _cfg: FrankaOpenCabinetEnvCfg
 
     def __init__(

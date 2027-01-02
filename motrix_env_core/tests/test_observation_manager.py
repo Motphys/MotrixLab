@@ -4,13 +4,13 @@
 import pytest
 import torch
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.manager.observations import (
     ObservationGroupEntry,
     ObservationManager,
     ObservationTermEntry,
 )
 from motrix_env_core.manager.resolver import ObservationTermCall
+from motrix_env_core.observations import EnvObs
 
 
 def _unused_observe() -> None:

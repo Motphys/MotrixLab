@@ -28,8 +28,8 @@ from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.events import EventCfg, EventTerm, ManagerEventsCfg
 from motrix_env_core.manager.observations import ManagerObservationGroupCfg, ObservationTermCfg, ObsTerm
-from motrix_env_core.manager.rewards import RewardTerm, RewardTermCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, TerminationTerm, TerminationTermCfg, time_out
+from motrix_env_core.rl.manager.rewards import RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, TerminationTerm, TerminationTermCfg, time_out
 from motrix_env_core.sim.backend import RenderConfig, SimBackend
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import ModelQuery, SimModel

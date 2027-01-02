@@ -6,7 +6,7 @@ import os
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg, SystemCameraCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/cartpole.xml"
 
@@ -23,7 +23,7 @@ class CartPoleBaseCfg:
 
 @registry.envcfg("cartpole")
 @configclass
-class CartPoleEnvCfg(CartPoleBaseCfg, DirectEnvCfg):
+class CartPoleEnvCfg(CartPoleBaseCfg, DirectRLEnvCfg):
     """Move a cart to keep an inverted pendulum upright.
 
     zh_CN: 移动小车以保持倒立摆直立。

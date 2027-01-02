@@ -1,27 +1,26 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-"""Regression tests for the ArrayEnv hierarchy and final-observation lifecycle."""
+"""Regression tests for the ArrayRLEnv hierarchy and final-observation lifecycle."""
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState
-from motrix_env_core.base import EnvCfg
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnv
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv, DirectRLEnvCfg
+from motrix_env_core.rl.env import ArrayEnvState, ArrayRLEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.backend import RenderConfig, SimRenderer
 
 
-class _CounterEnv(ArrayEnv):
+class _CounterEnv(ArrayRLEnv):
     """Exercise the frontend lifecycle without constructing a simulator backend."""
 
     def __init__(self, *, with_value: bool = False):
-        super().__init__(EnvCfg(scene=SceneCfg(), ctrl_dt=1.0, max_episode_seconds=3.0), num_envs=4)
+        super().__init__(DirectRLEnvCfg(scene=SceneCfg(), ctrl_dt=1.0, max_episode_seconds=3.0), num_envs=4)
         policy_space = gym.spaces.Box(-np.inf, np.inf, shape=(1,), dtype=np.float32)
         value_space = gym.spaces.Box(-np.inf, np.inf, shape=(2,), dtype=np.float32) if with_value else None
         groups = {"policy": ObservationGroupSpec(policy_space)}
@@ -326,12 +325,12 @@ def test_observation_spec_controls_state_allocation_and_optional_value(with_valu
 
 
 def test_direct_env_inherits_array_env() -> None:
-    assert issubclass(DirectEnv, ArrayEnv)
+    assert issubclass(DirectRLEnv, ArrayRLEnv)
 
 
 def test_manager_env_is_array_env_sibling_of_direct_env() -> None:
-    assert issubclass(ManagerEnv, ArrayEnv)
-    assert not issubclass(ManagerEnv, DirectEnv)
+    assert issubclass(ManagerBasedRLEnv, ArrayRLEnv)
+    assert not issubclass(ManagerBasedRLEnv, DirectRLEnv)
 
 
 @pytest.mark.parametrize("with_value", [False, True])

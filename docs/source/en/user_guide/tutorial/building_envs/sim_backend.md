@@ -1,6 +1,6 @@
 # SimBackend: Decoupling from the Simulator
 
-All simulation interaction in `DirectEnv` and `ManagerEnv` goes through the backend-neutral
+All simulation interaction in `DirectRLEnv` and `ManagerBasedRLEnv` goes through the backend-neutral
 `SimBackend` interface (held as `self.sim`). No concrete simulator type crosses the core boundary —
 the same environment code runs on any backend implementing that interface.
 
@@ -17,10 +17,10 @@ writes small buffers and calls `execute()`:
   reset writes (initial poses, ...) pass `reset=True`. Fill `buffer(name)` first, then call
   `execute(env_ids)`.
 
-Division of labor between the workflows: a `DirectEnv` compiles these programs in its own constructor
-(see the minimal example in [Writing DirectEnv Environments](direct_env.md)); a `ManagerEnv` generates
+Division of labor between the workflows: a `DirectRLEnv` compiles these programs in its own constructor
+(see the minimal example in [Writing DirectRLEnv Environments](direct_env.md)); a `ManagerBasedRLEnv` generates
 them from consumer declarations in term parameters and Action / Command config `simbinding`, so users normally never touch them directly
-(see [Writing ManagerEnv Environments](manager_env.md)).
+(see [Writing ManagerBasedRLEnv Environments](manager_env.md)).
 
 Compiler hooks are backend-private; consumers use these three backend methods, not compiler properties.
 Read a declared model result with `query.resolve(model, context="task setup")`; this only looks up
@@ -30,7 +30,7 @@ deduplicates equal original declarations; resolving to the same concrete targets
 Every targeted live Query and every Write requires `selection`; raw target arguments and implicit
 target defaults are not consumer APIs. Use entity-local selectors, explicit exact-engine selectors,
 or `ActuatorSelector(entity=None)` for all-scene controls. Global `Dof*Query()` reads need no selection.
-The target-specific selector reference is in [Writing ManagerEnv Environments](manager_env.md#queries-queries).
+The target-specific selector reference is in [Writing ManagerBasedRLEnv Environments](manager_env.md#queries-queries).
 
 Selectors purely resolve names to engine targets. A single link returns a string; a collection returns
 an ordered tuple even for one target. Body roots use `BodySelector(entity="robot")` or
@@ -51,7 +51,7 @@ Normal observation publication includes postprocessing and history assembly; res
 include compact-output preparation and scatter. Native simulator I/O and dynamic host-side
 row selection remain outside those graphs. Manager owns actuator-target delay and its compiled tensor
 processing; native control submission and physics stepping remain outside it. Direct backend control
-writes remain immediate, and DirectEnv does not support nonzero delay settings.
+writes remain immediate, and DirectRLEnv does not support nonzero delay settings.
 These boundaries do not imply that a whole `env.step()` is one compiled graph or establish a
 performance improvement.
 

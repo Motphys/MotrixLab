@@ -9,8 +9,8 @@ import pytest
 import torch
 
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
-from motrix_env_core.manager.metrics import FuncMetricCfg, MetricsManager
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.metrics import FuncMetricCfg, MetricsManager
 
 
 def _sample(ctx: ManagerContext, scale: float = 2.0) -> torch.Tensor:
@@ -18,7 +18,7 @@ def _sample(ctx: ManagerContext, scale: float = 2.0) -> torch.Tensor:
 
 
 def _manager(reduction: Literal["mean", "sum", "last", "max"]) -> MetricsManager:
-    context = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=4, seed=1)
+    context = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=4, seed=1)
     manager = MetricsManager(4)
     manager.build_terms({"score": FuncMetricCfg(func=_sample, reduce=reduction)}, context)
     return manager
@@ -161,7 +161,7 @@ def test_registered_metrics_borrow_storage_and_reserve_one_namespace() -> None:
 
 
 def test_functional_metric_binds_explicit_and_default_parameters() -> None:
-    context = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=4, seed=1)
+    context = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=4, seed=1)
     manager = MetricsManager(4)
     manager.build_terms(
         {"default": FuncMetricCfg(func=_sample), "explicit": FuncMetricCfg(func=_sample, params={"scale": 3.0})},

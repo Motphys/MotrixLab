@@ -20,7 +20,6 @@ from omegaconf import OmegaConf
 from onnx import TensorProto, helper, numpy_helper
 
 from motrix_deploy.artifact import (
-    ControlSpec,
     DeploymentManifest,
     PolicySpec,
     SourceSpec,
@@ -184,7 +183,7 @@ def test_mujoco_hydra_recipes_assemble_robot_and_selected_world(
     assert isinstance(scene.objs.robot, UnitreeGo2Robot)
     assert isinstance(scene.objs.floor, terrain_type)
     assert cfg.runtime.deploy_env_id == deploy_env_id
-    assert cfg.runtime.robot_id == "go2"
+    assert cfg.runtime.robot_init_key_pose in scene.objs.robot.key_pose.poses
     assert cfg.artifact == "artifact.deploy"
     assert cfg.runtime.backend == "mujoco"
     assert cfg.runtime.physics.dt > 0
@@ -230,7 +229,8 @@ def test_installed_go2_task_can_be_created_without_preimport(tmp_path: Path) -> 
         "spec = TaskSpec.from_dict(specs['task']); "
         "assert type(spec).__name__ == 'Go2WalkTaskSpec'; "
         "assert type(spec).__module__ == 'motrix_deploy_tasks.tasks.go2_walk'; "
-        "assert not any(name in sys.modules for name in ('motrix_envs', 'motrixsim', 'mujoco', 'torch')); "
+        # Core input bindings use Torch. Task discovery must stay independent of RL and simulators.
+        "assert not any(name in sys.modules for name in ('motrix_envs', 'motrixsim', 'mujoco', 'motrix_rl')); "
         "task = create_task(spec, RobotSpec(**specs['robot']), NoOpPolicy(12)); "
         "assert type(task).__module__ == 'motrix_deploy_tasks.tasks.go2_walk'; "
         "assert type(task).__name__ == 'Go2WalkDeployTask'"
@@ -322,6 +322,10 @@ def test_hardware_hydra_config_accepts_explicit_preparation_overrides() -> None:
 @pytest.mark.parametrize("backend", ["mujoco", "motrixsim"])
 @pytest.mark.parametrize("task", ["go2-walk-flat", "go2-walk-rough"])
 def test_headless_simulation_cli_runs_deterministic_onnx_fixture(tmp_path: Path, task: str, backend: str) -> None:
+    from motrix_envs.deploy.go2_walk import build_go2_walk_profile
+
+    # Exercise each simulation recipe against the robot and policy contract exported by training.
+    profile = build_go2_walk_profile(task)
     policy_path = tmp_path / "fixture.onnx"
     weight = numpy_helper.from_array(np.zeros((49, 12), dtype=np.float32), name="weight")
     graph = helper.make_graph(
@@ -345,9 +349,9 @@ def test_headless_simulation_cli_runs_deterministic_onnx_fixture(tmp_path: Path,
             input=TensorSpec(name="obs", shape=(1, 49)),
             output=TensorSpec(name="actions", shape=(1, 12)),
         ),
-        robot=_robot_spec(),
-        task=_task_spec(),
-        control=ControlSpec(period_s=0.02, state_timeout_s=0.1),
+        robot=profile.robot,
+        task=profile.task,
+        control=profile.control,
     )
     artifact_path = tmp_path / "fixture.deploy"
     write_artifact(artifact_path, manifest, {"policy/model.onnx": policy_bytes})
@@ -439,26 +443,11 @@ def test_standard_cli_completes_four_phase_flow(tmp_path, backend, solver_iterat
 
 
 def _robot_spec() -> RobotSpec:
+    pose = UnitreeGo2Robot().key_pose
     return RobotSpec(
         base_link_name="base",
-        joint_names=(
-            "FL_hip_joint",
-            "FL_thigh_joint",
-            "FL_calf_joint",
-            "FR_hip_joint",
-            "FR_thigh_joint",
-            "FR_calf_joint",
-            "RL_hip_joint",
-            "RL_thigh_joint",
-            "RL_calf_joint",
-            "RR_hip_joint",
-            "RR_thigh_joint",
-            "RR_calf_joint",
-        ),
-        default_joint_position=np.array(
-            [0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 1.0, -1.5, 0.0, 1.0, -1.5],
-            dtype=np.float32,
-        ),
+        joint_names=tuple(pose.joint_names),
+        default_joint_position=np.asarray(pose.poses["default"], dtype=np.float32),
         position_lower=np.tile(np.array([-0.9472, -1.4, -2.6227], dtype=np.float32), 4),
         position_upper=np.tile(np.array([0.9472, 2.5, -0.84776], dtype=np.float32), 4),
         torque_limit=np.full(12, 24.0, dtype=np.float32),

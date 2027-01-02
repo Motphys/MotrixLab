@@ -1,7 +1,7 @@
 # Task Environment Design
 
 `QuadrupedWalkCfg` assembles body-frame planar velocity $v_x$, $v_y$, and yaw rate $\omega_z$ tracking
-as a robot-independent task run by standard `ManagerEnv`. The shared task owns actor and critic observations, joint-position residual control,
+as a robot-independent task run by standard `ManagerBasedRLEnv`. The shared task owns actor and critic observations, joint-position residual control,
 four-foot contacts and diagonal-trot phase, rewards, reset, and termination. A concrete robot supplies its model, default
 pose, base link, and four foot-contact geoms through the `QuadrupedRobotCfg` in `QuadrupedWalkCfg.scene`; the task
 config supplies exact sensor queries and numerical parameters.

@@ -10,10 +10,10 @@ from motrix_robots.booster import BoosterK1
 from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import SystemCameraCfg
-from motrix_env_core.manager import ManagerEnv
-from motrix_env_core.manager.rewards import FuncRewardCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
-from motrix_env_core.mdp.rewards import action_rate_reward
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.mdp.rewards import action_rate_reward
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg, make_wbt_env_cfg
 
 _MOTION_DIR = Path(__file__).parent / "assets" / "motion" / "k1"
@@ -68,4 +68,4 @@ def make_k1_wbt_freekick_cfg() -> WbtEnvCfg:
     return cfg
 
 
-registry.env("k1-wbt-freekick")(ManagerEnv)
+registry.env("k1-wbt-freekick")(ManagerBasedRLEnv)

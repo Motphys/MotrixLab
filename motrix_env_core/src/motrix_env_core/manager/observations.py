@@ -14,13 +14,12 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.terms import BaseTerm, canonicalize_term_args, canonicalize_term_kwargs
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec, append_observation
 
 if TYPE_CHECKING:
     from motrix_env_core.manager.env import ManagerBasedEnvCfg
@@ -333,8 +332,9 @@ def _assemble_groups(
             if sample_initial:
                 initial_frames[group_name] = torch.cat(frames, dim=1)
             groups[group_name] = ObservationGroupEntry(group_name, tuple(entries), group_size)
-    if "policy" not in groups:
-        raise ValueError("Manager environment config requires a 'policy' observation group.")
+    for name in ctx.required_observation_groups:
+        if name not in groups:
+            raise ValueError(f"Manager environment config requires a {name!r} observation group.")
     return groups, initial_frames
 
 

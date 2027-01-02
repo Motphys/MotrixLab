@@ -2,7 +2,7 @@
 
 ## 摘要
 
-本文定义 MotrixLab Manager 环境的 Torch 原生随机入口、seed 传播与可复现性边界。Manager 数值 term 通过显式 `ctx.rand` 使用 Torch 默认随机流；该入口不提供环境实例、用途或 per-lane 隔离。训练入口负责根 seed，ManagerEnv 构造不重置默认 RNG，也不承诺固定 seed 可以逐位复现异步训练。
+本文定义 MotrixLab Manager 环境的 Torch 原生随机入口、seed 传播与可复现性边界。Manager 数值 term 通过显式 `ctx.rand` 使用 Torch 默认随机流；该入口不提供环境实例、用途或 per-lane 隔离。训练入口负责根 seed，ManagerBasedRLEnv 构造不重置默认 RNG，也不承诺固定 seed 可以逐位复现异步训练。
 
 ## RandomSource 与显式随机入口
 
@@ -18,7 +18,7 @@ out += (2 * ctx.rand.uniform_like(out) - 1) * amplitude
 
 ## Seed 的职责
 
-训练入口负责设置根 seed；[ManagerEnv](../../motrix_env_core/src/motrix_env_core/manager/env.py) 不在构造阶段调用 `torch.manual_seed`。环境构造的 `seed` 参数不为 `ctx.rand` 建立独立流；仅构造相同 seed 的环境不能单独保证默认随机流被重置。`seed=None` 也不会触发 RandomSource 自行熵播种，抽样沿用当前默认流状态。
+训练入口负责设置根 seed；[ManagerBasedRLEnv](../../motrix_env_core/src/motrix_env_core/rl/manager/env.py) 不在构造阶段调用 `torch.manual_seed`。环境构造的 `seed` 参数不为 `ctx.rand` 建立独立流；仅构造相同 seed 的环境不能单独保证默认随机流被重置。`seed=None` 也不会触发 RandomSource 自行熵播种，抽样沿用当前默认流状态。
 
 构造期 `BuildContext.seed` 保留现有语义：环境未指定 seed 时传入 `1`，供 action 等构造期 generator 使用。它与运行期 `ctx.rand` 的默认流不同，不代表默认 Torch RNG 的隐式播种。
 
@@ -53,7 +53,7 @@ Observation term 不得借观察过程推进 command、历史或其他每步只�
 
 ## Torch 编译与验证范围
 
-`RandomSource` 没有 `@torch.compiler.disable` eager 边界，其方法直接表达 Torch 随机算子。Torch 2.7 数值实验表明此入口可被 `torch.compile(fullgraph=True)` trace；默认流避免了显式 generator 对 tracing 的限制，但并不构成整个 ManagerEnv fullgraph 编译成功的证明。
+`RandomSource` 没有 `@torch.compiler.disable` eager 边界，其方法直接表达 Torch 随机算子。Torch 2.7 数值实验表明此入口可被 `torch.compile(fullgraph=True)` trace；默认流避免了显式 generator 对 tracing 的限制，但并不构成整个 ManagerBasedRLEnv fullgraph 编译成功的证明。
 
 - 数值实验或微基准不替代完整环境、真实设备生命周期与训练的运行验收。
 - CUDA graph capture 兼容性与整环境吞吐仍须独立验证，不能由 fullgraph trace 可用直接推导。

@@ -9,7 +9,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 # Path to the repose_cube.xml model
 model_file = os.path.join(os.path.dirname(__file__), "xmls", "repose_cube.xml")
@@ -25,7 +25,7 @@ _FINGERTIP_LINKS = (
 
 @registry.envcfg("shadow-hand-repose")
 @configclass
-class ShadowHandReposeEnvCfg(DirectEnvCfg):
+class ShadowHandReposeEnvCfg(DirectRLEnvCfg):
     """Control a Shadow Hand to reorient a cube in-hand.
 
     zh_CN: 控制 Shadow Hand 在手中重定向立方体。

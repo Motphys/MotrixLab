@@ -11,7 +11,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import MjcfFileCfg, SceneCfg, SceneObjsCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = Path(__file__).parent / "xmls" / "scene.xml"
 
@@ -82,7 +82,7 @@ class TerminationConfig:
 
 @registry.envcfg("panda-blind-insertion")
 @configclass
-class PandaBlindInsertEnvCfg(DirectEnvCfg):
+class PandaBlindInsertEnvCfg(DirectRLEnvCfg):
     """Panda proprioceptive blind peg insertion (open asset baseline).
 
     A 34 mm square peg fits a 36 mm square hole with 1 mm clearance per

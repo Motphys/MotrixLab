@@ -7,7 +7,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/acrobot.xml"
 
@@ -15,7 +15,7 @@ model_file = os.path.dirname(__file__) + "/acrobot.xml"
 # -- docs-tag-start: acrobot-env-cfg --
 @registry.envcfg("acrobot")
 @configclass
-class AcrobotEnvCfg(DirectEnvCfg):
+class AcrobotEnvCfg(DirectRLEnvCfg):
     """Swing up and balance an underactuated two-link robot.
 
     zh_CN: 摆起并平衡欠驱动双连杆机器人。

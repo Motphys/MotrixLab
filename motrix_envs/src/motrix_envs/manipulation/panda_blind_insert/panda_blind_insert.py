@@ -9,11 +9,11 @@ import gymnasium as gym
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec, append_observation
 from motrix_env_core.renderer import RecordConfig
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     BodyJointPositionLimitsQuery,
     BodyJointPositionQuery,
@@ -68,7 +68,7 @@ _SIM_MODEL_QUERIES = (_JOINT_LIMITS_QUERY,)
 
 @registry.env("panda-blind-insertion")
 @registry.env("panda-blind-insertion-2mm")
-class PandaBlindInsertEnv(DirectEnv):
+class PandaBlindInsertEnv(DirectRLEnv):
     """Proprioceptive square-peg insertion with a rigidly attached peg."""
 
     _cfg: PandaBlindInsertEnvCfg

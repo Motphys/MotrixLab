@@ -1,6 +1,6 @@
 # 环境
 
-MotrixLab Environment 定义可通过 Env Registry 创建的仿真任务，包括场景、观测、动作、奖励、终止和重置逻辑。Environment 与可复用的 Robot 模型以及选择训练算法和参数的 Training Task 相互独立。
+MotrixLab Environment 定义可通过 Env Registry 创建的仿真任务，包括场景、观测、动作和重置逻辑。强化学习环境还提供奖励、终止和截断信号。Environment 与可复用的 Robot 模型以及选择训练算法和参数的 Training Task 相互独立。
 
 使用以下命令可以在不启动训练的情况下预览一个环境：
 

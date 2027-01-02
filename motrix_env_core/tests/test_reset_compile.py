@@ -11,7 +11,6 @@ import torch
 
 from motrix_env_core.manager.commands import CommandTerm
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.reset import ResetManager, SimResetTerm
 from motrix_env_core.manager.resolver import (
@@ -22,6 +21,8 @@ from motrix_env_core.manager.resolver import (
     SimResetTermCall,
     WriteArg,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.metrics import MetricsManager
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.write import JointPositionWrite, WriteProgram
@@ -52,7 +53,7 @@ def _make_manager(
     count: int = 8,
 ) -> tuple[ResetManager, Mock, torch.Tensor]:
     command = _Command(torch.zeros(count, 2))
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(count),
         actions={},
         commands={"goal": command},

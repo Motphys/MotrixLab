@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from motrix_env_core.metrics import MetricSummary
+from motrix_env_core.rl.metrics import MetricSummary
 
 Reduction = Literal["mean", "last"]
 

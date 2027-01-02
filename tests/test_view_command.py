@@ -14,7 +14,7 @@ from motrix_env_core import registry
 
 
 def test_default_view_target_is_cartpole(monkeypatch):
-    env = MagicMock(spec=view.ArrayEnv)
+    env = MagicMock(spec=view.ArrayRLEnv)
     make_calls = []
     run_calls = []
 
@@ -75,70 +75,22 @@ def test_robot_view_rejects_incompatible_options(cfg, message):
 
 def test_motrixsim_robot_view_builds_scene_and_syncs_until_closed(monkeypatch):
     robot = UnitreeGo2Robot()
-    model = SimpleNamespace(forward_kinematic_calls=[])
+    from motrix_env_core.sim import app
 
-    def forward_kinematic(data):
-        model.forward_kinematic_calls.append(data)
-
-    model.forward_kinematic = forward_kinematic
-    data = SimpleNamespace(reset_calls=[])
-    data.reset = data.reset_calls.append
-    scenes = []
-    scene_data_calls = []
-
-    def build_scene_model(scene):
-        scenes.append(scene)
-        return model
-
-    def scene_data(model_arg, *, batch):
-        scene_data_calls.append((model_arg, batch))
-        return data
-
-    class FakeCamera:
-        def __init__(self):
-            self.views = []
-            self.active = False
-
-        def set_view(self, *args):
-            self.views.append(args)
-
-    class FakeRenderer:
-        def __init__(self):
-            self.system_camera = FakeCamera()
-            self.is_closed = False
-            self.launch_calls = []
-            self.sync_calls = []
-            self.exit_calls = 0
-
-        def launch(self, *args, **kwargs):
-            self.launch_calls.append((args, kwargs))
-
-        def sync(self, *, data):
-            self.sync_calls.append(data)
-            self.is_closed = True
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            self.exit_calls += 1
-
-    renderer = FakeRenderer()
-    settings = SimpleNamespace(enable_shadow=False)
-    monkeypatch.setattr(view, "build_scene_model", build_scene_model)
-    monkeypatch.setattr(view.mtx, "SceneData", scene_data)
-    monkeypatch.setattr(view, "RenderApp", lambda: renderer)
-    monkeypatch.setattr(view, "RenderSettings", SimpleNamespace(performance=lambda: settings))
-    monkeypatch.setattr(view.time, "sleep", lambda _: None)
+    backend = MagicMock()
+    factory = MagicMock(return_value=backend)
+    renderer = backend.create_renderer.return_value
+    renderer.is_closed = False
+    renderer.render.side_effect = lambda: setattr(renderer, "is_closed", True)
+    monkeypatch.setattr(app, "resolve_env_backend", lambda name: factory)
 
     view._run_robot(robot, "motrixsim")
 
-    assert scenes[0].objs.robot is robot
-    assert scene_data_calls == [(model, [1])]
-    assert data.reset_calls == [model]
-    assert model.forward_kinematic_calls == [data]
-    assert settings.enable_shadow is True
-    assert renderer.launch_calls[0][0] == (model,)
-    assert renderer.sync_calls == [data]
-    assert renderer.system_camera.active is True
-    assert renderer.exit_calls == 1
+    assert factory.call_args.args[0].objs.robot is robot
+    backend.compile_writes.return_value.execute.assert_called_once()
+    backend.step.assert_not_called()
+    renderer.render.assert_called_once()
+    renderer.close.assert_called_once()
 
 
 def test_mujoco_robot_view_builds_scene_and_syncs_until_closed(monkeypatch):

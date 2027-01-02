@@ -7,7 +7,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 _DIR = os.path.dirname(__file__)
 
@@ -17,7 +17,7 @@ _STEWART_TOP_CONNECTS = tuple(f"top_connect{j}{i}" for i in range(3) for j in ra
 
 
 @configclass
-class StewartBaseEnvCfg(DirectEnvCfg):
+class StewartBaseEnvCfg(DirectRLEnvCfg):
     scene: SceneCfg = SceneCfg(file=os.path.join(_DIR, "model.xml"))
     # The XML model is relatively stiff. It is not recommended to increase dt above 0.005.
     sim: SimCfg = SimCfg(dt=0.004)

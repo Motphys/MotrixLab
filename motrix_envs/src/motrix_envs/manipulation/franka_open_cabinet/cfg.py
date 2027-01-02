@@ -9,14 +9,14 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg, SceneObjsCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/xmls/scene.xml"
 
 
 @registry.envcfg("franka-open-cabinet")
 @configclass
-class FrankaOpenCabinetEnvCfg(DirectEnvCfg):
+class FrankaOpenCabinetEnvCfg(DirectRLEnvCfg):
     """Control a Franka arm to grasp a handle and open a drawer.
 
     zh_CN: 控制 Franka 机械臂抓住把手并打开抽屉。

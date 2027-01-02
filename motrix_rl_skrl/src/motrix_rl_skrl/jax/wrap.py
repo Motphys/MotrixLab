@@ -10,8 +10,8 @@ import torch
 from skrl import config
 from skrl.envs.wrappers.jax import Wrapper as SkrlWrapper
 
-from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
+from motrix_env_core.rl.env import ArrayRLEnv
 from motrix_env_core.sim.backend import SimRenderer
 
 
@@ -29,16 +29,16 @@ def _as_jnp(value, dtype, device: jax.Device) -> jax.Array:
 
 class SkrlJaxEnvWrap(SkrlWrapper):
     """
-    Wrap the torch-state ArrayEnv (DirectEnv/ManagerEnv) for skrl's JAX path.
+    Wrap the torch-state ArrayRLEnv (DirectRLEnv/ManagerBasedRLEnv) for skrl's JAX path.
 
     State is placed on the wrapper's JAX device for both rollout and training.
     """
 
     # Owners reset explicitly before reading observation spaces or building models.
-    _env: ArrayEnv
+    _env: ArrayRLEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
-    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
+    def __init__(self, env: ArrayRLEnv, render: RenderConfig | None = None) -> None:
         super().__init__(env)
         if self._env.device.type == "cuda":
             self._device = config.jax.parse_device(str(self._env.device))

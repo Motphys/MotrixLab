@@ -100,7 +100,7 @@ MJCF 已有 sensor 使用 `SensorSelector(names=(robot.resolve_name("gyro"),)).v
 
 ```python
 from motrix_env_core import registry
-from motrix_env_core.manager.env import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.quadruped.walk.cfg import QuadrupedWalkCfg, QuadrupedSceneCfg
 
 
@@ -135,11 +135,11 @@ reset term 的 `params["initial_position"]` 应与机器人站姿匹配；如启
 
 ## 5. 注册共享环境实现
 
-在同一个模块中将 Env ID 绑定到 `ManagerEnv`：
+在同一个模块中将 Env ID 绑定到 `ManagerBasedRLEnv`：
 
 ```python
-registry.env("<robot>-walk-flat")(ManagerEnv)
-registry.env("<robot>-walk-rough")(ManagerEnv)
+registry.env("<robot>-walk-flat")(ManagerBasedRLEnv)
+registry.env("<robot>-walk-rough")(ManagerBasedRLEnv)
 ```
 
 随后将新模块纳入内置注册加载路径。

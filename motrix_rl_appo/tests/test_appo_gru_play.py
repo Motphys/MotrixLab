@@ -11,7 +11,8 @@ import torch
 from motrix_rl_appo.config import AppoCfg, NetworkCfg
 from motrix_rl_appo.networks import build_actor
 
-from motrix_env_core.array.env import ArrayEnv, ArrayEnvState, EnvObs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.env import ArrayEnvState, ArrayRLEnv
 from motrix_rl.contracts import TrainerContext
 from motrix_rl_appo import trainer
 
@@ -21,7 +22,7 @@ def test_gru_play_resets_only_restarted_lanes(tmp_path: Path, monkeypatch: pytes
     actor = build_actor(cfg.actor, 3, 2).eval()
     path = tmp_path / "actor.pt"
     torch.save({"learner": {"actor": actor.state_dict()}}, path)
-    env = Mock(spec=ArrayEnv, device=torch.device("cpu"), num_envs=4)
+    env = Mock(spec=ArrayRLEnv, device=torch.device("cpu"), num_envs=4)
     env.device_context.return_value = torch.device("cpu")
     env.cfg.ctrl_dt = 0.0
     ctx = Mock(spec=TrainerContext, rl_cfg=cfg, play_num_envs=4, render=None, seed=1)

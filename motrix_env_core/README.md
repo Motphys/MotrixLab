@@ -1,15 +1,40 @@
 # Motrix Environment Core
 
-`motrix-env-core` provides the backend-neutral framework APIs used to build reinforcement learning
-environments:
+`motrix-env-core` provides backend-neutral APIs for simulation, controller validation and reinforcement learning.
+Choose a lifecycle according to what the caller needs from each step.
 
-- environment base classes and configuration protocols;
-- environment registry and registration decorators;
-- backend-independent scene configuration and the simulator boundary (`motrix_env_core.sim`);
-- Torch-tensor environment frontends and lifecycle management, with backend-neutral rendering interfaces;
-- Manager action terms that borrow the live `ManagerContext` in `process(ctx, actions)` before physics
-  advances; see the [Manager runtime contract](../wiki/design/manager/runtime.md);
-- framework-level math and reward utilities;
+| Entry point | Use | Result |
+| --- | --- | --- |
+| `SimApp` | Inspect or manually advance a scene | A rendered frame or a physics step |
+| `ManagerBasedEnv` | Run an experiment with an external controller | Named observations in `EnvObs` |
+| `ManagerBasedRLEnv`, `DirectRLEnv` | Train or evaluate a policy | `ArrayEnvState` with rewards, termination and truncation |
+
+Use `motrix_env_core.manager.env.ManagerBasedEnvCfg` for controller tests. Both Manager frontends
+share the same action, command, event and observation configuration. The RL frontend adds rewards,
+terminations and episode metrics through `ManagerBasedRLEnvCfg`.
+
+| Module | Public types |
+| --- | --- |
+| `motrix_env_core.observations` | `EnvObs`, `ObservationSpec` |
+| `motrix_env_core.controller` | `EnvController`, `PolicyController` |
+| `motrix_env_core.control` | `ControlLoop` |
+| `motrix_env_core.rl.env` | `ArrayRLEnv`, `ArrayEnvState` |
+| `motrix_env_core.rl.direct` | `DirectRLEnv`, `DirectRLEnvCfg` |
+| `motrix_env_core.rl.manager.env` | `ManagerBasedRLEnv`, `ManagerBasedRLEnvCfg` |
+| `motrix_env_core.rl.manager.context` | `RLManagerContext` |
+
+The [Go2 walking example](../examples/go2_policy_control.py) uses `motrix_env_core.control.ControlLoop` to run
+an ONNX policy and evaluate velocity tracking in the MotrixSim viewer.
+See [Building Environments](../docs/source/en/user_guide/tutorial/building_envs/index.md) for a first step and
+[environment layers](../wiki/design/environment-layers.md) for controller and control loop contracts.
+
+The package also provides
+
+- environment configuration, discovery and registration decorators
+- scene configuration and the simulator boundary (`motrix_env_core.sim`)
+- batched Torch execution and backend-neutral rendering
+- [Manager terms](../wiki/design/manager/runtime.md) with shared `ManagerContext` and RL-specific `RLManagerContext`
+- framework-level math and reward utilities
 - opt-in Manager reset randomization for joint, actuator, inertia and contact parameters,
   including physically realizable inertia sampling; see the
   [parameter randomization design and configuration example](../wiki/design/physics-parameter-randomization.md).

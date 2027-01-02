@@ -10,8 +10,8 @@ import pytest
 import torch
 
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.resolver import ManagerTermResolver
-from motrix_env_core.manager.rewards import RewardTerm
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import RewardTerm
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import (
     ActuatorControlRangeQuery,
@@ -83,7 +83,7 @@ def test_selected_fields_compile_order_and_borrow_original_declaration(
         def dispatch(ctx: ManagerContext, nominal: torch.Tensor) -> torch.Tensor:
             return nominal
 
-        call = ManagerTermResolver(sim_model_params={query: value}).resolve_reward(
+        call = RLManagerTermResolver(sim_model_params={query: value}).resolve_reward(
             "nominal", RewardTerm(dispatch, query)
         )
         assert call.args[0].value is value

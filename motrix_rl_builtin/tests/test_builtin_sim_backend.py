@@ -23,13 +23,13 @@ from motrix_rl_builtin.fastsac.async_impl.transport import (
 from motrix_rl_builtin.fastsac.async_impl.worker import CollectorWorker, actor_param_numel
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap, FastSacStepResult
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnv
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec
 from motrix_env_core.registry import EnvBuildSpec
 from motrix_env_core.renderer import RecordConfig, RenderConfig
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_rl.worker import WorkerRuntime
 
 _NUM_ENVS = 2
@@ -45,7 +45,7 @@ def _make_env():
         low=np.array([-2.0, -1.0], dtype=np.float32),
         high=np.array([2.0, 3.0], dtype=np.float32),
     )
-    env = Mock(spec=DirectEnv)
+    env = Mock(spec=DirectRLEnv)
     env.device = torch.device("cpu")
     env.device_context.side_effect = lambda: torch.device("cpu")
     state = ArrayEnvState(
@@ -193,7 +193,7 @@ class _AsyncEnv:
         pass
 
 
-class _AsyncTestEnv(_AsyncEnv, DirectEnv):
+class _AsyncTestEnv(_AsyncEnv, DirectRLEnv):
     def compute_transition(self, state):
         return state
 

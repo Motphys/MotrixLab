@@ -11,8 +11,8 @@ from motrix_rl_builtin.fastsac.async_impl.transport import HostTransitionRing, f
 from motrix_rl_builtin.fastsac.buffer import SimpleReplayBuffer
 from motrix_rl_builtin.fastsac.wrap import FastSacEnvWrap
 
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.env import ArrayEnvState
 
 
 @pytest.mark.parametrize("n_steps", [1, 3])

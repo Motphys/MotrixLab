@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 import torch
 
-from motrix_env_core.metrics import EpisodeMetricBatch
+from motrix_env_core.rl.metrics import EpisodeMetricBatch
 from motrix_rl.log.metric_buffer import MetricBuffer
 from motrix_rl.log.reward_diagnostics import RewardDiagnostics
 

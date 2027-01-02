@@ -21,11 +21,12 @@ from motrix_env_core.manager.actions import (
 )
 from motrix_env_core.manager.commands import CommandCfg, CommandManager, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.metrics import metric
-from motrix_env_core.manager.resolver import ManagerTermResolver
-from motrix_env_core.manager.rewards import FuncRewardCfg, RewardTerm, create_reward_terms
+from motrix_env_core.manager.runtime import _collect_model_queries
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg, RewardTerm, create_reward_terms
 from motrix_env_core.sim.model import ActuatorKpQuery, SimModelDeclaration
 from motrix_env_core.sim.read import DofPositionQuery, SimDataQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -55,7 +56,7 @@ def test_precompile_collects_action_and_functional_dependencies(source: str) -> 
     def event(ctx: ManagerContext, env_ids: torch.Tensor, data: Mapping[str, torch.Tensor]) -> None:
         raise AssertionError("Dependency collection must not execute numerical terms")
 
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         commands={"deferred": DeferredCommandCfg()},
         actions={"typed": _InputActionCfg()} if source in ("action", "all") else {},
         events={
@@ -117,7 +118,7 @@ def test_action_config_queries_are_collected_without_running_factories() -> None
         def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             raise AssertionError("Dependency collection must not execute action factories")
 
-    cfg = ManagerBasedEnvCfg(actions={"injected": DeferredActionCfg()})
+    cfg = ManagerBasedRLEnvCfg(actions={"injected": DeferredActionCfg()})
     snapshot = {
         name: collect_action_simbindings(action, context=f"action.{name}") for name, action in cfg.action_cfgs().items()
     }
@@ -139,7 +140,7 @@ def test_action_simbindings_copy_config_declarations_before_factory_mutation() -
 
     cfg = SnapshotCfg()
     inputs = collect_action_simbindings(cfg, context="action.snapshot")
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
     model = {"gain": torch.ones(2)}
     space = cfg.action_space(model=model)
     build_action(cfg, ctx, model=model, name="snapshot", space=space)
@@ -168,7 +169,7 @@ def test_action_simbindings_bind_named_shared_tensor_and_construct_each_runtime_
     declaration = TensorInput()
     expected = torch.ones(2)
     ctx = BuildContext(
-        cfg=ManagerBasedEnvCfg(),
+        cfg=ManagerBasedRLEnvCfg(),
         actions={},
         commands={},
         num_envs=3,
@@ -213,7 +214,7 @@ def test_build_action_rejects_host_data_before_publication() -> None:
         def __call__(self, ctx: BuildContext, *, model: Mapping[str, torch.Tensor]) -> ActionTerm:
             return InvalidAction("host-only")
 
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
     cfg = InvalidCfg()
     space = cfg.action_space(model={})
     with pytest.raises(TypeError, match=r"action\.invalid.*label"):
@@ -224,7 +225,7 @@ def test_reward_manager_construction_preserves_functional_model_input() -> None:
     declaration = TensorInput()
     expected = torch.ones(2)
     ctx = BuildContext(
-        cfg=ManagerBasedEnvCfg(),
+        cfg=ManagerBasedRLEnvCfg(),
         actions={},
         commands={},
         num_envs=2,
@@ -238,7 +239,7 @@ def test_reward_manager_construction_preserves_functional_model_input() -> None:
         {"injected": FuncRewardCfg(func=dispatch, weight=1.0, params={"values": declaration})}, ctx
     )
     assert terms["injected"].kwargs["values"] is declaration
-    call = ManagerTermResolver(sim_model_params={declaration: expected}).resolve_reward("injected", terms["injected"])
+    call = RLManagerTermResolver(sim_model_params={declaration: expected}).resolve_reward("injected", terms["injected"])
     assert call.kwargs["values"].value is expected
 
 
@@ -250,7 +251,7 @@ def test_command_config_constructs_runtime_directly() -> None:
             assert ctx.num_envs == 7
             return expected
 
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=7, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=7, seed=1)
     assert CommandManager({"direct": DirectCfg()}, ctx, 7).terms["direct"] is expected
 
 
@@ -277,7 +278,7 @@ def test_command_snapshot_precedes_factory_and_metrics_preserve_borrowed_sim_map
             created.append(term)
             return term
 
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
     manager = CommandManager({"live": SnapshotCfg()}, ctx, 2)
     term = manager.terms["live"]
     assert manager.simbindings["live"] == {"position": query}
@@ -301,7 +302,7 @@ def test_command_queries_reject_non_live_declarations_with_path(declaration: Any
         def __call__(self, ctx: BuildContext) -> CommandTerm:
             raise AssertionError("Invalid declarations must fail before construction")
 
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
     with pytest.raises(TypeError, match=r"command\.invalid\.position.*SimDataQuery"):
         CommandManager({"invalid": InvalidReadCfg()}, ctx, 2)
 
@@ -311,7 +312,7 @@ def test_command_factory_requires_command_runtime() -> None:
         def __call__(self, ctx: BuildContext) -> KernelCarrier:
             return KernelCarrier(torch.ones(ctx.num_envs, 2))
 
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=2, seed=1)
     with pytest.raises(TypeError, match=r"command 'invalid'.*must return a CommandTerm.*KernelCarrier"):
         CommandManager({"invalid": InvalidCfg()}, ctx, 2)
 
@@ -323,7 +324,7 @@ def test_numerical_model_input_accepts_concrete_kernel_carrier() -> None:
     def dispatch(ctx: ManagerContext, data: KernelCarrier) -> torch.Tensor:
         return data.values
 
-    call = ManagerTermResolver(sim_model_params={declaration: carrier}).resolve_reward(
+    call = RLManagerTermResolver(sim_model_params={declaration: carrier}).resolve_reward(
         "test", RewardTerm(dispatch, declaration)
     )
     assert call.args[0].value is carrier
@@ -337,7 +338,7 @@ def test_numerical_model_input_rejects_non_kernel_values(value: Any) -> None:
         return data
 
     with pytest.raises(TypeError, match="Tensor or kernel-data"):
-        ManagerTermResolver(sim_model_params={declaration: value}).resolve_reward(
+        RLManagerTermResolver(sim_model_params={declaration: value}).resolve_reward(
             "test", RewardTerm(dispatch, declaration)
         )
 
@@ -349,6 +350,6 @@ def test_numerical_model_carrier_does_not_accept_any_annotation() -> None:
         return data.values
 
     with pytest.raises(TypeError, match="concrete annotation KernelCarrier"):
-        ManagerTermResolver(sim_model_params={declaration: KernelCarrier(torch.ones(2))}).resolve_reward(
+        RLManagerTermResolver(sim_model_params={declaration: KernelCarrier(torch.ones(2))}).resolve_reward(
             "test", RewardTerm(dispatch, declaration)
         )

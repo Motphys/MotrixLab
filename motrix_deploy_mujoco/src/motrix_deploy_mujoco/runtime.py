@@ -99,10 +99,18 @@ class MujocoRuntime(SimulationRuntime):
         indices = np.asarray(actuators, dtype=np.int64)
         joint_ids = np.asarray([model.joint(robot.resolve_name(name)).id for name in joint_names])
         motors = model.actuator_biastype[indices] == self.mj.mjtBias.mjBIAS_NONE
+        joint_range = model.jnt_range[joint_ids]
         if self.config.native_position_control:
-            position_range = model.jnt_range[joint_ids]
+            position_range = joint_range
         else:
-            position_range = np.where(motors[:, None], model.jnt_range[joint_ids], model.actuator_ctrlrange[indices])
+            position_range = np.where(motors[:, None], joint_range, model.actuator_ctrlrange[indices])
+            outside = (position_range[:, 0] < joint_range[:, 0] - 1e-6) | (
+                position_range[:, 1] > joint_range[:, 1] + 1e-6
+            )
+            if np.any(model.jnt_limited[joint_ids] & outside):
+                raise ValidationError(
+                    "backend.joints.position_range", "session limits inside physical joint range", position_range
+                )
         return RobotSpec(
             base_link_name=robot.base_link_name,
             joint_names=joint_names,

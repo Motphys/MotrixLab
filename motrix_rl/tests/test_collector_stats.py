@@ -6,7 +6,7 @@ import pickle
 import pytest
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.log.collector_stats import CollectorStats, CompletedEpisodes, EpisodeStats, EpisodeStatsTracker
 from motrix_rl.log.timing import TimingReport, TimingScope
 

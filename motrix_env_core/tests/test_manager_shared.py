@@ -12,9 +12,9 @@ from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
 from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.manager.shared import SharedData, SharedDataCfg
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 
 
 @dataclass(frozen=True)
@@ -61,14 +61,14 @@ def _observe(ctx: ManagerContext) -> torch.Tensor:
 
 
 def test_shared_storage_across_terms_and_resets() -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         scene=SceneCfg(),
         shared={"control": _ControlCfg(), "bias": _BiasCfg()},
         actions={"control": _ActionCfg(actuators=None)},
         observations={"policy": {"target": FuncObservationCfg(func=_observe)}},
     )
-    env = ManagerEnv(cfg, num_envs=2, seed=2)
-    other = ManagerEnv(cfg, num_envs=2, seed=2)
+    env = ManagerBasedRLEnv(cfg, num_envs=2, seed=2)
+    other = ManagerBasedRLEnv(cfg, num_envs=2, seed=2)
     env.physics_step = lambda: None
     env.reset()
     other.reset()
@@ -77,8 +77,8 @@ def test_shared_storage_across_terms_and_resets() -> None:
     torch.testing.assert_close(env.step(actions).obs.policy, expected)
     env.reset(torch.tensor([0]), sim_reset_ids=torch.tensor([1]))
     observe = torch.compile(_observe, backend="eager", fullgraph=True)
-    torch.testing.assert_close(observe(env._manager_context), expected)
-    torch.testing.assert_close(observe(other._manager_context), torch.tensor([[0.0, 2.0], [0.0, 2.0]]))
+    torch.testing.assert_close(observe(env._runtime._manager_context), expected)
+    torch.testing.assert_close(observe(other._runtime._manager_context), torch.tensor([[0.0, 2.0], [0.0, 2.0]]))
 
 
 def test_shared_invalid_entries_are_rejected_before_consumers() -> None:
@@ -91,8 +91,8 @@ def test_shared_invalid_entries_are_rejected_before_consumers() -> None:
         def __call__(self, ctx: BuildContext) -> SharedData:
             return Invalid("bad")
 
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         scene=SceneCfg(), shared={"control": InvalidCfg()}, actions={"control": _ActionCfg(actuators=None)}
     )
     with pytest.raises(TypeError, match=r"shared\.control.*label"):
-        ManagerEnv(cfg)
+        ManagerBasedRLEnv(cfg)

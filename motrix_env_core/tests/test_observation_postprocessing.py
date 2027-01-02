@@ -10,11 +10,8 @@ import torch
 from test_functional_terms import _context
 from test_manager_env import _ManagerEnvCfg
 
-from motrix_env_core.array.env import EnvObs
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
-from motrix_env_core.manager.executor import TorchManagerExecutor
 from motrix_env_core.manager.observations import (
     FuncObservationCfg,
     ManagerObservationGroupCfg,
@@ -26,6 +23,9 @@ from motrix_env_core.manager.observations import (
 )
 from motrix_env_core.manager.resolver import resolve_observation_calls
 from motrix_env_core.mdp.observations import actions_obs
+from motrix_env_core.observations import EnvObs
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.executor import TorchRLManagerExecutor
 
 
 def _copy_source(ctx: ManagerContext, source: torch.Tensor) -> torch.Tensor:
@@ -40,9 +40,9 @@ class _SourceCfg(ObservationTermCfg):
         return ObsTerm(_copy_source, self.source)
 
 
-def _env(groups: dict[str, ManagerObservationGroupCfg]) -> ManagerEnv:
+def _env(groups: dict[str, ManagerObservationGroupCfg]) -> ManagerBasedRLEnv:
     # Reuse the existing physics-less action/command fixture, not a second backend.
-    env = ManagerEnv(_ManagerEnvCfg(observations=groups, rewards={}, terminations={}), num_envs=2)
+    env = ManagerBasedRLEnv(_ManagerEnvCfg(observations=groups, rewards={}, terminations={}), num_envs=2)
     env.physics_step = lambda: None
     env.reset()
     return env
@@ -174,7 +174,7 @@ def test_groups_transform_independently_and_history_partial_reset(cheap_compile:
     ],
 )
 def test_invalid_postprocessing_rejected_at_build(options: dict, error: type[Exception], match: str) -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         observations={
             "policy": ManagerObservationGroupCfg(terms={"state": _SourceCfg(source=torch.zeros(2, 2), **options)})
         }
@@ -185,7 +185,7 @@ def test_invalid_postprocessing_rejected_at_build(options: dict, error: type[Exc
 
 
 def test_invalid_group_switch_rejected_at_build() -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         observations={
             "policy": ManagerObservationGroupCfg(
                 terms={"state": _SourceCfg(source=torch.zeros(2, 2))}, enable_corruption=1
@@ -205,7 +205,9 @@ def test_action_config_executes_postprocessing(cheap_compile: None) -> None:
         clip=(-0.2, 0.2),
         scale=-2.0,
     )
-    env = ManagerEnv(_ManagerEnvCfg(observations={"policy": {"action": term}}, rewards={}, terminations={}), num_envs=2)
+    env = ManagerBasedRLEnv(
+        _ManagerEnvCfg(observations={"policy": {"action": term}}, rewards={}, terminations={}), num_envs=2
+    )
     env.physics_step = lambda: None
     env.reset()
     state = env.step(torch.tensor([[0.5], [-0.1]]))
@@ -235,7 +237,7 @@ def test_fused_history_publication_reuses_fullgraph_across_slots_and_resets(
         for name in ("policy", "value")
     }
     env = _env(groups)
-    manager = env._observation_manager
+    manager = env._runtime._observation_manager
     from torch._dynamo.backends.registry import lookup_backend
 
     compiled_graphs = []
@@ -248,12 +250,12 @@ def test_fused_history_publication_reuses_fullgraph_across_slots_and_resets(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=counted_backend, fullgraph=True, dynamic=False)
     )
-    runtime = TorchManagerExecutor(
-        env._compiled_manager_program,
-        reward_weights=env._torch_executor.reward_weights,
-        action_manager=env._action_manager,
-        event_manager=env._event_manager,
-        observation_manager=env._observation_manager,
+    runtime = TorchRLManagerExecutor(
+        env._runtime.program,
+        reward_weights=env._runtime._torch_executor.reward_weights,
+        action_manager=env._runtime._action_manager,
+        event_manager=env._runtime._event_manager,
+        observation_manager=env._runtime._observation_manager,
     )
     manager.bind_observe_kernel(runtime.observe)
     long = source[:, None].expand(-1, 3, -1).clone()
@@ -319,12 +321,12 @@ def test_inductor_fullgraph_group_reuses_graph_for_inplace_source_updates(
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: compile_torch(fn, backend=counted_backend, fullgraph=True, dynamic=False)
     )
-    runtime = TorchManagerExecutor(
-        env._compiled_manager_program,
-        reward_weights=env._torch_executor.reward_weights,
-        action_manager=env._action_manager,
-        event_manager=env._event_manager,
-        observation_manager=env._observation_manager,
+    runtime = TorchRLManagerExecutor(
+        env._runtime.program,
+        reward_weights=env._runtime._torch_executor.reward_weights,
+        action_manager=env._runtime._action_manager,
+        event_manager=env._runtime._event_manager,
+        observation_manager=env._runtime._observation_manager,
     )
     output = EnvObs({"policy": torch.empty_like(source)})
     pointer = source.data_ptr()

@@ -1,7 +1,7 @@
 # 任务环境设计
 
 `QuadrupedWalkCfg` 将机体坐标系下的平面线速度 $v_x$、$v_y$ 和偏航角速度 $\omega_z$ 跟踪
-组装为机器人无关的任务，由标准 `ManagerEnv` 运行。共享任务负责 actor/critic 观察、关节位置残差控制、四脚接触与对角小跑相位、奖励、reset
+组装为机器人无关的任务，由标准 `ManagerBasedRLEnv` 运行。共享任务负责 actor/critic 观察、关节位置残差控制、四脚接触与对角小跑相位、奖励、reset
 和终止；具体机器人通过 `QuadrupedWalkCfg.scene` 中的 `QuadrupedRobotCfg` 提供模型、默认姿态、基座 link
 和四只脚的接触 geom，任务配置再提供精确传感器查询与数值参数。
 

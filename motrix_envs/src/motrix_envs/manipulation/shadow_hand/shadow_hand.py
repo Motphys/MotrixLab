@@ -6,10 +6,10 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.math import quaternion
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     BodyJointPositionLimitsQuery,
     DofPositionQuery,
@@ -72,7 +72,7 @@ Shadow Hand must reorient a cube to match random target orientations.
 
 
 @registry.env("shadow-hand-repose")
-class ShadowHandReposeEnv(DirectEnv):
+class ShadowHandReposeEnv(DirectRLEnv):
     """
     Shadow Hand Cube Reorientation Environment
 

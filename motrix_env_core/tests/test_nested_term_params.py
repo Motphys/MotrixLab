@@ -11,9 +11,10 @@ import pytest
 import torch
 
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.resolver import ManagerTermResolver, TermCall
-from motrix_env_core.manager.rewards import RewardTerm
+from motrix_env_core.manager.resolver import TermCall
 from motrix_env_core.manager.terms import canonicalize_term_kwargs
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import RewardTerm
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.read import JointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -38,7 +39,7 @@ def test_nested_queries_and_inputs_bind_with_fixed_mapping_snapshot(compiled: bo
     params = {"signals": MappingProxyType({"joint": nested})}
     kwargs = canonicalize_term_kwargs(params, context="reward.score")
     nested["position"] = torch.zeros(2, 1)
-    resolver = ManagerTermResolver({query: "q"}, {model_input: torch.ones(2, 1)})
+    resolver = RLManagerTermResolver({query: "q"}, {model_input: torch.ones(2, 1)})
     call = resolver.resolve_reward("score", RewardTerm(_score, kwargs=kwargs))
     invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
     inputs = {"q": torch.tensor([[2.0], [4.0]])}
@@ -59,7 +60,7 @@ def test_nested_annotation_failure_reports_full_parameter_path() -> None:
         "signals": {"joint": {"position": JointPositionQuery(selection=JointSelector(names=("joint",))), "offset": 2.0}}
     }
     with pytest.raises(TypeError, match=r"reward.score.signals\['joint'\]\['offset'\].*Tensor"):
-        ManagerTermResolver().resolve_reward("score", RewardTerm(_score, kwargs=kwargs))
+        RLManagerTermResolver().resolve_reward("score", RewardTerm(_score, kwargs=kwargs))
 
 
 def _write(ctx: ManagerContext, *, data: dict[str, dict[str, torch.Tensor]]) -> None:
@@ -73,7 +74,7 @@ def test_write_leaves_bind_internal_outputs_without_passing_internal_keyword(com
     with pytest.raises(TypeError, match="Sim|JointPositionWrite"):
         canonicalize_term_kwargs(params, context="reward.score")
     params = canonicalize_term_kwargs(params, context="event.set", allow_sim_writes=True)
-    resolver = ManagerTermResolver()
+    resolver = RLManagerTermResolver()
     resolver.validate_input_annotation(params["data"], dict[str, dict[str, torch.Tensor]], context="event.set.data")
     call = TermCall(_write, (), kwargs={"data": resolver._resolve_term_arg(params["data"], path="params['data']")})
     invoke = torch.compile(call.invoke, backend="eager", fullgraph=True) if compiled else call.invoke
@@ -93,15 +94,16 @@ def _default_score(
 
 
 def test_omitted_nested_default_input_is_collected_before_model_compilation() -> None:
-    from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
-    from motrix_env_core.manager.rewards import FuncRewardCfg
+    from motrix_env_core.manager.runtime import _collect_model_queries
+    from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+    from motrix_env_core.rl.manager.rewards import FuncRewardCfg
     from motrix_env_core.sim.model import ActuatorKpQuery
     from motrix_env_core.sim.selection.actuator import ActuatorSelector
 
     query = ActuatorKpQuery(ActuatorSelector(names=("motor",)))
     _DEFAULT_INPUTS["gains"]["kp"] = query
     try:
-        cfg = ManagerBasedEnvCfg(rewards={"score": FuncRewardCfg(func=_default_score, weight=1.0)})
+        cfg = ManagerBasedRLEnvCfg(rewards={"score": FuncRewardCfg(func=_default_score, weight=1.0)})
         assert query in _collect_model_queries(cfg, {})
     finally:
         _DEFAULT_INPUTS["gains"]["kp"] = None
@@ -113,12 +115,12 @@ def _reset_write(ctx: ManagerContext, env_ids: torch.Tensor, *, data: Mapping[st
 
 def test_functional_reset_resolver_binds_nested_write_without_native_third_parameter() -> None:
     from motrix_env_core.manager.reset import SimResetTerm
-    from motrix_env_core.manager.resolver import ManagerProgramResolver
+    from motrix_env_core.manager.resolver import ManagerProgramResolver, ManagerTermResolver
 
     write = JointPositionWrite(selection=JointSelector("robot"))
     key = "params['data']['target']"
     term = SimResetTerm(_reset_write, writes={key: write}, kwargs={"data": {"target": write}})
-    resolver = ManagerProgramResolver(read_views={}, term_query_keys={}, model_values={})
+    resolver = ManagerProgramResolver(read_views={}, term_resolver=ManagerTermResolver())
     reset = resolver._resolve_sim_resets({"set": term})[0]
     outputs = {key: torch.zeros(2, 1)}
     reset.call.invoke(None, torch.tensor([3, 7]), sim_writes=outputs)

@@ -13,6 +13,7 @@ from motrix_deploy.operator import OperatorProfileCfg
 from motrix_deploy.policy import Policy
 from motrix_deploy.runtime.context import ControlContext
 from motrix_deploy.runtime.lifecycle import ControllerStep
+from motrix_env_core.config.scene.base import RobotCfg
 from motrix_env_core.input import CommandBinding, InputDevice
 
 CommandT = TypeVar("CommandT")
@@ -50,6 +51,9 @@ class DeployTask(ABC, Generic[CommandT]):
     def command_bounds(self) -> tuple[FloatArray, FloatArray] | None:
         """Planar velocity command bounds, or None for autonomous tasks."""
         return None
+
+    def configure_simulation_robot(self, robot: RobotCfg) -> None:
+        """Apply task-specific artifact settings to a fresh robot before scene compilation."""
 
     def prepare(
         self,

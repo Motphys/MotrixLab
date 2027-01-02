@@ -12,9 +12,11 @@
   定义单一设备模型（前端跟随后端设备）、统一后端工厂 `get_sim_backend_type(name)` 与 `EnvCfg.backend`、面向 GPU SoA 的零拷贝读视图与 `world_mask` 原生掩码写入/复位执行模型，以及 RL 单进程共置和异步 FastSAC 拓扑的设备对齐契约。
 - [项目整体架构设计](./architecture.md)
   系统总体分层、核心原则（Model/Data/State 分离、环境与 RL 框架解耦、注册表驱动、配置层次继承）、仿真后端抽象、RL 框架集成方式和数据流总览。
+- [纯仿真、任务环境与 RL 环境分层](./environment-layers.md)
+  定义 SimApp、任务与 RL 环境的边界，说明 EnvController 接入、仿真验证、闭环 Bench、共享执行逻辑和局部重置。
 - [Manager 设计](./manager/index.md)
   Manager-based environment 的核心设计与开发指南，包括运行时边界、配置接口、term 数据契约、仿真数据查询和 action 所有权；[History Observation 与单帧传输契约](./manager/observation-history.md) 定义 stacked obs、按静态描述提取实际尾帧，以及 RL collector 组装不同 provider 单步传输数据的边界。
-  192 核 EPYC 上 ManagerEnv task kernel 加速比从桌面 4x 塌缩到 1.3x 的根因诊断：受控因子实验把损失分解为 NUMA 跨 node 远端内存（H1）、默认 omp 相对 tbb 的线程层劣势（H2）、每核内存带宽/主频硬件上限（H3）；H1/H2 可修（numactl 钉扎 + tbb + 线程数按 NUMA 拓扑），H3 是硬件上限，剩余差距只能靠减少 kernel 访存量。
+  192 核 EPYC 上 ManagerBasedRLEnv task kernel 加速比从桌面 4x 塌缩到 1.3x 的根因诊断：受控因子实验把损失分解为 NUMA 跨 node 远端内存（H1）、默认 omp 相对 tbb 的线程层劣势（H2）、每核内存带宽/主频硬件上限（H3）；H1/H2 可修（numactl 钉扎 + tbb + 线程数按 NUMA 拓扑），H3 是硬件上限，剩余差距只能靠减少 kernel 访存量。
 - [ONNX 模型导出设计](./onnx-export.md)
   基于 `RlFramework`/`AgentProvider` capability 的统一 ONNX policy exporter：从 metadata-backed run 恢复不同训练后端的 deterministic policy，烘焙 observation normalization，并执行 ONNX Runtime parity validation。
 - [Motrix Deploy 框架设计](./motrix-deploy.md)
@@ -50,7 +52,7 @@
 - [用户文档 Envs 栏目设计](./user-docs-envs-part.md)
   在现有双语用户指南的 Tutorials 之后建立独立 `Envs` 一级栏目：明确 Environment、Robot、Training Task 与 Tutorial Workflow 的边界，基于 registry、双语 metadata 和 Hydra Task 配置自动生成 Env ID、description 与支持训练算法的 overview 表格，以 Whole Body Tracking、Humanoid Locomotion、Quadruped Locomotion 等任务主题组织环境，并通过先建导航、再统一页面、最后迁移文件的方式渐进落地。
 
-- [ArrayEnv 回合边界与截断补值](./array-env-episode-boundaries.md)
+- [ArrayRLEnv 回合边界与截断补值](./array-env-episode-boundaries.md)
   定义自动重置后的观测归属、终止优先级和训练端的截断补值语义。
 
 ## 使用说明

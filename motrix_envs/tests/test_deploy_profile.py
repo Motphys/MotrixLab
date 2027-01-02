@@ -18,10 +18,10 @@ from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm, build_action
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.observations import FuncObservationCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.observations import command_obs
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
 from motrix_envs.deploy.g1_walk import _single_joint_position_action_term, _validate_gait_phase_observation
 from motrix_envs.deploy.g1_wbt import build_g1_wbt_profile
 from motrix_envs.deploy.go2_walk import build_go2_walk_profile
@@ -168,7 +168,7 @@ def test_g1_wbt_deploy_rejects_other_wbt_robot_configs(env_name: str) -> None:
 
 def test_g1_deploy_requires_joint_position_action_semantics() -> None:
     cfg = JointPositionActionCfg(use_default_offset=False)
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
     model = {"ctrl_range": torch.tensor([[-1.0, 1.0], [-1.0, 1.0]])}
     space = cfg.action_space(model=model)
     term = build_action(cfg, ctx, model=model, name="joint_position", space=space)
@@ -187,7 +187,7 @@ def test_g1_deploy_requires_joint_position_action_semantics() -> None:
 @pytest.mark.parametrize("names", [(), ("other",), ("joint_position", "other")])
 def test_g1_deploy_requires_one_joint_position_action(names: tuple[str, ...]) -> None:
     cfg = JointPositionActionCfg(use_default_offset=False)
-    ctx = BuildContext(cfg=ManagerBasedEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
+    ctx = BuildContext(cfg=ManagerBasedRLEnvCfg(), actions={}, commands={}, num_envs=1, seed=0)
     model = {"ctrl_range": torch.tensor([[-1.0, 1.0]])}
     space = cfg.action_space(model=model)
     terms = {name: build_action(cfg, ctx, model=model, name=name, space=space) for name in names}

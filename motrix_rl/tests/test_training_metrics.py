@@ -1,7 +1,7 @@
 # Copyright Motphys Technology Co., Ltd. 2025, 2026
 # SPDX-License-Identifier: Apache-2.0
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 from motrix_rl.console.panel import TrainingPanelSession
 from motrix_rl.log.live import MotrixLiveLogger
 from motrix_rl.log.metric_buffer import env_metric_values

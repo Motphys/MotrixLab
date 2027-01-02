@@ -9,6 +9,7 @@ from motrix_env_core.base import EnvCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.selection.joint import JointSelector
 from motrix_env_core.sim.selection.sensor import SensorSelector
@@ -51,7 +52,7 @@ def _build(cfg: QuadrupedWalkCommandCfg, count: int = 4) -> tuple[QuadrupedWalkC
             "joint_velocity": torch.zeros(count, cfg.feet.num_joints),
         }
     )
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(count),
         actions={},
         commands={"velocity": term},
@@ -68,7 +69,7 @@ def _build(cfg: QuadrupedWalkCommandCfg, count: int = 4) -> tuple[QuadrupedWalkC
         reward=torch.zeros(count),
     )
     term.reset(ctx, torch.arange(count), torch.ones(count, dtype=torch.bool))
-    term.update(ctx)  # ManagerEnv initialization callback.
+    term.update(ctx)  # ManagerBasedRLEnv initialization callback.
     return term, ctx
 
 
@@ -110,7 +111,7 @@ def test_reinitialize_does_not_advance_phase_timer_or_curriculum() -> None:
     term, ctx = _build(_config(velocity=VelocityCommandCfg(resampling_seconds_range=(0.5, 0.5))))
     _step(term, ctx)
     term.reset(ctx, ctx.env_id, torch.ones(4, dtype=torch.bool))
-    term.update(ctx)  # Repeated ManagerEnv.reset, without a step event.
+    term.update(ctx)  # Repeated ManagerBasedRLEnv.reset, without a step event.
     assert torch.count_nonzero(term.feet_phase) == 0
     assert torch.count_nonzero(term.phase) == 0
     torch.testing.assert_close(term.remaining, torch.full((4,), 0.5))

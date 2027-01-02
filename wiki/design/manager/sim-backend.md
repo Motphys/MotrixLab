@@ -2,16 +2,16 @@
 
 ## 摘要
 
-`SimBackend` 是 ManagerEnv 和 DirectEnv 共用的 backend-neutral simulator 边界。backend 在构造期把
+`SimBackend` 是 ManagerBasedRLEnv 和 DirectRLEnv 共用的 backend-neutral simulator 边界。backend 在构造期把
 `SceneCfg` 编译为自己的模型和批量状态；前端只通过模型 query compiler、读程序、写程序、`step`、可选渲染和地形采样访问仿真，
 不接触具体 simulator 类型。
 
-Manager runtime 与任务配置见 [Manager Runtime](./runtime.md) 和 [编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)。
+Manager runtime 与任务配置见 [Manager Runtime](./runtime.md) 和 [编写 ManagerBasedRLEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)。
 
 ## 1. 边界
 
 ```text
-DirectEnv / ManagerEnv
+DirectRLEnv / ManagerBasedRLEnv
     │ 仅依赖
     ▼
 SimBackend(scene, sim, num_envs)

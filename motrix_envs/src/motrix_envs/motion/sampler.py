@@ -24,7 +24,8 @@ from dataclasses import dataclass
 
 import torch
 
-from motrix_env_core.manager import ManagerContext, metric
+from motrix_env_core.manager import metric
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_envs.motion.tracked import WbtMotionClip
 
 
@@ -62,7 +63,7 @@ class MotionStartSampler:
     def draw_count(self) -> int:
         raise NotImplementedError
 
-    def fold_step(self, ctx: ManagerContext) -> None:
+    def fold_step(self, ctx: RLManagerContext) -> None:
         """Per-transition fold (advance hook)."""
 
     def fold_episode_stats(
@@ -233,7 +234,7 @@ class AdaptiveTimestepsSampler(MotionStartSampler):
 
     # -- Curriculum folds -------------------------------------------------------
 
-    def fold_step(self, ctx: ManagerContext) -> None:
+    def fold_step(self, ctx: RLManagerContext) -> None:
         """EMA-fold the step failure histogram (once per transition)."""
         self.failed_count.mul_(1.0 - self.alpha).add_(self.current_failed, alpha=self.alpha)
         self.current_failed.zero_()
@@ -425,7 +426,7 @@ class ReturnTimestepsSampler(MotionStartSampler):
 
     # -- Curriculum folds -------------------------------------------------------
 
-    def fold_step(self, ctx: ManagerContext) -> None:
+    def fold_step(self, ctx: RLManagerContext) -> None:
         """Fold this transition's reward into every lane's open-episode return."""
         reward = ctx.reward
         self.lane_return.add_(self.lane_gamma * reward)

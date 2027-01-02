@@ -12,6 +12,7 @@ import torch
 from motrix_deploy.artifact import read_artifact
 from motrix_deploy.policy import OnnxPolicy
 from motrix_env_core.registry import EnvBuildSpec
+from motrix_rl.contracts import require_rl_env
 from motrix_rl.deploy.api import SourceRolloutResult
 
 
@@ -29,6 +30,7 @@ def validate_motrixsim_source_rollout(
     """
     if steps <= 0:
         raise ValueError(f"steps must be positive, got {steps}")
+    require_rl_env("deployment source rollout", env_spec.env_cls)
     artifact = read_artifact(artifact_path)
     policy = OnnxPolicy(artifact.policy_path, artifact.manifest.policy.input, artifact.manifest.policy.output)
     env = env_spec.make(num_envs=1, seed=seed, headless=True)

@@ -11,10 +11,10 @@ import torch
 
 from motrix_env_core import registry
 from motrix_env_core.config.scene import ProceduralHFieldAssetCfg
-from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.env import _collect_model_queries
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.manager.runtime import _collect_model_queries
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.model import GeomFrictionQuery, TerrainHeightQuery
 from motrix_env_core.sim.selection.geom import GeomSelector
 from motrix_env_core.sim.terrain import heightfield_lookup
@@ -84,7 +84,7 @@ def test_walk_presets_use_shared_manager_env(env_name, action_dim, policy_dim, v
     env.reset()
     state = env.state
 
-    assert type(env) is ManagerEnv
+    assert type(env) is ManagerBasedRLEnv
     assert isinstance(env.cfg, HumanoidVelocityTrackingManagerEnvCfg)
     assert env.action_space.shape == (action_dim,)
     assert state.obs.policy.shape == (2, policy_dim)
@@ -193,12 +193,11 @@ def test_humanoid_walk_rejects_incomplete_joint_preset():
 
     # The backend rejects incomplete key poses at model compile time.
     with pytest.raises(ValueError, match="must cover every joint"):
-        ManagerEnv(cfg, num_envs=2)
+        ManagerBasedRLEnv(cfg, num_envs=2)
 
 
 @pytest.mark.integration
 def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions() -> None:
-    from motrix_env_core.manager.resolver import ManagerTermResolver
     from motrix_envs.locomotion.humanoid.mdp.rewards import make_pose_reward_cfg
 
     cfg = make_g129dof_walk_flat_cfg()
@@ -206,22 +205,21 @@ def test_pose_reward_aligns_named_weights_with_default_and_live_joint_positions(
     names = tuple(reversed(dict(weights_input.values)))
     weights = {name: float(index + 1) for index, name in enumerate(names)}
     cfg.reward_cfgs()["pose"].params["pose_weights"] = replace(weights_input, values=weights)
-    env = ManagerEnv(cfg, num_envs=2, backend="motrixsim", headless=True)
+    env = ManagerBasedRLEnv(cfg, num_envs=2, backend="motrixsim", headless=True)
     env.reset()
-    term = cfg.reward_cfgs()["pose"](env._build_context())
-    call = ManagerTermResolver(env._term_query_keys, sim_model_params=env._resolved_sim_model_params).resolve_reward(
-        "pose", term
-    )
-    defaults = term.kwargs["default_joint_angles"].resolve(env._model, context="test pose")
-    joint_names = term.kwargs["joint_pos"].selection.resolve(env._model.entity_map, context="test pose")
-    position = env._sim_reads[env._term_query_keys[term.kwargs["joint_pos"]]]
+    term = cfg.reward_cfgs()["pose"](env._runtime._build_context())
+    call = env._runtime.term_resolver.resolve_reward("pose", term)
+    defaults = term.kwargs["default_joint_angles"].resolve(env._runtime._model, context="test pose")
+    joint_names = term.kwargs["joint_pos"].selection.resolve(env._runtime._model.entity_map, context="test pose")
+    position = env._runtime.read_view(term.kwargs["joint_pos"])
     position.copy_(defaults + torch.linspace(0.01, 0.1, len(joint_names)))
     expected = torch.zeros(2)
     for index, name in enumerate(joint_names):
         expected += (position[:, index] - defaults[index]).square() * weights[name]
-    expected *= env._manager_context.commands["walk"].penalty_scale
+    expected *= env._runtime._manager_context.commands["walk"].penalty_scale
     torch.testing.assert_close(
-        call.invoke(env._manager_context, sim_states=env._compiled_manager_program.sim_states), expected
+        call.invoke(env._runtime._manager_context, sim_states=env._runtime.program.sim_states),
+        expected,
     )
     assert (
         call.kwargs["default_joint_angles"].value.shape
@@ -240,8 +238,8 @@ def test_walk_reset_preserves_initial_pose_and_terrain_clearance(env_name):
     env = registry.make(env_name, num_envs=4)
     env.reset()
     params = env.cfg.event_cfgs()["humanoid_state"].params
-    heightfield = params["heightfield"].resolve(env._model, context="test reset")
-    initial_position = params["initial_position"].resolve(env._model, context="test reset")
+    heightfield = params["heightfield"].resolve(env._runtime._model, context="test reset")
+    initial_position = params["initial_position"].resolve(env._runtime._model, context="test reset")
     env.reset(torch.arange(4))
     # Read through the same public root query used by observations.
     from motrix_env_core.sim.selection.link import RootLinkSelector
@@ -256,7 +254,7 @@ def test_walk_reset_preserves_initial_pose_and_terrain_clearance(env_name):
         assert bool((position[:, 2].double() - ground >= initial_position[2] - 1e-6).all())
     else:
         torch.testing.assert_close(position, initial_position.expand_as(position))
-    assert len(env._reset_manager.writes["humanoid_state"]) == 6
+    assert len(env._runtime._reset_manager.writes["humanoid_state"]) == 6
 
 
 def test_walk_randomization_model_queries_compile_declared_targets() -> None:

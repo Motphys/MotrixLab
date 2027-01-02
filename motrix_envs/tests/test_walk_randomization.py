@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_envs.locomotion.humanoid.g1 import make_g129dof_walk_flat_cfg
 from motrix_envs.locomotion.humanoid.mdp.randomization import WalkRandomizationCfg
 
@@ -25,7 +26,7 @@ def test_walk_randomization_cfg_rejects_invalid_ranges():
 
 def test_walk_env_randomized_reset_samples_within_ranges():
     cfg = make_g129dof_walk_flat_cfg()
-    env = ManagerEnv(cfg, num_envs=2)
+    env = ManagerBasedRLEnv(cfg, num_envs=2)
     try:
         env.reset()
         names = (
@@ -37,8 +38,10 @@ def test_walk_env_randomized_reset_samples_within_ranges():
             "randomize_base_com",
         )
         events = {name: cfg.event_cfgs()[name] for name in names}
-        nominal = {name: event.params["nominal"].resolve(env._model, context="test") for name, event in events.items()}
-        program = env._reset_manager.program
+        nominal = {
+            name: event.params["nominal"].resolve(env._runtime._model, context="test") for name, event in events.items()
+        }
+        program = env._runtime._reset_manager.program
         before = {name: program.buffer(f"{name}.params['output']").clone() for name in names}
         env.step(torch.zeros((2, env.num_actuators), dtype=torch.float32))
         for key, value in before.items():
@@ -71,11 +74,10 @@ def test_walk_env_randomized_reset_samples_within_ranges():
 
 
 def test_randomization_uses_nominal_and_compact_rows_without_accumulation() -> None:
-    from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
     from motrix_env_core.mdp.randomization import randomize_parameter
 
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(8),
         actions={},
         commands={},
@@ -124,12 +126,11 @@ def test_degenerate_randomization_ranges_do_not_declare_parameter_writes() -> No
 
 @pytest.mark.parametrize("rough", [False, True])
 def test_spawn_uses_highest_nine_point_height_on_compact_rows(rough: bool) -> None:
-    from motrix_env_core.manager.context import ManagerContext
     from motrix_env_core.manager.random import RandomSource
     from motrix_env_core.sim.terrain import HeightFieldGrid
     from motrix_envs.locomotion.humanoid.mdp.reset import reset_walk_state
 
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(8),
         actions={},
         commands={},

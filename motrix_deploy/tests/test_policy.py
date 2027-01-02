@@ -3,16 +3,20 @@
 
 """ONNX policy runtime tests."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import onnx
 import pytest
+import torch
 from onnx import TensorProto, helper, numpy_helper
 
+from motrix_deploy.artifact import Artifact, DeploymentManifest
 from motrix_deploy.contracts import TensorSpec
 from motrix_deploy.errors import ValidationError
 from motrix_deploy.policy import NoOpPolicy, OnnxPolicy, Policy
+from motrix_deploy.policy.torch_adapter import load_onnx_inference
 
 
 def test_decision_runtime_only_requires_infer() -> None:
@@ -61,6 +65,20 @@ def _write_linear_model(
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
     model.ir_version = 10
     onnx.save(model, path)
+
+
+@pytest.mark.integration
+def test_onnx_inference_preserves_one_torch_row(
+    tmp_path: Path, manifest_factory: Callable[[], DeploymentManifest]
+) -> None:
+    artifact = Artifact(tmp_path, manifest_factory())
+    artifact.policy_path.parent.mkdir()
+    _write_linear_model(artifact.policy_path)
+    infer = load_onnx_inference(artifact)
+    obs = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+    torch.testing.assert_close(infer(obs), torch.tensor([[4.0, 5.0]]))
+    with pytest.raises(ValidationError, match="policy.input"):
+        infer(obs.expand(2, -1))
 
 
 @pytest.mark.integration

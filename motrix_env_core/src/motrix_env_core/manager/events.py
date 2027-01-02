@@ -16,7 +16,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.config.manager import manager_group_to_dict
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import BuildContext, ManagerContext, is_context_annotation
 from motrix_env_core.manager.functional import bind_functional_params
 from motrix_env_core.manager.kernel_data import validate_kernel_data
 from motrix_env_core.manager.parameter_tree import iter_parameter_leaves, parameter_path
@@ -215,7 +215,10 @@ def _validate_dispatch(name: str, function: Callable[..., None], args: tuple[Any
         )
     annotations = get_type_hints(function, include_extras=True)
     expected = (ManagerContext, torch.Tensor)
-    if any(annotations.get(parameter.name) != annotation for parameter, annotation in zip(parameters, expected)):
+    if (
+        not is_context_annotation(annotations.get(parameters[0].name))
+        or annotations.get(parameters[1].name) is not torch.Tensor
+    ):
         raise TypeError(
             f"Manager event {name!r} dispatch must annotate its first {runtime_parameters} parameters as {expected}."
         )

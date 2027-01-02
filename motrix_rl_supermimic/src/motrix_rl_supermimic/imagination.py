@@ -16,6 +16,7 @@ from motrix_env_core.config import configclass
 from motrix_env_core.manager.actions import ActionHistory, ActionTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
 from motrix_env_core.manager.random import RandomSource
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_env_core.sim.read import SimDataQuery
 from motrix_rl_supermimic.world_context import WorldContext
 from motrix_rl_supermimic.world_state import WorldState, WorldStateManager, map_state
@@ -263,7 +264,7 @@ class ImaginationContextFactory:
     ) -> ImaginedExecution:
         n = frame.numel()
         device = frame.device
-        context = ManagerContext(
+        context = RLManagerContext(
             env_id=torch.arange(n, device=device),
             actions=actions,
             commands=commands,

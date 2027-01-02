@@ -14,7 +14,6 @@ from motrix_rl_supermimic.env import SuperMimicEnv
 from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_rl_supermimic.replay import transition_schema
 
-from motrix_env_core.array.env import ArrayEnvState
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
@@ -23,6 +22,7 @@ from motrix_env_core.manager.observations import (
     UniformNoiseCfg,
 )
 from motrix_env_core.registry import EnvBuildSpec
+from motrix_env_core.rl.env import ArrayEnvState
 
 
 @pytest.fixture()

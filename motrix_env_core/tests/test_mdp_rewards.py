@@ -3,7 +3,12 @@
 
 import torch
 
-from motrix_env_core.mdp.rewards import ang_vel_xy_reward, dof_limit_reward, lin_vel_z_reward, undesired_contacts_reward
+from motrix_env_core.rl.mdp.rewards import (
+    ang_vel_xy_reward,
+    dof_limit_reward,
+    lin_vel_z_reward,
+    undesired_contacts_reward,
+)
 
 
 def test_velocity_penalties_select_axes_without_mutating_inputs() -> None:

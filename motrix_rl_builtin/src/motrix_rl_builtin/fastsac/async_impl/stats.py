@@ -12,7 +12,7 @@ from multiprocessing.queues import Queue as ProcessQueue
 from queue import Empty
 from typing import Protocol, TypedDict
 
-from motrix_env_core.metrics import CollectedMetrics, merge_collected_metrics
+from motrix_env_core.rl.metrics import CollectedMetrics, merge_collected_metrics
 from motrix_rl.console.data import RateTracker
 from motrix_rl.log.collector_stats import CollectorStats
 from motrix_rl.log.timing import TimingReport, TimingWindow

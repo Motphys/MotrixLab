@@ -8,7 +8,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/pendulum.xml"
 
@@ -16,7 +16,7 @@ model_file = os.path.dirname(__file__) + "/pendulum.xml"
 # -- docs-tag-start: pendulum-env-cfg --
 @registry.envcfg("pendulum")
 @configclass
-class PendulumEnvCfg(DirectEnvCfg):
+class PendulumEnvCfg(DirectRLEnvCfg):
     """Apply joint torque to swing up and balance a pendulum.
 
     zh_CN: 施加关节力矩使单摆摆起并保持直立。

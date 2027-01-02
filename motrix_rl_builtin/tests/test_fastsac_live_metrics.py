@@ -35,8 +35,8 @@ from motrix_rl_builtin.fastsac.async_impl.stats import (
 )
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
-from motrix_env_core.metrics import CollectedMetrics, MetricSummary
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.metrics import CollectedMetrics, MetricSummary
 from motrix_rl import checkpoints
 from motrix_rl.config import CheckpointConfig, LoggingConfig
 from motrix_rl.console import TrainingPanelSession
@@ -217,7 +217,7 @@ class _SyncEnv:
         pass
 
     def stage_frames(self, obs, critic_obs):
-        from motrix_env_core.array.env import EnvObs
+        from motrix_env_core.observations import EnvObs
 
         return EnvObs({"policy": obs.clone(), "value": critic_obs.clone()})
 

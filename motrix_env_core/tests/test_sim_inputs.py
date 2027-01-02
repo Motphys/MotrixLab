@@ -18,9 +18,11 @@ from model_fakes import identity_entity_names
 
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.random import RandomSource
-from motrix_env_core.manager.resolver import ConstantArg, ManagerTermResolver, SimArg
-from motrix_env_core.manager.rewards import RewardTerm
+from motrix_env_core.manager.resolver import ConstantArg, SimArg
 from motrix_env_core.manager.terms import canonicalize_term_args, canonicalize_term_kwargs
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import RewardTerm
 from motrix_env_core.sim.entity_map import SceneEntityMap
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.model import (
@@ -97,9 +99,9 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
 
     from motrix_env_core.manager.actions import ActionTerm
     from motrix_env_core.manager.context import BuildContext
-    from motrix_env_core.manager.env import ManagerEnv
     from motrix_env_core.manager.events import FuncEventCfg
-    from motrix_env_core.manager.rewards import FuncRewardCfg
+    from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+    from motrix_env_core.rl.manager.rewards import FuncRewardCfg
     from motrix_env_core.sim.selection.joint import JointSelector
     from motrix_env_core.sim.write import JointVelocityWrite, SimWrite
 
@@ -144,15 +146,17 @@ def test_environment_action_event_and_reward_share_one_model_input_resolution() 
         )
     }
     cfg.rewards = {"position": FuncRewardCfg(func=_identity, weight=1.0, params={"values": PositionInput()})}
-    env = ManagerEnv(cfg, backend="fake-manager")
+    env = ManagerBasedRLEnv(cfg, backend="fake-manager")
     assert len(calls) == 1
     (expected,) = action_inputs
-    assert env._resolved_sim_model_params[PositionInput()] is expected
-    (reset_event,) = env._reset_program.sim_reset_terms
+    assert env._runtime._resolved_sim_model_params[PositionInput()] is expected
+    (reset_event,) = env._runtime._reset_program.sim_reset_terms
     event_call = reset_event.call
     assert event_call.kwargs["position"].value is expected
-    term = env._reward_manager.terms["position"]
-    call = ManagerTermResolver(sim_model_params=env._resolved_sim_model_params).resolve_reward("position", term)
+    term = env._runtime._reward_manager.terms["position"]
+    call = RLManagerTermResolver(sim_model_params=env._runtime._resolved_sim_model_params).resolve_reward(
+        "position", term
+    )
     assert call.invoke(_context(env.num_envs)) is expected
 
 
@@ -160,8 +164,8 @@ def test_environment_rejects_structured_model_input_as_numerical_term_argument()
     from test_manager_sim_backend import _FakeManagerCfg
 
     from motrix_env_core.manager.context import BuildContext
-    from motrix_env_core.manager.env import ManagerEnv
-    from motrix_env_core.manager.rewards import RewardTermCfg
+    from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+    from motrix_env_core.rl.manager.rewards import RewardTermCfg
 
     @dataclass(frozen=True)
     class StructuredInput(SimModelDeclaration[tuple[str, ...]]):
@@ -175,7 +179,7 @@ def test_environment_rejects_structured_model_input_as_numerical_term_argument()
     cfg = _FakeManagerCfg()
     cfg.rewards = {"invalid": InvalidCfg(weight=1.0)}
     with pytest.raises(TypeError, match=r"reward.invalid.args\[0\].*Tensor|kernel.data"):
-        ManagerEnv(cfg, backend="fake-manager")
+        ManagerBasedRLEnv(cfg, backend="fake-manager")
 
 
 def test_selector_is_reusable_across_signals_and_each_requests_only_one_query(model: SimModel) -> None:
@@ -225,7 +229,7 @@ def test_canonicalize_accepts_query_declarations_without_copying(declaration: Si
 
 
 def _context(count: int) -> ManagerContext:
-    return ManagerContext(
+    return RLManagerContext(
         rand=RandomSource(),
         env_id=torch.arange(count),
         actions={},
@@ -259,13 +263,13 @@ def test_resolver_uses_query_tensor_and_matches_original_tensor_term(
     model: SimModel, declaration: SimDataQuery, keyword: bool
 ) -> None:
     values = torch.tensor([[1.0, 2.0], [-3.0, 4.0]])
-    resolver = ManagerTermResolver({declaration: "values"})
+    resolver = RLManagerTermResolver({declaration: "values"})
     term = RewardTerm(_energy, kwargs={"values": declaration}) if keyword else RewardTerm(_energy, declaration)
     call = resolver.resolve_reward("energy", term)
     argument = call.kwargs["values"] if keyword else call.args[0]
     assert isinstance(argument, SimArg)
     assert argument.key == "values"
-    baseline = ManagerTermResolver().resolve_reward("energy", RewardTerm(_energy, values))
+    baseline = RLManagerTermResolver().resolve_reward("energy", RewardTerm(_energy, values))
     context = _context(values.shape[0])
     sim_states = {"values": values}
     identity = resolver.resolve_reward("identity", RewardTerm(_identity, declaration))
@@ -286,7 +290,7 @@ def test_resolver_uses_query_tensor_and_matches_original_tensor_term(
 
 def test_resolver_rejects_query_without_compiled_binding() -> None:
     with pytest.raises(ValueError):
-        ManagerTermResolver().resolve_reward(
+        RLManagerTermResolver().resolve_reward(
             "energy", RewardTerm(_energy, JointPositionQuery(selection=JointSelector()))
         )
 
@@ -298,9 +302,9 @@ def test_resolver_rejects_query_without_compiled_binding() -> None:
 def test_resolver_rejects_mismatched_query_annotation(
     model: SimModel, declaration: SimDataQuery, keyword: bool
 ) -> None:
-    resolver = ManagerTermResolver({declaration: "values"})
+    resolver = RLManagerTermResolver({declaration: "values"})
 
-    def wrong_type(ctx: ManagerContext, values: float) -> torch.Tensor:
+    def wrong_type(ctx: RLManagerContext, values: float) -> torch.Tensor:
         return ctx.reward + values
 
     term = RewardTerm(wrong_type, kwargs={"values": declaration}) if keyword else RewardTerm(wrong_type, declaration)
@@ -345,7 +349,7 @@ def test_resolver_model_input_is_shared_constant_not_state_query(model: SimModel
     values = declaration.resolve(model, context="default_position")
     assert canonicalize_term_args((declaration,), context="default_position")[0] is declaration
     assert canonicalize_term_kwargs({"values": declaration}, context="default_position")["values"] is declaration
-    resolver = ManagerTermResolver(sim_model_params={declaration: values})
+    resolver = RLManagerTermResolver(sim_model_params={declaration: values})
     term = RewardTerm(_identity, kwargs={"values": declaration}) if keyword else RewardTerm(_identity, declaration)
     call = resolver.resolve_reward("default_position", term)
     argument = call.kwargs["values"] if keyword else call.args[0]
@@ -363,13 +367,13 @@ def test_fullgraph_inductor_bound_input_matches_query_after_inplace_refresh(mode
     """CPU codegen must trace the bound tensor without breaks or refresh recompiles."""
     values = torch.arange(6, dtype=torch.float32).reshape(2, 3)
     declaration = JointPositionQuery(selection=JointSelector())
-    input_call = ManagerTermResolver({declaration: "values"}).resolve_reward(
+    input_call = RLManagerTermResolver({declaration: "values"}).resolve_reward(
         "input_energy", RewardTerm(_energy, kwargs={"values": declaration})
     )
     query = JointPositionQuery(
         selection=JointSelector(entity=None, names=tuple(model.entity_map.entities["robot"].joints.values()))
     )
-    query_call = ManagerTermResolver({query: "values"}).resolve_reward("query_energy", RewardTerm(_energy, query))
+    query_call = RLManagerTermResolver({query: "values"}).resolve_reward("query_energy", RewardTerm(_energy, query))
     context = _context(values.shape[0])
     sim_states = {"values": values}
     graphs: list[torch.fx.GraphModule] = []
@@ -442,7 +446,7 @@ def test_joint_values_missing_selected_names_report_parameter_context(model: Sim
 def test_joint_values_bind_as_shared_constant_tensor(model: SimModel) -> None:
     declaration = JointValuesBinding(selection=JointSelector(names=("left_knee",)), values={"left_knee": 2.5})
     values = declaration.resolve(model, context="weights")
-    resolver = ManagerTermResolver(sim_model_params={declaration: values})
+    resolver = RLManagerTermResolver(sim_model_params={declaration: values})
     call = resolver.resolve_reward("constant", RewardTerm(_identity, declaration))
     assert isinstance(call.args[0], ConstantArg)
     for count in (2, 4):

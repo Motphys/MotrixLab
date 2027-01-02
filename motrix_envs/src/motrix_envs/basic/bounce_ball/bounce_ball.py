@@ -6,9 +6,9 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
@@ -28,7 +28,7 @@ _SIM_DATA_QUERIES = {
 
 
 @registry.env("bounce_ball")
-class BounceBallEnv(DirectEnv):
+class BounceBallEnv(DirectRLEnv):
     _cfg: BounceBallEnvCfg
 
     def __init__(

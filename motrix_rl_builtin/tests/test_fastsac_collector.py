@@ -21,9 +21,9 @@ from motrix_rl_builtin.fastsac.buffer import EmpiricalNormalization
 from motrix_rl_builtin.fastsac.networks import Actor
 from motrix_rl_builtin.fastsac.wrap import FastSacStepResult
 
-from motrix_env_core.array.env import EnvObs
-from motrix_env_core.metrics import CollectedMetrics
+from motrix_env_core.observations import EnvObs
 from motrix_env_core.perf import Perf
+from motrix_env_core.rl.metrics import CollectedMetrics
 
 _NUM_ENVS = 8
 _OBS_DIM = 6

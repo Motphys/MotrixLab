@@ -7,7 +7,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 model_file = os.path.dirname(__file__) + "/xmls/scene.xml"
 
@@ -127,7 +127,7 @@ class ObservationNoiseConfig:
 
 @registry.envcfg("rm65-open-cabinet")
 @configclass
-class RM65OpenCabinetEnvCfg(DirectEnvCfg):
+class RM65OpenCabinetEnvCfg(DirectRLEnvCfg):
     """Control RM65 to grasp a handle and open the cabinet's bottom drawer.
 
     zh_CN: 控制 RM65 抓住把手并拉开柜体底部抽屉。

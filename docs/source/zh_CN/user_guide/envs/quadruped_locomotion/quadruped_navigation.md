@@ -3,7 +3,7 @@
 ## 概述
 
 通用四足导航任务驱动四足机器人前往平地上随机采样的目标位置和朝向。它以 Manager API 任务家族的
-形式实现（`QuadrupedNavigationEnvCfg`）并按机器人注册；环境实现是共享的 `ManagerEnv`，每个 preset
+形式实现（`QuadrupedNavigationEnvCfg`）并按机器人注册；环境实现是共享的 `ManagerBasedRLEnv`，每个 preset
 只提供机器人模型和动作缩放。
 
 | Env ID | 机器人 | 动作缩放 | 回合上限 |

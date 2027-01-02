@@ -11,6 +11,32 @@ import numpy as np
 import torch
 
 
+@dataclass
+class EnvObs:
+    """Named observations in the public torch state contract; RL requires a policy group."""
+
+    groups: dict[str, torch.Tensor]
+
+    def __post_init__(self) -> None:
+        if not self.groups:
+            raise ValueError("EnvObs requires at least one observation group.")
+
+    def __getitem__(self, name: str) -> torch.Tensor:
+        return self.groups[name]
+
+    @property
+    def policy(self) -> torch.Tensor:
+        return self.groups["policy"]
+
+    @property
+    def value(self) -> torch.Tensor | None:
+        return self.groups.get("value")
+
+    @property
+    def value_or_policy(self) -> torch.Tensor:
+        return self.policy if self.value is None else self.value
+
+
 @dataclass(frozen=True)
 class ObservationGroupSpec:
     """An observation payload, optionally a uniform oldest-to-newest history.
@@ -53,13 +79,13 @@ class ObservationGroupSpec:
 
 @dataclass(frozen=True)
 class ObservationSpec:
-    """Named observation definitions with a required policy group."""
+    """Named observation definitions with at least one group."""
 
     groups: dict[str, ObservationGroupSpec]
 
     def __post_init__(self) -> None:
-        if "policy" not in self.groups:
-            raise ValueError("ObservationSpec requires a 'policy' observation group.")
+        if not self.groups:
+            raise ValueError("ObservationSpec requires at least one observation group.")
 
     def __getitem__(self, name: str) -> ObservationGroupSpec:
         return self.groups[name]

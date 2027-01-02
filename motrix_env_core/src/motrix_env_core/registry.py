@@ -6,18 +6,15 @@ import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint, entry_points
-from typing import TYPE_CHECKING, Any, get_type_hints
+from typing import Any, get_type_hints
 
 import torch
 
-from motrix_env_core.base import ABEnv, EnvCfg
+from motrix_env_core.base import EnvCfg, RegisteredEnv
 from motrix_env_core.config.scene import RobotCfg
 from motrix_env_core.sim.backend import RecordConfig
 from motrix_env_core.sim.device import execution_device_context
-from motrix_env_core.sim.registry import default_sim_backend_name, get_sim_backend_type
-
-if TYPE_CHECKING:
-    from motrix_env_core.array.env import ArrayEnv
+from motrix_env_core.sim.registry import resolve_sim_placement as resolve_sim_placement
 
 EnvCfgFactory = Callable[[], EnvCfg]
 RobotCfgFactory = Callable[[], RobotCfg]
@@ -27,7 +24,7 @@ RobotCfgFactory = Callable[[], RobotCfg]
 class EnvMeta:
     env_cfg_cls: type[EnvCfg]
     env_cfg_factory: EnvCfgFactory
-    env_cls: type[ABEnv] | None = None
+    env_cls: type[RegisteredEnv] | None = None
     description: dict[str, str] = field(default_factory=dict)
 
 
@@ -35,7 +32,7 @@ class EnvMeta:
 class EnvBuildSpec:
     """Resolved, spawn-safe environment construction metadata."""
 
-    env_cls: type[ABEnv]
+    env_cls: type[RegisteredEnv]
     env_cfg: EnvCfg
     sim: str | None = None
     requested_sim_device: str | None = None
@@ -53,7 +50,7 @@ class EnvBuildSpec:
         seed: int | None = None,
         headless: bool = False,
         record: RecordConfig | None = None,
-    ) -> "ArrayEnv":
+    ) -> RegisteredEnv:
         """Construct the environment. Use ``env.device_context()`` for initialization and rollout."""
         env_cfg = copy.deepcopy(self.env_cfg)
         if mode == "play":
@@ -64,27 +61,13 @@ class EnvBuildSpec:
             return _construct_env(self.env_cls, env_cfg, num_envs, self.sim, seed, headless=headless, record=record)
 
 
-def resolve_sim_placement(name: str | None, device: torch.device | str | None = None) -> tuple[str, torch.device]:
-    """Place the selected simulator on the execution role's requested device."""
-    if name is None:
-        name = default_sim_backend_name()
-    device_type = get_sim_backend_type(name).device_type
-    try:
-        placement = torch.device(device if device is not None else device_type)
-    except (TypeError, RuntimeError) as exc:
-        raise ValueError(f"Invalid sim_device {device!r}") from exc
-    if placement.type != device_type:
-        raise ValueError(f"Sim backend {name!r} does not support simulation on sim_device={placement}")
-    return name, placement
-
-
 def _env_device(cfg: EnvCfg, sim: str | None, sim_device: str | None) -> torch.device:
     _, device = resolve_sim_placement(sim if sim is not None else cfg.backend, sim_device)
     return device
 
 
 def _construct_env(
-    env_cls: type[ABEnv],
+    env_cls: type[RegisteredEnv],
     env_cfg: EnvCfg,
     num_envs: int,
     sim: str | None,
@@ -92,23 +75,13 @@ def _construct_env(
     *,
     headless: bool = False,
     record: RecordConfig | None = None,
-) -> "ArrayEnv":
+) -> RegisteredEnv:
     """Instantiate ``env_cls``, passing ``sim`` through to the env constructor.
 
     ``sim=None`` lets the constructor fall back to the registered default
     simulator.
     """
-    from motrix_env_core.direct.env import DirectEnv, DirectEnvCfg
-    from motrix_env_core.manager.env import ManagerEnv
-
-    output_kwargs = {"headless": headless, "record": record} if headless or record is not None else {}
-    if issubclass(env_cls, ManagerEnv):
-        return env_cls(env_cfg, num_envs=num_envs, backend=sim, seed=seed, **output_kwargs)
-    if issubclass(env_cls, DirectEnv):
-        if seed is not None and isinstance(env_cfg, DirectEnvCfg):
-            env_cfg.seed = seed
-        return env_cls(env_cfg, num_envs=num_envs, backend=sim, **output_kwargs)
-    raise TypeError(f"Unsupported environment class '{env_cls.__name__}': must inherit DirectEnv or ManagerEnv.")
+    return env_cls.from_config(env_cfg, num_envs, sim, seed, headless=headless, record=record)
 
 
 ENV_ENTRY_POINT_GROUP = "motrix_env_core.envs"
@@ -207,11 +180,16 @@ def _get_env_meta(name: str) -> EnvMeta:
         raise ValueError(f"Environment '{name}' is not registered.") from None
 
 
-def _env_cls_or_raise(name: str, meta: EnvMeta) -> type[ABEnv]:
+def _env_cls_or_raise(name: str, meta: EnvMeta) -> type[RegisteredEnv]:
     """Return the registered environment class for ``name``."""
     if meta.env_cls is None:
         raise ValueError(f"Environment '{name}' has no registered environment class.")
     return meta.env_cls
+
+
+def env_class(name: str) -> type[RegisteredEnv]:
+    """Resolve a registered frontend without building its scene or configuration."""
+    return _env_cls_or_raise(name, _get_env_meta(name))
 
 
 def contains(name: str) -> bool:
@@ -384,12 +362,12 @@ def make_env_config(
     return env_cfg
 
 
-def register_env(name: str, env_cls: type[ABEnv]):
+def register_env(name: str, env_cls: type[RegisteredEnv]):
     """Register an environment class with a name."""
-    from motrix_env_core.array.env import ArrayEnv
-
-    if not issubclass(env_cls, ArrayEnv):
-        raise TypeError(f"Environment class '{env_cls.__name__}' must inherit DirectEnv or ManagerEnv.")
+    if not issubclass(env_cls, RegisteredEnv):
+        raise TypeError(
+            f"Environment class '{env_cls.__name__}' must inherit DirectRLEnv or ManagerBasedRLEnv or ManagerBasedEnv."
+        )
 
     if name not in _envs:
         raise ValueError(f"Environment '{name}' is not registered. Please register the config first.")
@@ -400,17 +378,17 @@ def register_env(name: str, env_cls: type[ABEnv]):
     _envs[name].env_cls = env_cls
 
 
-def env(name: str) -> Callable[[type[ABEnv]], type[ABEnv]]:
+def env(name: str) -> Callable[[type[RegisteredEnv]], type[RegisteredEnv]]:
     """
     Decorator to register an environment class with a name.
 
     Usage:
         @registry.env("my-env")
-        class MyEnv(DirectEnv):
+        class MyEnv(DirectRLEnv):
             ...
     """
 
-    def decorator(cls: type[ABEnv]) -> type[ABEnv]:
+    def decorator(cls: type[RegisteredEnv]) -> type[RegisteredEnv]:
         register_env(name, cls)
         return cls
 
@@ -455,7 +433,7 @@ def make(
     sim_device: str | None = None,
     headless: bool = False,
     record: RecordConfig | None = None,
-) -> "ArrayEnv":
+) -> RegisteredEnv:
     """
     Create an environment instance by name.
 

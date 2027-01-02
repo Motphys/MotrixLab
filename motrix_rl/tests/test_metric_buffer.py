@@ -3,7 +3,7 @@
 
 import torch
 
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary, merge_collected_metrics
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary, merge_collected_metrics
 from motrix_rl.log.metric_buffer import MetricBuffer
 
 

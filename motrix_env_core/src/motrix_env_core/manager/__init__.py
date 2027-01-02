@@ -11,7 +11,7 @@ from motrix_env_core.manager.actions import (
 )
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, ManagerEnv
+from motrix_env_core.manager.env import ManagerBasedEnv, ManagerBasedEnvCfg
 from motrix_env_core.manager.events import EventCfg, EventRuntime, EventTerm, FuncEventCfg, ManagerEventsCfg
 from motrix_env_core.manager.metrics import metric
 from motrix_env_core.manager.observations import (
@@ -21,14 +21,6 @@ from motrix_env_core.manager.observations import (
     ObservationRuntime,
     ObservationTermCfg,
     ObsTerm,
-)
-from motrix_env_core.manager.rewards import FuncRewardCfg, ManagerRewardsCfg, RewardRuntime, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.terminations import (
-    FuncTerminationCfg,
-    ManagerTerminationsCfg,
-    TerminationManager,
-    TerminationTerm,
-    TerminationTermCfg,
 )
 from motrix_env_core.manager.terms import BaseTerm
 
@@ -43,28 +35,18 @@ __all__ = [
     "ManagerCommandsCfg",
     "BuildContext",
     "ManagerContext",
-    "ManagerEnv",
+    "ManagerBasedEnv",
     "ManagerObservationGroupCfg",
     "ManagerObservationsCfg",
-    "ManagerRewardsCfg",
-    "ManagerTerminationsCfg",
     "ObsTerm",
     "ObservationRuntime",
     "ObservationTermCfg",
     "BaseTerm",
-    "RewardRuntime",
-    "RewardTerm",
-    "RewardTermCfg",
     "FuncObservationCfg",
-    "FuncRewardCfg",
-    "FuncTerminationCfg",
     "EventCfg",
     "EventRuntime",
     "EventTerm",
     "FuncEventCfg",
     "ManagerEventsCfg",
-    "TerminationManager",
-    "TerminationTermCfg",
-    "TerminationTerm",
     "metric",
 ]

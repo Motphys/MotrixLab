@@ -13,9 +13,8 @@ import torch
 from motrix_env_core.base import EnvCfg
 from motrix_env_core.config.scene.base import SceneCfg
 from motrix_env_core.config.sim import SimCfg
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import BuildContext
 from motrix_env_core.manager.events import EventManager, FuncEventCfg
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.random import RandomSource
 from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import (
@@ -29,6 +28,8 @@ from motrix_env_core.mdp.randomization import (
     randomize_link_inertia,
     randomize_parameter,
 )
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.metrics import MetricsManager
 from motrix_env_core.sim import model, read, write
 from motrix_env_core.sim.model import SimModelDeclaration
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -217,7 +218,7 @@ def test_randomization_terms_execute_through_selected_reset_manager(backend: Mot
             "impedance": read.GeomContactImpedanceQuery(selection=GeomSelector(entity=None, names=geoms)),
         }
     )
-    ctx = ManagerContext(
+    ctx = RLManagerContext(
         env_id=torch.arange(3),
         actions={},
         commands={},

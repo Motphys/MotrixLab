@@ -15,9 +15,7 @@ from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.actions import ActionCfg, ActionTerm, ManagerActionsCfg
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm, ManagerCommandsCfg
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
 from motrix_env_core.manager.events import EventCfg, EventManager, EventTerm, FuncEventCfg, ManagerEventsCfg
-from motrix_env_core.manager.metrics import MetricsManager
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ManagerObservationsCfg,
@@ -28,9 +26,13 @@ from motrix_env_core.manager.observations import (
 )
 from motrix_env_core.manager.reset import ResetManager
 from motrix_env_core.manager.resolver import ResolvedResetProgram, resolve_observation_calls
-from motrix_env_core.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
-from motrix_env_core.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
+from motrix_env_core.manager.runtime import _collect_model_queries
 from motrix_env_core.mdp.randomization import randomize_parameter
+from motrix_env_core.rl.manager.context import RLManagerContext
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.metrics import MetricsManager
+from motrix_env_core.rl.manager.rewards import ManagerRewardsCfg, RewardManager, RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.terminations import ManagerTerminationsCfg, TerminationTerm, TerminationTermCfg
 from motrix_env_core.sim.backend import SimBackend
 from motrix_env_core.sim.model import JointDampingQuery
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -68,14 +70,14 @@ def test_event_model_inputs_are_automatically_collected_and_ordered() -> None:
             "nominal": torch.empty(0),
         },
     )
-    cfg = ManagerBasedEnvCfg(events={"forward": forward, "same": forward, "reverse": reverse, "absolute": absolute})
+    cfg = ManagerBasedRLEnvCfg(events={"forward": forward, "same": forward, "reverse": reverse, "absolute": absolute})
     declarations = _collect_model_queries(cfg, {})
     assert len(declarations) == 2
     assert set(declarations) == {
         JointDampingQuery(selection=forward_selection),
         JointDampingQuery(selection=reverse_selection),
     }
-    absolute_only = ManagerBasedEnvCfg(events={"absolute": absolute})
+    absolute_only = ManagerBasedRLEnvCfg(events={"absolute": absolute})
     assert _collect_model_queries(absolute_only, {}) == ()
 
 
@@ -94,7 +96,7 @@ class _ActionCfg(ActionCfg):
         raise AssertionError("Normalization must not execute action factories")
 
 
-def _reward(ctx: ManagerContext) -> torch.Tensor:
+def _reward(ctx: RLManagerContext) -> torch.Tensor:
     return torch.ones_like(ctx.reward)
 
 
@@ -184,9 +186,9 @@ _GROUP_CASES = [
 ]
 
 
-def _env_with_group(field: str, group: object) -> ManagerBasedEnvCfg:
+def _env_with_group(field: str, group: object) -> ManagerBasedRLEnvCfg:
     value = {"policy": group} if field == "observations" else group
-    return ManagerBasedEnvCfg(scene=SceneCfg(), **{field: value})
+    return ManagerBasedRLEnvCfg(scene=SceneCfg(), **{field: value})
 
 
 @pytest.mark.parametrize("group_type,field,accessor,item_type", _GROUP_CASES)
@@ -278,7 +280,7 @@ def test_outer_observation_none_preserves_order_and_required_policy(as_dict: boo
     source = (
         {"policy": observations.policy, "disabled": None, "critic": observations.critic} if as_dict else observations
     )
-    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), observations=source)
+    cfg = ManagerBasedRLEnvCfg(scene=SceneCfg(), observations=source)
     expected = ["critic"] if disable_policy else ["policy", "critic"]
     assert list(observations.to_dict()) == expected
     assert list(cfg.observation_group_cfgs()) == expected
@@ -296,7 +298,7 @@ def test_native_observation_container_retains_group_metadata_and_term_history() 
     for history_length in (None, 3):
         policy = _Policy(history_length=history_length, flatten_history_dim=False)
         observations = _Observations(policy=policy)
-        cfg = ManagerBasedEnvCfg(scene=SceneCfg(), observations=observations)
+        cfg = ManagerBasedRLEnvCfg(scene=SceneCfg(), observations=observations)
         assert list(observations.to_dict()) == ["policy"]
         assert list(policy.to_dict()) == ["first", "last"]
         assert list(cfg.observation_cfgs()["policy"]) == ["first", "last"]
@@ -332,7 +334,7 @@ class _ChildRewards(_ParentRewards):
 
 
 @configclass
-class _ChildEnvCfg(ManagerBasedEnvCfg):
+class _ChildEnvCfg(ManagerBasedRLEnvCfg):
     rewards: _ChildRewards = _ChildRewards()
 
 
@@ -355,7 +357,7 @@ def test_inherited_none_is_instance_local_and_zero_weight_still_builds() -> None
 
 
 def test_event_dict_filters_none_without_executing_factories() -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         scene=SceneCfg(), events={"first": _EventCfg(mode="step"), "disabled": None, "last": _EventCfg(mode="step")}
     )
     assert list(cfg.event_cfgs()) == ["first", "last"]
@@ -376,7 +378,7 @@ def test_reset_events_accept_disabled_only_group_without_write_dependencies(as_d
         missing_dependency: EventCfg | None = None
 
     source = {"missing_dependency": None} if as_dict else DisabledEvents()
-    cfg = ManagerBasedEnvCfg(scene=SceneCfg(), events=source)
+    cfg = ManagerBasedRLEnvCfg(scene=SceneCfg(), events=source)
     assert cfg.event_cfgs() == {}
     ctx = BuildContext(cfg, actions={}, commands={}, num_envs=2, seed=1)
     sim = Mock(spec=SimBackend)
@@ -417,7 +419,7 @@ def test_explicit_observation_terms_validate_both_entries(bad: object) -> None:
 
 
 def test_explicit_observation_terms_retain_metadata_and_filter_disabled_entries() -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         scene=SceneCfg(),
         observations={
             "policy": ManagerObservationGroupCfg(

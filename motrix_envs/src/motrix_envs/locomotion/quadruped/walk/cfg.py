@@ -23,11 +23,12 @@ from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.manager.env import ManagerBasedEnvCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, ManagerObservationGroupCfg, UniformNoiseCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
-from motrix_env_core.mdp.observations import actions_obs, body_joint_pos_rel_obs, body_joint_vel_obs
+from motrix_env_core.mdp.observations import actions_obs, body_joint_pos_rel_obs, body_joint_vel_obs, command_obs
 from motrix_env_core.mdp.randomization import randomize_parameter
-from motrix_env_core.mdp.rewards import action_rate_reward, ang_vel_xy_reward, lin_vel_z_reward
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, time_out
+from motrix_env_core.rl.mdp.rewards import action_rate_reward, ang_vel_xy_reward, lin_vel_z_reward
 from motrix_env_core.sim.model import TerrainHeightQuery
 from motrix_env_core.sim.read import BodyJointPositionQuery, BodyJointVelocityQuery
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
@@ -114,43 +115,44 @@ class QuadrupedWalkTerrainSceneAssetsCfg(StandardSceneAssetsCfg):
     )
 
 
-def _observations() -> dict[str, ManagerObservationGroupCfg]:
-    def terms() -> dict[str, FuncObservationCfg]:
-        """Ordered policy encoding; values are the real Manager declarations."""
-        return {
-            "gyro": FuncObservationCfg(
-                func=sensor_obs,
-                params={"signal": _GYRO, "sign": 1.0},
-                noise=UniformNoiseCfg(amplitude=0.2),
-                scale=0.25,
-            ),
-            "gravity": FuncObservationCfg(
-                func=sensor_obs,
-                params={"signal": _UPVECTOR, "sign": -1.0},
-                noise=UniformNoiseCfg(amplitude=0.05),
-            ),
-            "joint_position": FuncObservationCfg(
-                func=body_joint_pos_rel_obs,
-                params={
-                    "joint_pos": BodyJointPositionQuery(selection=_BODY),
-                    "defaults": _JOINTS.default_position,
-                },
-                noise=UniformNoiseCfg(amplitude=0.01),
-            ),
-            "joint_velocity": FuncObservationCfg(
-                func=body_joint_vel_obs,
-                params={"dof_vel": BodyJointVelocityQuery(selection=_BODY)},
-                noise=UniformNoiseCfg(amplitude=1.5),
-                scale=0.05,
-            ),
-            "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joints"}),
-            "command": FuncObservationCfg(
-                func=velocity_obs, params={"command_name": "velocity", "scales": (2.0, 2.0, 0.25)}
-            ),
-            "phase": FuncObservationCfg(func=phase_obs, params={"command_name": "velocity"}),
-        }
+def _policy_terms() -> dict[str, FuncObservationCfg]:
+    """Ordered policy encoding; values are the real Manager declarations."""
+    return {
+        "gyro": FuncObservationCfg(
+            func=sensor_obs,
+            params={"signal": _GYRO, "sign": 1.0},
+            noise=UniformNoiseCfg(amplitude=0.2),
+            scale=0.25,
+        ),
+        "gravity": FuncObservationCfg(
+            func=sensor_obs,
+            params={"signal": _UPVECTOR, "sign": -1.0},
+            noise=UniformNoiseCfg(amplitude=0.05),
+        ),
+        "joint_position": FuncObservationCfg(
+            func=body_joint_pos_rel_obs,
+            params={
+                "joint_pos": BodyJointPositionQuery(selection=_BODY),
+                "defaults": _JOINTS.default_position,
+            },
+            noise=UniformNoiseCfg(amplitude=0.01),
+        ),
+        "joint_velocity": FuncObservationCfg(
+            func=body_joint_vel_obs,
+            params={"dof_vel": BodyJointVelocityQuery(selection=_BODY)},
+            noise=UniformNoiseCfg(amplitude=1.5),
+            scale=0.05,
+        ),
+        "actions": FuncObservationCfg(func=actions_obs, params={"action_name": "joints"}),
+        "command": FuncObservationCfg(
+            func=velocity_obs, params={"command_name": "velocity", "scales": (2.0, 2.0, 0.25)}
+        ),
+        "phase": FuncObservationCfg(func=phase_obs, params={"command_name": "velocity"}),
+    }
 
-    value = terms()
+
+def _observations() -> dict[str, ManagerObservationGroupCfg]:
+    value = _policy_terms()
     value["linear_velocity"] = FuncObservationCfg(
         func=sensor_obs,
         params={"signal": _LOCAL_LINVEL, "sign": 1.0},
@@ -162,14 +164,46 @@ def _observations() -> dict[str, ManagerObservationGroupCfg]:
         **{name: term for name, term in value.items() if name != "linear_velocity"},
     }
     return {
-        "policy": ManagerObservationGroupCfg(terms=terms(), enable_corruption=True),
+        "policy": ManagerObservationGroupCfg(terms=_policy_terms(), enable_corruption=True),
         "value": ManagerObservationGroupCfg(terms=value, enable_corruption=False),
     }
 
 
+def _walk_events(*, randomize: bool) -> dict[str, FuncEventCfg]:
+    return {
+        "bootstrap_foot_history": FuncEventCfg(mode="step", func=bootstrap_foot_history),
+        "reset_state": FuncEventCfg(
+            mode="sim_reset",
+            func=reset_walk_state,
+            params={
+                "initial_position": torch.tensor((0.0, 0.0, 0.33)),
+                "initial_quaternion": _BODY.default_quaternion,
+                "default_joint_position": _JOINTS.default_position,
+                "joint_limits": _ACTUATORS.default_range,
+                "heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor")),
+                "footprint": torch.tensor([[x, y] for x in (-0.25, 0.0, 0.25) for y in (-0.15, 0.0, 0.15)]),
+                "spawn_xy_range": 0.0,
+                "joint_pos_scale_range": (0.5, 1.5) if randomize else (1.0, 1.0),
+                "joint_pos_noise": 0.0,
+                "joint_vel_noise": 0.0,
+                "base_lin_vel_noise": torch.ones(3) if randomize else torch.zeros(3),
+                "base_ang_vel_noise": torch.full((3,), 0.5) if randomize else torch.zeros(3),
+                "writes": {
+                    "position": _BODY.write.position,
+                    "rotation": _BODY.write.quaternion,
+                    "linear_velocity": _BODY.write.linear_velocity,
+                    "angular_velocity": _BODY.write.angular_velocity,
+                    "joints_position": _JOINTS.write.position,
+                    "joints_velocity": _JOINTS.write.velocity,
+                },
+            },
+        ),
+    }
+
+
 @configclass
-class QuadrupedWalkCfg(ManagerBasedEnvCfg):
-    """Shared task with complete groups; presets override only actual differences."""
+class _QuadrupedWalkBaseCfg:
+    """Scene, timing and control declarations shared by walking and training."""
 
     scene: QuadrupedSceneCfg = QuadrupedSceneCfg()
     actions: dict[str, QuadrupedPositionActionCfg] = {
@@ -201,6 +235,58 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
             ),
         )
     }
+    sim: SimCfg = SimCfg(dt=0.005, solver_iterations=3)
+    ctrl_dt: float = 0.02
+    render_spacing: float = 0.0
+
+    def validate(self) -> None:
+        """Check the four-foot contact layout consumed by the walking command."""
+        super().validate()
+        tracking = self.commands["velocity"].feet
+        if len(tracking.contacts) != 4 or len(tracking.feet_positions) != 4:
+            raise ValueError("Quadruped walking requires four contact and foot-position queries")
+        threshold = tracking.contact_force_threshold
+        if not math.isfinite(threshold) or threshold < 0.0:
+            raise ValueError("Contact force threshold must be finite and non-negative")
+        scene_sensors = dict(self.scene.iter_sensors())
+        for query in tracking.contacts:
+            names = query.selection.names
+            selected = (names,) if isinstance(names, str) else names
+            (name,) = selected
+            sensor = scene_sensors[name]
+            if not sensor.data or sensor.data[0] != ContactReportField.found:
+                raise ValueError("Contact sensor must report found as its first channel")
+            if threshold > 0.0 and (
+                sensor.reduce != ContactSensorReduce.netforce
+                or sensor.data[:2] != [ContactReportField.found, ContactReportField.force]
+            ):
+                raise ValueError("Contact sensor needs netforce with found, force channel order")
+
+
+@configclass
+class QuadrupedWalkControlCfg(_QuadrupedWalkBaseCfg, ManagerBasedEnvCfg):
+    """Track external commands with the trained policy encoding and unscaled evaluation signals."""
+
+    events: dict[str, FuncEventCfg] = _walk_events(randomize=False)
+    observations: dict[str, ManagerObservationGroupCfg] = {
+        "policy": ManagerObservationGroupCfg(terms=_policy_terms(), enable_corruption=False),
+        "target": ManagerObservationGroupCfg(
+            terms={"velocity": FuncObservationCfg(func=command_obs, params={"command_name": "velocity"})}
+        ),
+        "truth": ManagerObservationGroupCfg(
+            terms={
+                "velocity": FuncObservationCfg(func=sensor_obs, params={"signal": _LOCAL_LINVEL}),
+                "gyro": FuncObservationCfg(func=sensor_obs, params={"signal": _GYRO}),
+                "up": FuncObservationCfg(func=sensor_obs, params={"signal": _UPVECTOR}),
+            }
+        ),
+    }
+
+
+@configclass
+class QuadrupedWalkCfg(_QuadrupedWalkBaseCfg, ManagerBasedRLEnvCfg):
+    """Shared task with complete groups; presets override only actual differences."""
+
     observations: dict[str, ManagerObservationGroupCfg] = _observations()
     rewards: dict[str, FuncRewardCfg] = {
         "tracking_lin_vel": FuncRewardCfg(
@@ -276,33 +362,7 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
         "feet_slip": FuncRewardCfg(func=mdp_rewards.feet_slip_reward, weight=-0.1),
     }
     events: dict[str, FuncEventCfg] = {
-        "bootstrap_foot_history": FuncEventCfg(mode="step", func=bootstrap_foot_history),
-        "reset_state": FuncEventCfg(
-            mode="sim_reset",
-            func=reset_walk_state,
-            params={
-                "initial_position": torch.tensor((0.0, 0.0, 0.33)),
-                "initial_quaternion": _BODY.default_quaternion,
-                "default_joint_position": _JOINTS.default_position,
-                "joint_limits": _ACTUATORS.default_range,
-                "heightfield": TerrainHeightQuery(selection=GeomSelector(entity=None, names="floor")),
-                "footprint": torch.tensor([[x, y] for x in (-0.25, 0.0, 0.25) for y in (-0.15, 0.0, 0.15)]),
-                "spawn_xy_range": 0.0,
-                "joint_pos_scale_range": (0.5, 1.5),
-                "joint_pos_noise": 0.0,
-                "joint_vel_noise": 0.0,
-                "base_lin_vel_noise": torch.tensor((1.0, 1.0, 1.0)),
-                "base_ang_vel_noise": torch.tensor((0.5, 0.5, 0.5)),
-                "writes": {
-                    "position": _BODY.write.position,
-                    "rotation": _BODY.write.quaternion,
-                    "linear_velocity": _BODY.write.linear_velocity,
-                    "angular_velocity": _BODY.write.angular_velocity,
-                    "joints_position": _JOINTS.write.position,
-                    "joints_velocity": _JOINTS.write.velocity,
-                },
-            },
-        ),
+        **_walk_events(randomize=True),
         "randomize_kp": FuncEventCfg(
             mode="sim_reset",
             func=randomize_parameter,
@@ -333,32 +393,6 @@ class QuadrupedWalkCfg(ManagerBasedEnvCfg):
         "fallen": FuncTerminationCfg(func=fallen, params={"upvector": _UPVECTOR, "minimum": 0.5}),
     }
     max_episode_seconds: float = 20.0
-    sim: SimCfg = SimCfg(dt=0.005, solver_iterations=3)
-    ctrl_dt: float = 0.02
-    render_spacing: float = 0.0
-
-    def validate(self) -> None:
-        """Check the four-foot contact layout consumed by the walking command."""
-        super().validate()
-        tracking = self.commands["velocity"].feet
-        if len(tracking.contacts) != 4 or len(tracking.feet_positions) != 4:
-            raise ValueError("Quadruped walking requires four contact and foot-position queries")
-        threshold = tracking.contact_force_threshold
-        if not math.isfinite(threshold) or threshold < 0.0:
-            raise ValueError("Contact force threshold must be finite and non-negative")
-        scene_sensors = dict(self.scene.iter_sensors())
-        for query in tracking.contacts:
-            names = query.selection.names
-            selected = (names,) if isinstance(names, str) else names
-            (name,) = selected
-            sensor = scene_sensors[name]
-            if not sensor.data or sensor.data[0] != ContactReportField.found:
-                raise ValueError("Contact sensor must report found as its first channel")
-            if threshold > 0.0 and (
-                sensor.reduce != ContactSensorReduce.netforce
-                or sensor.data[:2] != [ContactReportField.found, ContactReportField.force]
-            ):
-                raise ValueError("Contact sensor needs netforce with found, force channel order")
 
     def for_play(self) -> "QuadrupedWalkCfg":
         """Disable training randomization on an independent playback config."""

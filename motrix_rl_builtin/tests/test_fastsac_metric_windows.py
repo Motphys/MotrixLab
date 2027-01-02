@@ -9,7 +9,7 @@ import torch
 from motrix_rl_builtin.fastsac.sync import train as sync_train
 from test_fastsac_collector import _collector
 
-from motrix_env_core.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
+from motrix_env_core.rl.metrics import CollectedMetrics, EpisodeMetricBatch, MetricSummary
 
 
 def test_async_reward_terms_drain_at_snapshot_and_survive_explicit_reset(monkeypatch) -> None:

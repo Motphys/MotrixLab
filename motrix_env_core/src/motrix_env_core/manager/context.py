@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import torch
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from motrix_env_core.sim import SimModel
 
 
-@dataclass(slots=True)
+@dataclass
 class ManagerContext:
     """Framework-owned manager data available to every compiled term.
 
@@ -37,6 +37,8 @@ class ManagerContext:
     tensor ``__ior__`` rebinds the attribute slot to the same tensor.
     """
 
+    required_observation_groups: ClassVar[tuple[str, ...]] = ()
+
     env_id: torch.Tensor
     actions: Mapping[str, action_types.ActionTerm]
     commands: Mapping[str, command_types.CommandTerm]
@@ -47,34 +49,13 @@ class ManagerContext:
     # transition. It is not an episode reset: episode bookkeeping and
     # action-term state are untouched (see CommandTerm.advance).
     sim_reset_requested: torch.Tensor
-    # Termination union of the transition being evaluated. The evaluate
-    # kernel writes it before reward terms run, so reward terms read the
-    # current transition. During ordinary step(), command ``update`` hooks
-    # run before termination evaluation and see the buffer cleared to False
-    # by the step lifecycle, not the previous transition's union.
-    # Reset hooks run after the full evaluate and read the final value,
-    # backing episode-boundary statistics.
-    terminated: torch.Tensor
-    # Independent timeout union, published alongside terminated before rewards.
-    truncated: torch.Tensor
     # Borrowed, read-only per-row status from the latest physics step. It is
     # available before termination evaluation and remains valid through reset.
     sim_failed: torch.Tensor
-    # Borrowed read-only counters, incremented together after transition evaluation.
-    # Reset hooks see the completed episode length before episode rows are cleared.
-    episode_steps: torch.Tensor
-    # Scalar int64 count for this environment instance, never reset per episode.
     common_steps: torch.Tensor
-    max_episode_steps: int  # Zero disables the standard time_out term.
     # Stateless capability, not tensor kernel data. All consumers on a device
     # share Torch's default stream; separate contexts do not imply RNG isolation.
     rand: RandomSource
-    # Read-only mirror of the latest transition's weighted reward total,
-    # sharing storage with ``state.reward`` (one tensor from state assembly).
-    # The evaluate kernel writes it before the command ``advance`` hooks run,
-    # so a hook observes the current step's reward — per-step curriculum
-    # accumulators (return-based start sampling) fold it in place.
-    reward: torch.Tensor
     # Planned per-lane control steps for curricula. Zero means no run budget.
     max_common_steps: int = field(default=0, kw_only=True)
     shared: Mapping[str, torch.Tensor | SharedData] = field(default_factory=dict, kw_only=True)
@@ -98,11 +79,16 @@ class ManagerContext:
                 )
 
 
+def is_context_annotation(annotation: object) -> bool:
+    """Recognize a declared manager context before binding to a concrete frontend."""
+    return isinstance(annotation, type) and issubclass(annotation, ManagerContext)
+
+
 @dataclass(frozen=True, slots=True)
 class BuildContext:
     """Explicit construction inputs and independently owned terms, without an environment.
 
-    ManagerEnv constructs terms in this order: shared data, commands, command metric
+    The manager constructs terms in this order: shared data, commands, command metric
     materialization/validation, actions, events, rewards, metrics, terminations, then
     observations. All event factories, including reset events, see the complete
     action and command mappings.
@@ -121,8 +107,7 @@ class BuildContext:
     Treat dependencies as read-only. These mappings are not a lazy resolver:
     missing entries are not constructed on access. A factory must not retain
     an early mapping expecting it to become the final action collection.
-    Contexts constructed outside ManagerEnv must receive their dependencies
-    explicitly; this ordering only describes ManagerEnv's construction flow.
+    Contexts constructed outside the manager runtime must receive their dependencies explicitly.
 
     ``num_envs`` is the row count of the instance being constructed, not the
     batch size of a later rollout. ``seed`` initializes that owner's

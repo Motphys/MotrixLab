@@ -14,15 +14,9 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import BodyCfg, MjcfFileCfg, SystemCameraCfg
-from motrix_env_core.manager import (
-    ManagerBasedEnvCfg,
-    ManagerEnv,
-    ManagerObservationGroupCfg,
-)
+from motrix_env_core.manager import ManagerObservationGroupCfg
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.observations import FuncObservationCfg, UniformNoiseCfg
-from motrix_env_core.manager.rewards import FuncRewardCfg
-from motrix_env_core.manager.terminations import FuncTerminationCfg, time_out
 from motrix_env_core.mdp.action import (
     JointPositionActionCfg,
 )
@@ -35,7 +29,10 @@ from motrix_env_core.mdp.observations import (
     link_linear_vel_obs,
     link_position_obs,
 )
-from motrix_env_core.mdp.rewards import action_rate_reward, alive_reward, dof_limit_reward, undesired_contacts_reward
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg, time_out
+from motrix_env_core.rl.mdp.rewards import action_rate_reward, alive_reward, dof_limit_reward, undesired_contacts_reward
 from motrix_env_core.sim.input import JointValuesBinding
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.selection.joint import JointSelector
@@ -90,7 +87,7 @@ class BallBalanceSceneObjsCfg(StandardSceneObjsCfg):
 
 
 @configclass(kw_only=True)
-class MicroduckBallBalanceEnvCfg(ManagerBasedEnvCfg):
+class MicroduckBallBalanceEnvCfg(ManagerBasedRLEnvCfg):
     """Manager-based configuration for Microduck balancing on a basketball."""
 
     max_episode_seconds: float = 20.0
@@ -350,4 +347,4 @@ def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     return make_ball_balance_cfg(Microduck())
 
 
-registry.env("microduck-ball-balance")(ManagerEnv)
+registry.env("microduck-ball-balance")(ManagerBasedRLEnv)

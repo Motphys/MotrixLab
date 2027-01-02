@@ -1,8 +1,8 @@
-# ArrayEnv 回合边界与截断补值
+# ArrayRLEnv 回合边界与截断补值
 
 ## 摘要
 
-`ArrayEnv.step(actions)` 返回本次转移的奖励和结束信号，以及**下一次决策**使用的观测。DirectEnv 和 ManagerEnv 都先处理自动重置，再发布整批 `state.obs`。结束行的观测属于新回合，不能用来估计旧回合的剩余价值。截断补值由训练算法负责。
+`ArrayRLEnv.step(actions)` 返回本次转移的奖励和结束信号，以及**下一次决策**使用的观测。DirectRLEnv 和 ManagerBasedRLEnv 都先处理自动重置，再发布整批 `state.obs`。结束行的观测属于新回合，不能用来估计旧回合的剩余价值。截断补值由训练算法负责。
 
 ## 环境结果
 

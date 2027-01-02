@@ -7,6 +7,7 @@ import torch
 
 from motrix_env_core.manager.context import ManagerContext
 from motrix_env_core.math.quaternion import rotate_inverse_components
+from motrix_env_core.rl.manager.context import RLManagerContext
 
 
 def navigation_approach_reward(ctx: ManagerContext, command_name: str) -> torch.Tensor:
@@ -33,7 +34,7 @@ def navigation_stop_reward(
     return torch.where(reached, stop, torch.zeros_like(stop))
 
 
-def penalty_termination_reward(ctx: ManagerContext) -> torch.Tensor:
+def penalty_termination_reward(ctx: RLManagerContext) -> torch.Tensor:
     """Penalize failure-terminated frames so falling cannot escape persistent penalties."""
     return ctx.terminated.to(torch.float32)
 

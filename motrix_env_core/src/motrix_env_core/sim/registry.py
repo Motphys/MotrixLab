@@ -84,7 +84,7 @@ def resolve_env_backend(name: str | None) -> type[SimBackend]:
     factory = get_sim_backend_type(default_sim_backend_name() if name is None else name)
     if not factory.capabilities.env_creation:
         raise ValueError(
-            f"Backend {factory.name!r} cannot create a DirectEnv or ManagerEnv. "
+            f"Backend {factory.name!r} cannot create a DirectRLEnv or ManagerBasedRLEnv. "
             f"{factory.capabilities.env_creation_unavailable_reason}"
         )
     device = torch.get_default_device()
@@ -134,6 +134,20 @@ def _discover() -> None:
         _discovering = False
 
 
+def resolve_sim_placement(name: str | None, device: torch.device | str | None = None) -> tuple[str, torch.device]:
+    """Place the selected simulator on the execution role's requested device."""
+    if name is None:
+        name = default_sim_backend_name()
+    device_type = get_sim_backend_type(name).device_type
+    try:
+        placement = torch.device(device if device is not None else device_type)
+    except (TypeError, RuntimeError) as exc:
+        raise ValueError(f"Invalid sim_device {device!r}") from exc
+    if placement.type != device_type:
+        raise ValueError(f"Sim backend {name!r} does not support simulation on sim_device={placement}")
+    return name, placement
+
+
 __all__ = [
     "SIM_BACKEND_ENTRY_POINT_GROUP",
     "SimBackendLoader",
@@ -141,4 +155,5 @@ __all__ = [
     "default_sim_backend_name",
     "list_sim_backends",
     "register_sim_backend",
+    "resolve_sim_placement",
 ]

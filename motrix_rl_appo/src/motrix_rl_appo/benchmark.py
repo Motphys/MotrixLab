@@ -83,7 +83,7 @@ def prepare(config: AppoCollectorConfig) -> PreparedCase:
     import torch
 
     from motrix_env_core import registry
-    from motrix_env_core.array.env import ArrayEnv
+    from motrix_env_core.rl.env import ArrayRLEnv
     from motrix_rl_appo.collector import ChunkCollector, collector_metadata
     from motrix_rl_appo.networks import build_actor, build_critic
 
@@ -107,12 +107,12 @@ def prepare(config: AppoCollectorConfig) -> PreparedCase:
             headless=True,
         )
         stack.enter_context(env.device_context())
-        # ArrayEnv has no close contract, but custom environments may provide it.
+        # ArrayRLEnv has no close contract, but custom environments may provide it.
         close = getattr(env, "close", None)
         if close is not None:
             stack.callback(close)
-        if not isinstance(env, ArrayEnv):
-            raise TypeError("APPO requires a Torch ArrayEnv frontend")
+        if not isinstance(env, ArrayRLEnv):
+            raise TypeError("APPO requires a Torch ArrayRLEnv frontend")
         if not isinstance(env.action_space, gym.spaces.Box) or len(env.action_space.shape) != 1:
             raise TypeError("APPO requires a vector Box action space")
         if env.num_envs != config.num_envs[0]:

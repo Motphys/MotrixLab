@@ -1,6 +1,6 @@
 # 新增 WBT 训练任务
 
-`ManagerEnv` 的复用单元是一份完整的 `WbtEnvCfg`。为现有机器人增加一段动作时，通常只需新增 motion 文件、环境配置
+新增 WBT 任务时，复用 `ManagerBasedRLEnv`，用一份完整的 `WbtEnvCfg` 定义任务。为现有机器人增加一段动作时，通常只需新增 motion 文件、环境配置
 factory、Env 注册和对应的 Hydra Training Task，不需要复制环境实现。本章以 G1 的 `dance1_subject1.npz` 为例，
 使用 Env ID `g1-wbt-dance1-subject1`。
 
@@ -11,7 +11,7 @@ factory、Env 注册和对应的 Hydra Training Task，不需要复制环境实�
 
 ```python
 from motrix_env_core import registry
-from motrix_env_core.manager import ManagerEnv
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 
 from motrix_envs.locomotion.wbt.cfg import WbtEnvCfg
 from motrix_envs.locomotion.wbt.g1.common import MOTION_DIR, make_g1_wbt_cfg
@@ -23,7 +23,7 @@ def make_g129dof_wbt_dance1_subject1_cfg() -> WbtEnvCfg:
 ```
 
 `make_g1_wbt_cfg` 返回完整的 `WbtEnvCfg`，包含 G1 场景、跟踪身体、参考身体、动作、观测、奖励、
-终止和 `sim_reset` 事件。新 motion 使用同一机器人和跟踪语义时，只需传入新的 `motion_files`，无需复制 `ManagerEnv`。
+终止和 `sim_reset` 事件。新 motion 使用同一机器人和跟踪语义时，只需传入新的 `motion_files`，无需复制 `ManagerBasedRLEnv`。
 
 ## 2. 准备并 Replay Motion
 
@@ -99,7 +99,7 @@ factory 会填好 `commands`、`actions`、`observations`、`rewards`、`termina
 在同一个 `g1/dance.py` 模块中，将 Env ID 绑定到共享实现：
 
 ```python
-registry.env("g1-wbt-dance1-subject1")(ManagerEnv)
+registry.env("g1-wbt-dance1-subject1")(ManagerBasedRLEnv)
 ```
 
 该模块已经由 `motrix_envs.locomotion.wbt` package 导入，因此内置注册回调会包含它。

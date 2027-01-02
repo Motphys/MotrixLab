@@ -33,7 +33,7 @@ __all__ = [
 class RendererHost(Protocol):
     """Environment surface needed to create a renderer.
 
-    Every ``ArrayEnv`` frontend satisfies this; typing against the protocol
+    Every ``ArrayRLEnv`` frontend satisfies this; typing against the protocol
     keeps the torch call sites type-checked.
     """
 

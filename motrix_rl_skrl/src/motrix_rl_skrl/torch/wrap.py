@@ -7,25 +7,25 @@ import gymnasium
 import torch
 from skrl.envs.wrappers.torch import Wrapper as SkrlWrapper
 
-from motrix_env_core.array.env import ArrayEnv
 from motrix_env_core.renderer import RenderConfig, VideoRecorder, create_renderer
+from motrix_env_core.rl.env import ArrayRLEnv
 from motrix_env_core.sim.backend import SimRenderer
 from motrix_rl.device import index_cuda_device, resolve_training_device
 
 
 class SkrlTorchEnvWrap(SkrlWrapper):
     """
-    Wrap a Motrix ArrayEnv (Direct or Manager frontend) for skrl (PyTorch)
+    Wrap a Motrix ArrayRLEnv (Direct or Manager frontend) for skrl (PyTorch)
 
     The environment exposes torch state and consumes torch actions; the
     wrapper flattens observations for SKRL memory and moves them onto the training device.
     """
 
     # Owners reset explicitly before reading observation spaces or building models.
-    _env: ArrayEnv
+    _env: ArrayRLEnv
     _renderer: SimRenderer | VideoRecorder | None = None
 
-    def __init__(self, env: ArrayEnv, render: RenderConfig | None = None) -> None:
+    def __init__(self, env: ArrayRLEnv, render: RenderConfig | None = None) -> None:
         super().__init__(env)
         # Keep CUDA rollouts on the simulator GPU. CPU simulation uses the
         # project's default learning device (CUDA, MPS, or CPU).

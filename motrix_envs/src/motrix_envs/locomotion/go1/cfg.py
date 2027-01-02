@@ -9,7 +9,7 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import MjcfFileCfg, SceneCfg, SceneObjsCfg
-from motrix_env_core.direct.env import DirectEnvCfg
+from motrix_env_core.rl.direct import DirectRLEnvCfg
 
 
 @configclass
@@ -114,7 +114,7 @@ class RewardConfig:
 
 
 @configclass
-class Go1TerrainWalkDirectEnvCfg(DirectEnvCfg):
+class Go1TerrainWalkDirectEnvCfg(DirectRLEnvCfg):
     max_episode_seconds: float = 20.0
     noise_config: NoiseConfig = NoiseConfig()
     control_config: ControlConfig = ControlConfig()

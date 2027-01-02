@@ -6,16 +6,16 @@ import numpy as np
 import torch
 
 from motrix_env_core import registry
-from motrix_env_core.array.env import ArrayEnvState
-from motrix_env_core.direct.env import DirectEnv
 from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl import reward as reward_utils
+from motrix_env_core.rl.direct import DirectRLEnv
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_env_core.sim import (
     DofPositionQuery,
     DofVelocityQuery,
 )
 from motrix_env_core.sim.selection.actuator import ActuatorSelector
 from motrix_env_core.sim.selection.joint import JointSelector
-from motrix_env_core.torch import reward as reward_utils
 
 from .cfg import PendulumEnvCfg
 
@@ -29,7 +29,7 @@ _SIM_MODEL_QUERIES = (_ACTUATOR_CONTROL_RANGE_QUERY,)
 
 
 @registry.env("pendulum")
-class PendulumEnv(DirectEnv):
+class PendulumEnv(DirectRLEnv):
     _cfg: PendulumEnvCfg
 
     def __init__(

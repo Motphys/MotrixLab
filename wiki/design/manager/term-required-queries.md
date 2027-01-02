@@ -4,9 +4,9 @@
 
 Manager 的 simulator 读取由消费者显式声明：数值 term 的参数携带 `SimDataQuery`，ActionCfg
 在 `simbinding` property 中声明输入，CommandCfg 在 `simbinding` property 中声明实时读取。
-`ManagerEnv` 按原始 query 相等去重并生成包含消费路径的内部 key，再交给 backend；Query 在编译中纯解析 Selector 并直接 dispatch，不回填声明状态。
+`ManagerBasedRLEnv` 按原始 query 相等去重并生成包含消费路径的内部 key，再交给 backend；Query 在编译中纯解析 Selector 并直接 dispatch，不回填声明状态。
 Manager 不提供环境级查询登记表；底层 `ModelQuery`、`SimDataQuery` 仍是模型编译和实时读取协议。
-完整任务接口见 [编写 ManagerEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)，读侧契约见 [SimBackend 设计](./sim-backend.md)。
+完整任务接口见 [编写 ManagerBasedRLEnv 环境](../../../docs/source/zh_CN/user_guide/tutorial/building_envs/manager_env.md)，读侧契约见 [SimBackend 设计](./sim-backend.md)。
 
 ## 1. 声明与消费同属一个 term
 
@@ -18,7 +18,7 @@ reward、termination、observation 和所有 mode 的 event term 直接在 args/
 import torch
 
 from motrix_env_core.manager.context import ManagerContext
-from motrix_env_core.manager.rewards import RewardTerm
+from motrix_env_core.rl.manager.rewards import RewardTerm
 from motrix_env_core.sim.read import JointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
 

@@ -41,4 +41,4 @@ DM Control for MotrixLab 是一个独立项目。它用 MotrixLab 的 Manager AP
 
 ## 从行走策略到环境设计
 
-同一个双足模型，怎样学会站立、行走和奔跑？对照 [Walker 的三种任务配置](https://github.com/Motphys/dm_control_suite_mxlab/blob/main/src/dmcontrol_mxlab/tasks/walker/cfg.py)，看看目标速度、观测和奖励如何随任务变化。要把这些设计用在自己的环境中，可以接着阅读[编写 ManagerEnv 环境](../../tutorial/building_envs/manager_env.md)。
+同一个双足模型，怎样学会站立、行走和奔跑？对照 [Walker 的三种任务配置](https://github.com/Motphys/dm_control_suite_mxlab/blob/main/src/dmcontrol_mxlab/tasks/walker/cfg.py)，看看目标速度、观测和奖励如何随任务变化。要把这些设计用在自己的环境中，可以接着阅读[编写 ManagerBasedRLEnv 环境](../../tutorial/building_envs/manager_env.md)。

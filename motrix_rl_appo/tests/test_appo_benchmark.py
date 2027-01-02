@@ -11,9 +11,9 @@ import torch
 
 from motrix_bench import PreparedCase
 from motrix_env_core import registry
-from motrix_env_core.array import env as array_env
-from motrix_env_core.array.env import ArrayEnvState, EnvObs
-from motrix_env_core.observations import ObservationGroupSpec, ObservationSpec
+from motrix_env_core.observations import EnvObs, ObservationGroupSpec, ObservationSpec
+from motrix_env_core.rl import env as array_env
+from motrix_env_core.rl.env import ArrayEnvState
 from motrix_rl_appo import benchmark
 
 
@@ -129,7 +129,7 @@ def fake_env(monkeypatch: pytest.MonkeyPatch) -> FakeEnv:
     env = FakeEnv()
     # Replace the frontend type check together with the registry boundary. The
     # workload itself still uses real networks, metrics and ChunkCollector.
-    monkeypatch.setattr(array_env, "ArrayEnv", FakeEnv)
+    monkeypatch.setattr(array_env, "ArrayRLEnv", FakeEnv)
     monkeypatch.setattr(registry, "make", lambda *args, **kwargs: env)
     monkeypatch.setenv("MOTRIX_CPU_PLACEMENT", "default")
     return env

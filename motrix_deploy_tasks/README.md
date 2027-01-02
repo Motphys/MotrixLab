@@ -14,6 +14,10 @@ Use `go2-walk-rough/sim` for the rough scene, `runtime.backend=motrixsim` for na
 MotrixSim, or `go2-walk-flat/hardware` for Unitree hardware. Recipes are packaged with the
 plugin; no workspace config path is required.
 
+Both Go2 simulation recipes load `robot_id: go2`. Before scene compilation, the walking
+task applies the artifact's default stance, servo gains, position bounds and torque limits
+to that robot instance. The recipe still selects the spawn pose and stand-up gains.
+
 See the [deployment tutorial](../docs/source/en/user_guide/tutorial/advanced/motrix_deploy.md)
 for export, configuration, and hardware safety procedures.
 

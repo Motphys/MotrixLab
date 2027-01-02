@@ -6,9 +6,9 @@ from motrix_env_core.renderer import RenderConfig
 
 def wrap_env(env, render: RenderConfig | None = None):
     """Wrap the environment for SKRL JAX."""
-    from motrix_env_core.array.env import ArrayEnv
+    from motrix_env_core.rl.env import ArrayRLEnv
 
-    if isinstance(env, ArrayEnv):
+    if isinstance(env, ArrayRLEnv):
         from motrix_rl_skrl.jax.wrap import SkrlJaxEnvWrap
 
         return SkrlJaxEnvWrap(env, render=render)

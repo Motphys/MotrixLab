@@ -16,14 +16,14 @@ from motrix_rl_supermimic.imagined_task import ImaginedTask
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.commands import CommandCfg, CommandTerm
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.env import ManagerEnv
 from motrix_env_core.manager.observations import (
     ManagerObservationGroupCfg,
     ObservationTermCfg,
     ObsTerm,
     UniformNoiseCfg,
 )
-from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
+from motrix_env_core.rl.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.sim.read import DofPositionQuery, JointPositionQuery
 from motrix_env_core.sim.selection.joint import JointSelector
 
@@ -188,7 +188,11 @@ def test_observation_postprocessing_matches_real_environment(
     env.step(torch.tensor([[0.1], [-0.2]]))
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     state = torch.cat(
-        (env._sim_reads.view(env._term_query_keys[POSITION]), env._sim_reads.view(env._term_query_keys[VELOCITY])), -1
+        (
+            env._runtime.read_view(POSITION),
+            env._runtime.read_view(VELOCITY),
+        ),
+        -1,
     )
     action = env.action_terms["velocity"].current()
     ctx = task.contexts.context(
@@ -199,8 +203,8 @@ def test_observation_postprocessing_matches_real_environment(
         xi=torch.zeros(2, 0),
     )
     rng = torch.random.get_rng_state()
-    env._observation_manager.begin_step()
-    env._observation_manager.commit()
+    env._runtime._observation_manager.begin_step()
+    env._runtime._observation_manager.commit()
     real_rng = torch.random.get_rng_state()
     torch.random.set_rng_state(rng)
     for name, head in (
@@ -219,7 +223,7 @@ def test_task_program_builds_without_physics_and_exposes_extensions_explicitly(
     def forbidden(*args, **kwargs):
         raise AssertionError("learner constructed a simulator")
 
-    monkeypatch.setattr(ManagerEnv, "__init__", forbidden)
+    monkeypatch.setattr(ManagerBasedRLEnv, "__init__", forbidden)
     task = ImaginedTask(make_cfg().for_imagined(), "cpu")
     assert task.reference_action() is None
     state = torch.zeros(5, 2, requires_grad=True)
@@ -273,7 +277,7 @@ def test_imagined_program_assembles_existing_multiple_observation_and_reward_ter
         "goal": cfg.observations["goal"],
     }
     cfg.rewards = {"first": Reward(weight=0.5, scale=2.0), "second": Reward(weight=-2.0, scale=3.0)}
-    monkeypatch.setattr(ManagerEnv, "__init__", forbidden)
+    monkeypatch.setattr(ManagerBasedRLEnv, "__init__", forbidden)
     task = ImaginedTask(cfg.for_imagined(), "cpu")
     state = torch.zeros(3, 2, requires_grad=True)
     with torch.no_grad():

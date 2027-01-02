@@ -11,9 +11,10 @@ import pytest
 import torch
 
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager.env import ManagerBasedEnvCfg, _collect_model_queries
-from motrix_env_core.manager.resolver import ManagerTermResolver
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.manager.runtime import _collect_model_queries
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnvCfg
+from motrix_env_core.rl.manager.resolver import RLManagerTermResolver
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.entity_map import EntityNames, SceneEntityMap
 from motrix_env_core.sim.model import InitialLinkQuaternionQuery, SimModel, TerrainHeightQuery
 from motrix_env_core.sim.read import SitePositionQuery
@@ -76,7 +77,7 @@ def test_ground_grid_flat_height_and_shared_rough_metadata() -> None:
 
 
 def test_feet_phase_reward_declares_terrain_without_reset_dependencies() -> None:
-    cfg = ManagerBasedEnvCfg(
+    cfg = ManagerBasedRLEnvCfg(
         rewards={
             "feet_phase": FuncRewardCfg(
                 func=feet_phase_reward,
@@ -120,7 +121,7 @@ def test_feet_phase_reward_declares_terrain_without_reset_dependencies() -> None
     )
     grid = reward.params["heightfield"].resolve(model, context="feet reward")
     term = reward(BuildContext(cfg=cfg, actions={}, commands={}, model=model, num_envs=1, seed=0))
-    resolver = ManagerTermResolver(
+    resolver = RLManagerTermResolver(
         {reward.params["sole_l"]: "left", reward.params["sole_r"]: "right"},
         sim_model_params={reward.params["heightfield"]: grid},
     )

@@ -13,10 +13,10 @@ from motrix_env_core import registry
 from motrix_env_core.base import SimCfg
 from motrix_env_core.config.scene import HFieldTerrainCfg, SystemCameraCfg
 from motrix_env_core.config.scene.actuator import RefActuatorCfg
-from motrix_env_core.manager import ManagerEnv
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.mdp.action import JointPositionActionCfg
 from motrix_env_core.mdp.events import root_velocity_kick
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv
 from motrix_env_core.sim.selection.body import BodySelector
 from motrix_env_core.sim.write import AddBodyLinearVelocityWrite
 from motrix_envs.config.scene import StandardSceneObjsCfg
@@ -165,5 +165,5 @@ def make_g129dof_walk_rough_cfg() -> HumanoidVelocityTrackingManagerEnvCfg:
     )
 
 
-registry.env("g1-walk-flat")(ManagerEnv)
-registry.env("g1-walk-rough")(ManagerEnv)
+registry.env("g1-walk-flat")(ManagerBasedRLEnv)
+registry.env("g1-walk-rough")(ManagerBasedRLEnv)

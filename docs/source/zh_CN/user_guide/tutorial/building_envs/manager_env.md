@@ -1,33 +1,29 @@
-# 编写 ManagerEnv 环境
+# 编写 ManagerBasedRLEnv 环境
 
-`ManagerEnv` 是 Manager 工作流前端：动作、命令、重置、观测、奖励与终止不在环境类中手写，
-而是作为逐项（term）的声明式配置写入 `ManagerBasedEnvCfg` 的各个配置组，由 manager 运行时
+`ManagerBasedRLEnv` 是 Manager 工作流前端：动作、命令、重置、观测、奖励与终止不在环境类中手写，
+而是作为逐项（term）的声明式配置写入 `ManagerBasedRLEnvCfg` 的各个配置组，由 manager 运行时
 以批量 torch kernel 的方式执行。它适合项数量多、需要组合复用 mdp 项的任务
 （如 locomotion、whole-body tracking）。
 
-与 DirectEnv 的选型对比见[环境构建总览](index.md)。本页先用一个最小骨架展示全貌，
+与 DirectRLEnv 的选型对比见[环境构建总览](index.md)。本页先用一个最小骨架展示全貌，
 再逐组介绍每一项的职责与定义方式。
 
 ## 最小骨架
 
-Manager 工作流不需要子类化 `ManagerEnv`：写好一个 `ManagerBasedEnvCfg` 配置，
-再把通用环境类注册到环境名上即可：
+定义一个继承 `ManagerBasedRLEnvCfg` 的配置类，再把 `ManagerBasedRLEnv` 注册到同一个环境名下。
 
 ```python
 from motrix_env_core import registry
 from motrix_env_core.config import configclass
 from motrix_env_core.config.scene import SceneCfg
 from motrix_env_core.manager.context import BuildContext
-from motrix_env_core.manager import (
-    ManagerBasedEnvCfg,
-    ManagerEnv,
-)
+from motrix_env_core.rl.manager.env import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 
 # —— 各配置组的声明见下文，这里先省略 ——
 
 @registry.envcfg("my-task")
 @configclass
-class MyTaskEnvCfg(ManagerBasedEnvCfg):
+class MyTaskEnvCfg(ManagerBasedRLEnvCfg):
     scene: SceneCfg = SceneCfg(file="my_model.xml")
     actions: ActionsCfg = ActionsCfg()          # 必须至少有一个动作项
     observations: ObservationsCfg = ObservationsCfg()  # 必须有 policy 观测组
@@ -36,7 +32,7 @@ class MyTaskEnvCfg(ManagerBasedEnvCfg):
     events: EventsCfg = EventsCfg()
 
 
-registry.env("my-task")(ManagerEnv)
+registry.env("my-task")(ManagerBasedRLEnv)
 ```
 
 配置组补齐并注册后，先初始化环境，再按观测规格创建网络：
@@ -63,7 +59,7 @@ obs = state.obs["policy"]
 在函数式 `params` 中声明；Action 通过配置的 `simbinding` property 声明仿真依赖，
 Command 的同名 property 只声明实时 Query。数值项可绑定 Tensor 或合法 kernel-data 类型的
 `SimModelDeclaration`；结构元数据留在构建层，详见下文「构建期模型依赖」。
-数值回调接收 `ManagerContext`，不要与构建期 context 混用。
+通用数值回调的首参数标注为 `ManagerContext`。如果回调读取奖励、终止、截断或回合步数，请从 `motrix_env_core.rl.manager.context` 导入 `RLManagerContext` 并用它标注首参数。
 其中 `ctx.actions` 的类型为 `Mapping[str, ActionTerm]`，`ctx.commands` 为
 `Mapping[str, CommandTerm]`，`ctx.metrics` 为 `Mapping[str, torch.Tensor]`。
 `ManagerContext` 不提供 simulator 数据映射；通过 Query 声明绑定显式 Tensor 参数。
@@ -74,7 +70,9 @@ Command 的同名 property 只声明实时 Query。数值项可绑定 Tensor 或
 
 ## 生命周期
 
-`ManagerEnv` 同样继承 `ArrayEnv`，step 时序与 auto-reset / truncation 语义与 DirectEnv 一致。
+`ManagerBasedRLEnv` 和 `DirectRLEnv` 共享 `ArrayRLEnv` 的步进和自动重置流程。
+Direct 默认按配置的时限截断。Manager 需要在 `terminations` 中显式配置
+`FuncTerminationCfg(func=time_out, time_out=True)` 才会按 `max_episode_seconds` 截断。
 Manager 前端的公开接口统一使用 torch：`step(actions)` 接收浮点动作张量；`reset(env_ids)`
 （含 `sim_reset_ids`）接收整数 `torch.Tensor`，例如 `env.reset(torch.tensor([0, 2], dtype=torch.long))`；
 传入 numpy 数组会抛出 `TypeError`。
@@ -87,16 +85,16 @@ Manager 前端的公开接口统一使用 torch：`step(actions)` 接收浮点�
 蓝色是框架——编排各阶段的宿主与其自身的数据通路：
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-light.svg
-:alt: ManagerEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
+:alt: ManagerBasedRLEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
 :class: only-light
 ```
 
 ```{image} /_static/images/tutorial/manager-env-lifecycle-dark.svg
-:alt: ManagerEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
+:alt: ManagerBasedRLEnv 控制步：回合结束行先重置回合，再与仅请求仿真重置的行一起重置仿真，最后为所有行计算观测。
 :class: only-dark
 ```
 
-与 DirectEnv 的两点区别：各项回调不在环境类里手写，而由配置组声明、manager 运行时
+与 DirectRLEnv 的两点区别：各项回调不在环境类里手写，而由配置组声明、manager 运行时
 以批量 torch kernel 执行；运行时在首次使用时编译并缓存数值 kernel。动态 reset 批宽等变化仍可能触发编译特化，
 不应假定启动后永远不会再编译。
 
@@ -229,7 +227,7 @@ keyframe controls 与 activation state，保留关节位置和速度。
 每个环境在 reset 时为每组独立采样 lag，组内共享，固定至下一次 reset。
 执行器 controls 仅由 ActionTerm 声明和填写；所有事件模式均禁止 `CtrlTargetsWrite`。
 Manager 在 action 请求计算后、物理推进前推进一次 history；全部 physics substeps 使用同一 applied target。
-延迟不影响 raw action history、反馈或增益。DirectEnv 对非零延迟配置明确报不支持；直接 backend 写入仍立即生效。
+延迟不影响 raw action history、反馈或增益。DirectRLEnv 对非零延迟配置明确报不支持；直接 backend 写入仍立即生效。
 
 重置完成后，Manager 读取实际 actuator controls，作为所选行的延迟历史初值，并重采样 lag；
 不从关节位置推导 position target，也不将 motor 目标强制置零。原生 reset controls 不保证保持
@@ -346,7 +344,7 @@ class ObservationsCfg(ManagerObservationsCfg):
 Query 数据通过显式 `torch.Tensor` 参数传入；静态值和模型 Input 在 `params` 中声明。
 
 ```python
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 
 
 def base_height_reward(ctx: ManagerContext, base_pos: torch.Tensor,
@@ -383,7 +381,7 @@ import torch
 
 from motrix_env_core.config import configclass
 from motrix_env_core.manager.context import BuildContext, ManagerContext
-from motrix_env_core.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
+from motrix_env_core.rl.manager.rewards import RewardRuntime, RewardTerm, RewardTermCfg
 from motrix_env_core.sim.selection.link import RootLinkSelector
 
 
@@ -441,7 +439,7 @@ SuperMimic 的想象任务（imagined task）不支持 `RewardRuntime`。
 不在创建 Selector 前调用 `resolve_name()`：
 
 ```python
-from motrix_env_core.manager.terminations import FuncTerminationCfg
+from motrix_env_core.rl.manager.terminations import FuncTerminationCfg
 from motrix_env_core.sim.selection.link import LinkSelector, RootLinkSelector
 from motrix_envs.locomotion.ball_balance.mdp.terminations import ball_escaped_termination
 
@@ -488,7 +486,8 @@ ball_escaped = FuncTerminationCfg(
 import torch
 
 from motrix_env_core.config import configclass
-from motrix_env_core.manager.context import BuildContext, ManagerContext
+from motrix_env_core.manager.context import BuildContext
+from motrix_env_core.rl.manager.context import RLManagerContext
 from motrix_env_core.manager.events import FuncEventCfg
 from motrix_env_core.manager.shared import SharedDataCfg
 
@@ -499,7 +498,7 @@ class DifficultyCfg(SharedDataCfg):
         return torch.zeros(ctx.num_envs)
 
 
-def update_difficulty(ctx: ManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
+def update_difficulty(ctx: RLManagerContext, env_ids: torch.Tensor, *, target_steps: int) -> None:
     steps = ctx.episode_steps[env_ids].float()
     ctx.shared["difficulty"][env_ids] = (steps / target_steps).clamp(0.0, 1.0)
 
@@ -612,7 +611,7 @@ def simbinding(self) -> dict[str, SimDataQuery]:
 
 实例方法的完整签名为
 `reset(self, ctx: ManagerContext, env_ids: torch.Tensor, episode_reset: torch.Tensor) -> None`。
-三个 hook 都接收同一个全批 `ManagerContext`（N 行）；reset 范围通过显式参数传入，不存放在 context 上。
+RL 环境的三个 hook 都接收同一个全批 `RLManagerContext`（N 行）；reset 范围通过显式参数传入，不存放在 context 上。
 按 `env_ids` 对常驻命令状态 gather/scatter，用 `episode_reset` 限定回合级统计。
 `episode_reset` 是与 `env_ids` 对齐的 bool `(K,)` 张量：`True` 表示回合级重置（含初始化与显式重开），
 `False` 表示仅重置仿真器、当前回合继续。它不等于 `terminated`，也不必然表示上一回合已经结束。
@@ -777,7 +776,7 @@ file-only 场景或精确 engine 目标使用 `JointSelector(entity=None, names=
 由框架统一收集和绑定，无需自定义工厂注入。例如，下面的奖励以模型的初始高度为目标：
 
 ```python
-from motrix_env_core.manager.rewards import FuncRewardCfg
+from motrix_env_core.rl.manager.rewards import FuncRewardCfg
 from motrix_env_core.sim.selection.body import BodySelector
 
 
@@ -942,8 +941,7 @@ tuple 选择保留 `(L,)` 轴，显式 `entity=None` 使用精确 engine 名。
 
 ## 注册与变体
 
-- **配置先于环境类注册**；registry 校验环境类继承 `ArrayEnv` 前端基类
-  （`ManagerEnv` 或 `DirectEnv`），不要手动指定前端类型。
+- **先注册配置，再注册环境类**。训练策略时使用 `ManagerBasedRLEnv` 或 `DirectRLEnv`。验证控制器时可以注册 `ManagerBasedEnv`，由实验循环管理任务边界。
 - 配置 docstring 首行与 `zh_CN:` 行分别作为环境的英文、中文描述。
 - 同一环境的多个 preset 通过配置 factory 派生：子变体只覆写与共享配置的差异项
   （例如调低某个奖励权重）。
@@ -969,7 +967,7 @@ def make_microduck_ball_balance_cfg() -> MicroduckBallBalanceEnvCfg:
     return make_ball_balance_cfg(Microduck())
 
 
-registry.env("microduck-ball-balance")(ManagerEnv)
+registry.env("microduck-ball-balance")(ManagerBasedRLEnv)
 ```
 
 注册完成后，`mxlab view env=<name>` 可以预览，按
